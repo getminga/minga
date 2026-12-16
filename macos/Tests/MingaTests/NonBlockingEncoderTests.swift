@@ -162,6 +162,34 @@ private func makeControlledEncoder(
 
 @Suite("Encoder: Non-blocking Buffer")
 struct NonBlockingEncoderTests {
+    @Test("a socket the core never reads fills to a capacity rejection without blocking the writer", .timeLimit(.minutes(1)))
+    func socketBackPressureNeverBlocks() async throws {
+        let socket = try ProtocolSocketPair.make()
+        let maxBufferSize = 256 * 1_024
+        let encoder = try ProtocolEncoder(output: socket.writeHandle, maxBufferSize: maxBufferSize)
+        defer {
+            for handle in [socket.coreEnd, socket.readHandle, socket.writeHandle] { try? handle.close() }
+        }
+
+        // The socket buffers and the queue hold a few megabytes; a blocking write would hang the synchronous send.
+        let paste = String(repeating: "x", count: 60_000)
+        var accepted = 0
+        var firstRejection: OutboundActionResult?
+        while firstRejection == nil, accepted < 10_000 {
+            let result = encoder.send(.paste(paste))
+            if result == .accepted { accepted += 1 } else { firstRejection = result }
+        }
+
+        #expect(accepted > 0)
+        guard case .rejected(.capacityExhausted)? = firstRejection else {
+            Issue.record("Expected a capacity rejection, got \(String(describing: firstRejection))")
+            return
+        }
+        await withCheckedContinuation { (retired: CheckedContinuation<Void, Never>) in
+            encoder.disconnect(reason: .expectedTeardown) { retired.resume() }
+        }
+    }
+
     @Test("writes are buffered and delivered asynchronously")
     func writesDeliveredAsynchronously() {
         let pipe = Pipe()
@@ -624,18 +652,52 @@ struct ProtocolReaderTests {
     func closedDescriptorDisconnects() throws {
         let pipe = Pipe()
         let handle = pipe.fileHandleForReading
-        try handle.close()
         defer { pipe.fileHandleForWriting.closeFile() }
         let disconnected = DispatchSemaphore(value: 0)
         let reader = ProtocolReader(
             input: handle,
             handler: { _ in Issue.record("A closed descriptor delivered a frame") },
             onDecodeFailure: { _ in Issue.record("A closed descriptor delivered a decode failure") },
-            onDisconnect: { disconnected.signal() }
+            onDisconnect: { _ in disconnected.signal() }
         )
+        try handle.close()
 
         reader.start()
         #expect(disconnected.wait(timeout: .now() + 2) == .success)
+    }
+
+    @Test("stray text instead of a frame disconnects with a printable preview of the bytes")
+    func strayOutputDisconnectsWithPreview() throws {
+        let pipe = Pipe()
+        let reasons = ProtocolReaderDisconnectCapture()
+        let disconnected = DispatchSemaphore(value: 0)
+        let reader = ProtocolReader(
+            input: pipe.fileHandleForReading,
+            handler: { _ in Issue.record("Stray output delivered a frame") },
+            onDecodeFailure: { _ in Issue.record("Stray output reached the decoder") },
+            onDisconnect: { reason in
+                reasons.append(reason)
+                disconnected.signal()
+            }
+        )
+        defer {
+            reader.stop()
+            pipe.fileHandleForWriting.closeFile()
+            pipe.fileHandleForReading.closeFile()
+        }
+
+        try pipe.fileHandleForWriting.write(contentsOf: Data("Resolving Hex dependencies...\n\u{1}".utf8))
+        reader.start()
+
+        #expect(disconnected.wait(timeout: .now() + 2) == .success)
+        #expect(reasons.snapshot() == [.unexpectedOutput(preview: "Resolving Hex dependencies...\\n.")])
+    }
+
+    @Test("a preview escapes quotes and backslashes and truncates long output")
+    func previewEscapesAndTruncates() {
+        #expect(ProtocolReader.preview(of: Data("say \"hi\" \\ done\t\r".utf8)) == "say \\\"hi\\\" \\\\ done\\t\\r")
+        let long = ProtocolReader.preview(of: Data(repeating: UInt8(ascii: "x"), count: 100))
+        #expect(long == String(repeating: "x", count: 64) + "…")
     }
 
     @Test("rejects an oversized packet before reading or decoding its payload")
@@ -667,7 +729,7 @@ struct ProtocolReaderTests {
             },
             handler: { _ in },
             onDecodeFailure: { _ in disconnected.signal() },
-            onDisconnect: { disconnected.signal() }
+            onDisconnect: { _ in disconnected.signal() }
         )
 
         reader.start()
@@ -713,7 +775,7 @@ struct ProtocolReaderTests {
             onDecodeFailure: { _ in
                 disconnected.signal()
             },
-            onDisconnect: {
+            onDisconnect: { _ in
                 disconnected.signal()
             }
         )
@@ -723,5 +785,19 @@ struct ProtocolReaderTests {
         try handle.close()
 
         #expect(capture.snapshot() == [largePayload.count, smallPayload.count])
+    }
+}
+
+private final class ProtocolReaderDisconnectCapture: @unchecked Sendable {
+    // @unchecked: every access holds `lock`.
+    private let lock = NSLock()
+    private var reasons: [ProtocolReaderDisconnect] = []
+
+    func append(_ reason: ProtocolReaderDisconnect) {
+        lock.withLock { reasons.append(reason) }
+    }
+
+    func snapshot() -> [ProtocolReaderDisconnect] {
+        lock.withLock { reasons }
     }
 }

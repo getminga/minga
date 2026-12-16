@@ -35,7 +35,7 @@ struct ModalTerminationDeliveryTests {
             },
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
-            onReaderDisconnect: { _, _ in }
+            onReaderDisconnect: { _, _, _ in }
         )
         defer { connection?.stop(); connection = nil }
         connection?.start()
@@ -114,7 +114,7 @@ struct ModalTerminationDeliveryTests {
             },
             onTransportFailure: { _ in Issue.record("Normal EOF must not report transport failure") },
             onInputRejection: { _ in },
-            onReaderDisconnect: { encoder, _ in
+            onReaderDisconnect: { encoder, _, _ in
                 events.append("EOF")
                 encoder.disconnect(reason: .expectedTeardown)
                 lifecycle.readerDidClose()

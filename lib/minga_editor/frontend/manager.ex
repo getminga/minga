@@ -9,8 +9,10 @@ defmodule MingaEditor.Frontend.Manager do
     Used in development and standalone TUI releases.
 
   - **Connected mode** (`MINGA_PORT_MODE=connected`): BEAM is a child of
-    the GUI process. The GUI set up stdin/stdout pipes before launching us.
-    Port.Manager opens `{:fd, 0, 1}` as a Port instead of spawning a child.
+    the GUI process. The GUI passes one end of a socketpair as our stdin,
+    and Port.Manager opens `{:fd, 0, 0}` to read and write the protocol on
+    it instead of spawning a child. Stdout and stderr stay ordinary outputs
+    the GUI drains into its log, so nothing the VM prints can corrupt a frame.
     Used when launching from `Minga.app` (Finder, Spotlight, Dock).
 
   Both modes use identical `{:packet, 4}` framing. The protocol layer (event decoding, render commands, subscriber broadcasting) is the same.
@@ -348,7 +350,7 @@ defmodule MingaEditor.Frontend.Manager do
     {:noreply, OutputHandler.disconnect(state)}
   end
 
-  # In connected mode ({:fd, 0, 1}), stdin EOF means the GUI parent exited.
+  # In connected mode ({:fd, 0, 0}), EOF on the stdin socket means the GUI parent closed its end or exited.
   # Shut down cleanly, same as a normal exit in spawn mode.
   def handle_info({port, :eof}, %{port: port} = state) do
     Minga.Log.info(:port, "GUI parent disconnected (stdin EOF)")
@@ -433,12 +435,12 @@ defmodule MingaEditor.Frontend.Manager do
 
   @spec start_port(state(), fun()) :: state()
   defp start_port(%{port_mode: :connected} = state, port_opener) do
-    # Connected mode: the GUI parent already set up stdin/stdout pipes.
-    # Open fd 0 (stdin) and fd 1 (stdout) as an Erlang Port with the
-    # same {:packet, 4} framing used in spawn mode. The entire protocol
-    # layer (event decoding, render commands, subscriber broadcasting)
-    # works identically over both transports.
-    port = port_opener.({:fd, 0, 1}, [:binary, {:packet, 4}, :eof])
+    # Connected mode: the GUI parent passed one end of a socketpair as stdin.
+    # Read and write the protocol on fd 0 only, with the same {:packet, 4}
+    # framing used in spawn mode. Stdout is not the protocol, because Mix,
+    # Hex, extensions and the VM itself can print to it at any time, and one
+    # stray byte there would be read as a frame length.
+    port = port_opener.({:fd, 0, 0}, [:binary, {:packet, 4}, :eof])
     %{state | port: port}
   end
 

@@ -61,7 +61,7 @@ struct ProtocolReaderDecodeIsolationTests {
                 delivered.signal()
             },
             onDecodeFailure: { _ in delivered.signal() },
-            onDisconnect: { disconnected.signal() },
+            onDisconnect: { _ in disconnected.signal() },
             acquireAdmission: {
                 capture.recordAdmission()
                 return true
@@ -198,7 +198,7 @@ struct ProtocolConnectionTests {
             },
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
-            onReaderDisconnect: { _, _ in }
+            onReaderDisconnect: { _, _, _ in }
         )
         connection.start()
 
@@ -219,6 +219,60 @@ struct ProtocolConnectionTests {
         connection.stop()
         input.fileHandleForWriting.closeFile()
         output.fileHandleForReading.closeFile()
+        received.continuation.finish()
+    }
+
+    @Test("one connected-mode socket carries frames both ways through EAGAIN, and stop sends the core EOF", .timeLimit(.minutes(1)))
+    @MainActor func connectedModeSocketCarriesBothDirections() async throws {
+        let socket = try ProtocolSocketPair.make()
+        let core = socket.coreEnd
+        let readDescriptor = socket.readHandle.fileDescriptor
+        let received = AsyncStream.makeStream(of: ReceivedEvent.self, bufferingPolicy: .unbounded)
+        let connection = try ProtocolConnection(
+            connectionID: 1,
+            readHandle: socket.readHandle,
+            writeHandle: socket.writeHandle,
+            resourcePolicy: .default,
+            isCurrent: { $0 == 1 },
+            consume: { event, _ in
+                switch event {
+                case .frame(let frame):
+                    received.continuation.yield(.frame(frame.commands[0].opcode))
+                case .failure:
+                    received.continuation.yield(.failure)
+                }
+            },
+            onTransportFailure: { _ in Issue.record("The socket write side failed") },
+            onInputRejection: { _ in },
+            onReaderDisconnect: { _, _, _ in }
+        )
+        // The encoder's O_NONBLOCK reaches the reader too, because both descriptors share one open socket.
+        #expect(fcntl(readDescriptor, F_GETFL) & O_NONBLOCK != 0)
+        let frame = framed(Data([OP_SET_TITLE, 0, 1, 0x78]))
+        try core.write(contentsOf: frame.prefix(5))
+        connection.start()
+
+        // Once the reader has taken every available byte, its next read finds the socket empty and gets EAGAIN; it must wait for the rest, not disconnect.
+        var unread: Int32 = 1
+        while unread > 0 {
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            #expect(getsockopt(readDescriptor, SOL_SOCKET, SO_NREAD, &unread, &length) == 0)
+            await Task.yield()
+        }
+        try core.write(contentsOf: frame.dropFirst(5))
+        var iterator = received.stream.makeAsyncIterator()
+        #expect(await iterator.next() == .frame(OP_SET_TITLE))
+
+        #expect(connection.encoder.send(.ready(cols: 80, rows: 24)) == .accepted)
+        let header = try #require(try core.read(upToCount: 4))
+        let length = header.reduce(0) { $0 << 8 | Int($1) }
+        #expect(length > 0)
+        #expect(try core.read(upToCount: length)?.count == length)
+
+        connection.stop()
+        // Both app descriptors refer to one socket; stop must still end the core's stream.
+        #expect(try core.readToEnd() == nil)
+        try core.close()
         received.continuation.finish()
     }
 
@@ -250,7 +304,7 @@ struct ProtocolConnectionTests {
             },
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
-            onReaderDisconnect: { _, _ in }
+            onReaderDisconnect: { _, _, _ in }
         )
         connection.start()
 
@@ -292,7 +346,7 @@ struct ProtocolConnectionTests {
             consume: { _, _ in },
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
-            onReaderDisconnect: { _, _ in }
+            onReaderDisconnect: { _, _, _ in }
         )
         connection.start()
 
@@ -323,7 +377,7 @@ struct ProtocolConnectionTests {
             consume: { _, _ in },
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
-            onReaderDisconnect: { _, connectionID in disconnects.continuation.yield(connectionID) }
+            onReaderDisconnect: { _, connectionID, _ in disconnects.continuation.yield(connectionID) }
         )
         connection.start()
         connection.waitForReaderAdmissionForTesting()
@@ -361,7 +415,7 @@ struct ProtocolConnectionTests {
             consume: consume,
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
-            onReaderDisconnect: { _, _ in }
+            onReaderDisconnect: { _, _, _ in }
         )
         oldConnection.start()
         try oldInput.fileHandleForWriting.write(contentsOf: framed(Data([OP_SET_WINDOW_BG, 1, 2, 3])))
@@ -378,7 +432,7 @@ struct ProtocolConnectionTests {
             consume: consume,
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
-            onReaderDisconnect: { _, _ in },
+            onReaderDisconnect: { _, _, _ in },
             onInitializationFailure: { _ in Issue.record("replacement construction unexpectedly failed") }
         )
         let replacement = try #require(replacementCandidate)
@@ -416,7 +470,7 @@ struct ProtocolConnectionTests {
             consume: { _, _ in },
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
-            onReaderDisconnect: { encoder, connectionID in
+            onReaderDisconnect: { encoder, connectionID, _ in
                 encoder.disconnect(reason: .unexpectedPeerClosure)
                 disconnects.continuation.yield(connectionID)
             }
@@ -435,7 +489,7 @@ struct ProtocolConnectionTests {
             consume: { _, _ in },
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
-            onReaderDisconnect: { encoder, connectionID in
+            onReaderDisconnect: { encoder, connectionID, _ in
                 encoder.disconnect(reason: .unexpectedPeerClosure)
                 disconnects.continuation.yield(connectionID)
             }

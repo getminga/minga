@@ -188,7 +188,7 @@ struct StartupOwnershipTests {
         manager.onTermination = { status in exit.yield(status); return false }
         manager.start(configuration: BEAMLaunchConfiguration(
             executableURL: URL(fileURLWithPath: "/bin/sh"),
-            arguments: ["-c", "trap '' TERM; printf x; IFS= read -r line"],
+            arguments: ["-c", "trap '' TERM; printf x >&0; IFS= read -r line"],
             environment: [:],
             workingDirectoryURL: FileManager.default.temporaryDirectory
         ))
@@ -236,7 +236,7 @@ struct StartupOwnershipTests {
             connectionID: 1, readHandle: readHandle, writeHandle: writeHandle,
             resourcePolicy: .default, isCurrent: { _ in true }, consume: { _, _ in },
             onTransportFailure: { _ in }, onInputRejection: { _ in },
-            onReaderDisconnect: { _, _ in }, encoderFactory: encoderFactory
+            onReaderDisconnect: { _, _, _ in }, encoderFactory: encoderFactory
         )
     }
 

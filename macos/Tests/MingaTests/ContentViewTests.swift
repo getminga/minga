@@ -3400,7 +3400,7 @@ struct ContentViewTests {
             },
             onTransportFailure: { _ in },
             onInputRejection: { rejections.continuation.yield($0) },
-            onReaderDisconnect: { encoder, _ in
+            onReaderDisconnect: { encoder, _, _ in
                 encoder.disconnect(reason: .unexpectedPeerClosure)
             }
         )
@@ -3460,7 +3460,7 @@ struct ContentViewTests {
             consume: { _, _ in oldDeliveries += 1 },
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
-            onReaderDisconnect: { _, _ in }
+            onReaderDisconnect: { _, _, _ in }
         )
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: oldConnection.encoder)
         var activeEncoder: OutboundActionEncoding? = oldConnection.encoder
@@ -3486,7 +3486,7 @@ struct ContentViewTests {
             consume: { _, _ in replacementDeliveries += 1 },
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
-            onReaderDisconnect: { _, _ in },
+            onReaderDisconnect: { _, _, _ in },
             onInitializationFailure: { recoveryFailure = $0 },
             encoderFactory: { _ in
                 throw OutboundTransportInitializationError.nonBlockingSetupFailed(errorCode: EIO)

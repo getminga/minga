@@ -8,7 +8,7 @@ let protocolLogger = Logger(subsystem: PortLogger.subsystem, category: "Protocol
 
 /// Owns one protocol handle pair and every resource whose lifetime is tied to it.
 ///
-/// `stop()` retires delivery immediately and closes the owned handles after queued writes retire. Closing the write pipe lets the peer exit and releases a blocked reader without waiting on the main actor.
+/// `stop()` retires delivery immediately and closes the owned handles after queued writes retire. Shutting the transport down first lets the peer see EOF and exit and releases a blocked reader without waiting on the main actor, even when both handles are descriptors of one socket.
 @MainActor
 package final class ProtocolConnection {
     package typealias CurrentConnection = @MainActor (UInt64) -> Bool
@@ -20,6 +20,8 @@ package final class ProtocolConnection {
     package let encoder: ProtocolEncoder
 
     private let readHandle: FileHandle
+    /// Captured while open, because `FileHandle.fileDescriptor` raises after a close. The connection owns the handle, so nothing closes it before `stop()`.
+    private let readDescriptor: Int32
     private let writeHandle: FileHandle
     private let reader: ProtocolReader
     private let handoff: ProtocolEventHandoff
@@ -36,12 +38,14 @@ package final class ProtocolConnection {
         consume: @escaping Consumer,
         onTransportFailure: @escaping @MainActor @Sendable (OutboundTransportFailureReport) -> Void,
         onInputRejection: @escaping @MainActor @Sendable (OutboundInputRejection) -> Void,
-        onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolEncoder, UInt64) -> Void,
+        onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolEncoder, UInt64, ProtocolReaderDisconnect) -> Void,
         decoder: Decoder? = nil,
         encoderFactory: EncoderFactory? = nil
     ) throws {
         self.connectionID = connectionID
         self.readHandle = readHandle
+        let readDescriptor = readHandle.fileDescriptor
+        self.readDescriptor = readDescriptor
         self.writeHandle = writeHandle
 
         let encoder: ProtocolEncoder
@@ -74,10 +78,10 @@ package final class ProtocolConnection {
             onDecodeFailure: { failure in
                 handoff.deliver(failure)
             },
-            onDisconnect: {
+            onDisconnect: { reason in
                 PortLogger.clearEncoder(encoder)
                 MainRunLoopAction {
-                    onReaderDisconnect(encoder, connectionID)
+                    onReaderDisconnect(encoder, connectionID, reason)
                 }.enqueue()
             },
             acquireAdmission: { handoff.acquireAdmission() },
@@ -97,7 +101,7 @@ package final class ProtocolConnection {
         consume: @escaping Consumer,
         onTransportFailure: @escaping @MainActor @Sendable (OutboundTransportFailureReport) -> Void,
         onInputRejection: @escaping @MainActor @Sendable (OutboundInputRejection) -> Void,
-        onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolEncoder, UInt64) -> Void,
+        onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolEncoder, UInt64, ProtocolReaderDisconnect) -> Void,
         onInitializationFailure: @MainActor (OutboundTransportInitializationError) -> Void,
         decoder: Decoder? = nil,
         encoderFactory: EncoderFactory? = nil
@@ -150,8 +154,11 @@ package final class ProtocolConnection {
         handoff.cancel()
         reader.stop()
         let readHandle = readHandle
+        let readDescriptor = readDescriptor
         let writeHandle = writeHandle
         encoder.disconnect(reason: .expectedTeardown) {
+            // On the connected-mode socket, closing one of two descriptors signals nothing, and a close alone may not wake a reader blocked on the other. A pipe has no shutdown; ENOTSOCK leaves it to the close below.
+            _ = Darwin.shutdown(readDescriptor, SHUT_RDWR)
             for handle in [writeHandle, readHandle] {
                 do {
                     try handle.close()

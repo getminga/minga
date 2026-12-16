@@ -177,7 +177,7 @@ private func replaySession(_ packets: ArraySlice<Data>) -> [ProtocolDecodeReplay
         },
         handler: { frame in handoff.deliver(frame) },
         onDecodeFailure: { failure in handoff.deliver(failure) },
-        onDisconnect: { readerTimeline.disconnected.withLock { $0 = true } },
+        onDisconnect: { _ in readerTimeline.disconnected.withLock { $0 = true } },
         acquireAdmission: { handoff.acquireAdmission() },
         cancelAdmission: { handoff.cancel() }
     )
