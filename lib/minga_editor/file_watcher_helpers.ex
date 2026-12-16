@@ -65,16 +65,24 @@ defmodule MingaEditor.FileWatcherHelpers do
 
   @spec open_conflict_modal(state(), pid(), String.t()) :: state()
   defp open_conflict_modal(
-         %{shell_runtime: %{state: %{modal: {:conflict, _}}}} = state,
-         _buf,
+         %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf}}}}} = state,
+         buf,
          _path
        ),
        do: state
+
+  defp open_conflict_modal(
+         %{shell_runtime: %{state: %{modal: {:conflict, _}}}} = state,
+         buf,
+         path
+       ),
+       do: EditorState.defer_conflict(state, buf, path, :external)
 
   defp open_conflict_modal(state, buf, path) do
     notice = "#{Path.basename(path)} changed on disk. [r]eload / [k]eep"
 
     state
+    |> EditorState.clear_deferred_conflict(buf)
     |> MingaEditor.Shell.Traditional.ModalWorkflow.open(
       {:conflict, ConflictPayload.new(buf, path, notice: notice)}
     )

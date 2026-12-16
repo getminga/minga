@@ -257,32 +257,18 @@ defmodule MingaEditor.PromptUI do
   @spec admit_modal(state(), Prompt.admission()) ::
           :ok | {:error, :modal_busy | :unsupported_shell}
   defp admit_modal(
-         %EditorState{session: %{pending_quit: %MingaEditor.State.QuitPrompt{}}},
-         _admission
-       ),
-       do: {:error, :modal_busy}
-
-  defp admit_modal(
          %EditorState{
-           shell_runtime: %Runtime{state: %ShellState{modal: modal}},
+           shell_runtime: %Runtime{state: %ShellState{}},
            workspace: %{editing: %{mode: mode}}
          } = state,
          admission
        ) do
-    cond do
-      ModalOverlay.match(modal, :conflict) ->
+    with :ok <- ModalWorkflow.admit_open(state, :prompt) do
+      if admission == :if_idle and (mode == :tool_confirm or MinibufferData.visible?(state)) do
         {:error, :modal_busy}
-
-      ModalOverlay.tag(modal) in [:picker, :prompt] ->
-        {:error, :modal_busy}
-
-      admission == :if_idle and
-          (ModalOverlay.active?(modal) or mode == :tool_confirm or
-             MinibufferData.visible?(state)) ->
-        {:error, :modal_busy}
-
-      true ->
+      else
         :ok
+      end
     end
   end
 

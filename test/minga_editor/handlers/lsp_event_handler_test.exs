@@ -2650,7 +2650,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       payload = CompletionPayload.new(1, trigger: trigger)
       state = ModalWorkflow.transition(state, {:completion, payload})
 
-      {new_state, effects} = LspEventHandler.handle(state, {:completion_debounce, 1})
+      {new_state, effects} =
+        LspEventHandler.handle(state, {:timeout, timer, :completion_debounce})
 
       assert effects == []
       assert_receive {:lsp_request, "textDocument/completion", _params, _worker, ref}

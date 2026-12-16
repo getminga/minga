@@ -13,9 +13,13 @@ defmodule MingaEditor.FileChangeTest do
   alias Minga.Test.HeadlessPort
   alias MingaEditor.FileWatcherHelpers
   alias MingaEditor.Handlers.EventDispatcher
+  alias MingaEditor.RenderModel.UI.StatusBarBuilder
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.State.ModalOverlay.Conflict
+  alias MingaEditor.StatusBar.Data, as: StatusBarData
 
   @tag :tmp_dir
   test "unmodified buffer silently reloads on file change", %{tmp_dir: tmp_dir} do
@@ -447,6 +451,135 @@ defmodule MingaEditor.FileChangeTest do
     assert BufferProcess.save_conflict_blocked?(ctx.buffer)
     assert BufferProcess.save(ctx.buffer) == {:error, :file_changed}
     refute File.exists?(path)
+  end
+
+  @tag :tmp_dir
+  test "a successful force-save command clears its buffer's active conflict", %{tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "forced-save-conflict.txt")
+    File.write!(path, "before\n")
+    ctx = start_editor("before\n", file_path: path)
+    send_keys_sync(ctx, "ilocal <Esc>")
+    File.write!(path, "external\n")
+    send(ctx.editor, {:file_changed_on_disk, path})
+    assert conflict_open?(ctx)
+
+    :ok = Minga.Events.subscribe(:buffer_saved, ctx.events_registry)
+    :ok = Minga.API.execute(:force_save, ctx.editor)
+    buffer = ctx.buffer
+    assert_receive {:minga_event, :buffer_saved, %Minga.Events.BufferEvent{buffer: ^buffer}}
+
+    refute conflict_open?(ctx)
+    assert File.read!(path) == "local before\n"
+  end
+
+  @tag :tmp_dir
+  test "failed reload updates the existing conflict banner in the rendered footer even during macro recording",
+       %{tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "failed-reload-conflict.txt")
+    File.write!(path, "before\n")
+    ctx = start_editor("before\n", file_path: path)
+    send_keys_sync(ctx, "qqilocal <Esc>")
+    File.write!(path, "external\n")
+    notify_file_changed(ctx, path)
+    assert conflict_open?(ctx)
+    assert rendered_footer_message(editor_state(ctx)) =~ "[r]eload / [k]eep"
+
+    File.rm!(path)
+    send_keys_sync(ctx, "r")
+    assert conflict_open?(ctx)
+
+    footer = rendered_footer_message(editor_state(ctx))
+    assert footer =~ "reload failed"
+    refute footer == "recording @q"
+
+    # Generic agent dismiss cannot hide the live disk conflict.
+    unchanged =
+      ctx
+      |> editor_state()
+      |> MingaEditor.Commands.execute(:agent_escape)
+
+    assert {:conflict, _} = unchanged.shell_runtime.state.modal
+  end
+
+  test "a live conflict buffer whose call exits keeps the conflict modal and updates its footer" do
+    state = "draft" |> start_editor() |> editor_state()
+
+    # Point the conflict at `self()` so `GenServer.call(self(), ...)` exits while `Process.alive?(self())` stays true.
+    opened =
+      ModalWorkflow.open(state, {:conflict, Conflict.new(self(), "slow.txt")})
+
+    assert {:handled, after_key} = MingaEditor.Input.ConflictPrompt.handle_key(opened, ?f, 0)
+    assert {:conflict, %Conflict{buffer: pid}} = after_key.shell_runtime.state.modal
+    assert pid == self()
+    assert rendered_footer_message(after_key) =~ "conflict check failed"
+  end
+
+  @tag :tmp_dir
+  test "a second buffer's unresolved conflict waits behind the first conflict and surfaces after it resolves",
+       %{tmp_dir: tmp_dir} do
+    path_a = Path.join(tmp_dir, "first-conflict.txt")
+    path_b = Path.join(tmp_dir, "second-conflict.txt")
+    File.write!(path_a, "alpha\n")
+    File.write!(path_b, "beta\n")
+
+    ctx = start_editor("alpha\n", file_path: path_a)
+    send_keys_sync(ctx, "iA <Esc>")
+    assert :ok = MingaEditor.open_file(ctx.editor, path_b)
+    buf_b = active_buffer(ctx)
+    buf_a = ctx.buffer
+    send_keys_sync(ctx, "iB <Esc>")
+
+    # Simulate buffer A hitting external conflict first, then buffer B hitting auto-save conflict.
+    File.write!(path_a, "alpha external\n")
+    File.write!(path_b, "beta external\n")
+
+    send(
+      ctx.editor,
+      {:minga_event, :buffer_save_conflict,
+       %Minga.Events.BufferSaveConflictEvent{
+         buffer: buf_a,
+         path: path_a,
+         reason: :file_changed
+       }}
+    )
+
+    state_after_a = editor_state(ctx)
+    assert {:conflict, %Conflict{buffer: ^buf_a}} = state_after_a.shell_runtime.state.modal
+    assert rendered_footer_message(state_after_a) =~ "first-conflict.txt"
+
+    # Put B into save_conflict_blocked? and emit its BufferSaveConflictEvent while A holds the modal.
+    :sys.replace_state(buf_b, &Minga.Buffer.State.block_save_conflict/1)
+
+    send(
+      ctx.editor,
+      {:minga_event, :buffer_save_conflict,
+       %Minga.Events.BufferSaveConflictEvent{
+         buffer: buf_b,
+         path: path_b,
+         reason: :file_changed
+       }}
+    )
+
+    still_a = editor_state(ctx)
+    assert {:conflict, %Conflict{buffer: ^buf_a}} = still_a.shell_runtime.state.modal
+    assert rendered_footer_message(still_a) =~ "first-conflict.txt"
+
+    # Resolving A frees the slot and surfaces B's unresolved conflict.
+    send_keys_sync(ctx, "f")
+    state_after_resolve = editor_state(ctx)
+    assert {:conflict, %Conflict{buffer: ^buf_b}} = state_after_resolve.shell_runtime.state.modal
+    assert rendered_footer_message(state_after_resolve) =~ "second-conflict.txt"
+
+    # Resolve B cleanly so no conflict remains.
+    send_keys_sync(ctx, "f")
+    refute conflict_open?(ctx)
+  end
+
+  defp rendered_footer_message(state) do
+    state
+    |> StatusBarData.from_state()
+    |> StatusBarBuilder.build(state.appearance.theme)
+    |> then(& &1.data.message)
   end
 
   defp atomic_replace(path, content) do

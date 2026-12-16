@@ -99,14 +99,14 @@ defmodule MingaEditor.CompletionTrigger do
     )
   end
 
-  @doc "Called when the debounce timer fires."
-  @spec flush_debounce(t(), non_neg_integer()) :: {t(), [tracking_fact()]}
+  @doc "Flushes only the exact armed debounce, even across completion lifecycles."
+  @spec flush_debounce(t(), reference()) :: {t(), [tracking_fact()]}
   def flush_debounce(
         %__MODULE__{
-          phase: {:debounced, _timer, clients, buffer_pid, identity, trigger_pos},
+          phase: {:debounced, timer, clients, buffer_pid, identity, trigger_pos},
           gen: gen
         } = bridge,
-        gen
+        timer
       ) do
     with %CursorContext{} = context <- cursor_context(buffer_pid),
          ^identity <- CursorContext.identity(context) do
@@ -116,7 +116,7 @@ defmodule MingaEditor.CompletionTrigger do
     end
   end
 
-  def flush_debounce(%__MODULE__{} = bridge, _gen), do: {bridge, []}
+  def flush_debounce(%__MODULE__{} = bridge, _timer), do: {bridge, []}
 
   @doc "Dismisses any active completion state and cancels debounce timer ownership."
   @spec dismiss(t()) :: t()
@@ -315,7 +315,7 @@ defmodule MingaEditor.CompletionTrigger do
        ) do
     case context do
       %CursorContext{file_path: nil} ->
-        {bridge, []}
+        {dismiss(bridge), []}
 
       %CursorContext{version: version} ->
         cursor = CursorContext.position(context)
@@ -468,7 +468,7 @@ defmodule MingaEditor.CompletionTrigger do
        when is_integer(prefix_graphemes) and prefix_graphemes >= 2 do
     gen = bridge.gen + 1
     trigger_pos = {line, col - prefix_bytes}
-    timer = Process.send_after(self(), {:completion_debounce, gen}, @debounce_ms)
+    timer = :erlang.start_timer(@debounce_ms, self(), :completion_debounce)
 
     session =
       Session.new(make_ref(), gen, buffer_pid, version, trigger_pos)
@@ -498,14 +498,7 @@ defmodule MingaEditor.CompletionTrigger do
          %__MODULE__{phase: {:debounced, timer, _clients, _buffer, _identity, _position}} = bridge
        ) do
     Process.cancel_timer(timer)
-
-    session =
-      case bridge.session do
-        %Session{} = session -> Session.put_debounce_timer(session, nil)
-        nil -> nil
-      end
-
-    %__MODULE__{bridge | phase: :idle, session: session}
+    %__MODULE__{bridge | phase: :idle, session: nil}
   end
 
   defp cancel_debounce(%__MODULE__{} = bridge), do: bridge

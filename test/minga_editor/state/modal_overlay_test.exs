@@ -161,7 +161,9 @@ defmodule MingaEditor.State.ModalOverlayTest do
     assert ModalOverlay.put_completion_trigger(:none, CompletionTrigger.new(), source, 11) ==
              :none
 
-    debounced = %CompletionTrigger{phase: {:debounced, make_ref(), {0, 0}}}
+    debounced = %CompletionTrigger{
+      phase: {:debounced, make_ref(), [self()], self(), {nil, 0, 0}, {0, 0}}
+    }
 
     assert {:completion, %CompletionPayload{owner: 42, buffer: ^buffer, trigger: ^debounced}} =
              ModalOverlay.put_completion_trigger(:none, debounced, source, 11)
@@ -173,9 +175,10 @@ defmodule MingaEditor.State.ModalOverlayTest do
     assert {:completion, %CompletionPayload{owner: 42, buffer: ^buffer, trigger: ^trigger}} =
              modal
 
-    replacement = %CompletionTrigger{phase: {:debounced, make_ref(), {0, 0}}}
+    replacement = %CompletionTrigger{debounced | gen: 2}
     updated = ModalOverlay.put_completion_trigger(modal, replacement, source, 12)
     assert ModalOverlay.completion_trigger(updated) == replacement
+    assert ModalOverlay.put_completion_trigger(updated, CompletionTrigger.new(), 42, 11) == :none
 
     assert ModalOverlay.put_completion_trigger({:picker, picker_payload()}, trigger, source, 11) ==
              {:picker, picker_payload()}

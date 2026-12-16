@@ -92,16 +92,15 @@ defmodule MingaEditor.Target do
   end
 
   def resolve(state, %__MODULE__{surface: :completion, generation: generation, item_id: id}) do
-    with %Completion{} = completion <- ModalWorkflow.completion(state),
-         :ok <- completion_origin(state),
-         :ok <- generation(ModalWorkflow.completion_generation(state), generation) do
-      case Completion.select_wire_id(completion, id) do
-        {:ok, selected} -> {:ok, {:completion, selected}}
-        :stale -> {:error, :not_found}
+    completion = ModalWorkflow.completion(state)
+
+    if Completion.has_candidates?(completion) do
+      with :ok <- completion_origin(state),
+           :ok <- generation(ModalWorkflow.completion_generation(state), generation) do
+        resolve_completion_item(completion, id)
       end
     else
-      nil -> missing_modal(state)
-      {:error, _} = error -> error
+      missing_modal(state)
     end
   end
 
@@ -235,6 +234,15 @@ defmodule MingaEditor.Target do
   @spec generation(non_neg_integer(), non_neg_integer()) :: :ok | {:error, reason()}
   defp generation(current, requested) when current == requested and requested != 0, do: :ok
   defp generation(_current, _requested), do: {:error, :stale_generation}
+
+  @spec resolve_completion_item(Completion.t(), String.t()) ::
+          {:ok, resolved()} | {:error, reason()}
+  defp resolve_completion_item(completion, id) do
+    case Completion.select_wire_id(completion, id) do
+      {:ok, selected} -> {:ok, {:completion, selected}}
+      :stale -> {:error, :not_found}
+    end
+  end
 
   @spec resolve_picker_target(EditorState.t(), ActivationOffer.t(), t()) ::
           {:ok, resolved()} | {:error, reason()}

@@ -125,7 +125,7 @@ defmodule MingaEditor.UI.Picker.FetchEffectTest do
 
   test "completed outcomes apply only to the live source and revision" do
     state = TestHelpers.base_state(rendering: :disabled)
-    {state, revision} = PickerUI.open_loading(state, Source)
+    {:ok, state, revision} = PickerUI.open_loading(state, Source)
     request = FetchEffect.request(Source, nil, context(:success), revision)
     items = [%Item{id: :live, label: "Live"}]
     candidates = Candidate.from_items(items)
@@ -145,7 +145,7 @@ defmodule MingaEditor.UI.Picker.FetchEffectTest do
 
   test "replacing source A with source B rejects a delayed A result" do
     state = TestHelpers.base_state(rendering: :disabled)
-    {source_a_state, source_a_revision} = PickerUI.open_loading(state, Source)
+    {:ok, source_a_state, source_a_revision} = PickerUI.open_loading(state, Source)
     items = [%Item{id: :delayed_a, label: "Delayed A"}]
 
     source_a_outcome =
@@ -153,7 +153,7 @@ defmodule MingaEditor.UI.Picker.FetchEffectTest do
       |> FetchEffect.request(nil, context(:success), source_a_revision)
       |> Outcome.completed({:ok, items, Candidate.from_items(items), %{}})
 
-    {source_b_state, _source_b_revision} =
+    {:ok, source_b_state, _source_b_revision} =
       source_a_state
       |> PickerUI.close()
       |> PickerUI.open_loading(ReplacementSource)
@@ -168,7 +168,7 @@ defmodule MingaEditor.UI.Picker.FetchEffectTest do
 
   test "failed outcomes update a live picker while canceled outcomes do not" do
     state = TestHelpers.base_state(rendering: :disabled)
-    {state, revision} = PickerUI.open_loading(state, Source)
+    {:ok, state, revision} = PickerUI.open_loading(state, Source)
     request = FetchEffect.request(Source, nil, context(:success), revision)
 
     failed = Outcome.failed(request, {:picker_source_throw, :bad})
@@ -184,7 +184,7 @@ defmodule MingaEditor.UI.Picker.FetchEffectTest do
     old_scheduler = spawn(fn -> receive do: (:stop -> :ok) end)
     current_scheduler = spawn(fn -> receive do: (:stop -> :ok) end)
     state = %{TestHelpers.base_state(rendering: :disabled) | effect_scheduler: current_scheduler}
-    {state, revision} = PickerUI.open_loading(state, Source)
+    {:ok, state, revision} = PickerUI.open_loading(state, Source)
     request = FetchEffect.request(Source, nil, context(:success), revision)
     items = [%Item{id: :old, label: "Old generation"}]
     outcome = Outcome.completed(request, {:ok, items, Candidate.from_items(items), %{}})
@@ -198,7 +198,7 @@ defmodule MingaEditor.UI.Picker.FetchEffectTest do
 
   test "closing the picker makes an already-completed outcome stale" do
     state = TestHelpers.base_state(rendering: :disabled)
-    {state, revision} = PickerUI.open_loading(state, Source)
+    {:ok, state, revision} = PickerUI.open_loading(state, Source)
     request = FetchEffect.request(Source, nil, context(:success), revision)
     items = [%Item{id: :late, label: "Late"}]
     outcome = Outcome.completed(request, {:ok, items, Candidate.from_items(items), %{}})

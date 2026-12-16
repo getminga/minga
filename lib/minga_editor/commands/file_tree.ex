@@ -94,19 +94,16 @@ defmodule MingaEditor.Commands.FileTree do
 
   @spec leave_text_entry(state()) :: state()
   defp leave_text_entry(%{workspace: %{agent_ui: %{panel: %{input_focused: true}}}} = state),
-    do: AgentCommands.scope_unfocus_input(state)
+    do: state |> MingaEditor.CompletionHandling.dismiss() |> AgentCommands.scope_unfocus_input()
 
   defp leave_text_entry(%{workspace: %{editing: %{mode: mode}}} = state)
        when mode in [:insert, :replace] do
-    state =
-      if mode == :insert,
-        do: MingaEditor.CompletionHandling.dismiss(state),
-        else: state
+    state = MingaEditor.CompletionHandling.dismiss(state)
 
     %{state | workspace: State.transition_mode(state.workspace, :normal)}
   end
 
-  defp leave_text_entry(state), do: state
+  defp leave_text_entry(state), do: MingaEditor.CompletionHandling.dismiss(state)
 
   # Reveals a hidden-but-loaded tree. The data, buffer, and watchers are still
   # alive, so this is a pure layout change with no filesystem rebuild (#2626).

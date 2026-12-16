@@ -5,9 +5,13 @@ defmodule MingaEditor.Commands.Extensions do
 
   use MingaEditor.Commands.Provider
 
+  alias Minga.Mode.ExtensionConfirmState
   alias MingaEditor.Commands.Help
+  alias MingaEditor.FocusOwner
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.PickerUI
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.Session
 
   @typedoc "Internal editor state."
   @type state :: EditorState.t()
@@ -59,6 +63,34 @@ defmodule MingaEditor.Commands.Extensions do
   def update(state) do
     PickerUI.open(state, MingaEditor.UI.Picker.ExtensionSource)
   end
+
+  @doc "Queues an update check result, opening confirmation only if it can take focus."
+  @spec offer_updates(state(), [ExtensionConfirmState.update_entry()]) :: state()
+  def offer_updates(%EditorState{} = state, updates) do
+    %{state | session: Session.offer_extension_updates(state.session, updates)}
+    |> resume_update_confirmation()
+  end
+
+  @doc "Presents pending extension updates at a resting Normal input boundary."
+  @spec resume_update_confirmation(state()) :: state()
+  def resume_update_confirmation(
+        %EditorState{
+          session: %{
+            application_quit: :idle,
+            pending_quit: nil,
+            pending_extension_updates: [_ | _]
+          },
+          shell_runtime: %{state: %{modal: :none, whichkey: %{node: nil}, act_menu: nil}},
+          workspace: %{editing: %{mode: :normal, mode_state: %Minga.Mode.State{count: nil}}}
+        } = state
+      ) do
+    if Ordered.idle?(state) and not Minga.Editing.key_sequence_pending?(state) and
+         FocusOwner.document_keyboard?(state),
+       do: EditorState.enter_extension_confirmation(state),
+       else: state
+  end
+
+  def resume_update_confirmation(%EditorState{} = state), do: state
 
   @doc "Applies user-accepted extension updates from an explicit confirmation state."
   @spec apply_updates(state(), Minga.Mode.ExtensionConfirmState.t()) :: state()

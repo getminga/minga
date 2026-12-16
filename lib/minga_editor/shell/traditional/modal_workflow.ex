@@ -1,6 +1,7 @@
 defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   @moduledoc "Editor-state workflow around the pure `ModalOverlay` value owner."
 
+  alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.CompletionTrigger
   alias MingaEditor.RenderPipeline.Input
   alias MingaEditor.Shell.Runtime
@@ -12,6 +13,7 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   alias MingaEditor.State.ModalOverlay
   alias MingaEditor.State.ModalOverlay.CommandCompletion, as: CommandCompletionPayload
   alias MingaEditor.State.ModalOverlay.Completion, as: CompletionPayload
+  alias MingaEditor.State.ModalOverlay.Conflict, as: ConflictPayload
   alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.State.Tab
   alias MingaEditor.Window
@@ -31,14 +33,8 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
       next = ModalOverlay.open(state.shell_runtime.state.modal, modal)
 
       state =
-        if variant == :conflict and state.session.pending_quit != nil do
-          %{state | session: MingaEditor.State.Session.clear_quit_request(state.session)}
-        else
-          state
-        end
-
-      state =
         state
+        |> cancel_superseded_quit(variant)
         |> retire_displaced_completion(previous, next)
         |> suppress_lower_surfaces(variant)
 
@@ -70,14 +66,8 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
     if transition_admitted?(state, previous, modal, variant) do
       state = prepare_modal_preemption(state, previous, variant)
 
-      state =
-        if variant == :conflict and state.session.pending_quit != nil do
-          %{state | session: MingaEditor.State.Session.clear_quit_request(state.session)}
-        else
-          state
-        end
-
       state
+      |> cancel_superseded_quit(variant)
       |> retire_displaced_completion(previous, modal)
       |> suppress_lower_surfaces(variant)
       |> update_shell_state(
@@ -89,6 +79,21 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   end
 
   def transition(%EditorState{} = state, _modal), do: state
+
+  @doc "Checks the same admission rule as `open/2` before a caller prepares effects for the modal."
+  @spec admit_open(EditorState.t(), ModalOverlay.variant()) :: :ok | {:error, :modal_busy}
+  def admit_open(
+        %EditorState{shell_runtime: %Runtime{state: %ShellState{modal: previous}}} = state,
+        variant
+      ) do
+    if open_variant_admitted?(state, previous, variant), do: :ok, else: {:error, :modal_busy}
+  end
+
+  def admit_open(%EditorState{}, _variant), do: {:error, :modal_busy}
+
+  @spec cancel_superseded_quit(EditorState.t(), ModalOverlay.variant()) :: EditorState.t()
+  defp cancel_superseded_quit(state, :conflict), do: BufferManagement.cancel_pending_quit(state)
+  defp cancel_superseded_quit(state, _variant), do: state
 
   @spec bind_completion_origin(EditorState.t(), ModalOverlay.active()) :: ModalOverlay.active()
   defp bind_completion_origin(state, {:completion, %CompletionPayload{} = payload}) do
@@ -115,23 +120,31 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
           ModalOverlay.active(),
           ModalOverlay.variant()
         ) :: boolean()
-  defp open_admitted?(_state, previous, _modal, :conflict),
+  defp open_admitted?(state, previous, modal, :completion),
+    do:
+      open_variant_admitted?(state, previous, :completion) and
+        completion_payload_origin_matches?(state, modal)
+
+  defp open_admitted?(state, previous, _modal, variant),
+    do: open_variant_admitted?(state, previous, variant)
+
+  @spec open_variant_admitted?(EditorState.t(), ModalOverlay.t(), ModalOverlay.variant()) ::
+          boolean()
+  defp open_variant_admitted?(_state, previous, :conflict),
     do: not ModalOverlay.match(previous, :conflict)
 
-  defp open_admitted?(%{session: %{pending_quit: pq}}, previous, _modal, variant)
+  defp open_variant_admitted?(%{session: %{pending_quit: pq}}, previous, variant)
        when variant in [:picker, :prompt],
        do: is_nil(pq) and previous == :none
 
-  defp open_admitted?(%{session: %{pending_quit: pq}} = state, previous, modal, :completion),
+  defp open_variant_admitted?(%{session: %{pending_quit: pq}} = state, previous, :completion),
     do:
       is_nil(pq) and Minga.Editing.inserting?(state) and
-        ModalOverlay.tag(previous) in [:none, :completion] and
-        completion_payload_origin_matches?(state, modal)
+        ModalOverlay.tag(previous) in [:none, :completion]
 
-  defp open_admitted?(
+  defp open_variant_admitted?(
          %{session: %{pending_quit: pq}} = state,
          previous,
-         _modal,
          :command_completion
        ),
        do:
@@ -144,9 +157,17 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
           ModalOverlay.active(),
           ModalOverlay.variant()
         ) :: boolean()
+  defp transition_admitted?(
+         _state,
+         {:conflict, %ConflictPayload{buffer: buffer}},
+         {:conflict, %ConflictPayload{buffer: buffer}},
+         :conflict
+       ),
+       do: true
+
   defp transition_admitted?(state, previous, modal, variant) do
     if ModalOverlay.match(previous, :conflict) do
-      variant == :conflict
+      false
     else
       transition_non_conflict_admitted?(state, previous, modal, variant)
     end
@@ -177,8 +198,13 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   defp transition_non_conflict_admitted?(state, previous, modal, :command_completion),
     do: open_admitted?(state, previous, modal, :command_completion)
 
-  @doc "Closes a completed modal."
+  @doc "Closes a completed modal, leaving unresolved conflicts active."
   @spec close(EditorState.t()) :: EditorState.t()
+  def close(
+        %EditorState{shell_runtime: %Runtime{state: %ShellState{modal: {:conflict, _}}}} = state
+      ),
+      do: state
+
   def close(%EditorState{shell_runtime: %Runtime{state: %ShellState{modal: modal}}} = state) do
     state
     |> retire_completion(modal)
@@ -188,8 +214,13 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
 
   def close(%EditorState{} = state), do: state
 
-  @doc "Dismisses a canceled modal and clears all completion lifecycle ownership."
+  @doc "Dismisses a canceled modal and clears all completion lifecycle ownership, leaving unresolved conflicts active."
   @spec dismiss(EditorState.t()) :: EditorState.t()
+  def dismiss(
+        %EditorState{shell_runtime: %Runtime{state: %ShellState{modal: {:conflict, _}}}} = state
+      ),
+      do: state
+
   def dismiss(%EditorState{shell_runtime: %Runtime{state: %ShellState{modal: modal}}} = state) do
     state
     |> retire_completion(modal)
@@ -198,6 +229,20 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   end
 
   def dismiss(%EditorState{} = state), do: state
+
+  @doc "Clears the disk conflict owned by `buffer` after explicit user resolution or buffer retirement."
+  @spec resolve_conflict(EditorState.t(), term()) :: EditorState.t()
+  def resolve_conflict(
+        %EditorState{
+          shell_runtime: %Runtime{
+            state: %ShellState{modal: {:conflict, %ConflictPayload{buffer: buffer}}}
+          }
+        } = state,
+        buffer
+      ),
+      do: update_shell_state(state, &ShellState.close_modal(&1, output_reveal_offer(&1, :none)))
+
+  def resolve_conflict(%EditorState{} = state, _buffer), do: state
 
   @spec output_reveal_offer(ShellState.t(), ModalOverlay.t()) ::
           MingaEditor.OutputDrawer.offer() | nil

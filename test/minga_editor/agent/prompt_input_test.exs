@@ -702,7 +702,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
     visual = %Minga.Mode.VisualState{visual_type: :char, visual_anchor: {0, 1}}
     state = %{state | workspace: SessionState.transition_mode(state.workspace, :visual, visual)}
 
-    {opened, _revision} =
+    {:ok, opened, _revision} =
       MingaEditor.PickerUI.open_loading(state, MingaEditor.UI.Picker.AgentModelSource)
 
     assert opened.workspace.agent_ui.panel.input_focused
@@ -743,7 +743,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
       |> Conversations.update("fixture-agent", &Conversation.attach(&1, self()))
       |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(ui)
 
-    {opened, revision} = MingaEditor.PickerUI.open_loading(state, source)
+    {:ok, opened, revision} = MingaEditor.PickerUI.open_loading(state, source)
     {:picker, %{picker_ui: picker}} = opened.shell_runtime.state.modal
     assert picker.restore == nil
     selection = MingaAgent.Test.ModelSelectionFixture.selection()

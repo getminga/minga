@@ -19,8 +19,10 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Frontend, as: FrontendState
+  alias MingaEditor.State.ModalOverlay.Conflict
   alias MingaEditor.State.QuitPrompt
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State.Buffers
@@ -550,6 +552,140 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::binary>>}
     assert Buffer.dirty?(buffer)
     refute_received {:shutdown, 0}
+  end
+
+  test "native quit replies Cancelled without replacing a foreground modal or editor quit prompt" do
+    for owner <- [:picker, :prompt, :conflict, :editor_quit] do
+      ctx = start_editor("draft")
+      :ok = Buffer.insert_text(active_buffer(ctx), " changed")
+      port = lifecycle_port(self(), [:accepted])
+
+      state = ctx |> editor_state() |> install_lifecycle_port(port) |> open_quit_blocker(owner)
+
+      if owner == :editor_quit do
+        assert %QuitPrompt{origin: :editor} = state.session.pending_quit
+      else
+        assert {^owner, _} = state.shell_runtime.state.modal
+      end
+
+      after_quit = BufferManagement.handle_application_quit_request(state, 41)
+
+      assert_receive {:lifecycle_attempt, :accepted,
+                      <<0x1A, _payload_size::16, 41::32, 2, _::binary>>}
+
+      assert after_quit.session.application_quit == :idle
+      assert after_quit.session.pending_quit == state.session.pending_quit
+      assert after_quit.shell_runtime.state.modal == state.shell_runtime.state.modal
+      refute_received {:shutdown, 0}
+    end
+  end
+
+  test "native quit sends Cancelled instead of retrying Needs decision under a picker" do
+    ctx = start_editor("draft")
+    :ok = Buffer.insert_text(active_buffer(ctx), " changed")
+    port = lifecycle_port(self(), [:unwritable, :accepted])
+
+    state = ctx |> editor_state() |> install_lifecycle_port(port)
+    state = BufferManagement.handle_application_quit_request(state, 42)
+
+    assert_receive {:lifecycle_attempt, :unwritable,
+                    <<0x1A, _payload_size::16, 42::32, 0, _::binary>>}
+
+    assert_receive {:retry_application_quit_response, 42, :needs_decision, 1, "", ""}
+    blocked = open_quit_blocker(state, :picker)
+
+    after_retry =
+      BufferManagement.retry_application_quit_response(blocked, 42, :needs_decision, 1, "", "")
+
+    assert_receive {:lifecycle_attempt, :accepted,
+                    <<0x1A, _payload_size::16, 42::32, 2, _::binary>>}
+
+    assert after_retry.shell_runtime.state.modal == blocked.shell_runtime.state.modal
+    assert after_retry.session.application_quit == :idle
+    assert after_retry.session.pending_quit == nil
+  end
+
+  test "a disk conflict supersedes native quit and retries its Cancelled response" do
+    ctx = start_editor("draft")
+    :ok = Buffer.insert_text(active_buffer(ctx), " changed")
+    port = lifecycle_port(self(), [:accepted, :unwritable, :accepted])
+
+    state = ctx |> editor_state() |> install_lifecycle_port(port)
+    state = BufferManagement.handle_application_quit_request(state, 43)
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 43::32, 0, _::binary>>}
+
+    blocked = open_quit_blocker(state, :conflict)
+    assert_receive {:lifecycle_attempt, :unwritable, <<0x1A, _::16, 43::32, 2, _::binary>>}
+    assert_receive {:retry_application_quit_response, 43, :cancelled, 0, "", ""}
+    assert blocked.session.pending_quit == nil
+
+    after_retry =
+      BufferManagement.retry_application_quit_response(blocked, 43, :cancelled, 0, "", "")
+
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 43::32, 2, _::binary>>}
+    assert after_retry.session.application_quit == :idle
+    assert {:conflict, _} = after_retry.shell_runtime.state.modal
+    assert Buffer.dirty?(active_buffer(ctx))
+  end
+
+  test "a conflict cancels a native quit even when it closes before the old response retry" do
+    ctx = start_editor("draft")
+    :ok = Buffer.insert_text(active_buffer(ctx), " changed")
+    port = lifecycle_port(self(), [:unwritable, :accepted])
+    state = ctx |> editor_state() |> install_lifecycle_port(port)
+    state = BufferManagement.handle_application_quit_request(state, 44)
+
+    assert_receive {:lifecycle_attempt, :unwritable, <<0x1A, _::16, 44::32, 0, _::binary>>}
+    assert_receive {:retry_application_quit_response, 44, :needs_decision, 1, "", ""}
+
+    buffer = active_buffer(ctx)
+
+    resolved =
+      state
+      |> open_quit_blocker(:conflict)
+      |> ModalWorkflow.resolve_conflict(buffer)
+
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 44::32, 2, _::binary>>}
+    assert resolved.session.application_quit == :idle
+
+    assert BufferManagement.retry_application_quit_response(
+             resolved,
+             44,
+             :needs_decision,
+             1,
+             "",
+             ""
+           ) ==
+             resolved
+
+    refute_received {:lifecycle_attempt, _, _}
+  end
+
+  test "retrying Needs decision delivers the rendered quit prompt frame to the frontend" do
+    ctx = start_editor("draft", rendering: :enabled)
+    :ok = Buffer.insert_text(active_buffer(ctx), " changed")
+    proxy = lifecycle_and_render_port(self(), ctx.port, [:unwritable, :accepted])
+
+    :sys.replace_state(ctx.editor, &install_lifecycle_port(&1, proxy))
+
+    assert {:ok, event} = Protocol.decode_event(<<0x0D, 45::32>>)
+    send(ctx.editor, {:minga_input, event})
+
+    assert_receive {:lifecycle_attempt, :unwritable,
+                    <<0x1A, _payload_size::16, 45::32, 0, 1::16, _::binary>>}
+
+    assert editor_state(ctx).session.pending_quit == nil
+
+    frame_ref = Minga.Test.HeadlessPort.prepare_await(ctx.port)
+    send(ctx.editor, {:retry_application_quit_response, 45, :needs_decision, 1, "", ""})
+
+    assert_receive {:lifecycle_attempt, :accepted,
+                    <<0x1A, _payload_size::16, 45::32, 0, 1::16, _::binary>>}
+
+    assert {:ok, _snapshot} = Minga.Test.HeadlessPort.collect_frame(frame_ref, wait_timeout())
+    assert %{visible?: true, prompt: prompt} = Minga.Test.HeadlessPort.minibuffer(ctx.port)
+    assert prompt =~ "unsaved"
+    assert %QuitPrompt{origin: {:application, 45}} = editor_state(ctx).session.pending_quit
   end
 
   test "native clean quit re-inventories buffers before retrying Proceeding admission" do
@@ -1533,6 +1669,59 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
        ) do
     %{state | frontend: %FrontendState{frontend | port_manager: port_manager}}
   end
+
+  defp open_quit_blocker(state, :picker),
+    do: MingaEditor.PickerUI.open(state, MingaEditor.UI.Picker.ExtensionListSource)
+
+  defp open_quit_blocker(state, :prompt),
+    do: MingaEditor.PromptUI.open(state, MingaEditor.UI.Prompt.NewTask)
+
+  defp open_quit_blocker(state, :conflict),
+    do:
+      ModalWorkflow.open(
+        state,
+        {:conflict, Conflict.new(state.workspace.buffers.active, "draft")}
+      )
+
+  defp open_quit_blocker(state, :editor_quit),
+    do: BufferManagement.execute(state, :quit_all)
+
+  defp lifecycle_and_render_port(parent, delegate_port, outcomes) do
+    start_supervised!(
+      {Task, fn -> lifecycle_and_render_port_loop(parent, delegate_port, outcomes) end},
+      id: make_ref()
+    )
+  end
+
+  defp lifecycle_and_render_port_loop(parent, delegate_port, [outcome | remaining]) do
+    receive do
+      {:"$gen_call", from, {:send_lifecycle_command, command}} ->
+        send(parent, {:lifecycle_attempt, outcome, command})
+        GenServer.reply(from, outcome)
+        lifecycle_and_render_port_loop(parent, delegate_port, remaining)
+
+      {:"$gen_call", from, {:send_commands, commands}} ->
+        reply = GenServer.call(delegate_port, {:send_commands, commands})
+        GenServer.reply(from, reply)
+        lifecycle_and_render_port_loop(parent, delegate_port, [outcome | remaining])
+
+      {:"$gen_call", from, {:send_render_commands, commands, sent_at}} ->
+        reply = GenServer.call(delegate_port, {:send_render_commands, commands, sent_at})
+        GenServer.reply(from, reply)
+        lifecycle_and_render_port_loop(parent, delegate_port, [outcome | remaining])
+
+      {:"$gen_cast", {:hop_mark, _hop, _sent_at} = msg} ->
+        GenServer.cast(delegate_port, msg)
+        lifecycle_and_render_port_loop(parent, delegate_port, [outcome | remaining])
+
+      {:"$gen_cast", {:send_commands, _commands} = msg} ->
+        GenServer.cast(delegate_port, msg)
+        lifecycle_and_render_port_loop(parent, delegate_port, [outcome | remaining])
+    end
+  end
+
+  defp lifecycle_and_render_port_loop(parent, delegate_port, []),
+    do: lifecycle_and_render_port_loop(parent, delegate_port, [:accepted])
 
   defp lifecycle_port(parent, outcomes) do
     start_supervised!(

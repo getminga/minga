@@ -108,8 +108,10 @@ defmodule MingaEditor.Input.Completion do
 
   @spec active_completion(EditorState.t()) :: Completion.t() | nil
   defp active_completion(state) do
-    if Minga.Editing.inserting?(state),
-      do: MingaEditor.Shell.Traditional.ModalWorkflow.completion(state)
+    completion = MingaEditor.Shell.Traditional.ModalWorkflow.completion(state)
+
+    if Completion.has_candidates?(completion) and Minga.Editing.inserting?(state),
+      do: completion
   end
 
   # ── Key handling ─────────────────────────────────────────────────────────

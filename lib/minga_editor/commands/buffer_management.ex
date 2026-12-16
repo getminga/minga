@@ -141,6 +141,29 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   defp clear_application_quit_prompt(state, _request_id), do: state
 
+  @doc "Cancels a visible or pending native quit prompt when a higher-priority conflict takes over."
+  @spec cancel_pending_quit(state()) :: state()
+  def cancel_pending_quit(
+        %EditorState{
+          session: %{application_quit: {:responding, request_id, intent, outcome}}
+        } = state
+      )
+      when outcome != :cancelled and intent != :discard do
+    state
+    |> answer_quit_prompt(:cancel)
+    |> prepare_application_quit_response(request_id, intent, :cancelled, 0, "", "")
+  end
+
+  def cancel_pending_quit(
+        %EditorState{session: %{application_quit: {:saving, request_id}}} = state
+      ) do
+    state
+    |> answer_quit_prompt(:cancel)
+    |> prepare_application_quit_response(request_id, :save, :cancelled, 0, "", "")
+  end
+
+  def cancel_pending_quit(%EditorState{} = state), do: answer_quit_prompt(state, :cancel)
+
   @spec decide_application_quit(
           state(),
           non_neg_integer(),
@@ -238,31 +261,35 @@ defmodule MingaEditor.Commands.BufferManagement do
         buffer_name,
         detail
       ) do
-    case quit_prompt(state, {:application, request_id}, true) do
-      %QuitPrompt{} = prompt ->
-        state
-        |> deliver_application_quit_response(
-          request_id,
-          :needs_decision,
-          prompt.unsaved,
-          buffer_name,
-          detail
-        )
-        |> show_application_quit_prompt(request_id, prompt)
+    if quit_prompt_blocked?(state) do
+      prepare_application_quit_response(state, request_id, :inventory, :cancelled, 0, "", "")
+    else
+      case quit_prompt(state, {:application, request_id}, true) do
+        %QuitPrompt{} = prompt ->
+          state
+          |> deliver_application_quit_response(
+            request_id,
+            :needs_decision,
+            prompt.unsaved,
+            buffer_name,
+            detail
+          )
+          |> show_application_quit_prompt(request_id, prompt)
 
-      nil ->
-        case MingaEditor.State.Session.reconcile_application_quit_needs_decision(
-               state.session,
-               request_id
-             ) do
-          {:ok, session} ->
-            state
-            |> EditorState.accept_application_quit_transition(session)
-            |> begin_application_quit_resolution(request_id)
+        nil ->
+          case MingaEditor.State.Session.reconcile_application_quit_needs_decision(
+                 state.session,
+                 request_id
+               ) do
+            {:ok, session} ->
+              state
+              |> EditorState.accept_application_quit_transition(session)
+              |> begin_application_quit_resolution(request_id)
 
-          :stale ->
-            state
-        end
+            :stale ->
+              state
+          end
+      end
     end
   end
 
@@ -1762,7 +1789,7 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec show_quit_prompt(state(), QuitPrompt.t()) :: state()
   defp show_quit_prompt(
-         %{shell_runtime: %{state: %{modal: modal}}} = state,
+         %{session: %{pending_quit: nil}, shell_runtime: %{state: %{modal: modal}}} = state,
          %QuitPrompt{} = prompt
        ) do
     case MingaEditor.State.ModalOverlay.tag(modal) do
@@ -1782,19 +1809,18 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  defp show_quit_prompt(state, %QuitPrompt{} = prompt),
+  defp show_quit_prompt(%{session: %{pending_quit: nil}} = state, %QuitPrompt{} = prompt),
     do: %{state | session: SessionState.request_quit(state.session, prompt)}
 
-  @spec quit_blocked_by_overlay?(state()) :: boolean()
-  defp quit_blocked_by_overlay?(%{shell_runtime: %{state: %{modal: modal}}}) do
-    MingaEditor.State.ModalOverlay.tag(modal) in [
-      :conflict,
-      :picker,
-      :prompt
-    ]
-  end
+  defp show_quit_prompt(state, %QuitPrompt{}), do: state
 
-  defp quit_blocked_by_overlay?(_state), do: false
+  @spec quit_prompt_blocked?(state()) :: boolean()
+  defp quit_prompt_blocked?(%{session: %{pending_quit: pending}}) when pending != nil, do: true
+
+  defp quit_prompt_blocked?(%{shell_runtime: %{state: %{modal: modal}}}),
+    do: MingaEditor.State.ModalOverlay.tag(modal) in [:conflict, :picker, :prompt]
+
+  defp quit_prompt_blocked?(_state), do: false
 
   @spec answer_quit_prompt(state(), QuitPrompt.choice()) :: state()
   defp answer_quit_prompt(
@@ -2003,11 +2029,8 @@ defmodule MingaEditor.Commands.BufferManagement do
   # Quit counts unsaved files whatever `confirm_quit` says, because macOS expects the question.
   @spec begin_application_quit_resolution(state(), non_neg_integer()) :: state()
   defp begin_application_quit_resolution(state, request_id) do
-    if quit_blocked_by_overlay?(state) do
-      case MingaEditor.State.Session.cancel_application_quit(state.session, request_id) do
-        {:ok, session} -> EditorState.accept_application_quit_transition(state, session)
-        :stale -> state
-      end
+    if quit_prompt_blocked?(state) do
+      prepare_application_quit_response(state, request_id, :inventory, :cancelled, 0, "", "")
     else
       case quit_prompt(state, {:application, request_id}, true) do
         nil ->

@@ -4,8 +4,7 @@ defmodule MingaEditor.Extension.Prompt do
 
   Return the editor state from a successful opening to display the prompt.
   The host dismisses the prompt before calling `MingaEditor.Extension.Prompt.Handler`
-  with the original `args`. Replacing a prompt or unloading its owner discards it
-  without calling its handler.
+  with the original `args`. Unloading its owner discards the prompt without calling its handler.
   """
 
   alias Minga.Extension.InvocationContext
@@ -28,9 +27,8 @@ defmodule MingaEditor.Extension.Prompt do
   @doc """
   Opens a text prompt. `:label` is required; `:default` is initially empty.
 
-  Admission defaults to `:replace`. Use `admission: :if_idle` to preserve an active
-  modal and receive `{:error, :modal_busy}` instead. Quit and conflict prompts
-  are never replaced.
+  Admission defaults to `:replace`, but an active modal or pending quit always returns `{:error, :modal_busy}`.
+  Use `admission: :if_idle` to also preserve visible minibuffer input and tool confirmations.
   """
   @spec text(EditorAPI.state(), module(), term(), [text_option()]) :: result()
   def text(state, handler, args, opts) when is_atom(handler) do

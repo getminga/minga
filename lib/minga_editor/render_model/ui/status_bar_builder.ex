@@ -65,6 +65,8 @@ defmodule MingaEditor.RenderModel.UI.StatusBarBuilder do
 
   # Text equality is insufficient: an operation or macro can say the same words.
   @spec message_actions(EditorStatusCommon.t()) :: [Minga.RenderModel.UI.EmptyList.Action.t()]
+  defp message_actions(%EditorStatusCommon{conflict_notice?: true}), do: []
+
   defp message_actions(%EditorStatusCommon{notice: notice, notice_actions: actions} = common)
        when is_binary(notice) do
     if Notice.echo_available?(common.status.recording, common.selected_operation),
@@ -75,6 +77,10 @@ defmodule MingaEditor.RenderModel.UI.StatusBarBuilder do
   defp message_actions(%EditorStatusCommon{}), do: []
 
   @spec projected_message(EditorStatusCommon.t()) :: String.t() | nil
+  defp projected_message(%EditorStatusCommon{conflict_notice?: true, notice: message})
+       when is_binary(message),
+       do: message
+
   defp projected_message(%EditorStatusCommon{
          status: %SemanticStatusData{recording: {true, register}}
        }),

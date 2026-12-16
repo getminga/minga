@@ -32,12 +32,9 @@ defmodule MingaEditor.State.ModalOverlay.Completion do
   @type owner :: Tab.id() | nil
 
   @typedoc """
-  The user-visible completion menu, or `nil` while a request is pending.
+  The current candidate snapshot, or `nil` before initial results arrive.
 
-  `nil` represents the brief window between the trigger firing an LSP
-  request and the response arriving. The render layer paints nothing
-  while completion is `nil`; the modal exists so the trigger's debounce/
-  pending-ref state has a home.
+  A pending session can also hold a snapshot with no matching candidates. Neither case presents a popup.
   """
   @type completion_or_nil :: Completion.t() | nil
 

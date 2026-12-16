@@ -103,6 +103,13 @@ defmodule MingaEditor.Input.Ordered do
 
   def await(state, _key, _timeout, _abandon), do: state
 
+  @doc "Whether no accepted input is executing, suspended, or queued."
+  @spec idle?(State.t()) :: boolean()
+  def idle?(%{interaction: %{ordered_input: %{dispatching?: false, wait: nil, queue: queue}}}),
+    do: :queue.is_empty(queue)
+
+  def idle?(_state), do: false
+
   @doc "Whether a command is executing inside the ordered stream."
   @spec dispatching?(State.t()) :: boolean()
   def dispatching?(state), do: state.interaction.ordered_input.dispatching?

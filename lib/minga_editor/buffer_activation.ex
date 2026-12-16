@@ -45,7 +45,7 @@ defmodule MingaEditor.BufferActivation do
       if Keyword.get(opts, :notify_shell?, true) do
         synchronize_shell(state)
       else
-        state
+        reconcile_completion_after_switch(state)
       end
 
     state = HighlightSync.ensure_active_buffer_presentation(state, old_buffer)
@@ -74,4 +74,13 @@ defmodule MingaEditor.BufferActivation do
         |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
     end
   end
+
+  @spec reconcile_completion_after_switch(state()) :: state()
+  defp reconcile_completion_after_switch(
+         %{buffer_lifecycle: %{buffer_add_context: :preview}} = state
+       ),
+       do: state
+
+  defp reconcile_completion_after_switch(state),
+    do: MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale(state)
 end

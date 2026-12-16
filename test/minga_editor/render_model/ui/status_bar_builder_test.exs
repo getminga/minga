@@ -276,6 +276,30 @@ defmodule MingaEditor.RenderModel.UI.StatusBarBuilderTest do
       end
     end
 
+    test "conflict notice overrides macro recording and running operations in the rendered footer" do
+      conflict_banner = "draft.txt reload failed: :enoent"
+      running_op = Operation.new(9, :external_format, "fmt:draft.txt", "Formatting...", true, 9)
+
+      model =
+        minimal_buffer_data()
+        |> put_common(fn common ->
+          common
+          |> put_status(&%{&1 | recording: {true, "q"}})
+          |> then(
+            &%{
+              &1
+              | conflict_notice?: true,
+                notice: conflict_banner,
+                selected_operation: running_op
+            }
+          )
+        end)
+        |> StatusBarBuilder.build(minimal_theme())
+
+      assert model.data.message == conflict_banner
+      assert model.data.message_actions == []
+    end
+
     test "encodes typed buffer and agent snapshots with byte parity" do
       theme = minimal_theme()
       buffer_snapshot = EditorStatusData.with_modeline_segments(minimal_buffer_data(), theme)

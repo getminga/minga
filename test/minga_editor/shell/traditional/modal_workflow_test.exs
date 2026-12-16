@@ -66,6 +66,43 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflowTest do
     assert replacement.generation != previous.generation
   end
 
+  test "generic modal close and dismiss leave a disk conflict for its exact owner" do
+    alias MingaEditor.State.ModalOverlay.Conflict
+
+    owner = self()
+    other = spawn(fn -> receive do: (:stop -> :ok) end)
+    state = TestHelpers.base_state()
+    opened = ModalWorkflow.open(state, {:conflict, Conflict.new(owner, "changed.txt")})
+
+    assert ModalWorkflow.close(opened).shell_runtime.state.modal ==
+             opened.shell_runtime.state.modal
+
+    assert ModalWorkflow.dismiss(opened).shell_runtime.state.modal ==
+             opened.shell_runtime.state.modal
+
+    assert ModalWorkflow.resolve_conflict(opened, other).shell_runtime.state.modal ==
+             opened.shell_runtime.state.modal
+
+    updated =
+      ModalWorkflow.transition(
+        opened,
+        {:conflict, Conflict.new(owner, "changed.txt", notice: "changed.txt reload failed")}
+      )
+
+    assert {:conflict, %Conflict{buffer: ^owner, notice: "changed.txt reload failed"}} =
+             updated.shell_runtime.state.modal
+
+    ignored =
+      ModalWorkflow.transition(
+        updated,
+        {:conflict, Conflict.new(other, "other.txt", notice: "other notice")}
+      )
+
+    assert ignored.shell_runtime.state.modal == updated.shell_runtime.state.modal
+    assert ModalWorkflow.resolve_conflict(updated, owner).shell_runtime.state.modal == :none
+    send(other, :stop)
+  end
+
   test "opening :conflict over :completion cancels resolve timers and drops LSP completion requests" do
     alias Minga.Editing.Completion
     alias MingaEditor.State.LSP, as: LSPState

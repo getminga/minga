@@ -1805,7 +1805,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
 
       history_target = ConnectionTarget.new(session_a, a, nil, make_ref())
 
-      {active_a, revision} =
+      {:ok, active_a, revision} =
         PickerUI.open_loading(active_a, AgentHistorySource, %{
           origin: {a, history_target},
           source: history_target,

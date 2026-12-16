@@ -213,10 +213,12 @@ defmodule Minga.Editing.Completion do
     SelectionWindow.visible(filtered, selected, capacity)
   end
 
-  @doc "Returns true if there are any filtered items to show."
-  @spec active?(t()) :: boolean()
-  def active?(%__MODULE__{filtered: []}), do: false
-  def active?(%__MODULE__{}), do: true
+  @doc "Returns whether the completion has any candidates to show."
+  @spec has_candidates?(t() | nil) :: boolean()
+  def has_candidates?(%__MODULE__{filtered: [_ | _], max_visible: capacity}) when capacity > 0,
+    do: true
+
+  def has_candidates?(_completion), do: false
 
   @doc "Returns the count of currently filtered items."
   @spec count(t()) :: non_neg_integer()

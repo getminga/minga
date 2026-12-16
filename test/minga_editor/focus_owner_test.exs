@@ -9,6 +9,7 @@ defmodule MingaEditor.FocusOwnerTest do
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Commands.InlineAsk
   alias MingaEditor.Commands.InlineEdit
+  alias MingaEditor.CompletionTrigger
   alias MingaEditor.FileWatcherHelpers
   alias MingaEditor.FocusOwner
   alias MingaEditor.Input
@@ -206,14 +207,16 @@ defmodule MingaEditor.FocusOwnerTest do
     send_keys_sync(ctx, "i")
     state = editor_state(ctx)
 
-    # This is the pending payload shape ModalOverlay.put_completion_trigger/4 creates
-    # while a provider request is pending. Use its public payload/workflow
-    # constructors rather than writing the lifecycle tag directly.
-    payload = ModalWorkflow.new_completion_payload(nil)
-    state = ModalWorkflow.open(state, {:completion, payload})
+    trigger = %CompletionTrigger{phase: {:pending, {0, 0}}}
+    state = ModalWorkflow.put_completion_trigger(state, trigger)
     assert ModalOverlay.tag(state.shell_runtime.state.modal) == :completion
     assert ModalWorkflow.completion(state) == nil
-    assert_owner_agrees(state, :editor_view, :editor, 27, :pending_completion)
+    assert_owner_agrees(state, :editor_view, :editor, 13, :pending_completion)
+
+    empty_completion =
+      ModalWorkflow.put_completion(state, Minga.Editing.Completion.new([], {0, 0}))
+
+    assert_owner_agrees(empty_completion, :editor_view, :editor, 13, :empty_completion)
   end
 
   test "delete_confirm owns prompt input even with a pending completion trigger, while higher-priority modals still win" do

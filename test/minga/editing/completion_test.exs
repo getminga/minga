@@ -59,7 +59,7 @@ defmodule Minga.Editing.CompletionTest do
     test "handles empty items" do
       comp = Completion.new([], {0, 0})
       assert Completion.count(comp) == 0
-      refute Completion.active?(comp)
+      refute Completion.has_candidates?(comp)
     end
   end
 
@@ -83,7 +83,7 @@ defmodule Minga.Editing.CompletionTest do
       comp = Completion.new(@sample_items, {0, 0})
       filtered = Completion.filter(comp, "xyz")
       assert Completion.count(filtered) == 0
-      refute Completion.active?(filtered)
+      refute Completion.has_candidates?(filtered)
     end
 
     test "preserves stable selection across refilter" do
@@ -320,21 +320,21 @@ defmodule Minga.Editing.CompletionTest do
     end
   end
 
-  describe "active?/1" do
+  describe "has_candidates?/1" do
     test "true when filtered items exist" do
       comp = Completion.new(@sample_items, {0, 0})
-      assert Completion.active?(comp)
+      assert Completion.has_candidates?(comp)
     end
 
     test "false when no filtered items" do
       comp = Completion.new([], {0, 0})
-      refute Completion.active?(comp)
+      refute Completion.has_candidates?(comp)
     end
 
     test "false after filtering removes all items" do
       comp = Completion.new(@sample_items, {0, 0})
       filtered = Completion.filter(comp, "zzzzz")
-      refute Completion.active?(filtered)
+      refute Completion.has_candidates?(filtered)
     end
   end
 end

@@ -2367,7 +2367,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
           {MingaEditor.State.t(), MingaEditor.Effect.Request.t()}
   defp loading_directory_state(state, query) do
     context = FilesystemContext.new(query)
-    {loading, revision} = PickerUI.open_loading(state, DirectorySource, context)
+    {:ok, loading, revision} = PickerUI.open_loading(state, DirectorySource, context)
     picker_state = picker_state(loading)
 
     request =
@@ -2386,7 +2386,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
   defp loading_project_state(session) do
     context = FindFileSession.project_context(session)
 
-    {loading, revision} =
+    {:ok, loading, revision} =
       PickerUI.open_loading(TestHelpers.base_state(content: "initial"), FileSource, context)
 
     current = picker_state(loading)

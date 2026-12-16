@@ -150,6 +150,30 @@ defmodule MingaEditor.ControlTest do
     assert Buffer.cursor(buffer) == cursor_before
     assert {:error, :stale_continuation} = Inspect.inspect(paged_state, scope_id, continuation)
 
+    stale_goto = %{goto_cmd | buffer_revision: goto_cmd.buffer_revision + 99}
+    completing_timer = :erlang.start_timer(60_000, self(), :completion_debounce)
+
+    completing_trigger = %MingaEditor.CompletionTrigger{
+      phase:
+        {:debounced, completing_timer, [self()], state.workspace.buffers.active, {nil, 0, 0},
+         {0, 0}}
+    }
+
+    completing =
+      %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :insert)}
+      |> MingaEditor.Shell.Traditional.ModalWorkflow.open(
+        {:completion,
+         MingaEditor.Shell.Traditional.ModalWorkflow.new_completion_payload(1,
+           completion:
+             Minga.Editing.Completion.new([%{label: "stay", insert_text: "stay"}], {0, 0}),
+           trigger: completing_trigger
+         )}
+      )
+
+    assert {:error, :stale_revision} = Navigate.apply(completing, scope_id, stale_goto)
+    assert is_integer(Process.read_timer(completing_timer))
+    Process.cancel_timer(completing_timer)
+
     # Picker choice activation
     with_picker = PickerUI.open(state, TestChoiceSource)
     assert {:ok, picker_inspection} = Inspect.inspect(with_picker, scope_id, nil, 5)

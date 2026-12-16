@@ -156,12 +156,15 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   """
   @spec handle(EditorState.t(), term()) :: {EditorState.t(), [lsp_effect()]}
 
-  def handle(%{shell_runtime: %{state: %ShellState{}}} = state, {:completion_debounce, gen}) do
+  def handle(
+        %{shell_runtime: %{state: %ShellState{}}} = state,
+        {:timeout, timer, :completion_debounce}
+      ) do
     if completion_event_admitted?(state) do
       {new_bridge, facts} =
         CompletionTrigger.flush_debounce(
           MingaEditor.Shell.Traditional.ModalWorkflow.completion_trigger(state),
-          gen
+          timer
         )
 
       state =
@@ -175,7 +178,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
     end
   end
 
-  def handle(state, {:completion_debounce, _gen}), do: {state, []}
+  def handle(state, {:timeout, _timer, :completion_debounce}), do: {state, []}
 
   def handle(state, {:lsp_document_admitted, ref, %DocumentContext{} = context}) do
     {%{state | lsp: LSPState.update_admitted_context(state.lsp, ref, context)}, []}

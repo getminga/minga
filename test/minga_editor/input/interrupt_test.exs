@@ -462,24 +462,52 @@ defmodule MingaEditor.Input.InterruptTest do
   end
 
   describe "overlay dismissal" do
-    test "closes open picker" do
+    test "cancels a picker without resetting the underlying Insert mode" do
       state = base_state()
-
-      picker =
-        MingaEditor.UI.Picker.new([
-          %MingaEditor.UI.Picker.Item{id: "a", label: "a"},
-          %MingaEditor.UI.Picker.Item{id: "b", label: "b"},
-          %MingaEditor.UI.Picker.Item{id: "c", label: "c"}
-        ])
-
-      state =
-        ModalWorkflow.open(
-          state,
-          {:picker, PickerPayload.new(%Picker{picker: picker, source: nil})}
-        )
+      workspace = SessionState.transition_mode(state.workspace, :insert)
+      state = open_modal_variant(%{state | workspace: workspace}, :picker)
 
       assert {:handled, new_state} = Interrupt.handle_key(state, @ctrl_g, 0)
       assert Runtime.state(new_state.shell_runtime).modal == :none
+      assert new_state.workspace.editing == workspace.editing
+    end
+
+    test "Ctrl-G after live picker preview restores both the original file and prior Vim state" do
+      preview = start_supervised!({Minga.Buffer.Process, content: "preview"})
+
+      state = base_state() |> with_active_buffer_window()
+      origin_buf = state.workspace.buffers.active
+      restore = MingaEditor.UI.Picker.Source.capture_origin(state)
+
+      buffers_with_preview = MingaEditor.State.Buffers.add(state.workspace.buffers, preview)
+      preview_buffers = MingaEditor.State.Buffers.switch_to_pid(buffers_with_preview, preview)
+      visual_state = %Minga.Mode.VisualState{visual_type: :char, visual_anchor: {0, 1}}
+
+      preview_workspace =
+        state.workspace
+        |> SessionState.activate_buffer(preview_buffers)
+        |> SessionState.transition_mode(:visual, visual_state)
+
+      picker =
+        MingaEditor.UI.Picker.new([
+          %MingaEditor.UI.Picker.Item{id: "p", label: "p"}
+        ])
+
+      picker_state = %Picker{
+        picker: picker,
+        source: MingaEditor.UI.Picker.BufferSource,
+        restore: restore
+      }
+
+      state =
+        %{state | workspace: preview_workspace}
+        |> ModalWorkflow.open({:picker, PickerPayload.new(picker_state)})
+
+      assert {:handled, canceled} = Interrupt.handle_key(state, @ctrl_g, 0)
+      assert Runtime.state(canceled.shell_runtime).modal == :none
+      assert canceled.workspace.buffers.active == origin_buf
+      assert canceled.workspace.editing.mode == :visual
+      assert canceled.workspace.editing.mode_state == visual_state
     end
 
     test "dismisses which-key popup" do
@@ -545,7 +573,7 @@ defmodule MingaEditor.Input.InterruptTest do
   end
 
   describe "combined resets" do
-    for variant <- [:picker, :prompt, :completion] do
+    for variant <- [:prompt, :completion] do
       test "resets stale axes while dismissing #{variant} modal" do
         variant = unquote(variant)
 

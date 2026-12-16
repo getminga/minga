@@ -470,6 +470,40 @@ defmodule MingaEditor.LspActions.NavigationTest do
     assert buffer_content(ctx) == @source
   end
 
+  @tag :tmp_dir
+  test "an extension update cannot retire already accepted navigation and typing", %{tmp_dir: dir} do
+    {ctx, path} = start_navigation(dir)
+    attach_client(ctx, {:ok, :utf16})
+    ref = start_input_navigation(ctx, "gd", "textDocument/definition")
+    send_keys_sync(ctx, "A!<Esc>")
+
+    update = %{
+      name: :example_extension,
+      source_type: :hex,
+      old_ref: "1.0.0",
+      new_ref: "1.1.0",
+      commit_count: 0,
+      branch: nil,
+      pinned: false
+    }
+
+    send(
+      ctx.editor,
+      {:minga_event, :extension_updates_available,
+       %Minga.Extension.UpdatesAvailableEvent{updates: [update]}}
+    )
+
+    assert editor_mode(ctx) == :normal
+    assert Ordered.waiting_for(editor_state(ctx)) == {:navigation, ref}
+    assert buffer_content(ctx) == @source
+
+    send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+
+    assert active_content(ctx) == "header\n😀target!\n"
+    assert buffer_content(ctx) == @source
+    assert editor_mode(ctx) == :extension_confirm
+  end
+
   for finish <- [:timeout, :interrupt] do
     @tag :tmp_dir
     test "#{finish} releases input and late navigation cannot revive the wait", %{tmp_dir: dir} do

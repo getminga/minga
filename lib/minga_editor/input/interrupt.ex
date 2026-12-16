@@ -16,7 +16,9 @@ defmodule MingaEditor.Input.Interrupt do
   alias MingaEditor.ChangeRecorder
   alias MingaEditor.Editing
   alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Handlers.FileEventHandler
   alias MingaEditor.Input.CUA.TUISpaceLeader
+  alias MingaEditor.PickerUI
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
@@ -71,10 +73,19 @@ defmodule MingaEditor.Input.Interrupt do
   @doc "Resets transient editor state to a known-good baseline."
   @spec interrupt(EditorState.t()) :: EditorState.t()
   def interrupt(%{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf}}}}} = state) do
-    if live_conflict_buffer?(buf),
-      do: state,
-      else: run_interrupt(state)
+    if live_conflict_buffer?(buf) do
+      state
+    else
+      state
+      |> ModalWorkflow.resolve_conflict(buf)
+      |> NoticeWorkflow.dismiss()
+      |> run_interrupt()
+      |> FileEventHandler.recheck_deferred_conflicts()
+    end
   end
+
+  def interrupt(%{shell_runtime: %{state: %{modal: {:picker, _}}}} = state),
+    do: PickerUI.cancel(state)
 
   def interrupt(state), do: run_interrupt(state)
 

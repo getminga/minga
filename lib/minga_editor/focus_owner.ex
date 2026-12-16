@@ -181,14 +181,8 @@ defmodule MingaEditor.FocusOwner do
             ],
        do: {:editor_view, :prompt, 0}
 
-  # Pending trigger bookkeeping also uses the completion tag, but does not
-  # claim input until the completion value has arrived.
-  defp overlay_owner(
-         :completion,
-         {:completion, %{completion: %Minga.Editing.Completion{}}},
-         state
-       ) do
-    if Minga.Editing.inserting?(state) do
+  defp overlay_owner(:completion, {:completion, %{completion: completion}}, state) do
+    if Minga.Editing.Completion.has_candidates?(completion) and Minga.Editing.inserting?(state) do
       {:editor_view, :completion, ModalWorkflow.completion_generation(state)}
     else
       search_or_inline_owner(state)

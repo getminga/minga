@@ -43,7 +43,7 @@ defmodule MingaEditor.DelayedCallbackShellSwitchTest do
   end
 
   test "picker candidate delivery is dropped without touching or replaying a foreign shell" do
-    {traditional_state, revision} =
+    {:ok, traditional_state, revision} =
       TestHelpers.base_state(rendering: :disabled)
       |> PickerUI.open_loading(FileSource)
 

@@ -1257,15 +1257,15 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   @spec leave_text_entry(EditorState.t()) :: EditorState.t()
   defp leave_text_entry(
          %EditorState{workspace: %{agent_ui: %{panel: %{input_focused: true}}}} = state
-       ),
-       do: MingaEditor.Commands.Agent.scope_unfocus_input(state)
+       ) do
+    state
+    |> MingaEditor.CompletionHandling.dismiss()
+    |> MingaEditor.Commands.Agent.scope_unfocus_input()
+  end
 
   defp leave_text_entry(%EditorState{workspace: %{editing: %{mode: mode}}} = state)
        when mode in [:insert, :replace, :visual] do
-    state =
-      if mode == :insert,
-        do: MingaEditor.CompletionHandling.dismiss(state),
-        else: state
+    state = MingaEditor.CompletionHandling.dismiss(state)
 
     %{
       state
@@ -1273,7 +1273,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     }
   end
 
-  defp leave_text_entry(state), do: state
+  defp leave_text_entry(state), do: MingaEditor.CompletionHandling.dismiss(state)
 
   @spec row_ids(EditorState.t()) :: [String.t()]
   defp row_ids(state) do

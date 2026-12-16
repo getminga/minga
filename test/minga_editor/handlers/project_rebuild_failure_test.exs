@@ -12,7 +12,7 @@ defmodule MingaEditor.Handlers.ProjectRebuildFailureTest do
   alias MingaEditor.UI.Picker.FileSource
 
   test "a failed rebuild refetches a loading file picker so it can show the failure, and a later success refetches again" do
-    {loading, loading_revision} = PickerUI.open_loading(state_with_scheduler(), FileSource)
+    {:ok, loading, loading_revision} = PickerUI.open_loading(state_with_scheduler(), FileSource)
     assert %{load_status: :loading} = picker_state(loading)
 
     failed = %ProjectRebuildFailedEvent{root: "/tmp/project", reason: "permission denied"}

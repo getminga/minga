@@ -1,6 +1,7 @@
 defmodule MingaEditor.Extension.PromptTest do
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
+  alias Minga.Editing.Completion
   alias Minga.Extension.CallbackInvoker
   alias Minga.Extension.CodeLease
   alias Minga.Extension.InvocationContext
@@ -12,6 +13,11 @@ defmodule MingaEditor.Extension.PromptTest do
   alias MingaEditor.MinibufferData
   alias MingaEditor.PromptUI
   alias MingaEditor.RenderModel.UI.MinibufferBuilder
+  alias MingaEditor.RenderPipeline.TestHelpers
+  alias MingaEditor.Session.State, as: WorkspaceState
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
+  alias MingaEditor.State.QuitPrompt
+  alias MingaEditor.State.Session, as: SessionState
   alias MingaEditor.Target
 
   @source {:extension, :public_prompt_test}
@@ -147,6 +153,27 @@ defmodule MingaEditor.Extension.PromptTest do
              invoke(picker_state, @source, :text, Handler, {self(), :blocked_by_picker},
                label: "Blocked: "
              )
+  end
+
+  test "default admission reports busy over active completion or pending quit" do
+    base = TestHelpers.base_state(rendering: :disabled)
+    workspace = WorkspaceState.transition_mode(base.workspace, :insert)
+    completion = Completion.new([%{label: "candidate", insert_text: "candidate"}], {0, 0})
+    payload = ModalWorkflow.new_completion_payload(nil, completion: completion)
+    completing = ModalWorkflow.open(%{base | workspace: workspace}, {:completion, payload})
+    assert ModalWorkflow.completion(completing) == completion
+
+    quit = QuitPrompt.at_stake(:editor, 1, [])
+    quitting = %{base | session: SessionState.request_quit(base.session, quit)}
+    args = {self(), :blocked}
+
+    for state <- [completing, quitting] do
+      assert {:error, :modal_busy} =
+               invoke(state, @source, :text, Handler, args, label: "Blocked: ")
+    end
+
+    refute_received {:submitted, _, ^args, _, _}
+    refute_received {:text_canceled, ^args, _, _}
   end
 
   test "Yes/No choices use the existing semantic surface and n/Escape cancel after dismissal" do

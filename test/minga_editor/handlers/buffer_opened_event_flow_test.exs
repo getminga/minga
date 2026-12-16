@@ -55,6 +55,54 @@ defmodule MingaEditor.Handlers.BufferOpenedEventFlowTest do
       refute_receive :setup_highlight, 0
     end
 
+    test "BufferRegistry add retires active completion from the previous buffer in Vim and CUA" do
+      alias Minga.Editing.Completion
+      alias MingaEditor.CompletionTrigger
+      alias MingaEditor.Shell.Traditional.ModalWorkflow
+      alias MingaEditor.State.LSP, as: LSPState
+
+      for {model, mode} <- [vim: :insert, cua: :normal] do
+        base = TestHelpers.base_state()
+        workspace = MingaEditor.Session.State.transition_mode(base.workspace, mode)
+        req_ref = make_ref()
+        debounce = :erlang.start_timer(60_000, self(), :completion_debounce)
+
+        trigger = %CompletionTrigger{
+          phase:
+            {:debounced, debounce, [self()], base.workspace.buffers.active, {nil, 0, 0}, {0, 0}}
+        }
+
+        completion = Completion.new([%{label: "item_a", insert_text: "item_a"}], {0, 0})
+
+        payload =
+          ModalWorkflow.new_completion_payload(nil, completion: completion, trigger: trigger)
+
+        state =
+          %{
+            base
+            | interaction: %{base.interaction | editing_model: model},
+              workspace: workspace,
+              lsp:
+                LSPState.track_completion_result_request(
+                  base.lsp,
+                  {req_ref, :primary, :pending, self(), base.workspace.buffers.active,
+                   {nil, 0, 0}, make_ref(), 1, {0, 0}}
+                )
+          }
+          |> ModalWorkflow.open({:completion, payload})
+
+        assert ModalWorkflow.completion(state) == completion
+
+        {:ok, next_buf} = Minga.Buffer.Process.start_link(content: "second buffer")
+        switched = BufferRegistry.add_buffer(state, next_buf)
+
+        assert switched.workspace.buffers.active == next_buf
+        assert switched.shell_runtime.state.modal == :none
+        assert Process.read_timer(debounce) == false
+        assert LSPState.fetch_pending_request(switched.lsp, req_ref) == :error
+      end
+    end
+
     test "GUI foreground open emits one creation event and no registration event", %{
       tmp_dir: tmp_dir
     } do

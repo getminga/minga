@@ -19,6 +19,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
   import Bitwise
 
   alias Minga.Buffer
+  alias MingaEditor.Handlers.FileEventHandler
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State.ModalOverlay.Conflict, as: ConflictPayload
@@ -35,7 +36,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
         _mods
       )
       when not is_pid(buf) do
-    {:passthrough, retire_stale_conflict(state)}
+    {:passthrough, retire_stale_conflict(state, buf)}
   end
 
   def handle_key(
@@ -49,7 +50,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
     if Process.alive?(buf) do
       handle_live_conflict_key(state, conflict, cp, mods)
     else
-      {:passthrough, retire_stale_conflict(state)}
+      {:passthrough, retire_stale_conflict(state, buf)}
     end
   end
 
@@ -65,13 +66,14 @@ defmodule MingaEditor.Input.ConflictPrompt do
         ) :: MingaEditor.Input.Handler.result()
   defp handle_live_conflict_key(state, %ConflictPayload{buffer: buf} = conflict, ?f, mods)
        when band(mods, @chord_mods) == 0 do
-    resolve_conflict_buffer(state, buf, fn name ->
+    resolve_conflict_buffer(state, conflict, fn name ->
       case Buffer.force_save(buf) do
         :ok ->
           {:handled,
            state
-           |> ModalWorkflow.dismiss()
-           |> NoticeWorkflow.publish("Wrote #{name}")}
+           |> ModalWorkflow.resolve_conflict(buf)
+           |> NoticeWorkflow.publish("Wrote #{name}")
+           |> FileEventHandler.recheck_deferred_conflicts()}
 
         {:error, reason} ->
           publish_conflict_error(state, conflict, "#{name} save failed: #{inspect(reason)}")
@@ -81,13 +83,14 @@ defmodule MingaEditor.Input.ConflictPrompt do
 
   defp handle_live_conflict_key(state, %ConflictPayload{buffer: buf} = conflict, ?r, mods)
        when band(mods, @chord_mods) == 0 do
-    resolve_conflict_buffer(state, buf, fn name ->
+    resolve_conflict_buffer(state, conflict, fn name ->
       case Buffer.reload(buf) do
         :ok ->
           {:handled,
            state
-           |> ModalWorkflow.dismiss()
-           |> NoticeWorkflow.publish("#{name} reloaded (changed on disk)")}
+           |> ModalWorkflow.resolve_conflict(buf)
+           |> NoticeWorkflow.publish("#{name} reloaded (changed on disk)")
+           |> FileEventHandler.recheck_deferred_conflicts()}
 
         {:error, reason} ->
           publish_conflict_error(state, conflict, "#{name} reload failed: #{inspect(reason)}")
@@ -97,7 +100,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
 
   defp handle_live_conflict_key(
          state,
-         %ConflictPayload{buffer: buf, allow_keep?: true},
+         %ConflictPayload{buffer: buf, allow_keep?: true} = conflict,
          ?k,
          mods
        )
@@ -106,10 +109,11 @@ defmodule MingaEditor.Input.ConflictPrompt do
 
     {:handled,
      state
-     |> ModalWorkflow.dismiss()
-     |> NoticeWorkflow.dismiss()}
+     |> ModalWorkflow.resolve_conflict(buf)
+     |> NoticeWorkflow.dismiss()
+     |> FileEventHandler.recheck_deferred_conflicts()}
   catch
-    :exit, _reason -> {:passthrough, retire_stale_conflict(state)}
+    :exit, reason -> handle_conflict_call_exit(state, conflict, reason)
   end
 
   defp handle_live_conflict_key(state, _conflict, _cp, _mods) do
@@ -117,13 +121,27 @@ defmodule MingaEditor.Input.ConflictPrompt do
     {:handled, state}
   end
 
-  @spec resolve_conflict_buffer(state(), pid(), (String.t() -> MingaEditor.Input.Handler.result())) ::
-          MingaEditor.Input.Handler.result()
-  defp resolve_conflict_buffer(state, buf, fun) do
+  @spec resolve_conflict_buffer(
+          state(),
+          ConflictPayload.t(),
+          (String.t() -> MingaEditor.Input.Handler.result())
+        ) :: MingaEditor.Input.Handler.result()
+  defp resolve_conflict_buffer(state, %ConflictPayload{buffer: buf} = conflict, fun) do
     name = Path.basename(Buffer.file_path(buf) || "buffer")
     fun.(name)
   catch
-    :exit, _reason -> {:passthrough, retire_stale_conflict(state)}
+    :exit, reason -> handle_conflict_call_exit(state, conflict, reason)
+  end
+
+  @spec handle_conflict_call_exit(state(), ConflictPayload.t(), term()) ::
+          MingaEditor.Input.Handler.result()
+  defp handle_conflict_call_exit(state, %ConflictPayload{buffer: buf} = conflict, reason) do
+    if is_pid(buf) and Process.alive?(buf) do
+      name = Path.basename(conflict.message)
+      publish_conflict_error(state, conflict, "#{name} conflict check failed: #{inspect(reason)}")
+    else
+      {:passthrough, retire_stale_conflict(state, buf)}
+    end
   end
 
   @spec publish_conflict_error(state(), ConflictPayload.t(), String.t()) ::
@@ -137,11 +155,12 @@ defmodule MingaEditor.Input.ConflictPrompt do
     {:handled, updated}
   end
 
-  @spec retire_stale_conflict(state()) :: state()
-  defp retire_stale_conflict(state) do
+  @spec retire_stale_conflict(state(), term()) :: state()
+  defp retire_stale_conflict(state, buf) do
     state
-    |> ModalWorkflow.dismiss()
+    |> ModalWorkflow.resolve_conflict(buf)
     |> NoticeWorkflow.dismiss()
+    |> FileEventHandler.recheck_deferred_conflicts()
   end
 
   @impl true
@@ -152,7 +171,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
       ) do
     if is_pid(buf) and Process.alive?(buf),
       do: {:handled, state},
-      else: {:passthrough, retire_stale_conflict(state)}
+      else: {:passthrough, retire_stale_conflict(state, buf)}
   end
 
   def handle_paste(state, _text), do: {:passthrough, state}

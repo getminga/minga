@@ -40,6 +40,7 @@ defmodule MingaEditor.State.Session do
           project_session?: boolean(),
           pending_quit: pending_quit(),
           application_quit: application_quit(),
+          pending_extension_updates: [Minga.Mode.ExtensionConfirmState.update_entry()],
           last_test_command: last_test_command(),
           mcp_server: mcp_server() | nil
         }
@@ -51,6 +52,7 @@ defmodule MingaEditor.State.Session do
             project_session?: true,
             pending_quit: nil,
             application_quit: :idle,
+            pending_extension_updates: [],
             last_test_command: nil,
             mcp_server: nil
 
@@ -80,10 +82,23 @@ defmodule MingaEditor.State.Session do
       | session_started?: true,
         pending_quit: current.pending_quit,
         application_quit: current.application_quit,
+        pending_extension_updates: current.pending_extension_updates,
         last_test_command: current.last_test_command,
         mcp_server: current.mcp_server
     }
   end
+
+  @doc "Retains the latest offered update per extension until confirmation can take focus."
+  @spec offer_extension_updates(t(), [Minga.Mode.ExtensionConfirmState.update_entry()]) :: t()
+  def offer_extension_updates(%__MODULE__{} = session, updates) do
+    pending = Enum.uniq_by(updates ++ session.pending_extension_updates, & &1.name)
+    %{session | pending_extension_updates: pending}
+  end
+
+  @doc "Removes the pending updates after transferring them to confirmation mode."
+  @spec take_extension_updates(t()) :: {[Minga.Mode.ExtensionConfirmState.update_entry()], t()}
+  def take_extension_updates(%__MODULE__{pending_extension_updates: updates} = session),
+    do: {updates, %{session | pending_extension_updates: []}}
 
   @doc "Shows the quit prompt, which asks before quitting with something at stake."
   @spec request_quit(t(), MingaEditor.State.QuitPrompt.t()) :: t()
@@ -170,6 +185,32 @@ defmodule MingaEditor.State.Session do
         :cancelled
       ),
       do: {:ok, %{session | application_quit: {:responding, request_id, :inventory, :cancelled}}}
+
+  def prepare_application_quit_response(
+        %__MODULE__{application_quit: {:responding, request_id, :inventory, outcome}} = session,
+        request_id,
+        :inventory,
+        :cancelled
+      )
+      when outcome in [:needs_decision, :proceeding],
+      do: {:ok, %{session | application_quit: {:responding, request_id, :inventory, :cancelled}}}
+
+  def prepare_application_quit_response(
+        %__MODULE__{application_quit: {:saving, request_id}} = session,
+        request_id,
+        :save,
+        :cancelled
+      ),
+      do: {:ok, %{session | application_quit: {:responding, request_id, :save, :cancelled}}}
+
+  def prepare_application_quit_response(
+        %__MODULE__{application_quit: {:responding, request_id, :save, outcome}} = session,
+        request_id,
+        :save,
+        :cancelled
+      )
+      when outcome in [:proceeding, :save_failed],
+      do: {:ok, %{session | application_quit: {:responding, request_id, :save, :cancelled}}}
 
   def prepare_application_quit_response(
         %__MODULE__{application_quit: {:saving, request_id}} = session,

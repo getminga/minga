@@ -394,7 +394,9 @@ defmodule MingaEditor.Input.Router do
   @spec active_completion?(EditorState.t()) :: boolean()
   defp active_completion?(state) do
     Editing.inserting?(state) and
-      MingaEditor.Shell.Traditional.ModalWorkflow.completion(state) != nil
+      Minga.Editing.Completion.has_candidates?(
+        MingaEditor.Shell.Traditional.ModalWorkflow.completion(state)
+      )
   end
 
   @spec key_surface_handlers(EditorState.t(), [MingaEditor.Input.dispatch_handler()]) ::
@@ -446,6 +448,7 @@ defmodule MingaEditor.Input.Router do
     |> LspActions.reconcile_selection()
     |> maybe_schedule_document_highlight(snapshot.old_buffer, snapshot.old_cursor)
     |> LspActions.schedule_inlay_hints_on_scroll()
+    |> MingaEditor.Commands.Extensions.resume_update_confirmation()
     |> MingaEditor.do_render()
   end
 

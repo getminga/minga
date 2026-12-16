@@ -128,6 +128,12 @@ defmodule MingaEditor.State.ModalOverlay do
       ),
       do: modal
 
+  def transition(
+        {:conflict, %ConflictPayload{buffer: buffer}},
+        {:conflict, %ConflictPayload{buffer: buffer}} = next
+      ),
+      do: next
+
   def transition({:conflict, %ConflictPayload{}} = modal, {:conflict, %ConflictPayload{}}),
     do: modal
 
@@ -304,6 +310,24 @@ defmodule MingaEditor.State.ModalOverlay do
           Window.id() | nil,
           pid() | nil
         ) :: t()
+  defp do_put_completion_trigger(
+         {:completion, %CompletionPayload{} = payload},
+         %CompletionTrigger{phase: :idle, session: nil} = trigger,
+         _active_tab_id,
+         _presentation_generation,
+         active_window_id,
+         active_buffer
+       ) do
+    if Completion.has_candidates?(payload.completion) do
+      {:completion,
+       payload
+       |> CompletionPayload.put_trigger(trigger)
+       |> CompletionPayload.bind_origin(active_window_id, active_buffer)}
+    else
+      :none
+    end
+  end
+
   defp do_put_completion_trigger(
          {:completion, %CompletionPayload{} = payload},
          trigger,

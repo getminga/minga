@@ -641,7 +641,7 @@ defmodule MingaEditor.CompletionHandling do
        ),
        do: false
 
-  defp offers_change?(completion, _prefix), do: Completion.active?(completion)
+  defp offers_change?(completion, _prefix), do: Completion.has_candidates?(completion)
 
   # Config candidates insert a complete literal, including its colon when it has
   # one. The replacement range includes any typed colon, but search uses bare names.
@@ -821,7 +821,7 @@ defmodule MingaEditor.CompletionHandling do
           EditorState.t()
   defp maybe_trigger_config_completion(state, cursor_context, context) do
     if not completion_admitted?(state) or ModalWorkflow.completion(state) != nil do
-      # Blocked or already showing a completion; update_filter handles narrowing.
+      # An existing snapshot is still owned by the filtering path even when it is hidden.
       state
     else
       case config_items_for_context(context) do
@@ -933,7 +933,7 @@ defmodule MingaEditor.CompletionHandling do
           start_completion_task(self(), completion_response_mode(role), result, fact)
           state
         else
-          retire_completion_attempt(state, trigger, session, provider, ref, is_binary(prefix))
+          retire_completion_attempt(state, trigger, session, provider, ref)
         end
 
       :stale ->
@@ -1202,10 +1202,10 @@ defmodule MingaEditor.CompletionHandling do
           )
 
         :stale ->
-          retire_completion_attempt(state, trigger, session, provider, ref, true)
+          retire_completion_attempt(state, trigger, session, provider, ref)
       end
     else
-      retire_completion_attempt(state, trigger, session, provider, ref, is_binary(prefix))
+      retire_completion_attempt(state, trigger, session, provider, ref)
     end
   end
 
@@ -1214,10 +1214,9 @@ defmodule MingaEditor.CompletionHandling do
           CompletionTrigger.t(),
           Session.t(),
           Item.provider_id(),
-          reference(),
-          boolean()
+          reference()
         ) :: EditorState.t()
-  defp retire_completion_attempt(state, trigger, session, provider, ref, active?) do
+  defp retire_completion_attempt(state, trigger, session, provider, ref) do
     if completion_admitted?(state) do
       {:ok, session} = Session.fail_request(session, provider, ref)
 
@@ -1227,7 +1226,10 @@ defmodule MingaEditor.CompletionHandling do
         |> CompletionTrigger.put_session(session)
 
       state = ModalWorkflow.put_completion_trigger(state, trigger)
-      if active?, do: maybe_finish_failed(state), else: state
+
+      if keep_completion_session?(ModalWorkflow.completion(state), trigger),
+        do: state,
+        else: dismiss(state)
     else
       dismiss(state)
     end
@@ -1294,29 +1296,20 @@ defmodule MingaEditor.CompletionHandling do
     session = CompletionTrigger.session(trigger)
     index = Session.index(session)
 
-    if index.total_count == 0 and session.provider_requests == %{} do
-      dismiss(state)
-    else
-      completion =
-        Completion.new(index, trigger_pos, session.selected_item_id)
-        |> Completion.filter(prefix)
+    completion =
+      Completion.new(index, trigger_pos, session.selected_item_id)
+      |> Completion.filter(prefix)
 
-      state = ModalWorkflow.put_completion_trigger(state, trigger)
-      ModalWorkflow.put_completion(state, completion)
-    end
+    state = ModalWorkflow.put_completion_trigger(state, trigger)
+
+    if keep_completion_session?(completion, trigger),
+      do: ModalWorkflow.put_completion(state, completion),
+      else: dismiss(state)
   end
 
-  @spec maybe_finish_failed(EditorState.t()) :: EditorState.t()
-  defp maybe_finish_failed(state) do
-    case CompletionTrigger.session(ModalWorkflow.completion_trigger(state)) do
-      %Session{provider_requests: requests, accepted_clients: clients}
-      when map_size(requests) == 0 and map_size(clients) == 0 ->
-        dismiss(state)
-
-      _ ->
-        state
-    end
-  end
+  @spec keep_completion_session?(Completion.t() | nil, CompletionTrigger.t()) :: boolean()
+  defp keep_completion_session?(completion, trigger),
+    do: Completion.has_candidates?(completion) or CompletionTrigger.retriggerable?(trigger)
 
   @spec matching_completion_attempt(EditorState.t(), CompletionTrigger.tracking_fact()) ::
           {CompletionTrigger.t(), Session.t()} | :stale

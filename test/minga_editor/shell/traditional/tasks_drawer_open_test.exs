@@ -594,4 +594,36 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
     assert [%{label: "Open agent", section: "This agent"}] = model.lead
     assert Enum.all?(model.rows, &(&1.section == "This agent"))
   end
+
+  test "opening the Tasks drawer retires active CUA completion and pending LSP requests" do
+    alias Minga.Editing.Completion
+    alias MingaEditor.Shell.Traditional.ModalWorkflow
+    alias MingaEditor.State.LSP, as: LSPState
+
+    {state, _id} = state_with_task([{:status_changed, :thinking}])
+
+    closed = %{state | interaction: %{state.interaction | editing_model: :cua}}
+    req_ref = make_ref()
+    completion = Completion.new([%{label: "cua_task", insert_text: "cua_task"}], {0, 0})
+    payload = ModalWorkflow.new_completion_payload(nil, completion: completion)
+
+    completing =
+      %{
+        closed
+        | lsp:
+            LSPState.track_completion_result_request(
+              closed.lsp,
+              {req_ref, :primary, :pending, self(), closed.workspace.buffers.active, {nil, 0, 0},
+               make_ref(), 1, {0, 0}}
+            )
+      }
+      |> ModalWorkflow.open({:completion, payload})
+
+    assert ModalWorkflow.completion(completing) == completion
+
+    opened = TasksDrawerWorkflow.open(completing)
+    assert opened.shell_runtime.state.modal == :none
+    assert LSPState.fetch_pending_request(opened.lsp, req_ref) == :error
+    assert opened.interaction.editing_model == :cua
+  end
 end

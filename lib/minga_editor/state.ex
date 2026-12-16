@@ -173,6 +173,36 @@ defmodule MingaEditor.State do
       ),
       do: %{state | session: session}
 
+  @doc "Transfers the session's pending updates to the active extension confirmation."
+  @spec enter_extension_confirmation(t()) :: t()
+  def enter_extension_confirmation(%__MODULE__{} = state) do
+    {updates, session} = EditorSessionState.take_extension_updates(state.session)
+    mode_state = %Minga.Mode.ExtensionConfirmState{updates: updates}
+    workspace = SessionState.transition_mode(state.workspace, :extension_confirm, mode_state)
+    %{state | session: session, workspace: workspace}
+  end
+
+  @doc "Records a buffer conflict while another buffer owns the conflict modal."
+  @spec defer_conflict(t(), pid(), String.t(), BufferLifecycle.conflict_reason()) :: t()
+  def defer_conflict(%__MODULE__{} = state, buffer, path, reason) do
+    lifecycle = BufferLifecycle.defer_conflict(state.buffer_lifecycle, buffer, path, reason)
+    %{state | buffer_lifecycle: lifecycle}
+  end
+
+  @doc "Takes the oldest deferred conflict for rechecking."
+  @spec take_deferred_conflict(t()) :: {BufferLifecycle.deferred_conflict() | nil, t()}
+  def take_deferred_conflict(%__MODULE__{} = state) do
+    {conflict, lifecycle} = BufferLifecycle.take_deferred_conflict(state.buffer_lifecycle)
+    {conflict, %{state | buffer_lifecycle: lifecycle}}
+  end
+
+  @doc "Clears any deferred conflict entry for a buffer."
+  @spec clear_deferred_conflict(t(), pid()) :: t()
+  def clear_deferred_conflict(%__MODULE__{} = state, buffer) when is_pid(buffer) do
+    lifecycle = BufferLifecycle.clear_deferred_conflict(state.buffer_lifecycle, buffer)
+    %{state | buffer_lifecycle: lifecycle}
+  end
+
   @doc "Accepts the next state of a correlated native file-dialog transition."
   @spec accept_file_dialog_transition(t(), FrontendState.t()) :: t()
   def accept_file_dialog_transition(%__MODULE__{} = state, %FrontendState{} = frontend),

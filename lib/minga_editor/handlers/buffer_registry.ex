@@ -112,6 +112,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
       |> EditorState.install_buffer_shell_transition(runtime, workspace)
       |> WindowSync.sync_active_window()
       |> EditorState.record_buffer_identity(pid, identity)
+      |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
 
     next_state =
       transitioned
@@ -236,6 +237,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   def retire_dead_buffer(%EditorState{} = state, pid) when is_pid(pid) do
     state = ShellWorkflow.ensure_available(state)
     Minga.Log.info(:editor, "Buffer process #{inspect(pid)} died, removing from state")
+    conflict_freed? = conflict_owned_by?(state, pid)
     {crash, state} = EditorState.take_buffer_crash(state, pid)
     was_active? = state.workspace.buffers.active == pid
 
@@ -253,11 +255,25 @@ defmodule MingaEditor.Handlers.BufferRegistry do
       |> EditorState.install_buffer_shell_transition(runtime, workspace)
       |> WindowSync.sync_active_window()
 
+    transitioned =
+      if conflict_freed?,
+        do: MingaEditor.Handlers.FileEventHandler.recheck_deferred_conflicts(transitioned),
+        else: transitioned
+
     # A buffer that crashed with unsaved text announced its swap file.
     # The file is reopened with that text once the dead buffer is gone.
     transitioned
     |> CrashRecovery.schedule(crash, was_active?)
   end
+
+  @spec conflict_owned_by?(state(), pid()) :: boolean()
+  defp conflict_owned_by?(
+         %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buffer}}}}},
+         buffer
+       ),
+       do: true
+
+  defp conflict_owned_by?(_state, _buffer), do: false
 
   @doc "Removes a retired buffer and initializes its live replacement panes at the new buffer's cursor."
   @spec remove_retired_buffer(state(), pid()) :: state()
@@ -287,7 +303,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
          buffer
        ) do
     state
-    |> ModalWorkflow.dismiss()
+    |> ModalWorkflow.resolve_conflict(buffer)
     |> MingaEditor.Shell.Traditional.NoticeWorkflow.dismiss()
   end
 

@@ -509,10 +509,11 @@ defmodule MingaEditor.FocusTree do
   end
 
   defp add_modal_overlays(%TreeNode{} = root, state, layout) do
-    case MingaEditor.Shell.Traditional.ModalWorkflow.completion(state) do
-      %Completion{} = completion -> add_completion_overlay(root, completion, state, layout)
-      _ -> add_agent_help_overlay(root, state, layout)
-    end
+    completion = MingaEditor.Shell.Traditional.ModalWorkflow.completion(state)
+
+    if Completion.has_candidates?(completion),
+      do: add_completion_overlay(root, completion, state, layout),
+      else: add_agent_help_overlay(root, state, layout)
   end
 
   @spec add_agent_help_overlay(t(), EditorState.t() | RenderInput.t(), Layout.t()) :: t()

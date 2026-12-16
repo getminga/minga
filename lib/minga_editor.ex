@@ -779,7 +779,12 @@ defmodule MingaEditor do
 
   def handle_call({:api_execute_command, cmd}, _from, state) do
     if KeyDispatch.ordered_backend_command?(cmd) do
-      {:reply, :ok, Input.Ordered.admit(state, {:api_command, cmd}, &dispatch_admitted_input/2)}
+      next =
+        state
+        |> Input.Ordered.admit({:api_command, cmd}, &dispatch_admitted_input/2)
+        |> present_deferred_extension_confirmation()
+
+      {:reply, :ok, next}
     else
       # A backend focus change (including changing the selection or closing
       # a pane) must still take effect while frontend input is suspended.
@@ -788,6 +793,7 @@ defmodule MingaEditor do
         |> dispatch_command(cmd)
         |> MingaEditor.LspActions.reconcile_selection()
         |> MingaEditor.Shell.Traditional.NoticeWorkflow.reconcile_source()
+        |> MingaEditor.Commands.Extensions.resume_update_confirmation()
         |> Renderer.render_or_async()
         |> observe_input_focus()
 
@@ -1315,7 +1321,12 @@ defmodule MingaEditor do
              :application_quit_request,
              :application_quit_decision
            ] do
-    {:noreply, Input.Ordered.admit(state, event, &dispatch_admitted_input/2)}
+    next =
+      state
+      |> Input.Ordered.admit(event, &dispatch_admitted_input/2)
+      |> present_deferred_extension_confirmation()
+
+    {:noreply, next}
   end
 
   def handle_info(
@@ -1725,7 +1736,9 @@ defmodule MingaEditor do
     state = admit_interaction(state)
 
     new_state =
-      Commands.BufferManagement.handle_application_quit_decision(state, request_id, decision)
+      state
+      |> Commands.BufferManagement.handle_application_quit_decision(request_id, decision)
+      |> MingaEditor.Commands.Extensions.resume_update_confirmation()
 
     {:noreply, Renderer.render_or_async(new_state)}
   end
@@ -1735,16 +1748,23 @@ defmodule MingaEditor do
         state
       ) do
     new_state =
-      Commands.BufferManagement.retry_application_quit_response(
-        state,
+      state
+      |> Commands.BufferManagement.retry_application_quit_response(
         request_id,
         outcome,
         dirty_count,
         buffer_name,
         detail
       )
+      |> MingaEditor.Commands.Extensions.resume_update_confirmation()
 
-    {:noreply, new_state}
+    if new_state.session.pending_quit != state.session.pending_quit or
+         new_state.workspace.editing.mode != state.workspace.editing.mode or
+         new_state.shell_runtime != state.shell_runtime do
+      {:noreply, Renderer.render_or_async(new_state)}
+    else
+      {:noreply, new_state}
+    end
   end
 
   def handle_info({:minga_input, {:gui_action, action}}, state),
@@ -1851,7 +1871,7 @@ defmodule MingaEditor do
   end
 
   # LSP/completion timer events routed through a focused handler.
-  def handle_info({:completion_debounce, _gen} = msg, state) do
+  def handle_info({:timeout, _timer, :completion_debounce} = msg, state) do
     {:noreply, LspEventHandler.dispatch(state, msg)}
   end
 
@@ -2365,9 +2385,26 @@ defmodule MingaEditor do
 
   @spec drain_input(state()) :: state()
   defp drain_input(%{workspace: %{buffers: %{active: buffer}}} = state) do
-    if buffer == nil or Process.alive?(buffer),
-      do: Input.Ordered.drain(state, &dispatch_admitted_input/2),
-      else: state
+    if buffer == nil or Process.alive?(buffer) do
+      state
+      |> Input.Ordered.drain(&dispatch_admitted_input/2)
+      |> present_deferred_extension_confirmation()
+    else
+      state
+    end
+  end
+
+  @spec present_deferred_extension_confirmation(state()) :: state()
+  defp present_deferred_extension_confirmation(
+         %{session: %{pending_extension_updates: []}} = state
+       ),
+       do: state
+
+  defp present_deferred_extension_confirmation(state) do
+    case MingaEditor.Commands.Extensions.resume_update_confirmation(state) do
+      ^state -> state
+      next -> next |> Input.Ordered.track_focus() |> Renderer.render_or_async()
+    end
   end
 
   @spec dispatch_admitted_input(tuple(), state()) :: state()

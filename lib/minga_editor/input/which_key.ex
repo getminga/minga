@@ -124,7 +124,7 @@ defmodule MingaEditor.Input.WhichKey do
       tag == :conflict or pending_quit != nil or act_menu != nil ->
         true
 
-      mode == :search or active_completion?(state, modal) ->
+      mode == :search or visible_completion?(state, modal) ->
         true
 
       owner == :scope ->
@@ -180,7 +180,7 @@ defmodule MingaEditor.Input.WhichKey do
   def open(%{shell_runtime: %{state: %{modal: modal}}} = state) do
     cond do
       # An inline edit or question, active completion popup, or Vim search owns keys above which-key.
-      inline_overlay_active?(state) or active_completion?(state, modal) ->
+      inline_overlay_active?(state) or visible_completion?(state, modal) ->
         state
 
       Minga.Editing.mode(state) == :command ->
@@ -205,20 +205,11 @@ defmodule MingaEditor.Input.WhichKey do
 
   def open(state), do: state
 
-  @spec active_completion?(state(), ModalOverlay.t()) :: boolean()
-  defp active_completion?(
-         %{workspace: %{editing: %{mode: :insert}}},
-         {:completion, %{completion: %Minga.Editing.Completion{}}}
-       ),
-       do: true
-
-  defp active_completion?(
-         state,
-         {:completion, %{completion: %Minga.Editing.Completion{}}}
-       ),
-       do: Minga.Editing.inserting?(state)
-
-  defp active_completion?(_state, _modal), do: false
+  @spec visible_completion?(state(), ModalOverlay.t()) :: boolean()
+  defp visible_completion?(state, modal) do
+    Minga.Editing.Completion.has_candidates?(ModalOverlay.completion(modal)) and
+      Minga.Editing.inserting?(state)
+  end
 
   @spec inline_overlay_active?(state()) :: boolean()
   defp inline_overlay_active?(state) do
