@@ -1020,6 +1020,8 @@ impl Surface for TaskReviewSurface {
                 clear_box(&self.body_box);
                 let mut st = self.state.borrow_mut();
                 st.review = None;
+                st.scroll_fences = CommittedScrollFences::default();
+                st.scroll_remainder = 0.0;
                 st.selection_visible = false;
                 st.has_bulk_decision = false;
                 st.has_empty_action = false;
@@ -1042,8 +1044,10 @@ impl Surface for TaskReviewSurface {
         }
 
         let window = model.committed.window(review.window_id);
-        self.state.borrow_mut().scroll_fences =
-            window.map(CommittedScrollFences::of).unwrap_or_default();
+        let next_fences = window.map(CommittedScrollFences::of).unwrap_or_default();
+        if let Some(scroll) = window.and_then(|w| w.scroll_presentation()) {
+            self.sink.acknowledge_scroll(scroll.scroll_ack);
+        }
         let placement = window
             .and_then(|w| w.geometry())
             .map(|g| g.total_rect.clone());
@@ -1217,7 +1221,14 @@ impl Surface for TaskReviewSurface {
 
         {
             let mut st = self.state.borrow_mut();
+            let window_changed = st.review.as_ref().map(|r| r.window_id) != Some(review.window_id);
+            let auth_jumped =
+                next_fences.authoritative_scroll_seq > st.scroll_fences.authoritative_scroll_seq;
+            if window_changed || auth_jumped {
+                st.scroll_remainder = 0.0;
+            }
             st.review = Some(review.clone());
+            st.scroll_fences = next_fences;
             st.focused = focused;
             st.selection_visible = selection_visible;
             st.has_bulk_decision = has_bulk_decision;

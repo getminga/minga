@@ -29,11 +29,13 @@ use minga_reference::state::{HiddenRange, Row as RefRow};
 use minga_wire::Command;
 use minga_wire::generated::enums::{TaskReviewFieldRole, TaskReviewNodeKind};
 use minga_wire::generated::messages::{
-    GuiFocusOwner, GuiTaskReview, GuiWindowContentGeometry, GuiWindowContentHeader, Rect,
-    TaskReviewField, TaskReviewFold, TaskReviewNode,
+    GuiFocusOwner, GuiTaskReview, GuiWindowContentGeometry, GuiWindowContentHeader,
+    GuiWindowContentScrollPresentation, Rect, TaskReviewField, TaskReviewFold, TaskReviewNode,
 };
 use minga_wire::hand::gui_theme::GuiTheme;
-use minga_wire::outbound::{GuiAction, Outbound, TaskReviewCommand, TaskReviewDecision};
+use minga_wire::outbound::{
+    GuiAction, Outbound, ScrollBatch, ScrollDirection, TaskReviewCommand, TaskReviewDecision,
+};
 
 const CHILD: &str = "MINGA_TASK_REVIEW_CHILD";
 const CAPTURE_ENV: &str = "MINGA_CAPTURE_DIR";
@@ -787,11 +789,12 @@ fn build_decided_review(offer: u64, generation: u64) -> GuiTaskReview {
     }
 }
 
-fn resident_window_command(
+fn resident_window_command_with_scroll(
     window_id: u16,
     rect: Rect,
     texts: &[String],
     hidden_line: Option<u32>,
+    scroll_presentation: Option<GuiWindowContentScrollPresentation>,
 ) -> Command {
     let rows: Vec<RefRow> = texts
         .iter()
@@ -814,10 +817,14 @@ fn resident_window_command(
             row_count: 1,
         }]
     });
+    let anchor_top = scroll_presentation.as_ref().map_or(0, |s| s.anchor_top);
+    let content_epoch = scroll_presentation
+        .as_ref()
+        .map_or(1, |s| s.content_epoch.max(1));
     let header = GuiWindowContentHeader {
         window_id,
         flags: 0x04, // resident unwrapped
-        content_epoch: 1,
+        content_epoch,
         cursor_row: 0,
         cursor_col: 0,
         cursor_shape: 0,
@@ -836,7 +843,7 @@ fn resident_window_command(
                 height: rect.height,
             },
             clip_rect: rect,
-            viewport_top: 0,
+            viewport_top: anchor_top,
             viewport_left: 0,
             viewport_rows: count as u16,
             viewport_cols: 60,
@@ -847,10 +854,20 @@ fn resident_window_command(
             sign_col_width: 0,
             hit_regions: Vec::new(),
         }),
+        scroll_presentation,
         hidden_rows,
         ..Sections::default()
     };
     window_content(Some(&header), Some(&rows), &sections)
+}
+
+fn resident_window_command(
+    window_id: u16,
+    rect: Rect,
+    texts: &[String],
+    hidden_line: Option<u32>,
+) -> Command {
+    resident_window_command_with_scroll(window_id, rect, texts, hidden_line, None)
 }
 
 fn theme_cmd_for(roles: &minga_gtk::style::RoleColors) -> Command {
@@ -1669,5 +1686,328 @@ fn child() {
         "EditorView must reclaim GTK focus when TaskReview closes"
     );
 
+    verify_task_review_wheel_scroll(
+        &window,
+        &editor,
+        &review_surface,
+        &sent,
+        &frappe.roles,
+        grid.cols,
+        grid.rows,
+        left_cols,
+        right_col,
+        right_cols,
+        &source_texts,
+        seq + 1,
+    );
+
     window.destroy();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_task_review_wheel_scroll(
+    window: &gtk::Window,
+    editor: &Rc<EditorSurface>,
+    review_surface: &Rc<TaskReviewSurface>,
+    sent: &Rc<RefCell<Vec<Outbound>>>,
+    roles: &minga_gtk::style::RoleColors,
+    grid_cols: u16,
+    grid_rows: u16,
+    left_cols: u16,
+    right_col: u16,
+    right_cols: u16,
+    source_texts: &[String],
+    mut seq: u32,
+) {
+    let settled_review = build_decided_review(202, 2);
+    let settled_texts: Vec<String> = settled_review
+        .nodes
+        .iter()
+        .filter(|n| n.line < CHROME_FIRST)
+        .map(|n| {
+            n.fields
+                .iter()
+                .map(|f| String::from_utf8_lossy(&f.text).into_owned())
+                .collect::<Vec<_>>()
+                .concat()
+        })
+        .collect();
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let present_both = |model: &Model, chrome: &Chrome| {
+        let p = Presented {
+            committed: model.committed(),
+            chrome,
+        };
+        editor.present(p);
+        review_surface.present(p);
+    };
+
+    let review_rect = Rect {
+        row: 0,
+        col: 0,
+        width: left_cols,
+        height: grid_rows,
+    };
+    let source_rect = Rect {
+        row: 0,
+        col: right_col,
+        width: right_cols,
+        height: grid_rows,
+    };
+    let initial_scroll = GuiWindowContentScrollPresentation {
+        window_id: 7,
+        flags: 0,
+        anchor_top: 0,
+        anchor_left: 0,
+        anchor_visual_row_offset: 0,
+        visible_start_line: 0,
+        visible_end_line: settled_texts.len() as u32,
+        overscan_start_line: 0,
+        overscan_end_line: settled_texts.len() as u32,
+        content_epoch: 19,
+        layout_generation: 1,
+        scroll_seq: 0,
+        horizontal_pan_ack: 0,
+        horizontal_pan_limit: 0,
+        scroll_ack: 0,
+        authoritative_scroll_seq: 4,
+        fold_generation: 3,
+        buffer_sequence: 12,
+    };
+
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        0,
+        vec![
+            theme_cmd_for(roles),
+            resident_window_command(1, source_rect.clone(), source_texts, None),
+            resident_window_command_with_scroll(
+                7,
+                review_rect.clone(),
+                &settled_texts,
+                None,
+                Some(initial_scroll),
+            ),
+            Command::GuiFocusOwner(GuiFocusOwner {
+                responder: 0,
+                surface: 0,
+                window_id: 7,
+                generation: 6,
+            }),
+            Command::GuiTaskReview(settled_review.clone()),
+        ],
+    );
+    seq += 1;
+    present_both(&model, &chrome);
+    settle(window);
+
+    let body_root: gtk::Widget = review_surface.body_widget().clone().upcast();
+    assert!(
+        find_descendant(&body_root, |l: &gtk::Label| l.text().as_str()
+            == "Kept · 3 changes")
+        .is_some(),
+        "initial review body at anchor_top=0 must display line 0"
+    );
+
+    let scroll_ctrl = {
+        let controllers = review_surface.body_widget().observe_controllers();
+        (0..controllers.n_items())
+            .filter_map(|idx| {
+                controllers
+                    .item(idx)
+                    .and_then(|obj| obj.downcast::<gtk::EventControllerScroll>().ok())
+            })
+            .next()
+            .expect("EventControllerScroll must be attached to TaskReview body_box")
+    };
+
+    sent.borrow_mut().clear();
+    // Sub-row scroll accumulates locally without emitting, then crossing a whole row emits with the pane's fences.
+    assert!(scroll_ctrl.emit_by_name::<bool>("scroll", &[&0.0_f64, &0.2_f64]));
+    assert!(
+        sent.borrow().is_empty(),
+        "sub-row fractional wheel must stay local before accumulating a full row"
+    );
+    assert!(scroll_ctrl.emit_by_name::<bool>("scroll", &[&0.0_f64, &0.8_f64]));
+
+    let batches: Vec<ScrollBatch> = sent
+        .borrow()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::ScrollBatch(b) => Some(b.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(batches.len(), 1, "expected one scroll_batch: {batches:?}");
+    let first_batch = &batches[0];
+    assert_eq!(first_batch.window_id, 7);
+    assert_eq!(first_batch.flags, 0);
+    assert_eq!(first_batch.delta_rows, 3);
+    assert_eq!(first_batch.direction, ScrollDirection::Down);
+    assert!(first_batch.seq > 0);
+    assert_eq!(first_batch.buffer_sequence, 12);
+    assert_eq!(first_batch.authoritative_scroll_seq, 4);
+    assert_eq!(first_batch.fold_generation, 3);
+    assert_eq!(first_batch.content_epoch, 19);
+
+    // Committing the scrolled anchor_top=3 moves the rendered review viewport past lines 0..2.
+    let scrolled_presentation = GuiWindowContentScrollPresentation {
+        window_id: 7,
+        flags: 0,
+        anchor_top: 3,
+        anchor_left: 0,
+        anchor_visual_row_offset: 0,
+        visible_start_line: 3,
+        visible_end_line: settled_texts.len() as u32,
+        overscan_start_line: 0,
+        overscan_end_line: settled_texts.len() as u32,
+        content_epoch: 19,
+        layout_generation: 1,
+        scroll_seq: 0,
+        horizontal_pan_ack: 0,
+        horizontal_pan_limit: 0,
+        scroll_ack: first_batch.seq,
+        authoritative_scroll_seq: 4,
+        fold_generation: 3,
+        buffer_sequence: 12,
+    };
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        0,
+        vec![
+            theme_cmd_for(roles),
+            resident_window_command(1, source_rect, source_texts, None),
+            resident_window_command_with_scroll(
+                7,
+                review_rect.clone(),
+                &settled_texts,
+                None,
+                Some(scrolled_presentation),
+            ),
+            Command::GuiTaskReview(settled_review.clone()),
+        ],
+    );
+    seq += 1;
+    present_both(&model, &chrome);
+    settle(window);
+
+    assert!(
+        find_descendant(&body_root, |l: &gtk::Label| l.text().as_str()
+            == "Kept · 3 changes")
+        .is_none(),
+        "scrolled review viewport at anchor_top=3 must drop earlier rows"
+    );
+    assert!(
+        find_descendant(&body_root, |l: &gtk::Label| l.text().as_str()
+            == "lib/minga_agent/usage_limit.ex")
+        .is_some(),
+        "scrolled review viewport at anchor_top=3 must show line 3"
+    );
+
+    // An authoritative jump/epoch advance updates the fences stamped on the next wheel and clears stale remainder.
+    let jumped_presentation = GuiWindowContentScrollPresentation {
+        window_id: 7,
+        flags: 0x01,
+        anchor_top: 1,
+        anchor_left: 0,
+        anchor_visual_row_offset: 0,
+        visible_start_line: 1,
+        visible_end_line: settled_texts.len() as u32,
+        overscan_start_line: 0,
+        overscan_end_line: settled_texts.len() as u32,
+        content_epoch: 23,
+        layout_generation: 2,
+        scroll_seq: 1,
+        horizontal_pan_ack: 0,
+        horizontal_pan_limit: 0,
+        scroll_ack: first_batch.seq + 40,
+        authoritative_scroll_seq: 5,
+        fold_generation: 4,
+        buffer_sequence: 15,
+    };
+    // Seed partial remainder (0.2 * 3.0 = 0.6 row) before the authoritative jump.
+    assert!(scroll_ctrl.emit_by_name::<bool>("scroll", &[&0.0_f64, &0.2_f64]));
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        0,
+        vec![
+            theme_cmd_for(roles),
+            resident_window_command_with_scroll(
+                7,
+                review_rect,
+                &settled_texts,
+                None,
+                Some(jumped_presentation),
+            ),
+            Command::GuiTaskReview(settled_review),
+        ],
+    );
+    seq += 1;
+    present_both(&model, &chrome);
+
+    sent.borrow_mut().clear();
+    // If stale 0.6 remainder persisted, +0.2 (0.6 row) would cross 1.0 and emit; clearing keeps it sub-row.
+    assert!(scroll_ctrl.emit_by_name::<bool>("scroll", &[&0.0_f64, &0.2_f64]));
+    assert!(
+        sent.borrow().is_empty(),
+        "authoritative jump must reset stale sub-row scroll remainder"
+    );
+    assert!(scroll_ctrl.emit_by_name::<bool>("scroll", &[&0.0_f64, &0.8_f64]));
+    let jumped_batches: Vec<ScrollBatch> = sent
+        .borrow()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::ScrollBatch(b) => Some(b.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(jumped_batches.len(), 1);
+    assert_eq!(jumped_batches[0].seq, first_batch.seq + 41);
+    assert_eq!(jumped_batches[0].delta_rows, 3);
+    assert_eq!(jumped_batches[0].buffer_sequence, 15);
+    assert_eq!(jumped_batches[0].authoritative_scroll_seq, 5);
+    assert_eq!(jumped_batches[0].fold_generation, 4);
+    assert_eq!(jumped_batches[0].content_epoch, 23);
+
+    // Closing the review pane makes the wheel handler propagate without emitting a ScrollBatch.
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        0,
+        vec![
+            theme_cmd_for(roles),
+            resident_window_command(
+                1,
+                Rect {
+                    row: 0,
+                    col: 0,
+                    width: grid_cols,
+                    height: grid_rows,
+                },
+                source_texts,
+                None,
+            ),
+            Command::GuiTaskReview(GuiTaskReview {
+                window_id: 0,
+                generation: 0,
+                offer: 0,
+                selected_line: NO_SELECTION,
+                closed_groups: Vec::new(),
+                replace_nodes: 1,
+                nodes: Vec::new(),
+            }),
+        ],
+    );
+    present_both(&model, &chrome);
+    sent.borrow_mut().clear();
+    assert!(!scroll_ctrl.emit_by_name::<bool>("scroll", &[&0.0_f64, &1.0_f64]));
+    assert!(sent.borrow().is_empty());
 }
