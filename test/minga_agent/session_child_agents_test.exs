@@ -1,5 +1,6 @@
 defmodule MingaAgent.SessionChildAgentsTest do
-  use ExUnit.Case, async: true
+  # Child agents are real managed Sessions started through a SessionManager, so the test owns named processes.
+  use ExUnit.Case, async: false
 
   alias Minga.Config.Options
   alias Minga.Test.HandledObserver
@@ -42,17 +43,16 @@ defmodule MingaAgent.SessionChildAgentsTest do
 
     oauth_path = Path.join(dir, "credentials/oauth.json")
 
-    oauth_payload =
-      OAuth.oauth_file_payload(%{
-        access: "fixture-access",
-        refresh: "fixture-refresh",
-        expires: System.system_time(:millisecond) + 3_600_000,
-        account_id: "fixture-account"
-      })
-
-    File.mkdir_p!(Path.dirname(oauth_path))
-    File.write!(oauth_path, JSON.encode!(oauth_payload))
-    File.chmod!(oauth_path, 0o600)
+    assert :ok =
+             OAuth.write_oauth_file(
+               %{
+                 access: "fixture-access",
+                 refresh: "fixture-refresh",
+                 expires: System.system_time(:millisecond) + 3_600_000,
+                 account_id: "fixture-account"
+               },
+               oauth_path
+             )
 
     credential_opts = [
       config_dir: Path.dirname(oauth_path),
@@ -80,8 +80,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
       root: Path.join(dir, "artifacts"),
       quota: :"child_agent_artifact_quota_#{suffix}",
       registry: :"child_agent_artifact_registry_#{suffix}",
-      store_supervisor: :"child_agent_artifact_stores_#{suffix}",
-      synchronous: :off
+      store_supervisor: :"child_agent_artifact_stores_#{suffix}"
     ]
 
     start_supervised!({ArtifactSupervisor, artifact_opts})

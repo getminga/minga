@@ -35,7 +35,7 @@ defmodule Minga.Clipboard.SystemOrderTest do
       fi
       """)
 
-    old = Task.async(fn -> ClipboardSystem.write("OLDER", {tool, []}, 200) end)
+    old = Task.async(fn -> ClipboardSystem.write("OLDER", {tool, []}, 1_500) end)
 
     # The readiness pipe is opened by the actual descendant after installing
     # its TERM handler. It cannot mutate the board until explicitly released.

@@ -483,6 +483,7 @@ defmodule Minga.LSP.ClientTest do
       assert_receive {:lsp_response, ^ref, {:ok, "eleven"}}
     end
 
+    @tag :fresh_client
     test "document request keeps the producing client's secondary snapshots at dispatch", %{
       client: client
     } do

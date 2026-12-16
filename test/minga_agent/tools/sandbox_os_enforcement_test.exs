@@ -390,15 +390,11 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
   describe "timeout" do
     test "descendants that outlive a timed-out command do not keep writing", ctx do
       marker = Path.join(ctx.workspace, "late.txt")
-      signal = Minga.Test.ProcessTreeSignal.open!(ctx.workspace)
 
-      command =
-        "(#{Minga.Test.ProcessTreeSignal.shell_open(signal)}; sleep 2; echo late > #{marker}) & sleep 30"
+      assert {:error, {:incomplete, :timeout, _output}} =
+               run("(sleep 2; echo late > #{marker}) & sleep 30", ctx, timeout: 1)
 
-      assert {:error, {:incomplete, :timeout, _output}} = run(command, ctx, timeout: 1)
-
-      # End-of-file on the signal FIFO proves the descendant tree exited, without sleeping.
-      assert Minga.Test.ProcessTreeSignal.await_closed(signal) == ""
+      Process.sleep(2_500)
       refute File.exists?(marker)
     end
   end

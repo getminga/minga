@@ -330,7 +330,7 @@ defmodule Minga.Config.LoaderTest do
       assert ExtRegistry.get(:minga_git_extended) == :error
       assert ExtRegistry.all() == []
       assert CommandRegistry.lookup(CommandRegistry, :git_status_toggle) == :error
-      refute_receive {:minga_event, :extension_deferred_batch_complete, _event}, 0
+      refute_receive {:minga_event, :extension_deferred_batch_complete, _event}, 500
     end
   end
 
