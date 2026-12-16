@@ -670,12 +670,12 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   defp same_position?(state, %{trigger: :cursor, anchor: anchor}),
     do: FocusTree.cursor_screen_pos(state, Layout.get(state)) == anchor
 
-  defp same_position?(state, %{trigger: :pointer, presentation: presentation} = source) do
+  defp same_position?(state, %{trigger: :pointer, native_hit: original} = source) do
     case Mouse.hover_sample(state.workspace.mouse) do
-      %TextEvent{presentation_id: ^presentation, window_id: window, anchor: anchor} ->
+      %TextEvent{window_id: window, presentation_id: presentation, anchor: anchor} = sample ->
         reader = state.render.text_interaction_reader
 
-        window == source.window and anchor == source.anchor and reader != nil and
+        anchor == source.anchor and TextEvent.same_hit?(sample, original) and reader != nil and
           Reader.source(reader, window, presentation) == {:ok, {source.buffer, source.version}}
 
       _moved ->
@@ -708,7 +708,7 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
         anchor: event.anchor,
         terminal_caret_row: event.terminal_caret_row,
         path: path,
-        presentation: event.presentation_id
+        native_hit: event
       }
     else
       _ -> nil

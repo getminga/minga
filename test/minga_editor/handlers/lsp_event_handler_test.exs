@@ -1872,6 +1872,80 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert Runtime.state(state.shell_runtime).hover_popup == nil
     end
 
+    @tag native_hover_local_content: false
+    test "a new native hit in the same cell rejects an undrawn dwell and reply", ctx do
+      assert_same_cell_hover_replacement(ctx)
+    end
+
+    @tag native_hover_local_content: true
+    test "a new native hit in the same cell replaces visible local hover before its reply", ctx do
+      assert_same_cell_hover_replacement(ctx)
+    end
+
+    defp assert_same_cell_hover_replacement(%{native_hover_local_content: local?}) do
+      state = file_buffer_state("alpha beta\n")
+      buffer = state.workspace.buffers.active
+      register_lsp_client(buffer, start_fake_lsp_client())
+
+      if local? do
+        uri = Minga.LSP.SyncServer.path_to_uri(Buffer.file_path(buffer))
+
+        Minga.Diagnostics.publish(:hover_test, uri, [
+          %Minga.Diagnostics.Diagnostic{
+            message: "Only alpha",
+            severity: :warning,
+            range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 5}
+          }
+        ])
+
+        on_exit(fn -> Minga.Diagnostics.clear(:hover_test, uri) end)
+        Call.state(Minga.Diagnostics)
+      end
+
+      state = point_at(state, 0, 1)
+      event = Mouse.hover_sample(state.workspace.mouse)
+      {row, col} = event.anchor
+      original = CodeHoverWorkflow.pointer_observation(state, row, col, event)
+      state = CodeHoverWorkflow.open_pointer(state, original)
+
+      assert_receive {:lsp_request, "textDocument/hover",
+                      %{"position" => %{"line" => 0, "character" => 1}}, _, old_ref}
+
+      popup = Runtime.state(state.shell_runtime).hover_popup
+
+      if local?,
+        do: assert(HoverPopup.copy_text(popup) =~ "Only alpha"),
+        else: assert(popup == nil)
+
+      moved = %TextEvent{event | utf16_offset: 7}
+
+      assert {:ok, target} =
+               TextInteractionIndex.Reader.resolve_character(
+                 state.render.text_interaction_reader,
+                 moved
+               )
+
+      state = MingaEditor.Mouse.handle_text_event(state, moved, target)
+
+      response = {:lsp_response, old_ref, {:ok, %{"contents" => "Old docs"}}}
+      {state, [:render_now]} = LspEventHandler.handle(state, response)
+
+      assert Runtime.state(state.shell_runtime).hover_popup == nil
+
+      state = CodeHoverWorkflow.open_pointer(state, original)
+      assert Runtime.state(state.shell_runtime).pending_hover == nil
+
+      state = open_current_pointer(state)
+
+      assert_receive {:lsp_request, "textDocument/hover",
+                      %{"position" => %{"line" => 0, "character" => 7}}, _, new_ref}
+
+      response = {:lsp_response, new_ref, {:ok, %{"contents" => "New docs"}}}
+      {state, [:render_now]} = LspEventHandler.handle(state, response)
+
+      assert HoverPopup.copy_text(Runtime.state(state.shell_runtime).hover_popup) == "New docs"
+    end
+
     test "visible pointer hover survives the approach cell but dismisses on travel away" do
       state = file_buffer_state("one\ntwo\nthree\nfour\n")
       register_lsp_client(state.workspace.buffers.active, start_fake_lsp_client())

@@ -39,6 +39,28 @@ defmodule MingaEditor.Mouse.TextEvent do
   @spec new(map()) :: t()
   def new(attrs), do: struct!(__MODULE__, attrs)
 
+  @doc "Compares the native text targets without re-resolving the displayed row."
+  @spec same_hit?(t(), t()) :: boolean()
+  def same_hit?(
+        %__MODULE__{
+          window_id: window,
+          presentation_id: presentation,
+          row_index: index,
+          row_id: row,
+          utf16_offset: offset
+        },
+        %__MODULE__{
+          window_id: window,
+          presentation_id: presentation,
+          row_index: index,
+          row_id: row,
+          utf16_offset: offset
+        }
+      ),
+      do: true
+
+  def same_hit?(%__MODULE__{}, %__MODULE__{}), do: false
+
   @doc "Returns true when a release intentionally carries no text target."
   @spec targetless_release?(t()) :: boolean()
   def targetless_release?(%__MODULE__{

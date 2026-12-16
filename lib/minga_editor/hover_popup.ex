@@ -30,7 +30,7 @@ defmodule MingaEditor.HoverPopup do
             selected_link: nil
 
   @type code_source :: %{
-          optional(:presentation) => non_neg_integer(),
+          optional(:native_hit) => MingaEditor.Mouse.TextEvent.t(),
           optional(:terminal_caret_row) => non_neg_integer() | nil,
           optional(:review_offer) => Minga.Buffer.Process.review_target() | nil,
           optional(:actions_key) => String.t(),
