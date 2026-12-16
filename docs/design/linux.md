@@ -62,7 +62,7 @@ The [macOS rule](surfaces.md#notifications-and-background) holds: only needs-you
 
 Today the GTK window does not open until a new extension finishes installing, because the install runs before the frontend starts. With background installs the window opens at once, exactly as on macOS, and Linux shows the same chip, list rows and failed-install card from `Batch12_edit_extensions_installing`, `Batch12_settings_extensions_installing` and `Batch12_errors_extension_install_failed` ([surfaces.md](surfaces.md#extensions)). There is no Linux board, because nothing about them differs from macOS except the following.
 
-- **The icon.** The chip's extension icon is the GTK symbolic icon `application-x-addon-symbolic` in the muted chrome colour, where macOS uses an SF Symbol. The words, order and click are the same.
+- **The icon.** The chip's extension icon is the GTK symbolic icon `package-x-generic-symbolic` in the muted chrome colour, where macOS uses an SF Symbol. The words, order and click are the same.
 - **The hover.** The chip's explanation is a GTK tooltip, with the same text and key as the macOS hover.
 - **No startup screen.** macOS keeps its startup screen for the case where every extension is already installed and loads before the first frame. The GTK frontend has no startup screen; that case simply opens when the load finishes, as it does today.
 - **No desktop notification.** A failed install is an error card inside the window and never posts a notification, as on macOS: only needs-you escalates.

@@ -403,9 +403,10 @@ journey = "edit"
 title = "Editing while extensions install in the background"
 surfaces = ["title_bar", "editor", "modeline"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
 status = "designed"
-boards = { macos = "Batch12_edit_extensions_installing.dc.html", tui = "Batch12_edit_extensions_installing.dc.html" }
+boards = { macos = "Batch12_edit_extensions_installing.dc.html" }
 home = true
 reached_by = "the first launch after you add or update an extension that is not installed yet"
 exits = [
@@ -3067,9 +3068,10 @@ journey = "settings"
 title = "SPC h e l: extensions"
 surfaces = ["extension_panel"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
 status = "designed"
-boards = { macos = "Batch12_settings_extensions_installing.dc.html", tui = "Batch12_settings_extensions_installing.dc.html" }
+boards = { macos = "Batch12_settings_extensions_installing.dc.html" }
 list = true
 empty_state = "settings.extensions.none"
 transient = true
@@ -3077,7 +3079,7 @@ exits = [
   { key = "↩ on an installed row", click = "the row", to = "settings.extensions", note = "shows the extension's version, status and source in the echo line, as today" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "Every configured extension in config order. Installed rows show version, status and source; a healthy one has no mark. The installing rows are settings.extensions.installing on the same board."
+notes = "Every configured extension in config order: the name and its version; a healthy one has no mark and no row shows the source. The installing rows are settings.extensions.installing on the same board."
 
 [[scenario]]
 id = "settings.extensions.installing"
@@ -3085,16 +3087,17 @@ journey = "settings"
 title = "SPC h e l while extensions install: each row shows its live stage"
 surfaces = ["extension_panel", "modeline"]
 states = ["waiting", "done", "failed"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
 status = "designed"
-boards = { macos = "Batch12_settings_extensions_installing.dc.html", tui = "Batch12_settings_extensions_installing.dc.html" }
+boards = { macos = "Batch12_settings_extensions_installing.dc.html" }
 transient = true
 exits = [
   { key = "↩ on an installing, ready or failed row", click = "the row", to = "settings.extensions.install_output" },
   { key = "⌃. on a failed row, then r", click = "right-click a failed row › Retry install", to = "settings.extensions.installing", note = "re-runs only that extension's install; its row goes back to Resolving" },
   { key = "esc", click = "click outside", to = "edit.modeline.extensions_installing" },
 ]
-notes = "Stages: Waiting (hollow dot, says what it waits for), Resolving, Downloading and Compiling (the orbit in the waiting colour, static under Reduce Motion, with a count when the installer reports one), Ready (done dot: commands, keys and panels are loaded) and Failed (failed diamond, tinted row, one line of the reason). Rows keep config order and update in place by identity while the list is open, so the selection never moves. The header counts installing and failed extensions in words when non-zero."
+notes = "Each row is the name and its stage: Waiting (hollow dot), Resolving, Downloading and Compiling (the orbit in the waiting colour, static under Reduce Motion; a thin progress bar while the installer reports a count), Ready (done dot: commands, keys and panels are loaded) and Failed (failed diamond, the word in the failed colour; the reason is in the card and the output). Rows keep config order and update in place by identity while the list is open, so the selection never moves. The header counts installing and failed extensions in words when non-zero."
 
 [[scenario]]
 id = "settings.extensions.install_output"
@@ -3102,9 +3105,10 @@ journey = "settings"
 title = "Show output: the installer's output for one extension"
 surfaces = ["buffer:install_output", "modeline"]
 states = ["failed"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
 status = "designed"
-boards = { macos = "Batch12_errors_extension_install_failed.dc.html", tui = "Batch12_errors_extension_install_failed.dc.html" }
+boards = { macos = "Batch12_errors_extension_install_failed.dc.html" }
 exits = [
   { key = "q", click = "q close in the drawer header", to = "edit.plain" },
   { key = "r", click = "r retry in the drawer header", to = "settings.extensions.install_output", note = "failed installs only; the buffer clears and follows the new run" },
@@ -3295,18 +3299,19 @@ journey = "errors"
 title = "An extension failed to install in the background"
 surfaces = ["notifications", "modeline"]
 states = ["failed"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
 status = "designed"
-boards = { macos = "Batch12_errors_extension_install_failed.dc.html", tui = "Batch12_errors_extension_install_failed.dc.html" }
+boards = { macos = "Batch12_errors_extension_install_failed.dc.html" }
 reached_by = "an extension's background install fails"
 transient = true
 exits = [
   { key = "SPC h e r", click = "Retry", to = "edit.modeline.extensions_installing", note = "re-runs only that extension's install; the card closes and the chip counts it again" },
   { key = "SPC h e o", click = "Show output", to = "settings.extensions.install_output" },
-  { key = "SPC b m", click = "the card, or its Messages action", to = "files.messages", note = "opens on that error's row; the card closes" },
+  { key = "SPC b m", click = "the card", to = "files.messages", note = "opens on that error's row; the card closes" },
   { key = "esc", click = "✕ (x in the TUI)", to = "edit.plain", note = "Normal mode only; esc dismisses the newest card" },
 ]
-notes = "The error card from errors.notice: the extension's name in the title, Extensions as the source, what went wrong and that Minga carries on without it. The leader keys act on the newest card; a click acts on its own card. A successful retry retires the card and the echo line says the extension installed; another failure brings the card back with ×2. No persistent modeline segment: the Failed row in SPC h e l and the Error line in *Messages* keep the record."
+notes = "The error card from errors.notice with the title naming the extension, one line of reason, and Retry and Show output; clicking the card opens *Messages* on its row. The leader keys act on the newest card; a click acts on its own card. A successful retry retires the card and the echo line says the extension installed; another failure brings the card back with ×2. No persistent modeline segment: the Failed row in SPC h e l and the Error line in *Messages* keep the record."
 
 [[scenario]]
 id = "code.hover.focused"
