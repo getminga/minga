@@ -51,30 +51,15 @@ graph LR
         GTK_PROTO --> GTK_RENDER
     end
 
-    subgraph GO["Go + Bubble Tea (TUI)"]
-        EVLOOP["Event Loop"]
-        GO_PROTO["Protocol<br/>decoder/encoder"]
-        RENDER["Renderer<br/>semantic UI"]
-        TTY["/dev/tty"]
-
-        EVLOOP <--> GO_PROTO
-        EVLOOP <--> RENDER
-        RENDER <--> TTY
-    end
-
     PORT -- "render commands + GUI chrome" --> SW_PROTO
     SW_PROTO -- "input events" --> PORT
 
     PORT -- "render commands + GUI chrome" --> GTK_PROTO
     GTK_PROTO -- "input events" --> PORT
 
-    PORT -- "render commands + GUI chrome" --> GO_PROTO
-    GO_PROTO -- "input events" --> PORT
-
     style BEAM fill:#1a1a2e,stroke:#6c3483,color:#fff
     style SWIFT fill:#1a2e1a,stroke:#1e8449,color:#fff
     style GTK fill:#2e1a1a,stroke:#844935,color:#fff
-    style GO fill:#1a1a1a,stroke:#666666,color:#fff
 ```
 
 All frontends communicate with the BEAM over the same binary protocol on stdin/stdout. They share no memory. The BEAM is the single source of truth for all editor state; frontends are "dumb" renderers and input sources. Every internal component (each buffer, the editor, the port manager, each future plugin) runs as its own lightweight BEAM process with its own state. They can't interfere with each other because the VM enforces the boundaries.
@@ -194,7 +179,7 @@ graph TD
     SUP --> SVC["Services.Supervisor<br/><i>LSP, extensions, diagnostics, agents</i>"]
     SUP --> RT["Runtime.Supervisor<br/><i>renderer, parser, editor orchestration</i>"]
 
-    RT -. "stdin/stdout" .-> FE["Frontend Process<br/><i>Swift/Metal, GTK4, or Go/Bubble Tea</i>"]
+    RT -. "stdin/stdout" .-> FE["Frontend Process<br/><i>Swift/Metal or GTK4</i>"]
     RT -. "stdin/stdout" .-> PARSER["Parser Process<br/><i>Rust + tree-sitter</i>"]
 
     style SUP fill:#6c3483,stroke:#4a235a,color:#fff
@@ -346,7 +331,7 @@ graph TD
     ED -. "bounded RenderIntent" .-> RENDER
     RENDER -. "focused RenderReceipt" .-> ED
     RENDER -. "render commands" .-> PM
-    PM -. "stdin/stdout<br/>Port protocol" .-> FE["Frontend<br/><i>Swift/Metal, GTK4, or Go/Bubble Tea</i>"]
+    PM -. "stdin/stdout<br/>Port protocol" .-> FE["Frontend<br/><i>Swift/Metal or GTK4</i>"]
     PWORKERS -. "stdin/stdout<br/>Port protocol" .-> PARSER_P["minga-parser × n<br/><i>Rust + tree-sitter</i>"]
 
     style RT fill:#b7950b,stroke:#9a7d0a,color:#fff
@@ -456,11 +441,11 @@ The subagent peek keeps the parent transcript and its result intact while the se
 
 Completed single-file edits attach an admitted local source receipt to the exact transcript invocation. The resident `gui_agent_transcript` stream (`0x86`) carries the verified filename and an opaque source offer separately from retained tool output. Both frontends echo the message ID and offer with `agent_open_transcript_source` (`0x81`); the Editor revalidates the conversation, projection and current project before using the ordinary file opener. The frontend never supplies a local pathname.
 
-Any process that implements the frontend behavior and speaks this protocol can serve as a Minga rendering backend. Frontend identity is opaque to product behavior; capabilities describe the surface and feature support. The macOS Swift frontend is the polish reference, GTK4 is the native Linux editor, and the Go terminal frontend is the only terminal frontend.
+Any process that implements the frontend behavior and speaks this protocol can serve as a Minga rendering backend. Frontend identity is opaque to product behavior; capabilities describe the surface and feature support. The macOS Swift frontend is the polish reference, and GTK4 is the native Linux frontend.
 
 ### The Render Model and the rendering pipeline
 
-The BEAM does not paint cells. It builds a **semantic render model** (`Minga.RenderModel`) and hands it to per-frontend adapter encoders, which serialize it to the wire. Every live frontend (macOS GUI and Go TUI) decodes that model and draws it with its own native primitives. There is no shared cell grid, no styled-text-run IR sitting between editor state and the protocol, and no last-mile text-run translation on any frontend. The TUI decodes the same semantic models as the GUI; it is a semantic client, not a terminal-cell renderer (the legacy cell-grid TUI was removed in #2223).
+The BEAM does not paint cells. It builds a **semantic render model** (`Minga.RenderModel`) and hands it to per-frontend adapter encoders, which serialize it to the wire. Every live frontend (macOS Swift and Linux GTK4) decodes that model and draws it with its own native primitives. There is no shared cell grid, no styled-text-run IR sitting between editor state and the protocol, and no last-mile text-run translation on any frontend.
 
 The render path runs as an explicit pipeline whose stages narrow editor intent down to the literal product the adapters encode. The Editor and Renderer are separate BEAM processes with an explicit ownership boundary: the Editor sends a bounded `MingaEditor.RenderPipeline.Intent` containing window/buffer identities, observed versions, viewport/cursor/chrome state, and immutable semantic inputs. It never sends resident row stores, full document line lists, adapter caches, font registration, or acknowledgement state. `MingaEditor.Renderer.State` is the single writer for those values, with one `ResidentWindowState` per stable window/buffer pair. The Renderer returns only a `RenderReceipt` containing layout/focus/click-region and shell transitions plus frame correlation metadata; stale receipt sequences and replaced shell identities are side-effect free.
 
@@ -534,13 +519,13 @@ A frame is atomic on the wire. The Emit stage brackets every frame's semantic an
 
 **Keyframe-as-attach.** There is no separate keyframe opcode. A keyframe is just a transaction whose `base_frame_seq == 0`: it depends on no prior frame, so it carries full snapshots (every window as full `gui_window_content`, every chrome surface re-emitted, title and window background re-sent) instead of deltas against a base the client may never have seen. A keyframe is forced when the frontend sends `request_keyframe`, and it is also the first-frame state by construction (`last_emitted_frame_seq == 0`). Because a fresh client re-readies and any `ready` zeroes the emit cache, the first frame after any reconnect is full for free. This doubles as the attach handshake: a frontend that connects mid-session decodes one self-contained keyframe and is immediately consistent. See [Attach protocol](#attach-protocol-how-a-frontend-joins-a-running-session) for the daemon-scope details and the honest single-port limitation.
 
-**Debounced resync.** Four conditions invalidate the in-flight frame on the frontend: truncation (a new `begin_frame` before the open transaction commits), seq mismatch, an unsizable/unknown opcode inside a transaction, and a base mismatch (a delta whose `base_frame_seq` names a frame the client never committed). On any of these the frontend discards its staged frame and sends `request_keyframe(last_good_frame_seq)`. The request is **debounced**: after an invalidation, every stale in-flight frame also fails its base check, so the Go model latches a `resyncPending` flag and sends exactly one keyframe request per resync window (`go/tui/internal/ui/model.go`), clearing it when a clean commit applies. The BEAM responds by setting `keyframe_pending?` and forcing the next frame to a keyframe (`MingaEditor.handle_info({:request_keyframe, _})`).
+**Debounced resync.** Four conditions invalidate the in-flight frame on the frontend: truncation (a new `begin_frame` before the open transaction commits), non-increasing sequence/generation, an unsizable/unknown opcode or structural/reference error inside a transaction, and a delta base mismatch (a delta whose generation or `base_frame_seq` does not match the last committed frame). On invalidation, the frontend discards its staged frame and emits a rejection (`frame_rejected` on keyframe/structural failures or `window_ref_miss` on delta reference misses), entering bounded resync (`ResyncState` on macOS and GTK4) until a clean keyframe commits or a terminal failure latches; users can also trigger a manual retry (`request_keyframe`). The BEAM handles these rejections and manual requests via `MingaEditor.Renderer.RecoveryHandler` and forces keyframe or targeted replacement recovery.
 
 **The out-of-band allowlist.** A small set of commands is sanctioned to ride outside the transaction bracket. `set_title` and `set_window_bg` are side-channel writes the Emit stage sends only when they change (`send_title`/`send_window_bg`); if one happens to arrive inside an open transaction it still stages so the swap stays atomic, otherwise it applies directly. `protocol_error` is out-of-band by design: the BEAM rejected the frontend's handshake `protocol_version`, so it never enters a transaction; the frontend latches the reason and renders a blocking error surface. Everything else (semantic and chrome commands) is a protocol violation outside a transaction and triggers a resync rather than a partial paint.
 
 **Frontend presentation between commits.** The BEAM owns semantic content, placement, stacking, and authoritative editor state. A frontend may apply cursor blink, spinners, smooth scroll, and local scrollback between commits. It must resolve pointer targets from the exact presentation it displays, including those local transforms. A committed frame is not proof that a native renderer has displayed it.
 
-**Keyboard ownership.** The BEAM owns the focused surface and names it in each changed frame and every keyframe through [`gui_focus_owner`](GUI_PROTOCOL.md#0xaa-gui_focus_owner). Frontends own responder mechanics, not another focus derivation. The native focus policy resolves that committed owner with local lifecycle state, deferring during native modals, native text editing, IME composition, frontend-local text leases, and while a visible window is not key. Lifecycle events reapply the last committed fact. Go retains the same fact to resolve its focused component without a native responder chain. The shared focus corpus checks both frontends and the BEAM oracle; a production `ContentView` window replay checks the macOS applier and accessibility identity.
+**Keyboard ownership.** The BEAM owns the focused surface and names it in each changed frame and every keyframe through [`gui_focus_owner`](GUI_PROTOCOL.md#0xaa-gui_focus_owner). Frontends own responder mechanics, not another focus derivation. The native focus policy resolves that committed owner with local lifecycle state, deferring during native modals, native text editing, IME composition, frontend-local text leases, and while a visible window is not key. Lifecycle events reapply the last committed fact. Both native frontends retain the committed focus owner, and the shared focus corpus checks frontend behavior against the BEAM oracle; a production `ContentView` window replay checks the macOS applier and accessibility identity.
 
 Native Space chords use `space_leader_gesture` (`0x82`). The native key-down reports a nonediting begin, then physical release, repeat, chord, or cancellation resolves the press. The BEAM retains the original focused target and selection checkpoint; a held gesture never inserts text speculatively and cannot apply to a different owner.
 
@@ -639,7 +624,7 @@ Here's what happens when you press `dd` (delete a line) in normal mode. The meas
 
 ```mermaid
 sequenceDiagram
-    participant FE as Frontend<br/>(Swift or Go TUI)
+    participant FE as Frontend<br/>(Swift or GTK4)
     participant PM as Frontend.Manager
     participant Ed as Editor
     participant Render as Renderer.Server
@@ -1132,13 +1117,13 @@ An agent hands work to background child agents with the `task` tool. The parent 
 
 ## Semantic render and command path
 
-Render and command code does **not** branch on `Capabilities.gui?`. Every live frontend (the macOS GUI and the Go TUI) advertises `semantic_ui` in its `ready` handshake and takes a single semantic path: the BEAM builds a semantic render model (`Chrome.GUI`, `Layout.GUI`, the `RenderModel.UI.*` builders) and the frontend renders it natively. There is no cell path left to branch against.
+Render and command code does **not** branch on `Capabilities.gui?`. Every live frontend (macOS Swift and Linux GTK4) advertises `semantic_ui` in its `ready` handshake and takes a single semantic path: the BEAM builds a semantic render model (`Chrome.GUI`, `Layout.GUI`, the `RenderModel.UI.*` builders) and the frontend renders it natively. There is no cell path left to branch against.
 
 Historical note (recorded 2026-10-29): #2223 removed the legacy Zig cell-grid TUI, leaving Zig as parser infrastructure. #2235 deleted the BEAM-side cell chrome/layout builders (`Chrome.TUI`, `Layout.TUI`, `tree_renderer.ex`, and `sidebar_renderer.ex`). #2236 removed the cell renderer from `picker_ui.ex` while retaining its picker orchestration API (`open/3`, `handle_key/3`, `close/1`, `refresh_items/1`, and `update_picker/2`); the semantic `RenderModel.UI.PickerBuilder` consumes that state. `ProtocolGUI.encode_gui_*` remains only as a byte-for-byte parity oracle, not a path for adding shared chrome.
 
 Historical note (recorded 2026-10-29): #2113 established the Semantic UI cross-frontend inventory. Changes to chrome model fields must reach both the macOS SwiftUI client and the Charm/Go TUI, including schema, adapter, decoder, and rendering coverage.
 
-**The predicate is `Capabilities.semantic_ui?`, not `gui?`.** `gui?` (true only for `frontend_type: :native_gui`) remains available for genuinely native-window-only concerns that are not render/command dispatch: native-renderer config (line spacing, cursor animation), GUI defaults (absolute line numbers), the native-window title, GUI-only key bindings, and the GUI settings-panel config push. Do not use `gui?` to gate semantic chrome or semantic-capable features (e.g. the BEAM observatory, which the Go TUI renders), or you will strand the Go TUI.
+**The predicate is `Capabilities.semantic_ui?`, not `gui?`.** `gui?` (true only for `frontend_type: :native_gui`) remains available for genuinely native-window-only concerns that are not render/command dispatch: native-renderer config (line spacing, cursor animation), GUI defaults (absolute line numbers), the native-window title, GUI-only key bindings, and the GUI settings-panel config push. Do not use `gui?` to gate semantic chrome or semantic-capable features (such as the BEAM observatory), because `semantic_ui?` is the contract for shared UI capabilities.
 
 **Command dispatch is single-path.** Shared chrome commands (bottom panel, message tray) live directly in their command module with no `Commands.Foo.GUI` / `Commands.Foo.TUI` submodules and no `Frontend` behaviour. The chrome and layout builders call `Chrome.GUI` / `Layout.GUI` unconditionally.
 
@@ -1374,7 +1359,7 @@ Honest accounting of what this architecture costs:
 | Trade-off | Why we accept it |
 |-----------|-----------------|
 | **Serialization overhead** (every render frame crosses a process boundary) | Frames are semantic and delta-encoded inside a transaction, so a typical keystroke emits only the rows that changed, not a full repaint. Even a full keyframe is a few KB; steady-state editing is well under that. Trivial for a pipe, and the two-tier caches keep both sides from re-doing the work. |
-| **Multiple binaries to ship** (Elixir release + platform frontend + parser) | Standalone archives ship a native Mix release with its runtime and helper binaries. The macOS GUI embeds a Mix release in its `.app` bundle. Platform frontends and the Rust `minga-parser` binary run as Ports. |
+| **Multiple binaries to ship** (Elixir release + platform frontend + parser) | Standalone archives ship a native Mix release with its runtime and helper binaries. The macOS GUI embeds a Mix release in its `.app` bundle. Platform frontends (Swift/Metal, GTK4) and the Rust `minga-parser` binary run as Ports. |
 | **BEAM startup time** (the Erlang VM isn't instant) | ~200ms cold start. Acceptable for an editor you keep open. |
 | **Memory overhead** (the BEAM VM has a baseline footprint) | ~30MB for the VM + processes. Comparable to Neovim with plugins. |
 | **Latency floor** (message passing adds microseconds vs direct function calls) | Measured end-to-end keystroke latency is ~1.0–1.1ms p50 locally (`bench/baselines/keystroke_latency.json`), below human perception. The relative CI gate keeps it from regressing. See [Latency](#latency-measured-not-asserted). |

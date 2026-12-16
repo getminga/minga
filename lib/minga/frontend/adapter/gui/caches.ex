@@ -312,6 +312,35 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
     {retired, %{caches | last_window_gutters: Map.new(visible)}}
   end
 
+  @doc "Clears retained encoder state for one missed window so targeted recovery resends its content without disturbing siblings."
+  @spec invalidate_window(t(), non_neg_integer()) :: t()
+  def invalidate_window(%__MODULE__{} = caches, window_id)
+      when is_integer(window_id) and window_id >= 0 do
+    last_task_review =
+      case caches.last_task_review do
+        {{^window_id, _generation}, _offer, _selected_line, _closed_groups} -> nil
+        other -> other
+      end
+
+    %{
+      caches
+      | last_task_review: last_task_review,
+        last_window_content_fps: Map.delete(caches.last_window_content_fps, window_id),
+        last_window_overlay_fps: Map.delete(caches.last_window_overlay_fps, window_id),
+        last_window_pane_labels: Map.delete(caches.last_window_pane_labels, window_id),
+        pending_pane_label_ids: MapSet.delete(caches.pending_pane_label_ids, window_id),
+        last_window_content_epochs: Map.delete(caches.last_window_content_epochs, window_id),
+        last_window_gutter_fps: Map.delete(caches.last_window_gutter_fps, window_id),
+        last_window_gutters: Map.delete(caches.last_window_gutters, window_id),
+        pending_gutter_ids: MapSet.delete(caches.pending_gutter_ids, window_id),
+        pending_overview_ids: MapSet.delete(caches.pending_overview_ids, window_id),
+        last_window_row_keys: Map.delete(caches.last_window_row_keys, window_id),
+        last_resident_row_keys: Map.delete(caches.last_resident_row_keys, window_id),
+        last_window_rows: Map.delete(caches.last_window_rows, window_id),
+        pending_window_delta_ids: MapSet.delete(caches.pending_window_delta_ids, window_id)
+    }
+  end
+
   @doc "Acknowledges pending row, identity and gutter updates in one successfully applied frame."
   @spec acknowledge_pending_window_deltas(t()) :: t()
   def acknowledge_pending_window_deltas(%__MODULE__{} = caches) do

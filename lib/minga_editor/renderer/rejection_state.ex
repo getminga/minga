@@ -16,7 +16,8 @@ defmodule MingaEditor.Renderer.RejectionState do
           required(:frame_seq) => non_neg_integer(),
           required(:last_good_frame_seq) => non_neg_integer(),
           required(:reason) => atom(),
-          required(:intent) => Intent.t()
+          required(:intent) => Intent.t(),
+          optional(:origin_intent) => Intent.t() | nil
         }
 
   @type adaptation :: %{
@@ -41,7 +42,7 @@ defmodule MingaEditor.Renderer.RejectionState do
   @spec new() :: t()
   def new, do: %__MODULE__{}
 
-  @doc "Records the rejected semantic intent and the buffer revisions it actually rendered."
+  @doc "Records the rejected semantic intent, optional origin intent, and the buffer revisions rendered."
   @spec terminal(t(), AckLease.t(), non_neg_integer(), atom()) :: t()
   def terminal(%__MODULE__{} = state, %AckLease{} = lease, last_good, reason) do
     %{
@@ -51,7 +52,9 @@ defmodule MingaEditor.Renderer.RejectionState do
           frame_seq: lease.attempt.seq,
           last_good_frame_seq: last_good,
           reason: reason,
-          intent: lease.attempt.intent
+          intent: Intent.semantic_identity(lease.attempt.intent),
+          origin_intent:
+            lease.attempt.origin_intent && Intent.semantic_identity(lease.attempt.origin_intent)
         },
         adaptation: nil,
         display_sources: display_sources(lease.output.windows.map),
@@ -104,17 +107,24 @@ defmodule MingaEditor.Renderer.RejectionState do
   @spec clear_adaptation(t()) :: t()
   def clear_adaptation(%__MODULE__{} = state), do: %{state | adaptation: nil}
 
-  @doc "Returns whether an intent would repeat the material render that failed terminally."
+  @doc "Returns whether an intent would repeat the material render or origin intent that failed terminally."
   @spec blocks?(t(), Intent.t()) :: boolean()
-  def blocks?(%__MODULE__{terminal: %{intent: rejected}} = state, intent) do
+  def blocks?(%__MODULE__{terminal: nil}, %Intent{}), do: false
+
+  def blocks?(%__MODULE__{terminal: terminal} = state, %Intent{} = intent) do
     # Editor's version hints can predate an edit. Non-text buffer inputs can
     # change without advancing the text sequence at all.
-    Intent.same_material?(rejected, intent) and
+    matches_terminal?(terminal, intent) and
       FileTreeBuilder.diagnostic_badges_unchanged?(state.file_tree_diagnostic_badges) and
       Enum.all?(state.display_sources, &unchanged_buffer?/1)
   end
 
-  def blocks?(%__MODULE__{terminal: nil}, %Intent{}), do: false
+  @spec matches_terminal?(terminal(), Intent.t()) :: boolean()
+  defp matches_terminal?(%{intent: rejected, origin_intent: %Intent{} = origin}, intent),
+    do: Intent.same_material?(rejected, intent) or Intent.same_material?(origin, intent)
+
+  defp matches_terminal?(%{intent: rejected}, intent),
+    do: Intent.same_material?(rejected, intent)
 
   @spec unchanged_buffer?(WindowObservation.display_source()) :: boolean()
   defp unchanged_buffer?({buffer, handle, sequence, inputs}) do
