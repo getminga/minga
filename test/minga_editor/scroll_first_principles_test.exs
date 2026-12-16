@@ -10,16 +10,28 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Buffer.RendererConsume
   alias Minga.Editing.Fold.Range, as: FoldRange
+  alias Minga.Events.BufferChangedEvent
   alias MingaEditor.FoldMap
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.Protocol.ScrollBatch
+  alias MingaEditor.Handlers.BufferRegistry
+  alias MingaEditor.Layout
   alias MingaEditor.Mouse
+  alias MingaEditor.RenderPipeline
+  alias MingaEditor.RenderPipeline.BufferPrefetch
+  alias MingaEditor.Renderer.BufferChanges
   alias MingaEditor.Renderer.EditHistory
+  alias MingaEditor.Renderer.RenderReceipt
+  alias MingaEditor.Renderer.State, as: RendererState
   alias MingaEditor.Renderer.WindowCache
+  alias MingaEditor.Renderer.WindowObservation
+  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Startup
+  alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Windows
   alias MingaEditor.Viewport
   alias MingaEditor.Window
+  alias MingaEditor.WindowTree
 
   defp build_state(content, opts) do
     id = :erlang.unique_integer([:positive])
@@ -105,7 +117,8 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
         anchor_offset: 0,
         buffer_sequence: seq_v0,
         authoritative_scroll_seq: 0,
-        fold_generation: 0
+        fold_generation: 0,
+        content_epoch: Window.content_epoch(jumped_win)
       }
 
       after_stale = Mouse.handle_scroll_batch(state, stale_batch)
@@ -148,7 +161,8 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
         anchor_offset: 0,
         buffer_sequence: seq_v0,
         authoritative_scroll_seq: auth_before,
-        fold_generation: 0
+        fold_generation: 0,
+        content_epoch: Window.content_epoch(folded)
       }
 
       after_batch = Mouse.handle_scroll_batch(state, stale_fold_batch)
@@ -198,7 +212,8 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
         anchor_offset: 0,
         buffer_sequence: snap0.change_sequence,
         authoritative_scroll_seq: Window.authoritative_scroll_seq(shifted_win),
-        fold_generation: shifted_win.fold_generation
+        fold_generation: shifted_win.fold_generation,
+        content_epoch: Window.content_epoch(shifted_win)
       }
 
       after_batch = Mouse.handle_scroll_batch(state, batch)
@@ -235,7 +250,8 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
         anchor_offset: 0,
         buffer_sequence: snap0.change_sequence,
         authoritative_scroll_seq: auth_before,
-        fold_generation: win0.fold_generation
+        fold_generation: win0.fold_generation,
+        content_epoch: Window.content_epoch(win0)
       }
 
       after_batch = Mouse.handle_scroll_batch(state, stale_batch)
@@ -428,6 +444,753 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
 
       assert Window.authoritative_scroll_seq(observed) == 1
       assert observed.scroll_echo_anchor == nil
+    end
+  end
+
+  describe "5760-edit-double-shifts (EditAppliedOnce)" do
+    test "delayed BufferChangedEvent does not double-shift after synchronous wheel seek" do
+      {state, buffer} = build_state(lines_doc(80), width: 40, height: 10)
+      win_id = state.workspace.windows.active
+      snap0 = BufferProcess.render_snapshot(buffer, 0, 0)
+      assert state.workspace.windows.map[win_id].anchor_sequence == snap0.change_sequence
+
+      # User edit inserts 3 lines above viewport on BufferProcess before BufferChangedEvent reaches Editor.
+      :ok = BufferProcess.move_to(buffer, {0, 0})
+      :ok = BufferProcess.apply_edit(buffer, 0, 0, 0, 0, "a\nb\nc\n", :user)
+      snap1 = BufferProcess.render_snapshot(buffer, 0, 0)
+      assert snap1.change_sequence == snap0.change_sequence + 1
+
+      # Pre-edit wheel seeks line 25 (from seq0); BEAM syncs unseen edit first -> line 28, detach {3, 0}.
+      win_with_jump = %{
+        state.workspace.windows.map[win_id]
+        | viewport: Viewport.put_top(state.workspace.windows.map[win_id].viewport, 20),
+          last_jump_pos: {15, 0}
+      }
+
+      state = %{
+        state
+        | workspace: SessionState.replace_window(state.workspace, win_id, win_with_jump)
+      }
+
+      batch = %ScrollBatch{
+        window_id: win_id,
+        anchored?: true,
+        delta_rows: 5,
+        direction: :down,
+        seq: 1,
+        anchor_line: 25,
+        anchor_offset: 0,
+        buffer_sequence: snap0.change_sequence,
+        authoritative_scroll_seq: Window.authoritative_scroll_seq(win_with_jump),
+        fold_generation: win_with_jump.fold_generation,
+        content_epoch: Window.content_epoch(win_with_jump)
+      }
+
+      after_wheel = Mouse.handle_scroll_batch(state, batch)
+      wheeled_win = after_wheel.workspace.windows.map[win_id]
+      assert wheeled_win.viewport.top == 28
+      assert wheeled_win.scroll_detach_cursor == {3, 0}
+      assert wheeled_win.last_jump_pos == {18, 0}
+      assert wheeled_win.anchor_sequence == snap1.change_sequence
+
+      # Delayed BufferChangedEvent for that same edit arrives afterward and must not shift again.
+      delta = EditDelta.insertion(0, {0, 0}, "a\nb\nc\n", {3, 0})
+
+      event = %BufferChangedEvent{
+        buffer: buffer,
+        delta: delta,
+        source: :user,
+        version: snap1.version,
+        sequence: snap1.change_sequence,
+        old_last_text_line: 79,
+        new_last_text_line: 82
+      }
+
+      {after_event_windows, moved?} =
+        Windows.apply_buffer_change(after_wheel.workspace.windows, event)
+
+      refute moved?
+      final_win = after_event_windows.map[win_id]
+      assert final_win.viewport.top == 28
+      assert final_win.scroll_echo_anchor == {28, 0, 0}
+      assert final_win.scroll_detach_cursor == {3, 0}
+      assert final_win.last_jump_pos == {18, 0}
+    end
+
+    test "RenderPipeline steps unseen edits once before fitting and delays BufferChangedEvent without double-shifting inactive pane" do
+      {state, buffer} = build_state(lines_doc(80), width: 40, height: 10)
+      win1_id = state.workspace.windows.active
+      snap0 = BufferProcess.render_snapshot(buffer, 0, 0)
+
+      # Add a second inactive split window showing the same buffer at top = 30, cursor = {35, 0}.
+      {win2_id, windows} = Windows.allocate_id(state.workspace.windows)
+      {:ok, tree} = WindowTree.split(windows.tree, win1_id, :vertical, win2_id)
+
+      win1 = %{
+        windows.map[win1_id]
+        | viewport: Viewport.put_top(windows.map[win1_id].viewport, 20),
+          scroll_detach_cursor: {10, 0},
+          anchor_sequence: snap0.change_sequence
+      }
+
+      win2 = %{
+        Window.new(win2_id, buffer, 10, 40, {35, 0})
+        | viewport: Viewport.put_top(Viewport.new(10, 40), 30),
+          cursor_sequence: snap0.change_sequence,
+          anchor_sequence: snap0.change_sequence
+      }
+
+      windows =
+        windows
+        |> Windows.set_tree(tree)
+        |> Windows.replace_window(win1_id, win1)
+        |> Windows.add_window(win2)
+
+      state = %{state | workspace: SessionState.set_windows(state.workspace, windows)}
+
+      # BufferProcess mutates 2 lines at top BEFORE BufferChangedEvent reaches MingaEditor
+      # (cursor shifts {10, 0} -> {12, 0}, staying equal to shifted scroll_detach_cursor).
+      :ok = BufferProcess.apply_edits(buffer, [{{0, 0}, {0, 0}, "x1\n"}])
+      snap1 = BufferProcess.render_snapshot(buffer, 0, 0)
+      :ok = BufferProcess.apply_edits(buffer, [{{0, 0}, {0, 0}, "x2\n"}])
+      :ok = BufferProcess.move_to(buffer, {12, 0})
+      snap2 = BufferProcess.render_snapshot(buffer, 0, 0)
+
+      # Run renderer preparation and prefetch before BufferChangedEvent delivery.
+      {state, revision} = EditorState.submit_render_intent(state)
+      renderer_state = RendererState.new([])
+      intent_top = MingaEditor.RenderPipeline.Intent.from_editor_state(state, revision)
+      {renderer_state, pipeline_input} = BufferChanges.prepare(renderer_state, intent_top)
+      assert Map.has_key?(renderer_state.edit_histories, buffer)
+
+      pipeline_input =
+        pipeline_input
+        |> Layout.put()
+        |> then(fn inp ->
+          {scrolls, updated_inp} = BufferPrefetch.prefetch_scrolls(inp, Layout.get(inp))
+          assert scrolls[win1_id].window.viewport.top == 22
+          assert scrolls[win1_id].window.scroll_detach_cursor == {12, 0}
+          assert scrolls[win2_id].window.viewport.top == 32
+          assert scrolls[win2_id].window.cursor == {37, 0}
+          updated_inp
+        end)
+
+      # Deliver the full pipeline output via RenderReceipt + Observe.
+      output = RenderPipeline.run(pipeline_input)
+      receipt = RenderReceipt.from_output(output, 1, 0, revision)
+
+      window_anchors =
+        Map.new(state.workspace.windows.map, fn {id, w} -> {id, w.anchor_sequence} end)
+
+      revisions = RenderReceipt.read_buffer_revisions(receipt, window_anchors)
+      {after_obs, :applied} = EditorState.integrate_renderer_receipt(state, receipt, revisions)
+
+      assert after_obs.workspace.windows.map[win1_id].anchor_sequence == snap2.change_sequence
+      assert after_obs.workspace.windows.map[win2_id].viewport.top == 32
+      assert after_obs.workspace.windows.map[win2_id].cursor == {37, 0}
+      assert after_obs.workspace.windows.map[win2_id].anchor_sequence == snap2.change_sequence
+
+      # Now deliver BOTH delayed BufferChangedEvents: neither window may double-shift.
+      delta1 = EditDelta.insertion(0, {0, 0}, "x1\n", {1, 0})
+      delta2 = EditDelta.insertion(0, {0, 0}, "x2\n", {1, 0})
+
+      event1 = %BufferChangedEvent{
+        buffer: buffer,
+        delta: delta1,
+        source: :user,
+        version: snap1.version,
+        sequence: snap1.change_sequence,
+        old_last_text_line: 79,
+        new_last_text_line: 80
+      }
+
+      event2 = %BufferChangedEvent{
+        buffer: buffer,
+        delta: delta2,
+        source: :user,
+        version: snap2.version,
+        sequence: snap2.change_sequence,
+        old_last_text_line: 80,
+        new_last_text_line: 81
+      }
+
+      {after_ev1, moved1?} = Windows.apply_buffer_change(after_obs.workspace.windows, event1)
+      {after_ev2, moved2?} = Windows.apply_buffer_change(after_ev1, event2)
+
+      refute moved1?
+      refute moved2?
+
+      assert after_ev2.map[win1_id].viewport.top ==
+               after_obs.workspace.windows.map[win1_id].viewport.top
+
+      assert after_ev2.map[win2_id].viewport.top == 32
+      assert after_ev2.map[win2_id].cursor == {37, 0}
+    end
+  end
+
+  describe "5760-reattach-clobbers-wheel (NoBackstep & Observe rebase)" do
+    defp render_reanchored_receipt(state, revision) do
+      renderer_state = RendererState.new([])
+      intent = MingaEditor.RenderPipeline.Intent.from_editor_state(state, revision)
+      {_renderer_state, pipeline_input} = BufferChanges.prepare(renderer_state, intent)
+      output = RenderPipeline.run(pipeline_input)
+      {output, RenderReceipt.from_output(output, 1, 0, revision)}
+    end
+
+    test "newer wheel post-reanchor preserves wheel anchors when stale reanchor receipt arrives" do
+      {state, buffer} = build_state(lines_doc(80), width: 40, height: 10)
+      win_id = state.workspace.windows.active
+      :ok = BufferProcess.move_to(buffer, {0, 1})
+
+      # Simulate cursor having moved after wheel detachment at {0, 0} while view sat at line 20.
+      detached_win = %{
+        state.workspace.windows.map[win_id]
+        | viewport: Viewport.put_top(state.workspace.windows.map[win_id].viewport, 20),
+          scroll_detach_cursor: {0, 0}
+      }
+
+      state = %{
+        state
+        | workspace: SessionState.replace_window(state.workspace, win_id, detached_win)
+      }
+
+      {_output, receipt} = render_reanchored_receipt(state, 1)
+      obs = receipt.window_observations[win_id]
+      assert obs.cursor_follow_reanchored?
+      assert obs.authoritative_scroll_seq == 1
+      assert obs.wheel_gen == 0
+
+      # User scrolled down AFTER seeing that reanchored frame (msg.a == 1 >= obs.auth).
+      win_pre_wheel = %{
+        state.workspace.windows.map[win_id]
+        | viewport: obs.viewport,
+          authoritative_scroll_seq: 1,
+          scroll_detach_cursor: nil
+      }
+
+      state_pre_wheel = %{
+        state
+        | workspace: SessionState.replace_window(state.workspace, win_id, win_pre_wheel)
+      }
+
+      snap_cur = BufferProcess.render_snapshot(buffer, 0, 0)
+
+      batch = %ScrollBatch{
+        window_id: win_id,
+        anchored?: true,
+        delta_rows: 25,
+        direction: :down,
+        seq: 10,
+        anchor_line: 30,
+        anchor_offset: 0,
+        buffer_sequence: snap_cur.change_sequence,
+        authoritative_scroll_seq: 1,
+        fold_generation: win_pre_wheel.fold_generation,
+        content_epoch: Window.content_epoch(win_pre_wheel)
+      }
+
+      after_wheel = Mouse.handle_scroll_batch(state_pre_wheel, batch)
+      wheeled_win = after_wheel.workspace.windows.map[win_id]
+      assert wheeled_win.viewport.top == 30
+      assert wheeled_win.wheel_gen == 1
+      assert wheeled_win.last_wheel_auth_seq == 1
+
+      # Direct SessionState.observe_window must NOT overwrite top=30 or clobber detach/echo.
+      revisions =
+        RenderReceipt.read_buffer_revisions(receipt, %{win_id => wheeled_win.anchor_sequence})
+
+      observed_workspace =
+        SessionState.observe_window(after_wheel.workspace, win_id, obs, revisions[buffer])
+
+      final_win = observed_workspace.windows.map[win_id]
+
+      assert final_win.viewport.top == 30
+      assert final_win.scroll_detach_cursor == {0, 1}
+      assert final_win.scroll_echo_anchor == {30, 0, 0}
+      assert final_win.authoritative_scroll_seq == 1
+    end
+
+    test "pre-reanchor wheel is fenced when reanchor receipt has newer authoritative_scroll_seq" do
+      {state, buffer} = build_state(lines_doc(80), width: 40, height: 10)
+      win_id = state.workspace.windows.active
+      :ok = BufferProcess.move_to(buffer, {0, 1})
+
+      detached_win = %{
+        state.workspace.windows.map[win_id]
+        | viewport: Viewport.put_top(state.workspace.windows.map[win_id].viewport, 20),
+          scroll_detach_cursor: {0, 0}
+      }
+
+      state = %{
+        state
+        | workspace: SessionState.replace_window(state.workspace, win_id, detached_win)
+      }
+
+      {_output, receipt} = render_reanchored_receipt(state, 1)
+      obs = receipt.window_observations[win_id]
+      assert obs.authoritative_scroll_seq == 1
+
+      # Simulate wheel sent BEFORE client observed auth=1 (msg.a == 0 < obs.auth).
+      snap_cur = BufferProcess.render_snapshot(buffer, 0, 0)
+
+      old_batch = %ScrollBatch{
+        window_id: win_id,
+        anchored?: true,
+        delta_rows: 10,
+        direction: :down,
+        seq: 11,
+        anchor_line: 30,
+        anchor_offset: 0,
+        buffer_sequence: snap_cur.change_sequence,
+        authoritative_scroll_seq: 0,
+        fold_generation: detached_win.fold_generation,
+        content_epoch: Window.content_epoch(detached_win)
+      }
+
+      after_wheel = Mouse.handle_scroll_batch(state, old_batch)
+      wheeled_win = after_wheel.workspace.windows.map[win_id]
+      assert wheeled_win.viewport.top == 30
+      assert wheeled_win.last_wheel_auth_seq == 0
+
+      revisions =
+        RenderReceipt.read_buffer_revisions(receipt, %{win_id => wheeled_win.anchor_sequence})
+
+      observed_workspace =
+        SessionState.observe_window(after_wheel.workspace, win_id, obs, revisions[buffer])
+
+      final_win = observed_workspace.windows.map[win_id]
+
+      assert final_win.viewport.top == 0
+      assert final_win.scroll_detach_cursor == nil
+      assert final_win.scroll_echo_anchor == nil
+      assert final_win.authoritative_scroll_seq == 1
+      assert final_win.last_wheel_auth_seq == 1
+    end
+
+    test "reanchor receipt arriving after concurrent edit rebases instead of dropping as stale" do
+      {state, buffer} = build_state(lines_doc(80), width: 40, height: 10)
+      win_id = state.workspace.windows.active
+      :ok = BufferProcess.move_to(buffer, {15, 0})
+
+      scrolled_win = %{
+        state.workspace.windows.map[win_id]
+        | viewport: Viewport.put_top(state.workspace.windows.map[win_id].viewport, 50),
+          scroll_detach_cursor: {14, 0},
+          last_jump_pos: {15, 0}
+      }
+
+      state = %{
+        state
+        | workspace: SessionState.replace_window(state.workspace, win_id, scrolled_win)
+      }
+
+      {state, revision} = EditorState.submit_render_intent(state)
+      {_output, receipt} = render_reanchored_receipt(state, revision)
+      obs = receipt.window_observations[win_id]
+      assert obs.cursor_follow_reanchored?
+      pre_edit_top = obs.viewport.top
+
+      # Post-render edit inserts 2 lines above viewport BEFORE Observe runs (cursor shifts {15, 0} -> {17, 0}).
+      :ok = BufferProcess.apply_edits(buffer, [{{0, 0}, {0, 0}, "e1\ne2\n"}])
+      :ok = BufferProcess.move_to(buffer, {17, 0})
+      snap_live = BufferProcess.render_snapshot(buffer, 0, 0)
+
+      revisions =
+        RenderReceipt.read_buffer_revisions(receipt, %{win_id => scrolled_win.anchor_sequence})
+
+      {after_obs, :applied} = EditorState.integrate_renderer_receipt(state, receipt, revisions)
+      final_win = after_obs.workspace.windows.map[win_id]
+
+      assert final_win.viewport.top == pre_edit_top + 2
+      assert final_win.authoritative_scroll_seq == 1
+      assert final_win.scroll_detach_cursor == nil
+      assert final_win.cursor == {17, 0}
+      assert final_win.last_jump_pos == {17, 0}
+      assert final_win.anchor_sequence == snap_live.change_sequence
+    end
+
+    test "subsequent cursor move supersedes stale reanchor receipt" do
+      {state, buffer} = build_state(lines_doc(80), width: 40, height: 10)
+      win_id = state.workspace.windows.active
+      :ok = BufferProcess.move_to(buffer, {15, 0})
+
+      scrolled_win = %{
+        state.workspace.windows.map[win_id]
+        | viewport: Viewport.put_top(state.workspace.windows.map[win_id].viewport, 50),
+          scroll_detach_cursor: {14, 0}
+      }
+
+      state = %{
+        state
+        | workspace: SessionState.replace_window(state.workspace, win_id, scrolled_win)
+      }
+
+      {state, revision} = EditorState.submit_render_intent(state)
+      {_output, receipt} = render_reanchored_receipt(state, revision)
+      obs = receipt.window_observations[win_id]
+      assert obs.cursor_follow_reanchored?
+
+      # User moves cursor before Observe arrives; stale receipt must be superseded.
+      :ok = BufferProcess.move_to(buffer, {45, 0})
+
+      revisions =
+        RenderReceipt.read_buffer_revisions(receipt, %{win_id => scrolled_win.anchor_sequence})
+
+      observed_workspace =
+        SessionState.observe_window(state.workspace, win_id, obs, revisions[buffer])
+
+      assert observed_workspace.windows.map[win_id].viewport.top == 50
+      assert observed_workspace.windows.map[win_id].scroll_detach_cursor == {14, 0}
+    end
+
+    test "pre-reanchor snapshot keeps renderer rebased lastAnchor when Observe has not run yet" do
+      {state, buffer} = build_state(lines_doc(80), width: 40, height: 10)
+      win_id = state.workspace.windows.active
+      :ok = BufferProcess.move_to(buffer, {0, 1})
+
+      detached_win = %{
+        state.workspace.windows.map[win_id]
+        | viewport: Viewport.put_top(state.workspace.windows.map[win_id].viewport, 20),
+          scroll_detach_cursor: {0, 0}
+      }
+
+      state = %{
+        state
+        | workspace: SessionState.replace_window(state.workspace, win_id, detached_win)
+      }
+
+      {state, revision} = EditorState.submit_render_intent(state)
+
+      # Frame 1 reanchors in renderer and commits cache.scroll_seq_last_authoritative = 1 at top = 0.
+      renderer_state = RendererState.new([])
+      intent1 = MingaEditor.RenderPipeline.Intent.from_editor_state(state, revision)
+      {renderer_state, pipeline_input1} = BufferChanges.prepare(renderer_state, intent1)
+      output1 = RenderPipeline.run(pipeline_input1)
+      renderer_state = BufferChanges.commit(renderer_state, output1, intent1)
+
+      assert WindowCache.last_authoritative_seq(
+               renderer_state.resident_windows[win_id].render_cache
+             ) == 1
+
+      # Frame 2 submits before Observe commits frame 1 (window still has auth = 0, top = 20).
+      intent2 = MingaEditor.RenderPipeline.Intent.from_editor_state(state, revision)
+      {_renderer_state, pipeline_input2} = BufferChanges.prepare(renderer_state, intent2)
+      pipeline_input2 = Layout.put(pipeline_input2)
+
+      {scrolls2, _inp2} =
+        BufferPrefetch.prefetch_scrolls(pipeline_input2, Layout.get(pipeline_input2))
+
+      assert scrolls2[win_id].window.stale_pre_reanchor?
+      assert scrolls2[win_id].viewport.top == 0
+      assert scrolls2[win_id].window.authoritative_scroll_seq == 1
+    end
+  end
+
+  describe "5760-switch-accepts-old-wheel (OldFileRejected & PresentationReset)" do
+    test "Window.show_buffer resets scroll presentation and advances epochs while rejecting prior buffer wheels" do
+      {state, buf_a} = build_state(lines_doc(80), width: 40, height: 10)
+      win_id = state.workspace.windows.active
+      buf_b = start_supervised!({BufferProcess, content: lines_doc(80)}, id: :fp_switch_buf_b)
+
+      win_a = state.workspace.windows.map[win_id]
+      epoch_a = Window.content_epoch(win_a)
+      snap_a = BufferProcess.render_snapshot(buf_a, 0, 0)
+
+      detached_a =
+        %{
+          win_a
+          | viewport: Viewport.put_top(win_a.viewport, 25),
+            scroll_detach_cursor: {3, 0},
+            scroll_echo_anchor: {25, 0, 0},
+            scroll_ack: 14,
+            last_jump_pos: {12, 0},
+            pinned: true
+        }
+
+      switched = Window.show_buffer(detached_a, buf_b)
+      epoch_b = Window.content_epoch(switched)
+
+      assert epoch_b > epoch_a
+      assert switched.viewport.top == 0
+      assert switched.viewport.visual_row_offset == 0
+      assert switched.scroll_detach_cursor == nil
+      assert switched.scroll_echo_anchor == nil
+      assert switched.scroll_ack == 0
+      assert switched.last_jump_pos == nil
+      refute switched.pinned
+      assert switched.authoritative_scroll_seq > Window.authoritative_scroll_seq(detached_a)
+      assert switched.fold_generation > detached_a.fold_generation
+
+      switched_state = %{
+        state
+        | workspace:
+            state.workspace
+            |> SessionState.replace_window(win_id, MingaEditor.WindowSync.attach_window(switched))
+      }
+
+      # Stale wheel carrying buf_a's old content_epoch MUST be rejected without mutating buf_b's view.
+      old_file_batch = %ScrollBatch{
+        window_id: win_id,
+        anchored?: true,
+        delta_rows: 10,
+        direction: :down,
+        seq: 44,
+        anchor_line: 30,
+        anchor_offset: 0,
+        buffer_sequence: snap_a.change_sequence,
+        authoritative_scroll_seq: Window.authoritative_scroll_seq(switched),
+        fold_generation: switched.fold_generation,
+        content_epoch: epoch_a
+      }
+
+      after_stale = Mouse.handle_scroll_batch(switched_state, old_file_batch)
+      after_stale_win = after_stale.workspace.windows.map[win_id]
+      assert after_stale_win.viewport.top == 0
+      assert after_stale_win.scroll_detach_cursor == nil
+      assert after_stale_win.scroll_echo_anchor == nil
+      assert after_stale_win.scroll_ack == 44
+      assert after_stale_win.wheel_gen == switched.wheel_gen
+
+      # Wheel carrying buf_b's new content_epoch scrolls buf_b normally.
+      snap_b = BufferProcess.render_snapshot(buf_b, 0, 0)
+
+      new_file_batch = %ScrollBatch{
+        window_id: win_id,
+        anchored?: true,
+        delta_rows: 10,
+        direction: :down,
+        seq: 45,
+        anchor_line: 15,
+        anchor_offset: 0,
+        buffer_sequence: snap_b.change_sequence,
+        authoritative_scroll_seq: Window.authoritative_scroll_seq(after_stale_win),
+        fold_generation: after_stale_win.fold_generation,
+        content_epoch: epoch_b
+      }
+
+      after_valid = Mouse.handle_scroll_batch(after_stale, new_file_batch)
+      after_valid_win = after_valid.workspace.windows.map[win_id]
+      assert after_valid_win.viewport.top == 15
+      assert after_valid_win.scroll_ack == 45
+      assert after_valid_win.scroll_echo_anchor == {15, 0, 0}
+      assert after_valid_win.wheel_gen == switched.wheel_gen + 1
+
+      # Switching back A -> B -> A yields a strictly fresh epoch E3 > E2 > E1.
+      switched_back = Window.show_buffer(after_valid_win, buf_a)
+      assert Window.content_epoch(switched_back) > epoch_b
+    end
+
+    test "renderer-side identity reset epoch E2 > E1 is admitted before observation while pre-switch epoch E0 < E1 is rejected" do
+      {state, buf_a} = build_state(lines_doc(80), width: 40, height: 10)
+      win_id = state.workspace.windows.active
+      buf_b = start_supervised!({BufferProcess, content: lines_doc(80)}, id: :fp_reset_epoch_b)
+
+      epoch_a = Window.content_epoch(state.workspace.windows.map[win_id])
+      switched = Window.show_buffer(state.workspace.windows.map[win_id], buf_b)
+      epoch_b = Window.content_epoch(switched)
+      assert epoch_b > epoch_a
+
+      state = %{
+        state
+        | workspace:
+            SessionState.replace_window(
+              state.workspace,
+              win_id,
+              MingaEditor.WindowSync.attach_window(switched)
+            )
+      }
+
+      # Run RenderPipeline once to hydrate renderer state at epoch_b.
+      {state, revision1} = EditorState.submit_render_intent(state)
+      renderer_state = RendererState.new([])
+      intent1 = MingaEditor.RenderPipeline.Intent.from_editor_state(state, revision1)
+      {renderer_state, input1} = BufferChanges.prepare(renderer_state, intent1)
+      output1 = RenderPipeline.run(input1)
+      receipt1 = RenderReceipt.from_output(output1, 1, 0, revision1)
+      {state, :applied} = EditorState.integrate_renderer_receipt(state, receipt1, %{})
+
+      renderer_state =
+        update_in(renderer_state.resident_windows[win_id], fn resident ->
+          resident
+          |> MingaEditor.Renderer.ResidentWindowState.commit_window(output1.windows.map[win_id])
+          |> then(&%{&1 | render_cache: WindowCache.mark_identity_reset(&1.render_cache)})
+        end)
+
+      {state, revision2} = EditorState.submit_render_intent(state)
+      intent2 = MingaEditor.RenderPipeline.Intent.from_editor_state(state, revision2)
+      {_renderer_state, input2} = BufferChanges.prepare(renderer_state, intent2)
+      output2 = RenderPipeline.run(input2)
+      receipt2 = RenderReceipt.from_output(output2, 2, 0, revision2)
+      obs2 = receipt2.window_observations[win_id]
+      epoch_renderer_reset = obs2.content_epoch
+
+      assert epoch_renderer_reset > epoch_b
+      assert Window.accepted_content_epoch(state.workspace.windows.map[win_id]) == epoch_b
+
+      # A live wheel stamped with the newer renderer-reset epoch E2 must scroll cleanly.
+      snap_b = BufferProcess.render_snapshot(buf_b, 0, 0)
+
+      live_reset_batch = %ScrollBatch{
+        window_id: win_id,
+        anchored?: true,
+        delta_rows: 10,
+        direction: :down,
+        seq: 50,
+        anchor_line: 15,
+        anchor_offset: 0,
+        buffer_sequence: snap_b.change_sequence,
+        authoritative_scroll_seq:
+          Window.authoritative_scroll_seq(state.workspace.windows.map[win_id]),
+        fold_generation: state.workspace.windows.map[win_id].fold_generation,
+        content_epoch: epoch_renderer_reset
+      }
+
+      after_live = Mouse.handle_scroll_batch(state, live_reset_batch)
+      after_live_win = after_live.workspace.windows.map[win_id]
+      assert after_live_win.viewport.top == 15
+      assert after_live_win.scroll_ack == 50
+
+      # A delayed pre-switch wheel from buf_a (epoch_a < epoch_b) must still be rejected.
+      snap_a = BufferProcess.render_snapshot(buf_a, 0, 0)
+
+      stale_a_batch = %ScrollBatch{
+        window_id: win_id,
+        anchored?: true,
+        delta_rows: 10,
+        direction: :down,
+        seq: 51,
+        anchor_line: 30,
+        anchor_offset: 0,
+        buffer_sequence: snap_a.change_sequence,
+        authoritative_scroll_seq: Window.authoritative_scroll_seq(after_live_win),
+        fold_generation: after_live_win.fold_generation,
+        content_epoch: epoch_a
+      }
+
+      after_stale = Mouse.handle_scroll_batch(after_live, stale_a_batch)
+      assert after_stale.workspace.windows.map[win_id].viewport.top == 15
+      assert after_stale.workspace.windows.map[win_id].scroll_ack == 51
+    end
+  end
+
+  describe "anchors_shift? multi-line replacement & BufferRegistry activation sync" do
+    test "multi-line same-net-line replacement shifts anchors and resets visual_row_offset and jump col" do
+      {state, _buf} = build_state(lines_doc(30), width: 40, height: 10)
+      win_id = state.workspace.windows.active
+      win = state.workspace.windows.map[win_id]
+
+      win = %{
+        win
+        | viewport: %{Viewport.put_top(win.viewport, 4) | visual_row_offset: 2},
+          scroll_echo_anchor: {4, 2, 0},
+          last_jump_pos: {4, 7}
+      }
+
+      delta = EditDelta.replacement(20, 45, {3, 0}, {5, 10}, "r3\nr4\nr5", {5, 5})
+      updated = Window.apply_buffer_change(win, delta, :move, nil, {29, 29}, 1)
+
+      assert updated.viewport.top == 4
+      assert updated.viewport.visual_row_offset == 0
+      assert updated.scroll_echo_anchor == {4, 0, 0}
+      assert updated.last_jump_pos == {4, 0}
+      assert updated.anchor_sequence == 1
+    end
+
+    test "BufferRegistry add_buffer and retire_dead_buffer populate anchor_sequence and prevent double shifts" do
+      {state, buf_a} = build_state(lines_doc(40), width: 40, height: 10)
+      win_id = state.workspace.windows.active
+
+      buf_b = start_supervised!({BufferProcess, content: lines_doc(40)}, id: :fp_reg_buf_b)
+      :ok = BufferProcess.apply_edits(buf_b, [{{0, 0}, {0, 0}, "b1\n"}])
+      snap_b1 = BufferProcess.render_snapshot(buf_b, 0, 0)
+      :ok = BufferProcess.apply_edits(buf_b, [{{0, 0}, {0, 0}, "b2\n"}])
+      snap_b2 = BufferProcess.render_snapshot(buf_b, 0, 0)
+
+      state_b = BufferRegistry.add_buffer(state, buf_b)
+      win_b = state_b.workspace.windows.map[win_id]
+
+      assert win_b.content == {:buffer, buf_b}
+      assert win_b.anchor_sequence == snap_b2.change_sequence
+      assert win_b.cursor_sequence == snap_b2.change_sequence
+
+      # Pre-switch delayed BufferChangedEvents for buf_b must be skipped without shifting.
+      win_b_scrolled = %{win_b | viewport: Viewport.put_top(win_b.viewport, 10)}
+
+      windows =
+        Windows.replace_window(state_b.workspace.windows, win_id, win_b_scrolled)
+
+      pre_switch_event = %BufferChangedEvent{
+        buffer: buf_b,
+        delta: EditDelta.insertion(0, {0, 0}, "b1\n", {1, 0}),
+        source: :user,
+        version: snap_b1.version,
+        sequence: snap_b1.change_sequence,
+        old_last_text_line: 39,
+        new_last_text_line: 40
+      }
+
+      {after_delayed, moved?} = Windows.apply_buffer_change(windows, pre_switch_event)
+      refute moved?
+      assert after_delayed.map[win_id].viewport.top == 10
+
+      # Edit buf_a in background, then retire buf_b so buf_a becomes active again synced to buf_a's live sequence.
+      :ok = BufferProcess.apply_edits(buf_a, [{{0, 0}, {0, 0}, "a1\n"}])
+      snap_a1 = BufferProcess.render_snapshot(buf_a, 0, 0)
+      retired_state = BufferRegistry.retire_dead_buffer(state_b, buf_b)
+      win_a = retired_state.workspace.windows.map[win_id]
+
+      assert win_a.content == {:buffer, buf_a}
+      assert win_a.anchor_sequence == snap_a1.change_sequence
+      assert win_a.cursor_sequence == snap_a1.change_sequence
+    end
+
+    test "observe_observation with snapshot_applied?: false still fences stale observations and preserves newer wheels" do
+      {state, buffer} = build_state(lines_doc(80), width: 40, height: 10)
+      win_id = state.workspace.windows.active
+      snap = BufferProcess.render_snapshot(buffer, 0, 0)
+      base_win = state.workspace.windows.map[win_id]
+
+      wheeled_win =
+        base_win
+        |> Window.set_viewport(Viewport.put_top(base_win.viewport, 25))
+        |> Window.mark_scroll_echo()
+        |> Window.record_scroll_event(1_000, {0, 0}, 0)
+
+      stale_bare_obs = %WindowObservation{
+        buffer: buffer,
+        buffer_version: snap.version,
+        buffer_sequence: snap.change_sequence,
+        revision_handle: make_ref(),
+        viewport: Viewport.put_top(base_win.viewport, 0),
+        authoritative_scroll_seq: 0,
+        wheel_gen: 0,
+        snapshot_applied?: false
+      }
+
+      assert {:ok, preserved, false} =
+               Window.observe_observation(
+                 wheeled_win,
+                 stale_bare_obs,
+                 nil,
+                 {[], nil},
+                 {[], nil},
+                 {snap.change_sequence, true}
+               )
+
+      assert preserved.viewport.top == 25
+      assert preserved.scroll_detach_cursor == {0, 0}
+
+      jumped_win = Window.mark_authoritative_scroll(wheeled_win)
+
+      assert :superseded =
+               Window.observe_observation(
+                 jumped_win,
+                 stale_bare_obs,
+                 nil,
+                 {[], nil},
+                 {[], nil},
+                 {snap.change_sequence, true}
+               )
     end
   end
 end

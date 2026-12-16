@@ -18,9 +18,11 @@ defmodule MingaEditor.Renderer.RenderWindow do
   """
 
   alias Minga.Buffer
+  alias Minga.Buffer.ChangeLog
   alias MingaEditor.FoldMap
   alias Minga.Editing.Fold.Range, as: FoldRange
   alias MingaEditor.Viewport
+  alias MingaEditor.Window, as: EditorWindow
   alias MingaEditor.Window.Content
   alias MingaEditor.RenderPipeline.WindowIntent
   alias MingaEditor.Renderer.WindowCache, as: RenderCache
@@ -70,11 +72,32 @@ defmodule MingaEditor.Renderer.RenderWindow do
           authoritative_scroll_seq: non_neg_integer(),
           scroll_ack: non_neg_integer(),
           fold_generation: non_neg_integer(),
-          horizontal_pan_ack: non_neg_integer()
+          horizontal_pan_ack: non_neg_integer(),
+          editor_content_epoch: non_neg_integer(),
+          anchor_sequence: ChangeLog.sequence() | nil,
+          cursor_sequence: ChangeLog.sequence() | nil,
+          wheel_gen: non_neg_integer(),
+          last_wheel_auth_seq: non_neg_integer(),
+          geometry_gen: non_neg_integer(),
+          reattached?: boolean(),
+          stale_pre_reanchor?: boolean()
         }
 
   @enforce_keys @fields
-  defstruct @fields ++ [content_fit: nil, row_fit: nil, source_authorship: nil]
+  defstruct @fields ++
+              [
+                content_fit: nil,
+                row_fit: nil,
+                source_authorship: nil,
+                editor_content_epoch: 0,
+                anchor_sequence: nil,
+                cursor_sequence: nil,
+                wheel_gen: 0,
+                last_wheel_auth_seq: 0,
+                geometry_gen: 0,
+                reattached?: false,
+                stale_pre_reanchor?: false
+              ]
 
   @spec materialize(
           MingaEditor.Window.id(),
@@ -103,7 +126,13 @@ defmodule MingaEditor.Renderer.RenderWindow do
       authoritative_scroll_seq: carrier.authoritative_scroll_seq,
       scroll_ack: carrier.scroll_ack,
       fold_generation: carrier.fold_generation,
-      horizontal_pan_ack: carrier.horizontal_pan_ack
+      horizontal_pan_ack: carrier.horizontal_pan_ack,
+      editor_content_epoch: carrier.editor_content_epoch,
+      anchor_sequence: carrier.anchor_sequence,
+      cursor_sequence: carrier.cursor_sequence,
+      wheel_gen: carrier.wheel_gen,
+      last_wheel_auth_seq: carrier.last_wheel_auth_seq,
+      geometry_gen: carrier.geometry_gen
     }
   end
 
@@ -166,10 +195,15 @@ defmodule MingaEditor.Renderer.RenderWindow do
   @spec fold_generation(t()) :: non_neg_integer()
   def fold_generation(%__MODULE__{fold_generation: gen}), do: gen
 
-  @doc "Clears any stale per-frame cursor-follow reanchor marker at the start of scroll prefetch."
+  @doc "Clears any stale per-frame cursor-follow reanchor or reattach marker at the start of scroll prefetch."
   @spec clear_reanchor_observation(t()) :: t()
   def clear_reanchor_observation(%__MODULE__{render_cache: cache} = window) do
-    %{window | render_cache: RenderCache.put_reanchor_auth_seq(cache, nil)}
+    %{
+      window
+      | render_cache: RenderCache.put_reanchor_auth_seq(cache, nil),
+        reattached?: false,
+        stale_pre_reanchor?: false
+    }
   end
 
   @doc "Records a cursor-follow re-anchor on the render window and propagates it via observation."
@@ -177,7 +211,7 @@ defmodule MingaEditor.Renderer.RenderWindow do
   def record_cursor_follow_reanchor(
         %__MODULE__{authoritative_scroll_seq: auth_seq, render_cache: cache} = window
       ) do
-    next_auth = auth_seq + 1
+    next_auth = max(auth_seq, RenderCache.last_authoritative_seq(cache)) + 1
 
     %{
       window
@@ -186,6 +220,51 @@ defmodule MingaEditor.Renderer.RenderWindow do
         scroll_detach_cursor: nil,
         render_cache: RenderCache.put_reanchor_auth_seq(cache, next_auth)
     }
+  end
+
+  @doc "Marks whether the active cursor moved away from the wheel detach marker this frame."
+  @spec put_reattached(t(), boolean()) :: t()
+  def put_reattached(%__MODULE__{} = window, reattached?) when is_boolean(reattached?),
+    do: %{window | reattached?: reattached?}
+
+  @doc "Records a stale pre-reanchor frame whose observation carries rebased lastAnchor forward."
+  @spec mark_stale_pre_reanchor(t(), non_neg_integer()) :: t()
+  def mark_stale_pre_reanchor(%__MODULE__{} = window, cache_auth_seq)
+      when is_integer(cache_auth_seq) do
+    %{
+      window
+      | authoritative_scroll_seq: max(window.authoritative_scroll_seq, cache_auth_seq),
+        scroll_detach_cursor: nil,
+        scroll_echo_anchor: nil,
+        stale_pre_reanchor?: true
+    }
+  end
+
+  @doc "Steps unseen buffer edits onto this render window before fitting or cursor-following."
+  @spec step_changes(
+          t(),
+          [ChangeLog.bounded_delta()] | :reset_required,
+          FoldMap.edit_mode(),
+          ChangeLog.sequence() | nil,
+          non_neg_integer() | nil,
+          boolean()
+        ) :: t()
+  def step_changes(
+        %__MODULE__{} = window,
+        changes,
+        mode,
+        final_sequence,
+        fallback_last_line \\ nil,
+        follow_inactive_cursor? \\ false
+      ) do
+    EditorWindow.step_changes(
+      window,
+      changes,
+      mode,
+      final_sequence,
+      fallback_last_line,
+      follow_inactive_cursor?
+    )
   end
 
   @spec settle_scroll_seq(t(), keyword()) :: t()

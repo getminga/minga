@@ -437,25 +437,34 @@ defmodule MingaEditor.Renderer.State do
   def reconcile_windows(%__MODULE__{} = state, %Intent{windows: windows}) do
     wanted =
       Map.new(windows, fn
-        {window_id, %{content: {:buffer, buffer}}} -> {window_id, buffer}
-        {window_id, _semantic_window} -> {window_id, nil}
+        {window_id, %{content: {:buffer, buffer}, editor_content_epoch: epoch}} ->
+          {window_id, {buffer, epoch}}
+
+        {window_id, %{content: {:buffer, buffer}}} ->
+          {window_id, {buffer, 0}}
+
+        {window_id, _semantic_window} ->
+          {window_id, nil}
       end)
 
     resident_windows =
       Enum.reduce(wanted, %{}, fn
-        {window_id, buffer}, acc when is_pid(buffer) ->
+        {window_id, {buffer, editor_epoch}}, acc when is_pid(buffer) ->
           existing = Map.get(state.resident_windows, window_id)
 
           resident =
             case existing do
-              %ResidentWindowState{buffer: ^buffer} ->
+              %ResidentWindowState{buffer: ^buffer, editor_content_epoch: ^editor_epoch} ->
+                existing
+
+              %ResidentWindowState{buffer: ^buffer} when editor_epoch == 0 ->
                 existing
 
               %ResidentWindowState{} ->
-                ResidentWindowState.new(window_id, buffer, :buffer_replacement)
+                ResidentWindowState.new(window_id, buffer, :buffer_replacement, editor_epoch)
 
               nil ->
-                ResidentWindowState.new(window_id, buffer, :renderer_restart)
+                ResidentWindowState.new(window_id, buffer, :renderer_restart, editor_epoch)
             end
 
           Map.put(acc, window_id, resident)

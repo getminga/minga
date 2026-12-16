@@ -122,6 +122,7 @@ defmodule MingaEditor do
           | {:agent_task_clock, MingaEditor.State.AgentConnection.task_clock() | nil}
           | {:agent_monotonic_clock, MingaEditor.State.AgentConnection.monotonic_clock() | nil}
           | {:pane_generation_allocator, (-> pos_integer())}
+          | {:content_epoch_allocator, (-> pos_integer())}
 
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Mouse, as: MouseState

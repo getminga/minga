@@ -350,7 +350,8 @@ extension EditorNSView {
                     anchorOffset: 0,
                     bufferSequence: scroll?.bufferSequence ?? 0,
                     authoritativeScrollSeq: scroll?.authoritativeScrollSeq ?? 0,
-                    foldGeneration: scroll?.foldGeneration ?? 0
+                    foldGeneration: scroll?.foldGeneration ?? 0,
+                    contentEpoch: scroll?.contentEpoch ?? targetContent?.contentEpoch ?? 0
                 ))
             }
             return
@@ -450,6 +451,7 @@ extension EditorNSView {
             bufferSequence: content?.scrollPresentation?.bufferSequence ?? 0,
             authoritativeScrollSeq: content?.scrollPresentation?.authoritativeScrollSeq ?? 0,
             foldGeneration: content?.scrollPresentation?.foldGeneration ?? 0,
+            contentEpoch: content?.scrollPresentation?.contentEpoch ?? content?.contentEpoch ?? 0,
             windowedFallbackBatches: (!isResident && unconfirmedLines != 0)
                 ? [(seq: verticalScrollSequence, deltaRows: unconfirmedLines)]
                 : []
@@ -787,6 +789,10 @@ extension EditorNSView {
     ) {
         let direction: UInt8 = wireDelta > 0 ? 0 : 1
         let scroll = content?.scrollPresentation
+        let currentEpoch = scroll?.contentEpoch ?? content?.contentEpoch ?? 0
+        if let existing = pendingVerticalScrolls[windowId], !pendingMatches(existing, content: content) {
+            pendingVerticalScrolls.removeValue(forKey: windowId)
+        }
         let seq = allocateVerticalScrollSeq()
         let committedRank = content?.residentAnchorRank ?? content?.presentationRowOrigin ?? 0
         let existingLines = pendingVerticalLineOffset(for: windowId, in: content)
@@ -814,7 +820,8 @@ extension EditorNSView {
             anchorOffset: target?.offset ?? 0,
             bufferSequence: scroll?.bufferSequence ?? 0,
             authoritativeScrollSeq: scroll?.authoritativeScrollSeq ?? 0,
-            foldGeneration: scroll?.foldGeneration ?? 0
+            foldGeneration: scroll?.foldGeneration ?? 0,
+            contentEpoch: currentEpoch
         ))
         guard sent.wasAccepted else { return }
         verticalScrollDirections[windowId] = wireDelta > 0 ? 1 : -1
@@ -831,6 +838,7 @@ extension EditorNSView {
                 bufferSequence: scroll?.bufferSequence ?? 0,
                 authoritativeScrollSeq: scroll?.authoritativeScrollSeq ?? 0,
                 foldGeneration: scroll?.foldGeneration ?? 0,
+                contentEpoch: currentEpoch,
                 windowedFallbackBatches: []
             )
         } else if !suppressLocalPrediction {
@@ -854,9 +862,18 @@ extension EditorNSView {
                 bufferSequence: scroll?.bufferSequence ?? 0,
                 authoritativeScrollSeq: scroll?.authoritativeScrollSeq ?? 0,
                 foldGeneration: scroll?.foldGeneration ?? 0,
+                contentEpoch: currentEpoch,
                 windowedFallbackBatches: batches
             )
         }
+    }
+
+    private func pendingMatches(_ pending: PendingVerticalScroll, content: GUIWindowContent?) -> Bool {
+        guard let content else { return true }
+        guard let scroll = content.scrollPresentation else { return false }
+        if scroll.authoritativeScrollSeq != pending.authoritativeScrollSeq { return false }
+        if scroll.contentEpoch != pending.contentEpoch, scroll.resetRequired { return false }
+        return true
     }
 
     /// Reconciles `pendingVerticalScrolls[windowId]` against a committed frame using explicit BEAM `scrollAck`
@@ -870,6 +887,11 @@ extension EditorNSView {
         guard var pending = pendingVerticalScrolls[windowId] else { return }
 
         if scroll.scrollAck >= pending.seq {
+            pendingVerticalScrolls.removeValue(forKey: windowId)
+            return
+        }
+
+        if !pendingMatches(pending, content: content) {
             pendingVerticalScrolls.removeValue(forKey: windowId)
             return
         }
@@ -914,7 +936,10 @@ extension EditorNSView {
     }
 
     private func pendingVerticalLineOffset(for windowId: UInt16, in content: GUIWindowContent?) -> Int {
-        guard !isSelectionDragActive, let pending = pendingVerticalScrolls[windowId], let content else { return 0 }
+        guard !isSelectionDragActive,
+              let pending = pendingVerticalScrolls[windowId],
+              let content,
+              pendingMatches(pending, content: content) else { return 0 }
         if content.rowStore.mode.isResident {
             guard let committedRank = content.residentAnchorRank,
                   let resolved = content.residentClampedRank(

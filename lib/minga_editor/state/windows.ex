@@ -281,17 +281,29 @@ defmodule MingaEditor.State.Windows do
 
     {map, moved?} =
       for {id, %Window{content: {:buffer, ^buffer}} = window} <- windows,
-          mode = if(id == active and event.source == :user, do: :reveal, else: :move),
-          bounds = {event.old_last_text_line, event.new_last_text_line},
-          next = Window.apply_buffer_edit(window, event.delta, mode, shift, bounds),
+          reduce: {windows, false} do
+        {map, moved?} ->
+          mode = if(id == active and event.source == :user, do: :reveal, else: :move)
+          bounds = {event.old_last_text_line, event.new_last_text_line}
+
+          already_seen? =
+            is_integer(window.anchor_sequence) and is_integer(event.sequence) and
+              event.sequence <= window.anchor_sequence
+
           next =
-            if(id == active,
+            Window.apply_buffer_change(window, event.delta, mode, shift, bounds, event.sequence)
+
+          next =
+            if(id == active or already_seen?,
               do: next,
               else: Window.follow_cursor_edit(next, shift, event.sequence)
-            ),
-          next != window,
-          reduce: {windows, false} do
-        {map, moved?} -> {Map.put(map, id, next), moved? or anchors_moved?(window, next)}
+            )
+
+          if next != window do
+            {Map.put(map, id, next), moved? or anchors_moved?(window, next)}
+          else
+            {map, moved?}
+          end
       end
 
     {set_map(state, map), moved?}

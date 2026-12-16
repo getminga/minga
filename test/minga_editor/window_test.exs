@@ -70,15 +70,17 @@ defmodule MingaEditor.WindowTest do
 
     test "a pane's reported body fit survives layout resizing and is dropped on buffer reuse" do
       window = make_window() |> Window.scroll_viewport(40, 100)
-      fitted = Window.report_content_fit(window, 50, 12)
+      %{content: {:buffer, original}} = fitted = Window.report_content_fit(window, 50, 12)
       assert %Viewport{top: 40, cols: 50, rows: 12, reserved: 0} = fitted.viewport
 
       assert %Viewport{top: 40, cols: 50, rows: 12, reserved: 0} =
                fitted |> Window.resize(36, 120) |> Window.fit_content(120, 36)
 
+      assert Window.show_buffer(fitted, original) === fitted
+
       source = Window.show_buffer(fitted, self())
 
-      assert %Viewport{top: 40, cols: 120, rows: 36, reserved: 0} =
+      assert %Viewport{top: 0, cols: 120, rows: 36, reserved: 0} =
                Window.fit_content(source, 120, 36)
     end
 

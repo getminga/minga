@@ -131,7 +131,8 @@ defmodule MingaEditor.RenderPipeline.MixedWheelGeometryTest do
       assert paint_projections > 0
       assert presentation.source_version > version
       assert Reader.windowed_wrap_counts(reader, id, buffer, version, narrow_basis) == %{}
-      assert_frame(edited, edited_text, 5, narrow)
+      # Replacing line 0 resets visual_row_offset to 0 before the next +1 wheel lands at offset 1.
+      assert_frame(edited, edited_text, 1, narrow)
       assert BufferProcess.cursor(buffer) == cursor_after_edit
     after
       :trace.session_destroy(session)

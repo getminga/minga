@@ -87,7 +87,7 @@ struct EncoderTaskReviewTests {
 
 @Suite("Encoder Binary: Scroll Batch")
 struct EncoderScrollBatchTests {
-    @Test("vertical scroll batches encode the 33-byte versioned anchored layout", arguments: [Int16(257), -257])
+    @Test("vertical scroll batches encode the 37-byte versioned anchored layout", arguments: [Int16(257), -257])
     func verticalBatch(delta: Int16) {
         let direction: UInt8 = delta > 0 ? 0 : 1
         let payload = captureFrame {
@@ -101,7 +101,8 @@ struct EncoderScrollBatchTests {
                 anchorOffset: 0x090A,
                 bufferSequence: 0x1112_1314_1516_1718,
                 authoritativeScrollSeq: 0x2122_2324,
-                foldGeneration: 0x3132_3334
+                foldGeneration: 0x3132_3334,
+                contentEpoch: 0x4142_4344
             ))
         }
         var expected: [UInt8] = [0x09, 0x12, 0x34, 0x01]
@@ -113,6 +114,7 @@ struct EncoderScrollBatchTests {
         expected += [0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18]
         expected += [0x21, 0x22, 0x23, 0x24]
         expected += [0x31, 0x32, 0x33, 0x34]
+        expected += [0x41, 0x42, 0x43, 0x44]
         #expect(payload == Data(expected))
     }
 

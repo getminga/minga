@@ -82,9 +82,15 @@ defmodule MingaEditor.Renderer.RenderReceipt do
       do: %{receipt | intent_revision: revision}
 
   @doc "Samples the authoritative buffer revisions at receipt ingress."
-  @spec read_buffer_revisions(t()) :: WindowObservation.revision_reads()
-  def read_buffer_revisions(%__MODULE__{window_observations: observations}),
-    do: WindowObservation.read_revisions(observations)
+  @spec read_buffer_revisions(
+          t(),
+          %{optional(MingaEditor.Window.id()) => Minga.Buffer.ChangeLog.sequence() | nil}
+        ) :: WindowObservation.revision_reads()
+  def read_buffer_revisions(
+        %__MODULE__{window_observations: observations},
+        window_anchors \\ %{}
+      ),
+      do: WindowObservation.read_revisions(observations, window_anchors)
 
   @spec window_observations(Input.t()) :: %{
           optional(MingaEditor.Window.id()) => observation()

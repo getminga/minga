@@ -429,7 +429,13 @@ defmodule MingaEditor.RenderPipeline.InputTest do
       state = %{state | workspace: %{state.workspace | windows: windows}}
       input = Input.from_editor_state(state)
 
-      fresh = observe_viewport(new_buffer, window.viewport, 12)
+      fresh = %{
+        observe_viewport(new_buffer, window.viewport, 12)
+        | authoritative_scroll_seq: window.authoritative_scroll_seq,
+          wheel_gen: window.wheel_gen,
+          fold_generation: window.fold_generation
+      }
+
       old = observe_viewport(old_buffer, window.viewport, 3)
       wrong_handle = %{old | buffer: new_buffer}
 

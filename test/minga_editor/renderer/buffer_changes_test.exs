@@ -328,10 +328,17 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     end
 
     window_intent_fields =
-      ~w(accessibility_generation authoritative_scroll_seq content content_fit cursor fills_editor fold_generation fold_map fold_ranges horizontal_pan_ack popup_meta row_fit scroll_ack scroll_detach_cursor scroll_echo_anchor scroll_velocity viewport)a
+      ~w(accessibility_generation anchor_sequence authoritative_scroll_seq content content_fit cursor cursor_sequence editor_content_epoch fills_editor fold_generation fold_map fold_ranges geometry_gen horizontal_pan_ack last_wheel_auth_seq popup_meta row_fit scroll_ack scroll_detach_cursor scroll_echo_anchor scroll_velocity viewport wheel_gen)a
 
     render_window_fields =
-      [:id, :render_cache, :source_authorship | window_intent_fields] |> Enum.sort()
+      [
+        :id,
+        :reattached?,
+        :render_cache,
+        :source_authorship,
+        :stale_pre_reanchor? | window_intent_fields
+      ]
+      |> Enum.sort()
 
     assert Enum.all?(bounded.windows, fn {id, carrier} ->
              render_window = RenderWindow.materialize(id, carrier, WindowCache.reset())

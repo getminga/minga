@@ -19,12 +19,14 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSourceTest do
   alias MingaEditor.State.Tab
   alias MingaEditor.State.Tab.Context, as: TabContext
   alias MingaEditor.State.TabBar
+  alias MingaEditor.State.Windows
   alias MingaEditor.UI.Picker
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.FetchEffect
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.WorkspaceSymbolSource
+  alias MingaEditor.Window
 
   @moduletag :tmp_dir
 
@@ -212,7 +214,19 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSourceTest do
   defp active_file_state(buffer, stale_label) do
     state = base_state(content: "scratch")
     buffers = %Buffers{active: buffer, list: [buffer], active_index: 0}
-    workspace = SessionState.set_buffers(state.workspace, buffers)
+    active_window = Windows.active_struct(state.workspace.windows)
+
+    windows =
+      Windows.replace_window(
+        state.workspace.windows,
+        active_window.id,
+        Window.show_buffer(active_window, buffer)
+      )
+
+    workspace =
+      state.workspace
+      |> SessionState.set_buffers(buffers)
+      |> SessionState.set_windows(windows)
 
     tab = Tab.new_file(1, stale_label) |> Tab.set_context(TabContext.from_workspace(workspace))
     tab_bar = %TabBar{tabs: [tab], active_id: 1, next_id: 2}

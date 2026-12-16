@@ -35,6 +35,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
   alias MingaEditor.Renderer.MixedLayout
   alias MingaEditor.Renderer.SearchHighlight
   alias MingaEditor.Renderer.TextPresentation
+  alias MingaEditor.Renderer.WindowCache
   alias MingaEditor.Renderer.WrapLayout
   alias MingaEditor.RenderPipeline.ContentHelpers
   alias MingaEditor.RenderPipeline.Input
@@ -330,9 +331,15 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         {acc, st}
 
       {:ok, scroll} ->
+        reattached? =
+          scroll.is_active and not scroll.window.stale_pre_reanchor? and
+            not is_nil(scroll.window.scroll_detach_cursor) and
+            scroll.window.scroll_detach_cursor != {scroll.cursor_line, scroll.cursor_byte_col}
+
         updated_window =
           scroll.window
-          |> Window.clear_reanchor_observation()
+          |> Window.set_cursor({scroll.cursor_line, scroll.cursor_byte_col})
+          |> Window.put_reattached(reattached?)
           |> Window.set_viewport(scroll.viewport)
           |> Window.detect_invalidation(
             scroll.viewport.top,
@@ -351,7 +358,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
           )
 
         updated_window =
-          if scroll.cursor_follow_reanchored?,
+          if scroll.cursor_follow_reanchored? and not updated_window.stale_pre_reanchor?,
             do: Window.record_cursor_follow_reanchor(updated_window),
             else: updated_window
 
@@ -416,10 +423,12 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         ) :: WindowScroll.t()
   defp scroll_window(state, window, win_layout, is_active) do
     {_row_off, _col_off, content_width, content_height} = win_layout.content
+    window = Window.clear_reanchor_observation(window)
 
     # Qualify viewport resolution before reading the live cursor or refetching
     # lines by content version (which can return to the same value after undo).
     {expected_version, changed_snapshot, base_snapshot} = render_observation!(state, window)
+    window = sync_window_unseen_edits(state, window, base_snapshot, is_active)
     window = Window.sync_line_identity(window, base_snapshot)
 
     # Use the cursor and display options from the same buffer observation as
@@ -433,12 +442,15 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     wrap_on = Map.get(base_snapshot.options, :wrap, false)
     width_oracle = Capabilities.width_oracle(state.intent.frame.capabilities)
     scroll_margin = Map.get(base_snapshot.options, :scroll_margin, 5)
-    fold_map = window.fold_map
     label_visible? = MingaEditor.Layout.pane_header_visible?(win_layout)
 
     fitted_viewport =
       MingaEditor.Window.fit_content(window, content_width, content_height, label_visible?)
 
+    {window, fitted_viewport} =
+      maybe_apply_stale_pre_reanchor(state, window, fitted_viewport, base_snapshot, wrap_on)
+
+    fold_map = window.fold_map
     viewport = fitted_viewport
 
     # When folds are active, scroll in visible-line coordinates.
@@ -455,7 +467,9 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     now = System.monotonic_time(:millisecond)
 
     follow_cursor =
-      not is_active or Window.scroll_follow_cursor?(window, {cursor_line, cursor_byte_col}, now)
+      not window.stale_pre_reanchor? and
+        (not is_active or
+           Window.scroll_follow_cursor?(window, {cursor_line, cursor_byte_col}, now))
 
     line_count = base_snapshot.line_count
     total_visible_lines = FoldMap.visible_line_count(fold_map, line_count)
@@ -553,6 +567,187 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     end
   end
 
+  @spec sync_window_unseen_edits(state(), Window.t(), RenderSnapshot.t(), boolean()) ::
+          Window.t()
+  defp sync_window_unseen_edits(
+         state,
+         %Window{anchor_sequence: seen} = window,
+         %RenderSnapshot{change_sequence: cur_seq} = snapshot,
+         is_active
+       )
+       when is_integer(seen) and is_integer(cur_seq) and cur_seq > seen do
+    buffer = buffer_pid(window)
+    mode = if is_active, do: :reveal, else: :move
+    history = Map.get(state.edit_histories, buffer)
+
+    changes =
+      case EditHistory.bounded_between(history, seen, cur_seq) do
+        {:ok, entries} ->
+          entries
+
+        :unavailable ->
+          case safe_bounded_changes_since(buffer, seen, cur_seq) do
+            {:ok, entries} -> entries
+            :reset_required -> :reset_required
+          end
+      end
+
+    Window.step_changes(
+      window,
+      changes,
+      mode,
+      cur_seq,
+      RenderSnapshot.last_text_line(snapshot),
+      not is_active
+    )
+  end
+
+  defp sync_window_unseen_edits(_state, window, _snapshot, _is_active), do: window
+
+  @spec safe_bounded_changes_since(pid(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, [Minga.Buffer.ChangeLog.bounded_delta()]} | :reset_required
+  defp safe_bounded_changes_since(buffer, seen, target_seq) do
+    case Buffer.bounded_changes_since(buffer, seen) do
+      {:ok, seq, entries} ->
+        {:ok, Enum.take(entries, max(target_seq - max(seq - length(entries), seen), 0))}
+
+      {:reset_required, _seq} ->
+        :reset_required
+    end
+  catch
+    :exit, _ -> :reset_required
+  end
+
+  @spec maybe_apply_stale_pre_reanchor(
+          state(),
+          Window.t(),
+          Viewport.t(),
+          RenderSnapshot.t(),
+          boolean()
+        ) :: {Window.t(), Viewport.t()}
+  defp maybe_apply_stale_pre_reanchor(
+         state,
+         %Window{} = window,
+         fitted_viewport,
+         snapshot,
+         wrap_on
+       ) do
+    cache = window.render_cache
+    cache_auth = WindowCache.last_authoritative_seq(cache)
+
+    if stale_pre_reanchor?(window, cache, cache_auth) do
+      rebase_stale_pre_reanchor(
+        state,
+        window,
+        cache,
+        cache_auth,
+        fitted_viewport,
+        snapshot,
+        wrap_on
+      )
+    else
+      {window, fitted_viewport}
+    end
+  end
+
+  @spec stale_pre_reanchor?(Window.t(), WindowCache.t(), non_neg_integer()) :: boolean()
+  defp stale_pre_reanchor?(window, cache, cache_auth) do
+    cache_epoch = WindowCache.content_epoch(cache)
+
+    window.editor_content_epoch > 0 and
+      window.editor_content_epoch == cache_epoch and
+      window.authoritative_scroll_seq < cache_auth and
+      window.last_wheel_auth_seq < cache_auth and
+      not is_nil(cache.scroll_seq_last_anchor)
+  end
+
+  @spec rebase_stale_pre_reanchor(
+          state(),
+          Window.t(),
+          WindowCache.t(),
+          non_neg_integer(),
+          Viewport.t(),
+          RenderSnapshot.t(),
+          boolean()
+        ) :: {Window.t(), Viewport.t()}
+  defp rebase_stale_pre_reanchor(
+         state,
+         window,
+         cache,
+         cache_auth,
+         fitted_viewport,
+         snapshot,
+         wrap_on
+       ) do
+    buffer = buffer_pid(window)
+    history = Map.get(state.edit_histories, buffer)
+
+    fallback_deltas =
+      stale_fallback_deltas(
+        buffer,
+        history,
+        cache.scroll_seq_last_sequence,
+        snapshot.change_sequence
+      )
+
+    case WindowCache.rebased_last_anchor(
+           cache,
+           snapshot.change_sequence,
+           history,
+           fallback_deltas,
+           RenderSnapshot.last_text_line(snapshot),
+           window.fold_map,
+           wrap_on
+         ) do
+      {top, off, left} ->
+        vp = viewport_at_anchor(fitted_viewport, top, off, left, wrap_on)
+        {Window.mark_stale_pre_reanchor(window, cache_auth), vp}
+
+      nil ->
+        {window, fitted_viewport}
+    end
+  end
+
+  @spec stale_fallback_deltas(
+          pid(),
+          EditHistory.t() | nil,
+          non_neg_integer() | nil,
+          non_neg_integer()
+        ) :: [Minga.Buffer.ChangeLog.bounded_delta()] | nil
+  defp stale_fallback_deltas(buffer, history, last_seq, cur_seq)
+       when is_integer(last_seq) and cur_seq > last_seq do
+    if EditHistory.bounded_between(history, last_seq, cur_seq) == :unavailable do
+      case safe_bounded_changes_since(buffer, last_seq, cur_seq) do
+        {:ok, entries} -> entries
+        :reset_required -> nil
+      end
+    end
+  end
+
+  defp stale_fallback_deltas(_buffer, _history, _last_seq, _cur_seq), do: nil
+
+  @spec viewport_at_anchor(
+          Viewport.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          boolean()
+        ) :: Viewport.t()
+  defp viewport_at_anchor(fitted_viewport, top, off, left, true),
+    do: fitted_viewport |> Viewport.put_top_visual(top, off, off + 1) |> Viewport.put_left(left)
+
+  defp viewport_at_anchor(fitted_viewport, top, _off, left, false),
+    do: fitted_viewport |> Viewport.put_top(top) |> Viewport.put_left(left)
+
+  @spec mixed_source(
+          state(),
+          WindowScroll.t(),
+          Decorations.t(),
+          boolean(),
+          non_neg_integer(),
+          Viewport.t()
+        ) ::
+          WindowScroll.t()
   defp mixed_source(state, scroll, decorations, follow_cursor, scroll_margin, fitted_viewport) do
     cursor = {scroll.cursor_line, scroll.cursor_byte_col}
     motion = if scroll.is_active and follow_cursor, do: {:follow, scroll_margin}, else: 0

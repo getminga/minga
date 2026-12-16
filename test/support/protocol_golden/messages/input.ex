@@ -629,7 +629,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
           anchor_offset: u16(2),
           buffer_sequence: u64(42),
           authoritative_scroll_seq: u32(3),
-          fold_generation: u32(5)
+          fold_generation: u32(5),
+          content_epoch: u32(9)
         ),
         {:scroll_batch,
          %ScrollBatch{
@@ -642,7 +643,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
            anchor_offset: 2,
            buffer_sequence: 42,
            authoritative_scroll_seq: 3,
-           fold_generation: 5
+           fold_generation: 5,
+           content_epoch: 9
          }}
       ),
       fixture(
@@ -658,7 +660,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
           anchor_offset: u16(0),
           buffer_sequence: u64(0),
           authoritative_scroll_seq: u32(0),
-          fold_generation: u32(0)
+          fold_generation: u32(0),
+          content_epoch: u32(0)
         ),
         {:scroll_batch,
          %ScrollBatch{
@@ -671,7 +674,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
            anchor_offset: 0,
            buffer_sequence: 0,
            authoritative_scroll_seq: 0,
-           fold_generation: 0
+           fold_generation: 0,
+           content_epoch: 0
          }}
       ),
       fixture(

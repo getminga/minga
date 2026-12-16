@@ -134,6 +134,19 @@ defmodule MingaEditor.Viewport do
     %{viewport | rows: height, cols: width, reserved: 0}
   end
 
+  @doc "Resets scroll offsets and horizontal pan limits while preserving pane dimensions."
+  @spec reset_scroll(t()) :: t()
+  def reset_scroll(%__MODULE__{} = viewport) do
+    %{
+      viewport
+      | top: 0,
+        left: 0,
+        visual_row_offset: 0,
+        mixed_row_anchor: nil,
+        horizontal_pan_limit: 0
+    }
+  end
+
   @doc "Stores a logical top line and resets wrapped row offset."
   @spec put_top(t(), non_neg_integer()) :: t()
   def put_top(%__MODULE__{} = vp, top) when is_integer(top) and top >= 0 do

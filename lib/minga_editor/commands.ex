@@ -779,16 +779,19 @@ defmodule MingaEditor.Commands do
   defp execute_checked(state, cmd, %Command{} = command), do: run_checked(state, cmd, command)
 
   @spec run_checked(state(), atom(), Command.t()) :: state() | {state(), action()}
-  defp run_checked(state, cmd, %Command{execute: fun}) do
-    state = maybe_mark_authoritative_scroll(state, cmd)
+  defp run_checked(original_state, cmd, %Command{execute: fun}) do
+    prepared_state =
+      original_state
+      |> MingaEditor.WindowSync.sync_active_window()
+      |> maybe_mark_authoritative_scroll(cmd)
 
-    with_jump_recorded(state, cmd, fn state ->
+    with_jump_recorded(prepared_state, cmd, fn state ->
       result =
         Minga.Telemetry.span([:minga, :command, :execute], %{command: cmd}, fn ->
           fun.(state)
         end)
 
-      normalize_registered_command_result(result, state)
+      normalize_registered_command_result(result, original_state)
     end)
   end
 
