@@ -43,6 +43,10 @@ Because nothing in the frame lists the commands, the mode pill, which-key, the a
 
 The same rule as macOS (`Batch8_windows_focus_lost`): the cursor turns hollow and the chrome rests, and nothing moves or closes. The unfocused look of the frame belongs to whoever draws it: GTK's backdrop state for the header bar, KWin on KDE, the window manager when tiled. Minga never draws its own focus border. See `Linux_FocusLost`.
 
+## In-app popups
+
+While GTK shows a placeholder instead of the full popup, click ✕ to dismiss a floating popup or the newest dismissible notification. The close button does not move focus. Press Esc to close hover, signature help, or completion. Esc in Normal mode still dismisses the newest error card; dismissing it does not clear the underlying problem.
+
 ## Minga needs you, in the background
 
 The [macOS rule](surfaces.md#notifications-and-background) holds: only needs-you escalates, nothing steals focus, and the notification says "Minga needs you" and "A task is waiting for your answer." with no project, task, tool or path. `Linux_NeedsYou` shows it.

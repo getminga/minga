@@ -19,8 +19,8 @@ use minga_wire::generated::messages::{
     GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion, GuiFocusOwner, GuiGutter,
     GuiGutterWindow, GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery,
     GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
-    GuiWhichKeyPanel, GutterEntry, KeyHint, PaneFileIcon, PaneFileIdentity, PaneReviewSource,
-    PickerItem, PickerKey, Rect,
+    GuiWhichKeyPanel, GutterEntry, KeyHint, NotificationCard, PaneFileIcon, PaneFileIdentity,
+    PaneReviewSource, PickerItem, PickerKey, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
@@ -143,6 +143,7 @@ pub struct Chrome {
     search_state: Option<Arc<GuiSearchState>>,
     /// Which surfaces the BEAM last said are open.
     open: BTreeMap<SurfaceKind, bool>,
+    notifications: Arc<[NotificationCard]>,
     extension_overlay_open: bool,
     extension_panel_open: bool,
     which_key: Option<Arc<WhichKeyPanel>>,
@@ -543,6 +544,11 @@ impl Chrome {
         self.act_menu.as_deref()
     }
 
+    /// The in-app notifications the BEAM committed, oldest first.
+    pub fn notifications(&self) -> &[NotificationCard] {
+        &self.notifications
+    }
+
     /// Returns `(window_id, displayed_token)` when the subagent peek composer owns keyboard focus (`surface == 2`, `focused && editing`).
     pub fn active_subagent_peek_insert_target(&self) -> Option<(u16, &[u8])> {
         if !self.focus.as_ref().is_some_and(|f| f.surface == 2) {
@@ -842,6 +848,13 @@ impl Chrome {
                     let open = menu.visible != 0;
                     chrome.open.insert(SurfaceKind::ActMenu, open);
                     chrome.act_menu = open.then(|| Arc::new(menu.clone()));
+                }
+                Command::GuiNotifications(notifications) => {
+                    chrome.open.insert(
+                        SurfaceKind::Notifications,
+                        !notifications.notifications.is_empty(),
+                    );
+                    chrome.notifications = Arc::from(notifications.notifications.as_slice());
                 }
                 Command::GuiSurfaceLayout(layout) => {
                     chrome.surface_layout = Some(Arc::new(layout.clone()));
