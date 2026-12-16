@@ -15,6 +15,9 @@ settings:
   configs:
     Debug:
       MINGA_APP_BUNDLE_IDENTIFIER: com.minga.editor.dev
+    Release:
+      # Cargo builds the linked Rust static library for the host, not as a universal binary.
+      ARCHS: "$(NATIVE_ARCH_ACTUAL)"
 
 packages:
   ViewInspector:
