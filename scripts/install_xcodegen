@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install the repository-pinned XcodeGen release without Homebrew drift.
 #
-# PREFIX is an install prefix, like /usr/local or ~/.local. The binary goes to PREFIX/bin/xcodegen and its setting presets to PREFIX/share/xcodegen, where XcodeGen looks for them; nothing else under PREFIX is touched. The script prints PREFIX/bin so callers can add it to their PATH.
+# PREFIX is an install prefix, like /usr/local or ~/.local. The binary goes to PREFIX/bin/xcodegen and its setting presets to PREFIX/share/xcodegen, where XcodeGen looks for them; nothing else under PREFIX is touched. The script prints PREFIX/bin so callers can add it to their PATH. A marker file written after both are in place records a completed install, so an interrupted or binary-only install is repaired on the next run.
 set -eu
 
 repo_root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
@@ -9,12 +9,13 @@ version=$(cat "$repo_root/.xcodegen-version")
 prefix=${1:?usage: scripts/install_xcodegen PREFIX}
 bin_dir=$prefix/bin
 share_dir=$prefix/share/xcodegen
+marker=$share_dir/.minga-installed-version
 
 version_of() {
   "$1" --version | awk '{print $NF}'
 }
 
-if [ -x "$bin_dir/xcodegen" ] && [ -d "$share_dir" ] && [ "$(version_of "$bin_dir/xcodegen")" = "$version" ]; then
+if [ -x "$bin_dir/xcodegen" ] && [ "$(cat "$marker" 2>/dev/null)" = "$version" ] && [ "$(version_of "$bin_dir/xcodegen")" = "$version" ]; then
   printf '%s\n' "$bin_dir"
   exit 0
 fi
@@ -26,7 +27,7 @@ trap 'exit 1' INT TERM
 curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 "https://github.com/yonaskolb/XcodeGen/releases/download/$version/xcodegen.zip" -o "$staging/xcodegen.zip"
 ditto -x -k "$staging/xcodegen.zip" "$staging/unpacked"
 
-binary=$(find "$staging/unpacked" -type f -name xcodegen -perm +111 | head -n 1)
+binary=$(find "$staging/unpacked" -type f -name xcodegen -perm -100 | head -n 1)
 [ -n "$binary" ] || {
   echo "error: pinned XcodeGen archive did not contain xcodegen" >&2
   exit 1
@@ -47,5 +48,6 @@ mkdir -p "$bin_dir" "$prefix/share"
 rm -rf "$share_dir"
 ditto "$presets" "$share_dir"
 install -m 755 "$binary" "$bin_dir/xcodegen"
+printf '%s\n' "$version" > "$marker"
 
 printf '%s\n' "$bin_dir"
