@@ -454,7 +454,7 @@ defmodule Minga.DoneGateTest do
     File.cp!(Path.join(@root, "test/fixtures/native_approval_geometry_observer.py"), fixture)
     File.chmod!(fixture, 0o755)
 
-    # The unit runner builds the Rust core from rust/ before the package suite; the fixture already holds the built library.
+    # The unit runner builds the Rust core before the package suite; the fixture already has the library.
     executable!(bin, "cargo", """
     [ "${PWD##*/}" = rust ] && [ "$*" = "build --locked --release -p minga-macos-core" ]
     """)
