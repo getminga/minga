@@ -196,14 +196,14 @@ def unpack_release(source, destination):
         raise ValueError("Archive is missing the minga root directory")
 
 
-def stage_tree(source, release_version, checker_target, root, gtk_renderer=None):
+def stage_tree(source, release_version, checker_target, root, source_revision, gtk_renderer=None):
     """Lay out the installed file tree and return the release build time."""
     private = root / "usr/lib"
     private.mkdir(parents=True)
     unpack_release(source, private)
     release = private / "minga"
     # The checker reports on stdout; keep stdout for the package paths alone.
-    command = [sys.executable, CHECKER, release, "--target", checker_target]
+    command = [sys.executable, CHECKER, release, "--target", checker_target, "--source-revision", source_revision]
     if gtk_renderer is not None:
         command += ["--gtk-renderer", gtk_renderer]
     subprocess.run(command, check=True, stdout=sys.stderr)
@@ -331,7 +331,7 @@ def pack_rpm(tree, contents, arch, epoch, destination):
         (top / "out/minga.rpm").replace(destination)
 
 
-def build(source, release_version, arch, output, gtk_renderer=None, deb_only=False):
+def build(source, release_version, arch, output, *, source_revision, gtk_renderer=None, deb_only=False):
     version = package_version(release_version)
     deb_arch, rpm_arch, checker_target = TARGETS[arch]
     # Make staging directories accessible after installation regardless of the
@@ -351,7 +351,7 @@ def build(source, release_version, arch, output, gtk_renderer=None, deb_only=Fal
     finals = [output / name for name in names]
     with tempfile.TemporaryDirectory(prefix="minga-packages-") as temporary:
         tree = Path(temporary) / "tree"
-        epoch = stage_tree(source, release_version, checker_target, tree, gtk_renderer)
+        epoch = stage_tree(source, release_version, checker_target, tree, source_revision, gtk_renderer)
         set_times(tree, epoch)
         output.mkdir(parents=True, exist_ok=True)
         # Publish only completed packages, keeping any previous output intact on failure.
@@ -377,13 +377,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="final native Linux headless .tar.gz")
     parser.add_argument("--version", required=True, help="the version in the release metadata")
+    parser.add_argument("--source-revision", required=True, help="archive source commit SHA in the current Git repository")
     parser.add_argument("--arch", required=True, choices=TARGETS, help="release target architecture")
     parser.add_argument("--output", type=Path, required=True, help="output directory")
     parser.add_argument("--gtk-renderer", type=Path, help="also package this native GTK4 renderer as the desktop minga package")
     parser.add_argument("--deb-only", action="store_true", help="skip making RPM packages")
     args = parser.parse_args()
     try:
-        for path in build(args.archive, args.version, args.arch, args.output, args.gtk_renderer, args.deb_only):
+        for path in build(args.archive, args.version, args.arch, args.output, source_revision=args.source_revision,
+                          gtk_renderer=args.gtk_renderer, deb_only=args.deb_only):
             print(path)
     except (OSError, ValueError, EOFError, OverflowError, tarfile.TarError,
             zlib.error, subprocess.CalledProcessError) as error:

@@ -154,10 +154,10 @@ defmodule Minga.Buffer.ChangeLogTest do
 
       log =
         ChangeLog.new()
-        |> ChangeLog.record_change(eof_shrink, 1, 0)
+        |> ChangeLog.record_change(eof_shrink, 1, 0, :formatter)
 
       assert {:ok, 0} = ChangeLog.rebase_scroll_line(log, 1, 0)
-      assert {:ok, 1, [{^eof_shrink, 1, 0}]} = ChangeLog.bounded_changes_since(log, 0)
+      assert {:ok, 1, [{^eof_shrink, 1, 0, :formatter}]} = ChangeLog.bounded_changes_since(log, 0)
     end
 
     test "returns :stale after ChangeLog.clear/1 and after scroll shift eviction (> 1000)" do

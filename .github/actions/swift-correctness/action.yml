@@ -116,7 +116,8 @@ runs:
           priv/minga-hook-runner
           priv/minga-run
           priv/minga-shell-output-reader
-        key: swift-rust-helpers-v1-${{ runner.arch }}-${{ inputs.macos-build }}-${{ inputs.xcode-build }}-${{ hashFiles('rust/minga-helpers/**', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
+          priv/minga-atomic-save
+        key: swift-rust-helpers-v1-${{ runner.arch }}-${{ inputs.macos-build }}-${{ inputs.xcode-build }}-${{ hashFiles('mix/compilers/minga_rust_helpers.ex', 'rust/minga-helpers/**', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
 
     # Keyed on the whole Rust workspace, so a path dependency the library gains later invalidates it without editing this key (ci.yml derives the same set from the manifests).
     - name: Restore built Rust macOS core
@@ -156,6 +157,7 @@ runs:
           priv/minga-hook-runner
           priv/minga-run
           priv/minga-shell-output-reader
+          priv/minga-atomic-save
         key: ${{ steps.rust-helpers.outputs.cache-primary-key }}
 
     - name: Save built Rust macOS core

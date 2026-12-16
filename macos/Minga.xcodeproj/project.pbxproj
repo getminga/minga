@@ -2716,7 +2716,7 @@
 			buildSettings = {
 				COMBINE_HIDPI_IMAGES = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path @executable_path/PackageFrameworks";
 				OTHER_SWIFT_FLAGS = "$(inherited) -package-name Minga";
 				PRODUCT_BUNDLE_IDENTIFIER = com.minga.NativeRenderPerformance;
 				PRODUCT_NAME = "minga-native-render-performance";
@@ -3158,7 +3158,7 @@
 			buildSettings = {
 				COMBINE_HIDPI_IMAGES = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path @executable_path/PackageFrameworks";
 				OTHER_SWIFT_FLAGS = "$(inherited) -package-name Minga";
 				PRODUCT_BUNDLE_IDENTIFIER = com.minga.NativeRenderPerformance;
 				PRODUCT_NAME = "minga-native-render-performance";

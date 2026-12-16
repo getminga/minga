@@ -2,7 +2,7 @@
 
 ## What This Is
 
-A native macOS GUI frontend for the Minga text editor. The BEAM (Elixir) process owns all editor logic: buffers, modes, commands, keymaps. This Swift process is a **renderer and input source only**. It receives structured data from the BEAM via a binary protocol on stdin, renders editor content with CoreText + Metal, renders chrome with native SwiftUI views, and writes keyboard/mouse/GUI events back to stdout.
+A native macOS GUI frontend for the Minga text editor. The BEAM (Elixir) process owns all editor logic: buffers, modes, commands, keymaps. This Swift process is a **renderer and input source only**. It receives structured data from the BEAM via a binary protocol, renders editor content with CoreText + Metal, renders chrome with native SwiftUI views, and writes keyboard/mouse/GUI events back on the same transport. When the BEAM launches the app (development), the protocol is the app's stdin and stdout. When the bundled app launches its embedded core (connected mode), `BEAMProcessManager` passes the core one end of a socketpair as stdin and the protocol runs both ways on it; the core's stdout and stderr are plain pipes drained into the log, so nothing the core prints can corrupt a frame.
 
 The BEAM is the single source of truth. This process is deliberately "dumb."
 
@@ -11,7 +11,7 @@ The BEAM is the single source of truth. This process is deliberately "dumb."
 ```
 BEAM (parent)                              Minga macOS (this process)
 ─────────────                              ────────────────────────────
-Port.Manager  ──stdin ({:packet,4})──►  ProtocolReader (background thread)
+Port.Manager  ──protocol ({:packet,4})──►  ProtocolReader (background thread)
                                               │
                                               ▼
                                         ProtocolDecoder (binary → RenderCommand enum)
@@ -36,12 +36,12 @@ EditorNSView (keyboard/mouse/IME)
 SwiftUI Views (clicks, text input)
       │
       ▼
-ProtocolEncoder ──stdout ({:packet,4})──►  Port.Manager
+ProtocolEncoder ──protocol ({:packet,4})──►  Port.Manager
 ```
 
 ### Data flow: BEAM → screen
 
-1. **ProtocolReader** reads the `{:packet, 4}` stream on a background thread through the shared Rust core's framer (`MingaInboundFramer` in `Packages/MingaRustCore`), which splits it into packets and decodes each into the core's deliveries
+1. **ProtocolReader** reads the `{:packet, 4}` stream from the protocol transport on a background thread through the shared Rust core's framer (`MingaInboundFramer` in `Packages/MingaRustCore`), which splits it into packets and decodes each into the core's deliveries
 2. **ProtocolDecoder** parses the same packet into `RenderCommand` enum cases (one enum per opcode) for Swift's staging, and both reach the main thread as one `InboundPacket` through `ProtocolEventHandoff`
 3. **CommandDispatcher** routes each command: metadata goes to `FrameState`, chrome data goes to `GUIState` sub-states, content goes to `GUIWindowContent`
 4. **CommandDispatcher** stages commands between `begin_frame` and `commit_frame` and checks their content. The one `EditorCoreSession` (`Protocol/FrameCommitAuthority.swift`, wrapping the Rust `MingaCoreSession`) decides the commit with Swift's verdict as an input; Swift publishes the frozen transaction only when the core applied the frame, then runs the frame's effects, and only then hands the core's `frame_applied` or `frame_rejected` to `ProtocolEncoder`. Swift never checks frame identity and never builds a status. The Metal renderer draws committed window content, and SwiftUI views reactively update from committed `@Observable` state.
@@ -52,7 +52,7 @@ ProtocolEncoder ──stdout ({:packet,4})──►  Port.Manager
 
 1. **EditorNSView** captures keyboard, mouse, and IME events
 2. **SwiftUI views** capture GUI actions (tab clicks, file tree clicks, picker selection, etc.)
-3. **ProtocolEncoder** encodes events as binary and writes to stdout
+3. **ProtocolEncoder** encodes events as binary and writes them to the protocol transport
 4. The BEAM's **MingaEditor.Frontend.Manager** decodes and dispatches
 
 ## Rendering Pipeline

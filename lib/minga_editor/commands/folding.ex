@@ -222,8 +222,7 @@ defmodule MingaEditor.Commands.Folding do
           [FoldRange.t()]
         ) :: state()
   defp apply_window_fold(state, window, line, action, parser_ranges) do
-    windows =
-      MingaEditor.WindowSync.sync_windows_entry(state.workspace.windows, window.id, :reveal)
+    windows = MingaEditor.WindowSync.sync_windows_entry(state.workspace.windows, window.id)
 
     windows =
       case action do
