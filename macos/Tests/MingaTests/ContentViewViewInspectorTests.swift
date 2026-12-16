@@ -109,8 +109,10 @@ extension ContentViewTests {
             )))
             focusDelta.append(.guiTextPresentation(windowID: id, presentationID: 1))
         }
+        // The frame spans two packets, so the focus-only rows delta is staged but not committed after the first.
+        harness.send([.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1)] + focusDelta, to: dispatcher)
         #expect(dispatcher.guiState.focusedFileIdentity == api)
-        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1, focusDelta), to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(
+        harness.send([.commitFrame(frameSeq: 2, seq: 0)], to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(
             Wire.DiagnosticsDrawer(
                 offer: diagnostics.offer, focused: false, selectedID: diagnostics.selectedID,
                 title: diagnostics.title, hints: [], empty: nil, rows: []

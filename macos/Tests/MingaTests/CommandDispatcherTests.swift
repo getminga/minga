@@ -1538,6 +1538,38 @@ struct CommandDispatcherRoutingTests {
         #expect(state.rows.isEmpty)
     }
 
+    @Test("A published output drawer affects the shell and window overlays; diagnostics and quickfix affect only the shell")
+    @MainActor func listDrawerPublicationImpact() {
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        func superseded(by frameSeq: UInt32) -> [GUIFrameImpact] {
+            gui.presentationMetrics.snapshot()
+                .filter { $0.outcome == .superseded && $0.frame.frameSeq == frameSeq - 1 }
+                .map(\.domain)
+        }
+
+        // The keyframe's theme affects every domain, so each later frame supersedes exactly the domains its drawer affects.
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.outputDrawer(OutputDrawerFixture.update(rows: [OutputDrawerFixture.row(1)])))
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.outputDrawer(OutputDrawerFixture.update(selected: 1, replace: false)))
+        #expect(gui.outputDrawerState.presentation?.selectedID == 1)
+        #expect(superseded(by: 2) == [.shell, .windowOverlay])
+
+        let diagnostics = Wire.DiagnosticsDrawer(offer: 5, focused: true, selectedID: 0, title: "Diagnostics", hints: [], empty: nil, rows: [])
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(diagnostics))
+        #expect(gui.diagnosticsDrawerState.drawer.offer == 5)
+        #expect(superseded(by: 3) == [.shell])
+
+        let quickfix = Wire.QuickfixDrawer(offer: 8, focused: true, selectedID: 0, currentID: 0, title: "Quickfix", hints: [], rows: [])
+        harness.send(CoreFrameHarness.delta(frameSeq: 4, base: 3), to: dispatcher, coreOnly: CoreFrameHarness.quickfixDrawer(quickfix))
+        #expect(gui.quickfixDrawerState.drawer.offer == 8)
+        #expect(superseded(by: 4) == [.shell])
+
+        // A frame that sends no drawer affects none of these domains.
+        harness.send(CoreFrameHarness.delta(frameSeq: 5, base: 4), to: dispatcher)
+        #expect(superseded(by: 5).isEmpty)
+    }
+
     @Test("guiWindowContent stores content in guiState")
     @MainActor func guiWindowContentRouting() throws {
         let (dispatcher, gui) = makeDispatcher()

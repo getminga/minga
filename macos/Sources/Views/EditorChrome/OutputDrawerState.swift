@@ -79,6 +79,29 @@ public final class OutputDrawerState {
 
         /// The id of row `position`, without reading its text.
         public func id(at position: Int) -> UInt32 { idAt(position) }
+
+        /// The first row's id, without reading the row.
+        public var firstID: UInt32? { isEmpty ? nil : idAt(0) }
+
+        /// The newest row's id, without reading the row.
+        public var lastID: UInt32? { isEmpty ? nil : idAt(rowCount - 1) }
+
+        /// Each row's position and id, which is what a list needs to lay out and identify rows it has not drawn yet; read a row's text only when drawing it.
+        public var refs: Refs { Refs(rows: self) }
+
+        /// One row's position in these rows and its id.
+        nonisolated public struct Ref: Identifiable, Sendable {
+            public let index: Int
+            public let id: UInt32
+        }
+
+        /// The rows' positions and ids, read without reading any row's text.
+        nonisolated public struct Refs: RandomAccessCollection, Sendable {
+            let rows: Rows
+            public var startIndex: Int { 0 }
+            public var endIndex: Int { rows.count }
+            public subscript(position: Int) -> Ref { Ref(index: position, id: rows.id(at: position)) }
+        }
     }
 
     public private(set) var presentation: Presentation?
@@ -96,6 +119,12 @@ public final class OutputDrawerState {
     public func hide() {
         if presentation != nil { presentation = nil }
         if !rows.isEmpty { rows = Rows() }
+    }
+
+    /// Whether the committed list holds row `id`, without reading the row.
+    public func contains(id: UInt32) -> Bool {
+        let index = lowerBound(id)
+        return index != rows.endIndex && rows.id(at: index) == id
     }
 
     /// Finds a row in the exact committed, already filtered list.
