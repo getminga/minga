@@ -364,6 +364,37 @@ typedef struct MingaSettlement {
 /** Creates a framer refusing packets longer than `max_packet_bytes` (capped at the wire maximum). */
 MingaInboundFramer *minga_framer_new(size_t max_packet_bytes);
 
+/** The ceilings an open transaction may grow to while a framer retains it. */
+typedef struct MingaTransactionLimits {
+    uint64_t commands;
+    uint64_t staged_bytes;
+    /** Encoded bytes from begin_frame through the latest command, against the advertised frame byte limit. */
+    uint64_t wire_bytes;
+    uint64_t rows;
+    uint64_t spans;
+    uint64_t overlays;
+    uint64_t splice_entries;
+    uint64_t locator_entries;
+} MingaTransactionLimits;
+
+/** The structural dimensions Swift's decoder charges. */
+typedef struct MingaStructuralWeight {
+    uint64_t rows;
+    uint64_t spans;
+    uint64_t overlays;
+    uint64_t splice_entries;
+    uint64_t locator_entries;
+} MingaStructuralWeight;
+
+/** Writes the production transaction limits to `out`. Safe with NULL. */
+void minga_transaction_limits_default(MingaTransactionLimits *out);
+
+/** Creates a framer whose open transactions may grow only to `*limits` (NULL: the production limits). Tests use it to hold the framer and Swift's staging to the same limits. */
+MingaInboundFramer *minga_framer_new_with_limits(size_t max_packet_bytes, const MingaTransactionLimits *limits);
+
+/** Test seam: sums the structural weight of every command in one packet payload. Returns false when the payload does not decode. */
+bool minga_structural_weight(const uint8_t *bytes, size_t len, MingaStructuralWeight *out);
+
 /** Frees a framer. Safe with NULL. */
 void minga_framer_free(MingaInboundFramer *framer);
 

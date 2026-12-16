@@ -41,15 +41,15 @@ pub fn frame_packet4(payload: &[u8]) -> Option<Vec<u8>> {
 /// Default macOS GUI capabilities (format 2).
 pub fn default_macos_capabilities() -> Capabilities {
     Capabilities {
-        frontend_type: 1,                  // FRONTEND_NATIVE_GUI
-        color_depth: 2,                    // COLOR_RGB
-        unicode_width: 1,                  // UNICODE_15
-        image_support: 3,                  // IMAGE_NATIVE
-        float_support: 1,                  // FLOAT_NATIVE
-        text_rendering: 1,                 // TEXT_PROPORTIONAL
-        semantic_ui: 1,                    // SEMANTIC_UI_ENABLED
-        resource_policy_version: 1,        // RESOURCE_POLICY_VERSION
-        max_frame_bytes: 64 * 1024 * 1024, // RESOURCE_MAX_FRAME_BYTES
+        frontend_type: 1,           // FRONTEND_NATIVE_GUI
+        color_depth: 2,             // COLOR_RGB
+        unicode_width: 1,           // UNICODE_15
+        image_support: 3,           // IMAGE_NATIVE
+        float_support: 1,           // FLOAT_NATIVE
+        text_rendering: 1,          // TEXT_PROPORTIONAL
+        semantic_ui: 1,             // SEMANTIC_UI_ENABLED
+        resource_policy_version: 1, // RESOURCE_POLICY_VERSION
+        max_frame_bytes: crate::weight::MAX_FRAME_BYTES,
         max_frame_commands: 0,
         max_window_rows: 0,
         v3: None,

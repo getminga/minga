@@ -26,6 +26,15 @@ public final class MingaInboundFramer: @unchecked Sendable {
         handle = created
     }
 
+    /// Creates a framer whose open transactions may grow only to `limits`. Tests use it to hold the framer and Swift's staging to the same limits.
+    public init(maxPacketBytes: Int, limits: MingaTransactionLimits) {
+        var raw = limits.raw
+        guard let created = minga_framer_new_with_limits(max(0, maxPacketBytes), &raw) else {
+            preconditionFailure("minga_framer_new_with_limits returned NULL")
+        }
+        handle = created
+    }
+
     deinit {
         minga_framer_free(handle)
     }
@@ -155,4 +164,70 @@ public enum MingaSettleStep: Sendable, Equatable {
     case settled(MingaFrameSettlement)
     /// The next waiting frame is newer than the one Swift staged: the core abandoned Swift's frame earlier and has nothing for it. Nothing was consumed.
     case unmatched
+}
+
+/// The ceilings an open transaction may grow to while the framer retains it: the commands and text Swift's staging counted, the frame byte limit macOS advertises, and the structural dimensions of `FrameResourceWeight`.
+public struct MingaTransactionLimits: Sendable, Equatable {
+    public var commands: Int
+    public var stagedBytes: Int
+    public var wireBytes: Int
+    public var structural: MingaStructuralWeight
+
+    public init(commands: Int, stagedBytes: Int, wireBytes: Int, structural: MingaStructuralWeight) {
+        self.commands = commands
+        self.stagedBytes = stagedBytes
+        self.wireBytes = wireBytes
+        self.structural = structural
+    }
+
+    /// The limits every production framer uses.
+    public static var production: MingaTransactionLimits {
+        var raw = CMingaMacosCore.MingaTransactionLimits()
+        minga_transaction_limits_default(&raw)
+        return MingaTransactionLimits(
+            commands: Int(raw.commands), stagedBytes: Int(raw.staged_bytes), wireBytes: Int(raw.wire_bytes),
+            structural: MingaStructuralWeight(
+                rows: Int(raw.rows), spans: Int(raw.spans), overlays: Int(raw.overlays),
+                spliceEntries: Int(raw.splice_entries), locatorEntries: Int(raw.locator_entries)
+            )
+        )
+    }
+
+    var raw: CMingaMacosCore.MingaTransactionLimits {
+        CMingaMacosCore.MingaTransactionLimits(
+            commands: UInt64(commands), staged_bytes: UInt64(stagedBytes), wire_bytes: UInt64(wireBytes),
+            rows: UInt64(structural.rows), spans: UInt64(structural.spans), overlays: UInt64(structural.overlays),
+            splice_entries: UInt64(structural.spliceEntries), locator_entries: UInt64(structural.locatorEntries)
+        )
+    }
+}
+
+/// The structural dimensions of `FrameResourceWeight` that the framer charges as it retains a transaction.
+public struct MingaStructuralWeight: Sendable, Equatable {
+    public var rows: Int
+    public var spans: Int
+    public var overlays: Int
+    public var spliceEntries: Int
+    public var locatorEntries: Int
+
+    public init(rows: Int, spans: Int, overlays: Int, spliceEntries: Int, locatorEntries: Int) {
+        self.rows = rows
+        self.spans = spans
+        self.overlays = overlays
+        self.spliceEntries = spliceEntries
+        self.locatorEntries = locatorEntries
+    }
+
+    /// Test seam: the core's structural weight of every command in one packet payload, or nil when the payload does not decode.
+    public static func of(payload: Data) -> MingaStructuralWeight? {
+        var raw = CMingaMacosCore.MingaStructuralWeight()
+        let decoded = payload.withUnsafeBytes { bytes in
+            minga_structural_weight(bytes.baseAddress?.assumingMemoryBound(to: UInt8.self), bytes.count, &raw)
+        }
+        guard decoded else { return nil }
+        return MingaStructuralWeight(
+            rows: Int(raw.rows), spans: Int(raw.spans), overlays: Int(raw.overlays),
+            spliceEntries: Int(raw.splice_entries), locatorEntries: Int(raw.locator_entries)
+        )
+    }
 }

@@ -1,6 +1,7 @@
 import Foundation
 import MingaCore
 import MingaProtocol
+import MingaRustCore
 import MingaUI
 import Testing
 
@@ -31,6 +32,117 @@ struct VerdictParityTests {
             dispatcher.dispatch(harness.recorded(packet))
         }
         return (harness, results)
+    }
+
+    /// The structural dimensions both sides bound, as the core's framer and Swift's `FrameResourceWeight` name them.
+    private static let structuralDimensions: [(name: String, core: WritableKeyPath<MingaStructuralWeight, Int>, swift: WritableKeyPath<FrameResourceWeight, Int>)] = [
+        ("rows", \.rows, \.rows),
+        ("spans", \.spans, \.spans),
+        ("overlays", \.overlays, \.overlays),
+        ("spliceEntries", \.spliceEntries, \.spliceEntries),
+        ("locatorEntries", \.locatorEntries, \.locatorEntries),
+    ]
+
+    @Test("the framer's production transaction limits are Swift's staging limits and the advertised frame bytes")
+    func productionLimitsMatchSwiftStaging() {
+        let core = MingaTransactionLimits.production
+        let staging = FrameResourcePolicy.default.staging.weight
+        #expect(core.commands == staging.commands)
+        #expect(core.stagedBytes == staging.ownedUTF8Bytes)
+        #expect(core.wireBytes == Int(RESOURCE_MAX_FRAME_BYTES))
+        for dimension in Self.structuralDimensions {
+            #expect(core.structural[keyPath: dimension.core] == staging[keyPath: dimension.swift], "\(dimension.name)")
+        }
+    }
+
+    /// The framer charges each structural dimension what Swift's decoder charges for the same bytes, so the same limit gives the same verdict.
+    @Test("the core charges every corpus packet the structural weight Swift's decoder charges")
+    func structuralWeightMatchesSwiftDecoder() throws {
+        var exercised = Set<String>()
+        var checked = 0
+        for entry in conformanceSwiftEntries where entry.category != "pixels" {
+            for packet in try Self.corpusPackets(entry) {
+                guard let swift = try? decodeFrame(from: packet), let core = MingaStructuralWeight.of(payload: packet) else { continue }
+                checked += 1
+                for dimension in Self.structuralDimensions {
+                    #expect(core[keyPath: dimension.core] == swift.resourceWeight[keyPath: dimension.swift], "\(entry.name) \(dimension.name)")
+                    if core[keyPath: dimension.core] > 0 { exercised.insert(dimension.name) }
+                }
+            }
+        }
+        #expect(checked > 100)
+        #expect(exercised == Set(Self.structuralDimensions.map(\.name)), "the corpus exercises \(exercised.sorted())")
+    }
+
+    /// A corpus keyframe that commits on its own, split so its commit arrives in a second packet: the framer holds the transaction open across the packet boundary.
+    private static func splitKeyframe() throws -> (body: Data, commit: Data, weight: MingaStructuralWeight) {
+        let commitSize = try #require({ if case .sized(let size) = commandSize([OP_COMMIT_FRAME] + [UInt8](repeating: 0, count: 64)) { size } else { nil } }())
+        for entry in conformanceSwiftEntries where entry.category != "pixels" {
+            for packet in try corpusPackets(entry) where packet.first == OP_BEGIN_FRAME && packet.count > commitSize {
+                let split = packet.count - commitSize
+                guard packet[packet.startIndex + split] == OP_COMMIT_FRAME,
+                      let weight = MingaStructuralWeight.of(payload: packet), weight.rows > 0 else { continue }
+                let (harness, _) = replay([packet])
+                guard harness.statusOpcodes == [OP_FRAME_APPLIED] else { continue }
+                return (Data(packet.prefix(split)), Data(packet.suffix(commitSize)), weight)
+            }
+        }
+        Issue.record("no corpus keyframe with rows that applies on its own")
+        throw CancellationError()
+    }
+
+    /// Settles a split keyframe with the core's framer held to `core` and Swift's staging to `swift`.
+    private static func settleSplit(
+        _ keyframe: (body: Data, commit: Data, weight: MingaStructuralWeight),
+        core: MingaTransactionLimits, swift: FrameResourcePolicy
+    ) -> (statuses: [UInt8], results: [FrameTransactionResult], disagreements: [String]) {
+        let harness = CoreFrameHarness(limits: core)
+        let dispatcher = harness.makeDispatcher(guiState: GUIState(), resourcePolicy: swift)
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+        dispatcher.dispatch(harness.recorded(keyframe.body))
+        dispatcher.dispatch(harness.recorded(keyframe.commit))
+        return (harness.statusOpcodes, results, harness.core.disagreements.map(EditorCoreSession.disagreementMessage))
+    }
+
+    @Test("a transaction exactly at a structural limit is accepted by both validators, and one over it is refused by both, once")
+    func structuralLimitParity() throws {
+        let keyframe = try Self.splitKeyframe()
+        var checked = 0
+        for dimension in Self.structuralDimensions where keyframe.weight[keyPath: dimension.core] > 0 {
+            let exact = keyframe.weight[keyPath: dimension.core]
+            for (limit, applies) in [(exact, true), (exact - 1, false)] {
+                var core = MingaTransactionLimits.production
+                core.structural[keyPath: dimension.core] = limit
+                var staging = FrameResourcePolicy.default.staging.weight
+                staging[keyPath: dimension.swift] = limit
+                let defaults = FrameResourcePolicy.default
+                let policy = FrameResourcePolicy(wire: defaults.wire, decode: defaults.decode, staging: .init(weight: staging), resident: defaults.resident)
+
+                // Each validator on its own, the other held to production limits, so neither verdict can come from the other.
+                let coreAlone = Self.settleSplit(keyframe, core: core, swift: .default)
+                let swiftAlone = Self.settleSplit(keyframe, core: .production, swift: policy)
+                let both = Self.settleSplit(keyframe, core: core, swift: policy)
+
+                let label = "\(dimension.name) limit \(limit) of \(exact)"
+                let resourcePolicy = GeneratedProtocol.FrameRejectionReason.resourcePolicy.rawValue
+                let terminal = GeneratedProtocol.FrameRejectionDisposition.terminalFrontendFailure.rawValue
+                for (side, run) in [("core alone", coreAlone), ("Swift alone", swiftAlone), ("both", both)] {
+                    #expect(run.disagreements.isEmpty, "\(label) \(side): \(run.disagreements)")
+                    #expect(run.statuses == [applies ? OP_FRAME_APPLIED : OP_FRAME_REJECTED], "\(label) \(side)")
+                    switch (applies, run.results.first, run.results.count) {
+                    case (true, .applied?, 1):
+                        break
+                    case (false, .rejected(_, _, _, let reason, let disposition)?, 1):
+                        #expect(reason == resourcePolicy && disposition == terminal, "\(label) \(side)")
+                    default:
+                        Issue.record("\(label) \(side): \(run.results)")
+                    }
+                }
+            }
+            checked += 1
+        }
+        #expect(checked >= 2)
     }
 
     @Test("the corpus produces no validator disagreement", arguments: conformanceSwiftEntries.filter { $0.category != "pixels" })

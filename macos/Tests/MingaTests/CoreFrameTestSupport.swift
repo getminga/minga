@@ -9,12 +9,15 @@ import MingaUI
 final class CoreFrameHarness {
     let core: EditorCoreSession
     private let recorder: StatusRecorder
-    private let framer = MingaInboundFramer(maxPacketBytes: Int(UInt32.max))
+    private let framer: MingaInboundFramer
 
     /// The opcode of each length-prefixed status packet the core wrote, in order.
     var statusOpcodes: [UInt8] { recorder.packets.compactMap { $0.count > 4 ? $0[$0.startIndex + 4] : nil } }
 
-    init() {
+    /// `limits` holds the core's framer to other transaction limits than production's, as a test holds Swift's staging to the same ones.
+    init(limits: MingaTransactionLimits? = nil) {
+        framer = limits.map { MingaInboundFramer(maxPacketBytes: Int(UInt32.max), limits: $0) }
+            ?? MingaInboundFramer(maxPacketBytes: Int(UInt32.max))
         let recorder = StatusRecorder()
         self.recorder = recorder
         core = EditorCoreSession { recorder.packets.append($0) }

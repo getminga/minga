@@ -4,7 +4,7 @@
 //! across FFI calls, without spawning reader threads. The macOS reader thread is
 //! the only thing that frames the BEAM's stream.
 
-use minga_model::FrameLimits;
+use crate::weight::{StructuralWeight, TransactionLimits};
 use minga_model::connection::{DecodeFailure, Delivery, FailureCause, Frame};
 use minga_model::limits::{checked_budget_add, command_staged_bytes};
 use minga_wire::codec::ErrorKind;
@@ -57,8 +57,8 @@ impl PacketAssembler {
         }
     }
 
-    /// A framer whose open transactions may grow only to `limits`; production uses [`FrameLimits::DEFAULT`].
-    pub fn with_limits(max_packet_bytes: usize, limits: FrameLimits) -> Self {
+    /// A framer whose open transactions may grow only to `limits`; production uses [`TransactionLimits::DEFAULT`].
+    pub fn with_limits(max_packet_bytes: usize, limits: TransactionLimits) -> Self {
         let mut framer = Self::new(max_packet_bytes);
         framer.assembler.limits = limits;
         framer
@@ -133,8 +133,8 @@ struct Assembler {
     pos: usize,
     open: Option<Staged>,
     discarding: bool,
-    /// The ceilings an open transaction may grow to. Swift's staging enforced the same ones (`FrameResourcePolicy.default.staging`) before the core assembled frames, so a transaction over them is never retained.
-    limits: FrameLimits,
+    /// The ceilings an open transaction may grow to (`crate::weight`), so a transaction over them is never retained.
+    limits: TransactionLimits,
     over_budget: Vec<(u32, u32)>,
 }
 
@@ -144,7 +144,7 @@ impl Default for Assembler {
             pos: 0,
             open: None,
             discarding: false,
-            limits: FrameLimits::DEFAULT,
+            limits: TransactionLimits::DEFAULT,
             over_budget: Vec::new(),
         }
     }
@@ -155,6 +155,9 @@ struct Staged {
     begin: BeginFrame,
     commands: Vec<Command>,
     staged_bytes: usize,
+    /// Encoded bytes from `begin_frame` through the last command read, including commands the framer skips.
+    wire_bytes: usize,
+    structural: StructuralWeight,
 }
 
 impl Assembler {
@@ -173,6 +176,20 @@ impl Assembler {
                 Ok(span) => span,
                 Err(error) => return Some(self.fail(packet.len(), error)),
             };
+            // The frame byte limit is charged before the command is decoded, so an oversized transaction never allocates its next command.
+            if span.opcode != opcodes::BEGIN_FRAME
+                && span.opcode != opcodes::RESET_PROBE
+                && let Some(staged) = &mut self.open
+            {
+                match checked_budget_add(
+                    staged.wire_bytes,
+                    span.end - span.start,
+                    self.limits.wire_bytes,
+                ) {
+                    Ok(bytes) => staged.wire_bytes = bytes,
+                    Err(_) => return Some(self.over_budget(span.opcode, span.start)),
+                }
+            }
             if span.name().is_none() {
                 self.pos = span.end;
                 continue;
@@ -197,6 +214,8 @@ impl Assembler {
                         begin,
                         commands: Vec::new(),
                         staged_bytes: 0,
+                        wire_bytes: span.end - span.start,
+                        structural: StructuralWeight::default(),
                     });
                 }
                 Command::ResetProbe(probe) => {
@@ -224,19 +243,26 @@ impl Assembler {
                         Some(staged) => {
                             let within =
                                 checked_budget_add(staged.commands.len(), 1, self.limits.commands)
+                                    .ok()
                                     .and_then(|_| {
                                         checked_budget_add(
                                             staged.staged_bytes,
                                             command_staged_bytes(&command),
-                                            self.limits.staging_bytes,
+                                            self.limits.staged_bytes,
                                         )
-                                    });
+                                        .ok()
+                                    })
+                                    .zip(staged.structural.checked_add(
+                                        StructuralWeight::of(&command),
+                                        self.limits.structural,
+                                    ));
                             match within {
-                                Ok(bytes) => {
+                                Some((bytes, structural)) => {
                                     staged.staged_bytes = bytes;
+                                    staged.structural = structural;
                                     staged.commands.push(command);
                                 }
-                                Err(_) => {
+                                None => {
                                     if !outside.is_empty() {
                                         // Unreachable while a transaction is open; kept so wire order can never be broken.
                                         return Some(Delivery::Commands(outside));

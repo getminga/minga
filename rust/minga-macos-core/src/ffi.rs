@@ -663,6 +663,154 @@ pub extern "C" fn minga_framer_new(max_packet_bytes: usize) -> *mut MingaInbound
     .unwrap_or(ptr::null_mut())
 }
 
+/// The ceilings an open transaction may grow to while a framer retains it (`crate::weight::TransactionLimits`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaTransactionLimits {
+    pub commands: u64,
+    pub staged_bytes: u64,
+    pub wire_bytes: u64,
+    pub rows: u64,
+    pub spans: u64,
+    pub overlays: u64,
+    pub splice_entries: u64,
+    pub locator_entries: u64,
+}
+
+/// The structural dimensions Swift's decoder charges, as `MingaTransactionLimits` names them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaStructuralWeight {
+    pub rows: u64,
+    pub spans: u64,
+    pub overlays: u64,
+    pub splice_entries: u64,
+    pub locator_entries: u64,
+}
+
+impl From<crate::weight::TransactionLimits> for MingaTransactionLimits {
+    fn from(limits: crate::weight::TransactionLimits) -> Self {
+        let s = limits.structural;
+        Self {
+            commands: limits.commands as u64,
+            staged_bytes: limits.staged_bytes as u64,
+            wire_bytes: limits.wire_bytes as u64,
+            rows: s.rows as u64,
+            spans: s.spans as u64,
+            overlays: s.overlays as u64,
+            splice_entries: s.splice_entries as u64,
+            locator_entries: s.locator_entries as u64,
+        }
+    }
+}
+
+impl From<MingaTransactionLimits> for crate::weight::TransactionLimits {
+    fn from(limits: MingaTransactionLimits) -> Self {
+        let size = |v: u64| usize::try_from(v).unwrap_or(usize::MAX);
+        Self {
+            commands: size(limits.commands),
+            staged_bytes: size(limits.staged_bytes),
+            wire_bytes: size(limits.wire_bytes),
+            structural: crate::weight::StructuralWeight {
+                rows: size(limits.rows),
+                spans: size(limits.spans),
+                overlays: size(limits.overlays),
+                splice_entries: size(limits.splice_entries),
+                locator_entries: size(limits.locator_entries),
+            },
+        }
+    }
+}
+
+/// Writes the production transaction limits to `out`. Safe with NULL.
+///
+/// # Safety
+/// If non-null, `out` must be valid for one write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_transaction_limits_default(out: *mut MingaTransactionLimits) {
+    if !out.is_null() {
+        // SAFETY: the caller guarantees `out` is valid for one write.
+        unsafe { out.write(crate::weight::TransactionLimits::DEFAULT.into()) };
+    }
+}
+
+/// Creates a framer like `minga_framer_new` whose open transactions may grow only to `*limits`. Tests use it to hold the framer and Swift's staging to the same limits; NULL `limits` means the production ones.
+///
+/// # Safety
+/// If non-null, `limits` must be valid for one read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_framer_new_with_limits(
+    max_packet_bytes: usize,
+    limits: *const MingaTransactionLimits,
+) -> *mut MingaInboundFramer {
+    let limits = if limits.is_null() {
+        crate::weight::TransactionLimits::DEFAULT
+    } else {
+        // SAFETY: the caller guarantees a non-null `limits` is valid for one read.
+        unsafe { limits.read() }.into()
+    };
+    catch_unwind(|| {
+        Box::into_raw(Box::new(MingaInboundFramer(PacketAssembler::with_limits(
+            max_packet_bytes,
+            limits,
+        ))))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Test seam: sums the structural weight of every command in one packet payload into `out`. Returns false, writing nothing, when the payload does not decode.
+///
+/// # Safety
+/// `bytes` must be valid for `len` reads (or `len` 0), and a non-null `out` valid for one write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_structural_weight(
+    bytes: *const u8,
+    len: usize,
+    out: *mut MingaStructuralWeight,
+) -> bool {
+    if out.is_null() || (bytes.is_null() && len > 0) {
+        return false;
+    }
+    let payload: &[u8] = if len == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller guarantees `bytes` is valid for `len` reads.
+        unsafe { slice::from_raw_parts(bytes, len) }
+    };
+    let weight = catch_unwind(|| {
+        let mut total = crate::weight::StructuralWeight::default();
+        let mut pos = 0;
+        while pos < payload.len() {
+            let span = minga_wire::next_command(payload, pos).ok()?;
+            if span.name().is_some() {
+                let (command, _) = minga_wire::decode_command(payload, span.start).ok()?;
+                let w = crate::weight::StructuralWeight::of(&command);
+                total.rows += w.rows;
+                total.spans += w.spans;
+                total.overlays += w.overlays;
+                total.splice_entries += w.splice_entries;
+                total.locator_entries += w.locator_entries;
+            }
+            pos = span.end;
+        }
+        Some(total)
+    })
+    .ok()
+    .flatten();
+    let Some(w) = weight else { return false };
+    // SAFETY: `out` is non-null and the caller guarantees it is valid for one write.
+    unsafe {
+        out.write(MingaStructuralWeight {
+            rows: w.rows as u64,
+            spans: w.spans as u64,
+            overlays: w.overlays as u64,
+            splice_entries: w.splice_entries as u64,
+            locator_entries: w.locator_entries as u64,
+        })
+    };
+    true
+}
+
 /// Frees a framer. Safe with NULL.
 ///
 /// # Safety
