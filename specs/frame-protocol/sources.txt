@@ -43,6 +43,12 @@ macos/Sources/EditorCoreLifecycle.swift
 macos/Sources/MingaApp.swift
 macos/Sources/ContentView.swift
 macos/Sources/Views/Editor/EditorNSView.swift
+# The macOS shared core, which frames the stream on the reader thread, decides each frame's commit with Swift's content verdict as an input to its check, builds the status and the effects, and hands them to Swift over FFI (#5802). The Swift session wrapper carries the verdict in and the status and effects out.
+rust/minga-macos-core/src/state.rs
+rust/minga-macos-core/src/stream.rs
+rust/minga-macos-core/src/ffi.rs
+rust/minga-macos-core/src/encode.rs
+macos/Packages/MingaRustCore/Sources/MingaRustCore/MingaCoreSession.swift
 # The Rust client: the connection (reader thread, one-slot handoff, writer thread) and the state crate's apply path. Every file under the state crate's src/ is listed through one glob, because frame.rs validate stages each command through window.rs, store.rs, semantics.rs, conversation.rs and pure/, and a file added later joins that path without anyone remembering to list it.
 rust/minga-model/src/**
 # The GTK app's part of applying and acknowledging a frame: its handler calls Model::handle_checked, installs chrome, and resolves authorship. Each glob ends in "*" after the file's stem, so it covers the file and a module directory of the same name.
