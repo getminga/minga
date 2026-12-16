@@ -2249,6 +2249,12 @@ extension SwiftRustDifferentialTests {
         for golden in goldens {
             var rust = MingaCoreSession()
             let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+            if Self.refusesText(golden) {
+                // Queue and Help text must be UTF-8, as Swift's retired decoders required; the BEAM's byte-preserving golden is refused whole.
+                #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(golden.name): refused")
+                #expect(rust.chromeSnapshot().agentQueue == nil && rust.chromeSnapshot().agentHelp == nil, "\(golden.name): nothing shown")
+                continue
+            }
             #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
             let snapshot = rust.chromeSnapshot()
             switch golden.message {
@@ -2792,6 +2798,25 @@ extension SwiftRustDifferentialTests {
         }
     }
 
+    /// Whether `golden` is a queue or Help whose text, outside the queue's shared empty state, is not UTF-8: the core refuses it.
+    private static func refusesText(_ golden: OverlayGolden) -> Bool {
+        guard golden.message == "gui_agent_queue" || golden.message == "gui_agent_help" else { return false }
+        func invalid(_ value: Any?) -> Bool {
+            switch value {
+            case let raw as [String: Any] where raw["base64"] != nil:
+                let bytes = (raw["base64"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
+                return String(data: bytes, encoding: .utf8) == nil
+            case let object as [String: Any]:
+                return object.contains { key, value in key != "Empty" && invalid(value) }
+            case let array as [Any]:
+                return array.contains { invalid($0) }
+            default:
+                return false
+            }
+        }
+        return invalid(golden.expected)
+    }
+
     @Test("Suite 3e: the tasks drawer, task review, agent queue, agent help and surface layout come from the snapshot byte for byte as the BEAM encoded them")
     func agentSurfaceGoldenParity() throws {
         let goldens = try Self.loadAgentGoldens()
@@ -2799,6 +2824,12 @@ extension SwiftRustDifferentialTests {
         for golden in goldens {
             var rust = MingaCoreSession()
             let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+            if Self.refusesText(golden) {
+                // Queue and Help text must be UTF-8, as Swift's retired decoders required; the BEAM's byte-preserving golden is refused whole.
+                #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(golden.name): refused")
+                #expect(rust.chromeSnapshot().agentQueue == nil && rust.chromeSnapshot().agentHelp == nil, "\(golden.name): nothing shown")
+                continue
+            }
             #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
             let snapshot = rust.chromeSnapshot()
             switch golden.message {
@@ -2832,6 +2863,7 @@ extension SwiftRustDifferentialTests {
         var revision: UInt64 = 1
         var kind: UInt8 = 0
         var sendNow: UInt8 = 0
+        var preview = Data("preview".utf8)
     }
 
     /// `gui_agent_queue` with one pending row and one hint, as given.
@@ -2851,7 +2883,8 @@ extension SwiftRustDifferentialTests {
         appendU64(&body, row.revision)
         body.append(row.kind)
         appendString8(&body, "1")
-        appendString16(&body, "preview")
+        appendU16(&body, UInt16(row.preview.count))
+        body.append(row.preview)
         appendU16(&body, 0)
         appendU16(&body, 0)
         body.append(row.sendNow)
@@ -2862,6 +2895,21 @@ extension SwiftRustDifferentialTests {
         appendString16(&body, "")
         body.append(contentsOf: [0, 0])
         return len32Command(OP_GUI_AGENT_QUEUE, body)
+    }
+
+    /// Visible `gui_agent_help` with one group of the given bindings, raw bytes as given.
+    private static func agentHelpCmd(title: Data = Data("Chat".utf8), bindings: [(key: Data, description: Data)]) -> Data {
+        var body = Data([1, 1, 1])
+        appendU16(&body, UInt16(title.count))
+        body.append(title)
+        body.append(UInt8(bindings.count))
+        for binding in bindings {
+            body.append(UInt8(binding.key.count))
+            body.append(binding.key)
+            appendU16(&body, UInt16(binding.description.count))
+            body.append(binding.description)
+        }
+        return len32Command(OP_GUI_AGENT_HELP, body)
     }
 
     /// One review node as the BEAM frames it, with one field.
@@ -2904,11 +2952,26 @@ extension SwiftRustDifferentialTests {
         return len32Command(OP_GUI_TASK_REVIEW, body)
     }
 
+    @Test("Suite 3e: Help longer than 65,535 bytes comes from the snapshot whole, not truncated")
+    func largeHelpFromSnapshot() throws {
+        let long = String(repeating: "b", count: 40_000)
+        var rust = MingaCoreSession()
+        let command = Self.agentHelpCmd(title: Data("Large help".utf8), bindings: [
+            (Data("a".utf8), Data(String(repeating: "a", count: 40_000).utf8)), (Data("b".utf8), Data(long.utf8)),
+        ])
+        #expect(command.count > 65_535)
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([command]))).framesCommitted == 1)
+        let groups = try #require(rust.chromeSnapshot().agentHelp)
+        #expect(groups.map(\.title) == ["Large help"])
+        #expect(groups.first?.bindings.map(\.key) == ["a", "b"])
+        #expect(groups.first?.bindings.last?.description == long)
+    }
+
     @Test("Suite 3e: each agent surface is applied once, review nodes keep their identity under metadata updates, snapshots never change under later frames, and the core refuses what Swift's retired decoders refused")
     func agentSurfaceIdentityAndRefusalParity() throws {
         let goldens = try Self.loadAgentGoldens()
         let drawer = try Self.golden("gui_tasks_drawer.rows_and_diff", in: goldens)
-        let queue = try Self.golden("gui_agent_queue.messages", in: goldens)
+        let queue = try Self.golden("gui_agent_queue.empty_state", in: goldens)
         let help = try Self.golden("gui_agent_help.visible_groups", in: goldens)
         let layout = try Self.golden("gui_surface_layout.typical", in: goldens)
         let review = try Self.golden("gui_task_review.nodes", in: goldens)
@@ -2961,6 +3024,9 @@ extension SwiftRustDifferentialTests {
             ("queue row revision 0", Self.agentQueueCmd(row: QueueRowBytes(revision: 0))),
             ("queue row kind 2", Self.agentQueueCmd(row: QueueRowBytes(kind: 2))),
             ("queue row send-now 2", Self.agentQueueCmd(row: QueueRowBytes(sendNow: 2))),
+            ("queue row preview not UTF-8", Self.agentQueueCmd(row: QueueRowBytes(preview: Data([0x62, 0xFF, 0xFE])))),
+            ("help description not UTF-8", Self.agentHelpCmd(bindings: [(Data("q".utf8), Data([0xC0]))])),
+            ("help title not UTF-8", Self.agentHelpCmd(title: Data([0xFF]), bindings: [])),
             ("review replace 2", Self.taskReviewCmd(replace: 2)),
             ("review close naming an offer", Self.taskReviewCmd(window: 0, generation: 0, offer: 1, replace: 0, nodes: [])),
             ("review close naming a selection", Self.taskReviewCmd(window: 0, generation: 0, offer: 0, selected: 0, replace: 0, nodes: [])),

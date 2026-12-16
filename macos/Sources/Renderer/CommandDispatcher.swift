@@ -1885,7 +1885,7 @@ extension CommandDispatcher {
 // Each turns the core's snapshot into a Sendable Swift value without touching main-actor state, so it can run on any thread.
 
 extension Wire.TaskReviewDocument {
-    /// The document for `chrome`'s open review, or nil when it holds none. `previous` is the committed document when `chrome` keeps its nodes, so a metadata update reuses their index. `unshown` explains an open review the document cannot index.
+    /// The document for `chrome`'s open review, or nil when it holds none. `previous` is the committed document when `chrome` keeps its nodes, so a metadata update reuses their index. `unshown` explains an open review the document cannot index; the core accepts none it can name, so this is a diagnostic.
     nonisolated static func projected(
         from chrome: MingaChromeSnapshot, reusing previous: Wire.TaskReviewDocument?
     ) -> (document: Wire.TaskReviewDocument?, unshown: String?) {
@@ -1904,14 +1904,8 @@ extension Wire.TaskReviewDocument {
         if let document = Wire.TaskReviewDocument(update: update(replacing: true), previous: nil) {
             return (document, nil)
         }
-        // The core refuses every other review the document cannot index (generation 0, nodes sharing a line or id, a kind or role it does not name), and a metadata update the committed nodes cannot take is rebuilt from the core's nodes above, so one of these two causes remains.
-        let nodes = Dictionary(chrome.taskReviewNodes.map { ($0.line, $0.flags) }, uniquingKeysWith: { first, _ in first })
-        let foldsNamed = review.closedGroups.allSatisfy { nodes[$0].map { $0 & 1 != 0 } ?? false }
-        let selectionNamed = review.selectedLine == .max || nodes[review.selectedLine] != nil
-        let cause = foldsNamed && selectionNamed
-            ? "its nodes exceed the owned-payload limit"
-            : "it folds or selects a line no node expands"
-        return (nil, "task review \(review.generation) for window \(review.windowID) is not shown: \(cause)")
+        // The core refuses a close it cannot take, nodes sharing a line or an id, and a kind or role it does not name, and a metadata update the committed nodes cannot take is rebuilt from the core's nodes above, so only a size that overflows the document's tally remains.
+        return (nil, "task review \(review.generation) for window \(review.windowID) is not shown: its nodes overflow the document's size tally")
     }
 }
 

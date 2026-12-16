@@ -2822,7 +2822,9 @@ fn task_review_nodes_keep_their_identity_across_metadata_updates_and_malformed_r
 fn agent_surfaces_are_one_command_until_the_next_and_a_queue_the_protocol_does_not_name_is_refused()
 {
     use minga_wire::generated::enums::AgentQueueAction;
-    use minga_wire::generated::messages::{AgentQueueHint, AgentQueueRow};
+    use minga_wire::generated::messages::{
+        AgentQueueAttachment, AgentQueueHint, AgentQueueRow, EmptyList,
+    };
 
     let mut model = Model::new();
     let drawer = Command::GuiTasksDrawer(GuiTasksDrawer {
@@ -2942,6 +2944,67 @@ fn agent_surfaces_are_one_command_until_the_next_and_a_queue_the_protocol_does_n
                 ..GuiAgentQueue::default()
             }),
         ),
+        (
+            "a preview that is not UTF-8",
+            queue(
+                AgentQueueRow {
+                    preview: b"bad \xff text".to_vec(),
+                    ..row.clone()
+                },
+                AgentQueueAction::Close,
+                1,
+            ),
+        ),
+        (
+            "an attachment label that is not UTF-8",
+            queue(
+                AgentQueueRow {
+                    attachments: vec![AgentQueueAttachment {
+                        label: b"\xc0".to_vec(),
+                    }],
+                    ..row.clone()
+                },
+                AgentQueueAction::Close,
+                1,
+            ),
+        ),
+        (
+            "a hint label that is not UTF-8",
+            Command::GuiAgentQueue(GuiAgentQueue {
+                visible: 1,
+                hints: vec![AgentQueueHint {
+                    action: AgentQueueAction::Close,
+                    key: b"q".to_vec(),
+                    label: b"\xfe".to_vec(),
+                }],
+                ..GuiAgentQueue::default()
+            }),
+        ),
+        (
+            "a title that is not UTF-8",
+            Command::GuiAgentQueue(GuiAgentQueue {
+                visible: 1,
+                title: b"\xff".to_vec(),
+                ..GuiAgentQueue::default()
+            }),
+        ),
+        (
+            "a help description that is not UTF-8",
+            Command::GuiAgentHelp(GuiAgentHelp::Visible(vec![HelpGroup {
+                title: b"Chat".to_vec(),
+                bindings: vec![HelpBinding {
+                    key: b"q".to_vec(),
+                    description: b"\xff".to_vec(),
+                }],
+            }])),
+        ),
+        (
+            "a help title that is not UTF-8",
+            Command::GuiAgentHelp(GuiAgentHelp::Visible(vec![HelpGroup {
+                title: b"\xc0".to_vec(),
+                bindings: vec![],
+            }])),
+        ),
     ] {
         assert_eq!(
             stage(&mut model, &resent, &delta(4, vec![bad])).err(),
@@ -2967,8 +3030,32 @@ fn agent_surfaces_are_one_command_until_the_next_and_a_queue_the_protocol_does_n
     .chrome;
     assert!(hidden.agent_queue().is_none());
 
+    // The shared empty state is held as sent, as every `empty_list` is.
+    let lenient_empty = stage(
+        &mut model,
+        &hidden,
+        &delta(
+            5,
+            vec![Command::GuiAgentQueue(GuiAgentQueue {
+                visible: 1,
+                empty: EmptyList {
+                    title: b"\xff".to_vec(),
+                    ..EmptyList::default()
+                },
+                ..GuiAgentQueue::default()
+            })],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert_eq!(
+        lenient_empty.agent_queue().map(|q| q.empty.title.clone()),
+        Some(b"\xff".to_vec())
+    );
+    let hidden = lenient_empty;
+
     // A keyframe that sends none leaves none.
-    let cleared = stage(&mut model, &hidden, &keyframe(5, vec![resident_window(1)]))
+    let cleared = stage(&mut model, &hidden, &keyframe(6, vec![resident_window(1)]))
         .unwrap()
         .chrome;
     assert!(

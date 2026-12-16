@@ -803,6 +803,7 @@ public enum Wire {
             return weight
         }
 
+        /// The document `update` makes, on `previous`'s nodes for a metadata update. Nil for a close, a metadata update `previous` cannot take, nodes sharing a line or an id, or nodes whose size overflows the tally. A fold or selection that names no node is left out rather than refusing the review.
         public init?(update: TaskReview, previous: Self?) {
             guard update.generation != 0 else { return nil }
             if update.replaceNodes {
@@ -833,14 +834,16 @@ public enum Wire {
                 nodeWeight = previous.nodeWeight
             }
             windowID = update.windowID; generation = update.generation; offer = update.offer
-            selectedLine = update.selectedLine; closedGroups = update.closedGroups
-            if let line = selectedLine, let node = nodes[line] {
+            // The core accepts a fold or selection that names no node (the BEAM's own golden folds lines no node starts), so the document shows the review without it: such a fold collapses nothing and such a selection selects nothing.
+            let index = nodes
+            let node = update.selectedLine.flatMap { index[$0] }
+            selectedLine = node == nil ? nil : update.selectedLine
+            closedGroups = update.closedGroups.filter { index[$0]?.expandable == true }
+            if let node {
                 selectedFileID = node.kind == .file ? node.id : node.parentID
             } else {
                 selectedFileID = nil
             }
-            guard closedGroups.allSatisfy({ nodes[$0]?.expandable == true }),
-                  selectedLine.map({ nodes[$0] != nil }) ?? true else { return nil }
         }
     }
 

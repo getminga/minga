@@ -669,16 +669,19 @@ impl Chrome {
                     chrome.open.insert(SurfaceKind::AgentQueue, open);
                     chrome.agent_queue = open.then(|| Arc::new(queue.clone()));
                 }
-                Command::GuiAgentHelp(help) => match help {
-                    GuiAgentHelp::Hidden => {
-                        chrome.open.insert(SurfaceKind::AgentHelp, false);
-                        chrome.agent_help = None;
+                Command::GuiAgentHelp(help) => {
+                    check_agent_help(help)?;
+                    match help {
+                        GuiAgentHelp::Hidden => {
+                            chrome.open.insert(SurfaceKind::AgentHelp, false);
+                            chrome.agent_help = None;
+                        }
+                        GuiAgentHelp::Visible(_) => {
+                            chrome.open.insert(SurfaceKind::AgentHelp, true);
+                            chrome.agent_help = Some(Arc::new(help.clone()));
+                        }
                     }
-                    GuiAgentHelp::Visible(_) => {
-                        chrome.open.insert(SurfaceKind::AgentHelp, true);
-                        chrome.agent_help = Some(Arc::new(help.clone()));
-                    }
-                },
+                }
                 Command::GuiSubagentPeek(peek) => {
                     let open = !peek.panes.is_empty() || !peek.steps.is_empty();
                     chrome.open.insert(SurfaceKind::SubagentPeek, open);
@@ -933,7 +936,31 @@ fn check_status_bar(bar: &GuiStatusBar) -> Result<(), FrameRejectionReason> {
     }
 }
 
-/// Refuses an agent queue the protocol does not name (`docs/GUI_PROTOCOL.md`, 0xAD): `visible` other than 0 or 1, and for a shown queue `focused` or a row's `send_now` other than 0 or 1, a hint whose action the vocabulary reserves for unknown, a row kind other than steering (0) or follow-up (1), or a row whose id or revision is 0.
+/// Whether `bytes` are UTF-8, as every protocol text field must be (`docs/PROTOCOL.md`, "Text encoding").
+fn is_utf8(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok()
+}
+
+/// Refuses agent help whose text is not UTF-8: a group title, a binding key or a description.
+fn check_agent_help(help: &GuiAgentHelp) -> Result<(), FrameRejectionReason> {
+    let GuiAgentHelp::Visible(groups) = help else {
+        return Ok(());
+    };
+    let text = groups.iter().all(|group| {
+        is_utf8(&group.title)
+            && group
+                .bindings
+                .iter()
+                .all(|binding| is_utf8(&binding.key) && is_utf8(&binding.description))
+    });
+    if text {
+        Ok(())
+    } else {
+        Err(FrameRejectionReason::DecodeFailure)
+    }
+}
+
+/// Refuses an agent queue the protocol does not name (`docs/GUI_PROTOCOL.md`, 0xAD): `visible` other than 0 or 1, and for a shown queue `focused` or a row's `send_now` other than 0 or 1, a hint whose action the vocabulary reserves for unknown, a row kind other than steering (0) or follow-up (1), a row whose id or revision is 0, or text that is not UTF-8 in the record id, the header, a hint or a row (its label, preview or an attachment). The shared empty state is held as sent, as every `empty_list` is.
 fn check_agent_queue(queue: &GuiAgentQueue) -> Result<(), FrameRejectionReason> {
     if queue.visible > 1 {
         return Err(FrameRejectionReason::DecodeFailure);
@@ -941,16 +968,27 @@ fn check_agent_queue(queue: &GuiAgentQueue) -> Result<(), FrameRejectionReason> 
     if queue.visible == 0 {
         return Ok(());
     }
-    let rows_named = queue
-        .pending
-        .iter()
-        .chain(&queue.removed)
-        .all(|row| row.id != 0 && row.revision != 0 && row.kind <= 1 && row.send_now <= 1);
-    let hints_named = queue
-        .hints
-        .iter()
-        .all(|hint| hint.action != AgentQueueAction::Unknown);
-    if queue.focused <= 1 && rows_named && hints_named {
+    let rows_named = queue.pending.iter().chain(&queue.removed).all(|row| {
+        row.id != 0
+            && row.revision != 0
+            && row.kind <= 1
+            && row.send_now <= 1
+            && is_utf8(&row.label)
+            && is_utf8(&row.preview)
+            && row.attachments.iter().all(|a| is_utf8(&a.label))
+    });
+    let hints_named = queue.hints.iter().all(|hint| {
+        hint.action != AgentQueueAction::Unknown && is_utf8(&hint.key) && is_utf8(&hint.label)
+    });
+    let header_text = [
+        &queue.record_id,
+        &queue.title,
+        &queue.summary,
+        &queue.removed_note,
+    ]
+    .into_iter()
+    .all(|text| is_utf8(text));
+    if queue.focused <= 1 && rows_named && hints_named && header_text {
         Ok(())
     } else {
         Err(FrameRejectionReason::DecodeFailure)

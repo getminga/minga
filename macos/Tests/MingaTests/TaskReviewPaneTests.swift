@@ -44,6 +44,30 @@ struct TaskReviewPaneTests {
         #expect(try committedReview(framed.dropLast()) == nil)
     }
 
+    @Test("A review whose fold and selection name no node is shown with neither, not dropped after its frame is acknowledged")
+    func unresolvedFoldAndSelection() throws {
+        var payload = Data()
+        func append<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
+        func string16(_ text: String) { append(UInt16(text.utf8.count)); payload.append(contentsOf: text.utf8) }
+        // Window 7, generation 3, offer 1, selected line 9, one closed group on line 4, then one expandable file node on line 0.
+        append(UInt16(7)); append(UInt64(3)); append(UInt64(1))
+        append(UInt32(9)); append(UInt32(1)); append(UInt32(4)); append(UInt8(1)); append(UInt32(1))
+        string16("file:a"); string16(""); append(UInt8(Wire.TaskReview.Kind.file.rawValue)); append(UInt32(0)); append(UInt8(1)); append(UInt16(0))
+        var framed = Data([OP_GUI_TASK_REVIEW])
+        withUnsafeBytes(of: UInt32(payload.count).bigEndian) { framed.append(contentsOf: $0) }
+        framed.append(payload)
+
+        let gui = GUIState()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.guiWindowContent(data: try windowContent(anchor: 0))]), to: dispatcher, coreOnly: framed)
+        let review = try #require(gui.taskReviewPaneState.panes.first?.document)
+        #expect(review.windowID == 7 && review.generation == 3)
+        #expect(review.nodes.keys.sorted() == [0])
+        #expect(review.closedGroups.isEmpty)
+        #expect(review.selectedLine == nil && review.selectedFileID == nil)
+    }
+
     @Test("Metadata retains resident nodes and folds read committed visual ranks, not the list index")
     func residentRows() throws {
         let original = try #require(Wire.TaskReviewDocument(update: update(), previous: nil))
