@@ -34,9 +34,9 @@ fingerprint=$5
 output=$6
 scripts=$(cd "$(dirname "$0")" && pwd)
 base_url=https://packages.mingacode.dev
-# These images receive the private signing key, so they are pinned by digest.
-ubuntu_image=ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
-arch_image=archlinux:base-devel@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91
+# Use the public ECR mirrors so Docker Hub authentication cannot block publication. These containers receive the signing key, so keep the verified upstream digests.
+ubuntu_image=public.ecr.aws/docker/library/ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+arch_image=public.ecr.aws/docker/library/archlinux@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91
 
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-dev\.[1-9][0-9]*)?$ ]] || { echo "invalid version: $version" >&2; exit 2; }
 [[ $source_sha =~ ^[0-9a-f]{40}$ ]] || { echo "invalid source SHA: $source_sha" >&2; exit 2; }

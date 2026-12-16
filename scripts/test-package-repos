@@ -23,6 +23,7 @@ network=minga-repo-test-$$
 server=minga-repo-server-$$
 test_url=http://packages.test:8000
 production_url=https://packages.mingacode.dev
+image_prefix=public.ecr.aws/docker/library
 
 logs=$(mktemp -d)
 pids=()
@@ -37,7 +38,7 @@ cleanup() {
 trap cleanup EXIT
 docker network create "$network" >/dev/null
 docker run -d --name "$server" --network "$network" --network-alias packages.test \
-  -v "$tree:/srv:ro" python:3.13-alpine python -m http.server 8000 --directory /srv >/dev/null
+  -v "$tree:/srv:ro" "$image_prefix/python:3.13-alpine" python -m http.server 8000 --directory /srv >/dev/null
 
 check='out=$(cd / && minga --version) && [ "$out" = "minga $VERSION" ] || { echo "unexpected minga --version output: ${out:-}" >&2; exit 1; }'
 fetch='fetch() { for attempt in 1 2 3 4 5; do curl -fsSL "$1" && return; sleep 1; done; return 1; }; localize() { sed "s#$PRODUCTION_URL#$TEST_URL#g"; }'
@@ -62,7 +63,7 @@ $script"
 }
 
 for image in ubuntu:24.04 debian:13; do
-  run "$image" "
+  run "$image_prefix/$image" "
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
     install -d -m 0755 /etc/apt/keyrings
@@ -82,7 +83,7 @@ for image in ubuntu:24.04 debian:13; do
     fi"
 done
 
-run fedora:latest "
+run "$image_prefix/fedora:latest" "
   fetch \$TEST_URL/rpm/minga.repo | localize > /etc/yum.repos.d/minga.repo
   dnf install -y -q minga-headless
   rpm -q --qf '%{VERSION}\n' minga-headless | grep -Fx \"\${VERSION/-dev./~dev.}\"
@@ -100,7 +101,7 @@ run fedora:latest "
     test \"\$(minga --version)\" = \"minga \$VERSION\"
   fi"
 
-run archlinux:base-devel "
+run "$image_prefix/archlinux:base-devel" "
   # pacman's download sandbox cannot apply seccomp inside a container; real hosts keep it.
   sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
   pacman-key --init >/dev/null 2>&1
