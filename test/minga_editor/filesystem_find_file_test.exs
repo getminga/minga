@@ -80,6 +80,11 @@ defmodule MingaEditor.FilesystemFindFileTest do
   @gui_action_picker_query_changed Opcodes.gui_action_picker_query_changed()
   @gui_action_picker_item_activate Opcodes.gui_action_picker_item_activate()
 
+  setup %{tmp_dir: root} do
+    on_exit(fn -> terminate_tmp_dir_buffers(root) end)
+    :ok
+  end
+
   test "project finder switches to an absolute directory and restores the captured project source",
        %{
          tmp_dir: tmp_dir
@@ -2517,4 +2522,29 @@ defmodule MingaEditor.FilesystemFindFileTest do
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+  defp terminate_tmp_dir_buffers(root) do
+    prefixes =
+      [Path.expand(root), canonical_or_expanded(root)]
+      |> Enum.uniq()
+      |> Enum.map(&(&1 <> "/"))
+
+    Minga.Buffer.Registry
+    |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+    |> Enum.each(fn {path, pid} ->
+      if Enum.any?(
+           prefixes,
+           &(path == String.trim_trailing(&1, "/") or String.starts_with?(path, &1))
+         ) do
+        _ = DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, pid)
+      end
+    end)
+  end
+
+  defp canonical_or_expanded(root) do
+    case Minga.Project.Root.canonical_path(root) do
+      {:ok, canonical} -> canonical
+      {:error, _reason} -> Path.expand(root)
+    end
+  end
 end
