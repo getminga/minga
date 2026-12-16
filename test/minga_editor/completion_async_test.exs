@@ -210,9 +210,8 @@ defmodule MingaEditor.CompletionAsyncTest do
              MingaEditor.UI.NotificationCenter.newest_error(state.feedback.notifications)
   end
 
-  @tag :tmp_dir
-  test "a new buffer in the same tab can accept its own completion while the old request was pending",
-       %{tmp_dir: dir} do
+  test "a new buffer in the same tab can accept its own completion while the old request was pending" do
+    dir = Minga.Test.TempDir.create!()
     [path_a, path_b] = Enum.map(["first.ex", "second.ex"], &Path.join(dir, &1))
     File.write!(path_a, "first")
     File.write!(path_b, "second")
@@ -220,6 +219,7 @@ defmodule MingaEditor.CompletionAsyncTest do
     first = ctx.buffer
     :ok = Minga.API.open(path_b, ctx.editor)
     second = active_buffer(ctx)
+    on_exit(fn -> if Process.alive?(second), do: GenServer.stop(second) end)
     :ok = Minga.API.execute(:buffer_prev, ctx.editor)
 
     client = start_completion_client()
