@@ -48,6 +48,7 @@ defmodule MingaEditor.Agent.View.PromptProjection do
   @enforce_keys [
     :buffer,
     :version,
+    :sequence,
     :lines,
     :cursor,
     :columns,
@@ -61,6 +62,7 @@ defmodule MingaEditor.Agent.View.PromptProjection do
   @type t :: %__MODULE__{
           buffer: pid(),
           version: non_neg_integer(),
+          sequence: non_neg_integer(),
           lines: [String.t()],
           cursor: position(),
           columns: pos_integer(),
@@ -135,6 +137,7 @@ defmodule MingaEditor.Agent.View.PromptProjection do
     projection = %__MODULE__{
       buffer: panel.prompt_buffer,
       version: snapshot.version,
+      sequence: snapshot.change_sequence,
       lines: snapshot.lines,
       cursor: snapshot.cursor,
       columns: columns,

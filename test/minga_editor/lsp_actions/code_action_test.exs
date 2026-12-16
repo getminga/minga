@@ -5,8 +5,11 @@ defmodule MingaEditor.LspActions.CodeActionTest do
   alias Minga.Buffer
   alias Minga.LSP.SyncServer
   alias Minga.Mode.VisualState
+  alias Minga.Test.ParserQueryFixture
   alias Minga.Test.WorkspaceLsp
   alias MingaEditor.Handlers.LspEventHandler
+  alias MingaEditor.Input.Ordered
+  alias MingaEditor.Input.ParserQuery
   alias MingaEditor.LspActions
   alias MingaEditor.ModeTransitions
   alias MingaEditor.Session.State, as: SessionState
@@ -37,7 +40,14 @@ defmodule MingaEditor.LspActions.CodeActionTest do
       File.write!(path, @source)
       buffer = start_supervised!({Buffer, file_path: path, content: @source})
       :ok = Buffer.move_to(buffer, {0, 6})
-      :ok = WorkspaceLsp.attach(buffer, Map.get(tags, :encoding, :utf16))
+
+      :ok =
+        WorkspaceLsp.attach(
+          buffer,
+          Map.get(tags, :encoding, :utf16),
+          Map.get(tags, :capabilities, %{})
+        )
+
       state = stub_state()
       workspace = %{state.workspace | buffers: %Buffers{active: buffer, list: [buffer]}}
       %{state: %{state | workspace: workspace}, buffer: buffer, path: path}
@@ -181,6 +191,99 @@ defmodule MingaEditor.LspActions.CodeActionTest do
       assert Runtime.state(state.shell_runtime).modal == :none
       assert Buffer.content(ctx.buffer) == @source
       assert File.read!(ctx.path) == @source
+    end
+
+    @tag capabilities: %{"selectionRangeProvider" => true}
+    test "code_action succeeds from an LSP selection_range selection and rejects after an edit",
+         ctx do
+      :ok = Buffer.move_to(ctx.buffer, {1, 4})
+      state = LspActions.selection_expand(ctx.state)
+      assert_receive {:workspace_lsp_request, "textDocument/selectionRange", _params, sel_ref}
+
+      range = %{
+        "range" => %{
+          "start" => %{"line" => 1, "character" => 0},
+          "end" => %{"line" => 1, "character" => 4}
+        }
+      }
+
+      {selected, _effects} =
+        LspEventHandler.handle(state, {:lsp_response, sel_ref, {:ok, [range]}})
+
+      assert selected.workspace.editing.mode == :visual
+
+      assert selected.workspace.editing.mode_state.anchor_source ==
+               {ctx.buffer, Buffer.file_sync_revision(ctx.buffer)}
+
+      _requested = LspActions.code_action(selected)
+
+      assert_receive {:workspace_lsp_request, "textDocument/codeAction",
+                      %{
+                        "range" => %{
+                          "start" => %{"line" => 1, "character" => 0},
+                          "end" => %{"line" => 1, "character" => 3}
+                        }
+                      }, _ref}
+
+      :ok = Buffer.insert_text(ctx.buffer, "x")
+      rejected = LspActions.code_action(selected)
+
+      refute_received {:workspace_lsp_request, "textDocument/codeAction", _, _}
+
+      assert NoticeWorkflow.message(rejected) ==
+               "Code action request rejected because the document changed"
+    end
+
+    test "code_action succeeds from a syntax_selection expand fallback and rejects after an edit",
+         ctx do
+      :ok = Buffer.move_to(ctx.buffer, {1, 4})
+      parser = start_supervised!({ParserQueryFixture, self()})
+      state = %{ctx.state | parser: %{ctx.state.parser | parser_manager: parser}}
+
+      waiting =
+        Ordered.admit(state, {:execute_command, "selection_expand"}, fn _, current ->
+          LspActions.selection_expand(current)
+        end)
+
+      assert_receive {:parser_query, reply, buffer, _, {:ancestor_chain, {1, 4}}, _}
+      assert buffer == ctx.buffer
+      GenServer.reply(reply, {:ok, [{1, 0, 1, 7}]})
+
+      {:handled, selected} = next_parser_reply(waiting)
+      assert selected.workspace.editing.mode == :visual
+
+      assert selected.workspace.editing.mode_state.anchor_source ==
+               {ctx.buffer, Buffer.file_sync_revision(ctx.buffer)}
+
+      _requested = LspActions.code_action(selected)
+
+      assert_receive {:workspace_lsp_request, "textDocument/codeAction",
+                      %{
+                        "range" => %{
+                          "start" => %{"line" => 1, "character" => 0},
+                          "end" => %{"line" => 1, "character" => 3}
+                        }
+                      }, _ref}
+
+      :ok = Buffer.insert_text(ctx.buffer, "x")
+      rejected = LspActions.code_action(selected)
+
+      refute_received {:workspace_lsp_request, "textDocument/codeAction", _, _}
+
+      assert NoticeWorkflow.message(rejected) ==
+               "Code action request rejected because the document changed"
+    end
+  end
+
+  defp next_parser_reply(state) do
+    receive do
+      msg ->
+        case ParserQuery.response(state, msg) do
+          {:handled, next_state} -> {:handled, next_state}
+          :unrelated -> next_parser_reply(state)
+        end
+    after
+      5_000 -> flunk("expected parser query reply")
     end
   end
 

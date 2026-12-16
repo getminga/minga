@@ -27,6 +27,8 @@ defmodule MingaEditor.LspActions do
   alias Minga.Buffer
   alias Minga.Buffer.Cursor
   alias Minga.Buffer.CursorContext
+  alias Minga.Buffer.Document
+  alias Minga.Buffer.Position
   alias Minga.Buffer.TextSnapshot
   alias Minga.LSP.Client.Metadata
   alias Minga.Core.Plural
@@ -720,19 +722,22 @@ defmodule MingaEditor.LspActions do
           :lsp_only | :smart
         ) :: state()
   defp request_selection_range(state, buf, client, encoding, source) do
-    case Buffer.cursor_context(buf) do
-      %CursorContext{file_path: path} = context when is_binary(path) ->
-        cursor = CursorContext.position(context)
+    case Buffer.cursor_offsets(buf) do
+      {{nil, _, _}, _cursor, _text, _points} ->
+        NoticeWorkflow.publish(state, "Buffer has no file path")
+
+      {{path, _, _} = identity, cursor, text, [point]} when is_binary(path) ->
+        [lsp_position] = TextEdit.positions_at(text, [point], encoding)
 
         params = %{
           "textDocument" => %{"uri" => SyncServer.path_to_uri(path)},
-          "positions" => [PositionEncoding.to_lsp(cursor, context.line_text, encoding)]
+          "positions" => [lsp_position]
         }
 
         case SyncServer.request_document(
                buf,
                client,
-               CursorContext.identity(context),
+               identity,
                "textDocument/selectionRange",
                params
              ) do
@@ -748,27 +753,23 @@ defmodule MingaEditor.LspActions do
             %{state | lsp: LSPState.track_selection_request(state.lsp, ref, origin)}
 
           {:error, reason} ->
-            selection_request_rejected(state, buf, context, source, reason, client)
+            selection_request_rejected(state, buf, {identity, cursor}, source, reason, client)
         end
-
-      %CursorContext{file_path: nil} ->
-        NoticeWorkflow.publish(state, "Buffer has no file path")
     end
   end
 
   @spec selection_request_rejected(
           state(),
           pid(),
-          CursorContext.t(),
+          {TextSnapshot.identity(), Buffer.position()},
           :lsp_only | :smart,
           atom(),
           pid()
         ) :: state()
-  defp selection_request_rejected(state, buffer, context, source, reason, client) do
+  defp selection_request_rejected(state, buffer, marker, source, reason, client) do
     if source == :smart and
          (reason in [:client_replaced, :client_not_ready] or
             (reason == :client_unavailable and not Process.alive?(client))) do
-      marker = {CursorContext.identity(context), CursorContext.position(context)}
       origin = ParserQuery.file_origin(state, buffer, marker)
 
       if ParserQuery.current?(state, origin),
@@ -1883,7 +1884,7 @@ defmodule MingaEditor.LspActions do
 
   defp apply_selection_range_response(state, {:ok, [range]}, document, cursor)
        when is_map(range) do
-    decoded = decode_selection_chain(range, document.buffer, document.encoding, {cursor, cursor})
+    decoded = decode_selection_from_document(range, document, cursor)
 
     case decoded do
       {:ok, []} ->
@@ -2655,14 +2656,14 @@ defmodule MingaEditor.LspActions do
   @spec admit_navigation(pid(), pid(), String.t()) ::
           {:ok, reference(), DocumentContext.t(), Buffer.Document.position()} | {:error, atom()}
   defp admit_navigation(buffer, client, method) do
-    with %CursorContext{file_path: path} = context when is_binary(path) <-
-           Buffer.cursor_context(buffer),
+    with {{path, _, _} = identity, cursor, text, [point]} when is_binary(path) <-
+           Buffer.cursor_offsets(buffer),
          {:ok, encoding} <- Client.ready_encoding(client) do
-      cursor = CursorContext.position(context)
+      [lsp_position] = TextEdit.positions_at(text, [point], encoding)
 
       params = %{
         "textDocument" => %{"uri" => SyncServer.path_to_uri(path)},
-        "position" => PositionEncoding.to_lsp(cursor, context.line_text, encoding)
+        "position" => lsp_position
       }
 
       params =
@@ -2673,7 +2674,7 @@ defmodule MingaEditor.LspActions do
       case SyncServer.request_document(
              buffer,
              client,
-             CursorContext.identity(context),
+             identity,
              method,
              params
            ) do
@@ -2681,7 +2682,7 @@ defmodule MingaEditor.LspActions do
         {:error, _reason} = error -> error
       end
     else
-      %CursorContext{file_path: nil} -> {:error, :no_file_path}
+      {{nil, _, _}, _cursor, _text, _points} -> {:error, :no_file_path}
       {:error, _reason} = error -> error
     end
   end
@@ -2743,24 +2744,39 @@ defmodule MingaEditor.LspActions do
           LSPState.current_origin_response_kind()
         ) :: state()
   defp send_lsp_request(state, client, buffer_pid, method, kind) do
-    file_path = Buffer.file_path(buffer_pid)
-
-    case file_path do
-      nil ->
+    case Buffer.cursor_offsets(buffer_pid) do
+      {{nil, _, _}, _cursor, _text, _points} ->
         NoticeWorkflow.publish(state, "Buffer has no file path")
 
-      path ->
+      {{path, version, _seq}, cursor, text, [point]} when is_binary(path) ->
         uri = SyncServer.path_to_uri(path)
-        {line, col} = cursor = Buffer.cursor(buffer_pid)
+        [position] = TextEdit.positions_at(text, [point], client_encoding(client))
 
         params = %{
           "textDocument" => %{"uri" => uri},
-          "position" => %{"line" => line, "character" => col}
+          "position" => position
         }
 
         ref = Client.request(client, method, params)
 
-        track_response_request(state, ref, kind, client, buffer_pid, cursor)
+        track_response_request(
+          state,
+          ref,
+          kind,
+          client,
+          buffer_pid,
+          version,
+          active_tab_id(state),
+          cursor
+        )
+    end
+  end
+
+  @spec client_encoding(pid()) :: PositionEncoding.encoding()
+  defp client_encoding(client) do
+    case Metadata.get(client) do
+      %Metadata{encoding: encoding} -> encoding
+      nil -> Client.encoding(client)
     end
   end
 
@@ -3191,57 +3207,83 @@ defmodule MingaEditor.LspActions do
   defp symbol_kind_name(26), do: "TypeParameter"
   defp symbol_kind_name(_), do: "Symbol"
 
+  @spec decode_selection_from_document(term(), DocumentContext.t(), Buffer.position()) ::
+          {:ok, [SyntaxSelection.range()]} | :error
+  defp decode_selection_from_document(range, %DocumentContext{} = document, cursor) do
+    snapshot = Buffer.text_snapshot(document.buffer)
+
+    if TextSnapshot.identity(snapshot) == DocumentContext.identity(document) do
+      doc = Document.new(snapshot.content)
+      indexed = TextEdit.index_lines(snapshot.content)
+      cursor_offset = Position.point_for(doc, cursor)
+
+      decode_selection_chain(
+        range,
+        {doc, indexed},
+        document.encoding,
+        {cursor_offset, cursor_offset}
+      )
+    else
+      :error
+    end
+  catch
+    :exit, _ -> :error
+  end
+
   @spec decode_selection_chain(
           term(),
-          pid(),
+          {Document.t(), tuple()},
           PositionEncoding.encoding(),
-          {Buffer.position(), Buffer.position()}
+          {non_neg_integer(), non_neg_integer()}
         ) :: {:ok, [SyntaxSelection.range()]} | :error
-  defp decode_selection_chain(nil, _buffer, _encoding, _required), do: {:ok, []}
+  defp decode_selection_chain(nil, _source, _encoding, _required), do: {:ok, []}
 
   defp decode_selection_chain(
          %{"range" => %{"start" => from, "end" => to}} = node,
-         buffer,
+         source,
          encoding,
          {required_start, required_end}
        ) do
     # A caret on the exclusive end boundary may legitimately select the preceding span.
     # Each ancestor must enclose its child's entire half-open range, including empty leaves.
-    with {:ok, start, start_text} when start <= required_start <-
-           selection_position(buffer, from, encoding),
-         {:ok, ending, end_text} when ending >= required_end <-
-           selection_position(buffer, to, encoding),
+    with {:ok, start_offset, _start_coord} when start_offset <= required_start <-
+           selection_offset(source, from, encoding),
+         {:ok, end_offset, end_coord} when end_offset >= required_end <-
+           selection_offset(source, to, encoding),
          {:ok, parents} <-
-           decode_selection_chain(Map.get(node, "parent"), buffer, encoding, {start, ending}) do
-      prepend_selection_range(parents, buffer, {start, start_text}, {ending, end_text})
+           decode_selection_chain(
+             Map.get(node, "parent"),
+             source,
+             encoding,
+             {start_offset, end_offset}
+           ) do
+      prepend_selection_range(parents, source, start_offset, {end_offset, end_coord})
     else
       _invalid_range -> :error
     end
   end
 
-  defp decode_selection_chain(_invalid, _buffer, _encoding, _required), do: :error
+  defp decode_selection_chain(_invalid, _source, _encoding, _required), do: :error
 
   @spec prepend_selection_range(
           [SyntaxSelection.range()],
-          pid(),
-          {Buffer.position(), String.t()},
-          {Buffer.position(), String.t()}
+          {Document.t(), tuple()},
+          non_neg_integer(),
+          {non_neg_integer(), {non_neg_integer(), non_neg_integer()}}
         ) :: {:ok, [SyntaxSelection.range()]} | :error
-  defp prepend_selection_range(parents, _buffer, {point, _}, {point, _}) do
+  defp prepend_selection_range(parents, _source, offset, {offset, _end_coord}) do
     # Visual cannot represent an empty range; only use a validated nonempty ancestor.
     {:ok, parents}
   end
 
-  defp prepend_selection_range(
-         parents,
-         buffer,
-         {{start_line, start_byte}, start_text},
-         {ending, end_text}
-       ) do
-    with {:ok, {end_line, end_col}} <- inclusive_selection_end(buffer, ending, end_text) do
+  defp prepend_selection_range(parents, {doc, _indexed} = source, start_offset, ending) do
+    {start_line, raw_start_byte} = Position.from_point(doc, start_offset)
+    start_text = Document.line_at(doc, start_line) || ""
+
+    with {:ok, {end_line, end_col}} <- inclusive_selection_end(source, ending) do
       entry = %{
         start_line: start_line,
-        start_col: Cursor.caret_column(start_text, start_byte),
+        start_col: Cursor.caret_column(start_text, raw_start_byte),
         end_line: end_line,
         end_col: end_col
       }
@@ -3250,51 +3292,42 @@ defmodule MingaEditor.LspActions do
     end
   end
 
-  @spec selection_position(pid(), term(), PositionEncoding.encoding()) ::
-          {:ok, Buffer.position(), String.t()} | :error
-  defp selection_position(buffer, %{"line" => line, "character" => col}, encoding)
+  @spec selection_offset({Document.t(), tuple()}, term(), PositionEncoding.encoding()) ::
+          {:ok, non_neg_integer(), {non_neg_integer(), non_neg_integer()}} | :error
+  defp selection_offset(
+         {_doc, indexed},
+         %{"line" => line, "character" => col},
+         encoding
+       )
        when is_integer(line) and line >= 0 and is_integer(col) and col >= 0 do
-    with [raw_text] <- Buffer.lines(buffer, line, 1),
-         text = selection_line_content(buffer, line, raw_text),
-         {:ok, byte_col} <- Minga.Core.PositionEncoding.exact_byte_column(text, col, encoding) do
-      {:ok, {line, byte_col}, text}
-    else
-      _invalid_position -> :error
+    case TextEdit.exact_external_offset(indexed, line, col, encoding) do
+      {:ok, offset, byte_col} -> {:ok, offset, {line, byte_col}}
+      :error -> :error
     end
   end
 
-  defp selection_position(_buffer, _position, _encoding), do: :error
-
-  # LSP excludes CRLF from line content; a lone CR at EOF remains ordinary text.
-  @spec selection_line_content(pid(), non_neg_integer(), String.t()) :: String.t()
-  defp selection_line_content(buffer, line, text) do
-    if String.ends_with?(text, "\r") and line + 1 < Buffer.line_count(buffer),
-      do: binary_part(text, 0, byte_size(text) - 1),
-      else: text
-  end
+  defp selection_offset(_source, _position, _encoding), do: :error
 
   # LSP range ends are exclusive; Visual includes the caret's character.
-  @spec inclusive_selection_end(pid(), Buffer.position(), String.t()) ::
-          {:ok, Buffer.position()} | :error
-  defp inclusive_selection_end(buffer, {line, 0}, _text) when line > 0 do
-    case Buffer.lines(buffer, line - 1, 1) do
-      [previous] ->
-        # Buffer.lines/3 excludes LF but includes the CR of a CRLF terminator.
-        col =
-          if String.ends_with?(previous, "\r"),
-            do: byte_size(previous) - 1,
-            else: byte_size(previous)
-
-        {:ok, {line - 1, col}}
-
-      [] ->
-        :error
-    end
+  @spec inclusive_selection_end(
+          {Document.t(), tuple()},
+          {non_neg_integer(), {non_neg_integer(), non_neg_integer()}}
+        ) :: {:ok, Buffer.position()} | :error
+  defp inclusive_selection_end({doc, indexed}, {_end_offset, {line, 0}}) when line > 0 do
+    %{start_offset: prev_start, text: prev_text} = elem(indexed, line - 1)
+    {end_line, raw_end_byte} = Position.from_point(doc, prev_start + byte_size(prev_text))
+    end_text = Document.line_at(doc, end_line) || ""
+    {:ok, {end_line, Cursor.caret_column(end_text, raw_end_byte)}}
   end
 
-  defp inclusive_selection_end(_buffer, {line, col}, text) when col > 0 do
-    {:ok, {line, Cursor.caret_column(text, col - 1)}}
+  defp inclusive_selection_end({doc, _indexed}, {end_offset, {_lsp_line, byte_col}})
+       when byte_col > 0 and end_offset > 0 do
+    {end_line, raw_end_byte} = Position.from_point(doc, end_offset - 1)
+    end_text = Document.line_at(doc, end_line) || ""
+    {:ok, {end_line, Cursor.caret_column(end_text, raw_end_byte)}}
   end
+
+  defp inclusive_selection_end(_source, _ending), do: :error
 
   @spec install_selection_chain(state(), [SyntaxSelection.range()], TextSnapshot.identity()) ::
           state()

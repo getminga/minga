@@ -262,10 +262,10 @@ defmodule MingaEditor.Agent.PromptInput do
 
     with {:ok, %Text{} = target} <- Reader.resolve(reader, event),
          {:ok, target} <- current_target(state, target),
-         {:ok, resolved} <-
-           Buffer.resolve_position_if_version(
+         {:ok, resolved, _snapshot} <-
+           Buffer.resolve_position_if_sync_revision(
              target.buffer,
-             target.source_version,
+             {target.source_version, target.source_sequence},
              Text.position(target)
            ) do
       {:ok, target.buffer, resolved}

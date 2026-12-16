@@ -1171,13 +1171,16 @@ defmodule MingaEditor.RenderModel.Window.BuilderTest do
           placement: :inline
         )
 
+      {version, sequence} = Buffer.sync_revision(buffer)
+
       source = %{
         trigger: :cursor,
         tab: nil,
         window: window.id,
         viewport: window.viewport,
         buffer: buffer,
-        version: Buffer.version(buffer),
+        version: version,
+        sequence: sequence,
         position: {0, 0},
         anchor: {0, 0},
         path: nil

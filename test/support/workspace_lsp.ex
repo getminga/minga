@@ -9,15 +9,15 @@ defmodule Minga.Test.WorkspaceLsp do
   alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
 
-  @spec attach(pid(), Minga.LSP.PositionEncoding.encoding() | :initializing) :: :ok
-  def attach(buffer, encoding \\ :utf16) do
+  @spec attach(pid(), Minga.LSP.PositionEncoding.encoding() | :initializing, map()) :: :ok
+  def attach(buffer, encoding \\ :utf16, capabilities \\ %{}) do
     parent = self()
 
     client =
       start_supervised!(
         {Task,
          fn ->
-           if encoding != :initializing, do: Metadata.publish(%{}, encoding)
+           if encoding != :initializing, do: Metadata.publish(capabilities, encoding)
            send(parent, {:workspace_lsp_client_started, self()})
            client_loop(parent, %{}, encoding)
          end}

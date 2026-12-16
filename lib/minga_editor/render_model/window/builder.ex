@@ -425,7 +425,8 @@ defmodule MingaEditor.RenderModel.Window.Builder do
         if(is_integer(state.frame_seq),
           do: state.frame_seq + 1,
           else: System.unique_integer([:positive, :monotonic])
-        )
+        ),
+        snapshot.change_sequence
       )
 
     {resident_semantic_state, resident_semantics} =
@@ -5196,7 +5197,12 @@ defmodule MingaEditor.RenderModel.Window.Builder do
              frame: %{
                shell_state: %{
                  hover_popup: %HoverPopup{
-                   code_source: %{window: window, buffer: buffer, version: version},
+                   code_source: %{
+                     window: window,
+                     buffer: buffer,
+                     version: version,
+                     sequence: sequence
+                   },
                    code_range: {{_, _}, {_, _}} = range,
                    pending_code: pending
                  }
@@ -5204,7 +5210,10 @@ defmodule MingaEditor.RenderModel.Window.Builder do
              }
            }
          },
-         %{window: %{id: window, content: {:buffer, buffer}}, snapshot: %{version: version}},
+         %{
+           window: %{id: window, content: {:buffer, buffer}},
+           snapshot: %{version: version, change_sequence: sequence}
+         },
          entries
        ) do
     case pending do

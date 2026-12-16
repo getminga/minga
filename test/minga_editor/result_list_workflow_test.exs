@@ -285,7 +285,7 @@ defmodule MingaEditor.ResultListWorkflowTest do
 
   defp result_pointer(state, buffer, events, button \\ :left) do
     window = state.workspace.windows.active
-    version = Buffer.version(buffer)
+    {version, sequence} = Buffer.sync_revision(buffer)
 
     Enum.reduce(events, state, fn {type, row}, current ->
       target =
@@ -293,6 +293,7 @@ defmodule MingaEditor.ResultListWorkflowTest do
           window_id: window,
           buffer: buffer,
           source_version: version,
+          source_sequence: sequence,
           line: row,
           byte: 0
         })

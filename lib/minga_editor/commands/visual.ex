@@ -169,8 +169,8 @@ defmodule MingaEditor.Commands.Visual do
           state,
         {:visual_text_object, modifier, spec}
       ) do
-    {{_, version, sequence} = snapshot, cursor} = Buffer.file_cursor_marker(buf)
-    gb = Buffer.snapshot(buf)
+    {gb, {_, version, sequence}} = Buffer.snapshot_with_revision(buf)
+    cursor = Document.cursor(gb)
 
     range =
       Helpers.compute_text_object_range(
@@ -189,8 +189,8 @@ defmodule MingaEditor.Commands.Visual do
         state
 
       {start_pos, end_pos} ->
-        case Buffer.move_to_at_marker(buf, {version, sequence, cursor}, end_pos) do
-          :ok ->
+        case Buffer.move_to_at_marker_with_revision(buf, {version, sequence, cursor}, end_pos) do
+          {:ok, snapshot} ->
             type = visual_type_for_text_object(spec)
             set_object_selection(state, vim, ms, start_pos, type, {buf, snapshot})
 
@@ -203,25 +203,10 @@ defmodule MingaEditor.Commands.Visual do
   # ── Select all ─────────────────────────────────────────────────────────────
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :select_all) when is_pid(buf) do
-    {{_, version, sequence} = snapshot, cursor} = Buffer.file_cursor_marker(buf)
-    line_count = Buffer.line_count(buf)
-    last_line = max(line_count - 1, 0)
-
-    last_col =
-      case Buffer.lines(buf, last_line, 1) do
-        [text] -> Minga.Buffer.Position.last_character_on_line(text)
-        _ -> 0
-      end
-
-    case Buffer.move_to_at_marker(buf, {version, sequence, cursor}, {last_line, last_col}) do
-      :ok ->
-        visual = VisualState.new(:line, {0, 0}, {buf, snapshot})
-        workspace = MingaEditor.Session.State.transition_mode(state.workspace, :visual, visual)
-        %{state | workspace: workspace}
-
-      {:error, :stale} ->
-        state
-    end
+    snapshot = Buffer.select_all(buf)
+    visual = VisualState.new(:line, {0, 0}, {buf, snapshot})
+    workspace = MingaEditor.Session.State.transition_mode(state.workspace, :visual, visual)
+    %{state | workspace: workspace}
   end
 
   @spec set_object_selection(

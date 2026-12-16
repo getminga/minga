@@ -176,8 +176,9 @@ defmodule Minga.LSP.TextEdit do
   @typep line_source ::
            {binary(), binary(), non_neg_integer(), non_neg_integer(), :binary.cp()}
 
+  @doc "Indexes `content` into external lines separated by CRLF, CR, or LF."
   @spec index_lines(String.t()) :: tuple()
-  defp index_lines(content) do
+  def index_lines(content) when is_binary(content) do
     # A flat document and the two halves of the editor's gap buffer use the same
     # separator scanner, including when the gap falls between CR and LF.
     size = byte_size(content)
@@ -188,6 +189,22 @@ defmodule Minga.LSP.TextEdit do
     |> Enum.reverse()
     |> List.to_tuple()
   end
+
+  @doc "Resolves an external `{line, character}` in an `index_lines/1` table to `{:ok, byte_offset, character_byte_col}` or `:error`."
+  @spec exact_external_offset(tuple(), integer(), integer(), PositionEncoding.encoding()) ::
+          {:ok, non_neg_integer(), non_neg_integer()} | :error
+  def exact_external_offset(indexed, line, character, encoding)
+      when is_tuple(indexed) and is_integer(line) and line >= 0 and line < tuple_size(indexed) and
+             is_integer(character) and character >= 0 and encoding in [:utf8, :utf16, :utf32] do
+    %{start_offset: start_offset, text: line_text} = elem(indexed, line)
+
+    case Minga.Core.PositionEncoding.exact_byte_column(line_text, character, encoding) do
+      {:ok, byte_col} -> {:ok, start_offset + byte_col, byte_col}
+      {:error, _reason} -> :error
+    end
+  end
+
+  def exact_external_offset(_indexed, _line, _character, _encoding), do: :error
 
   @spec index_lines(line_source(), non_neg_integer(), [line_meta()]) :: [line_meta()]
   defp index_lines({content, _, _, size, _} = source, start, lines) do

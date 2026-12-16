@@ -123,16 +123,22 @@ defmodule Minga.Core.PositionEncoding do
   defp normalize_encoding(_), do: nil
 
   @spec byte_col_to_lsp(non_neg_integer(), String.t(), encoding()) :: non_neg_integer()
-  defp byte_col_to_lsp(byte_col, _line_text, :utf8), do: byte_col
-
-  defp byte_col_to_lsp(byte_col, line_text, :utf32) do
-    safe_byte_col = min(byte_col, byte_size(line_text))
-    prefix = binary_part(line_text, 0, safe_byte_col)
-    count_codepoints(prefix, 0)
+  defp byte_col_to_lsp(byte_col, line_text, encoding) do
+    byte_col
+    |> min(byte_size(line_text))
+    |> encode_safe_byte_col(line_text, encoding)
   end
 
-  defp byte_col_to_lsp(byte_col, line_text, :utf16) do
-    safe_byte_col = min(byte_col, byte_size(line_text))
+  @spec encode_safe_byte_col(non_neg_integer(), String.t(), encoding()) :: non_neg_integer()
+  defp encode_safe_byte_col(safe_byte_col, _line_text, :utf8), do: safe_byte_col
+
+  defp encode_safe_byte_col(safe_byte_col, line_text, :utf32) do
+    line_text
+    |> binary_part(0, safe_byte_col)
+    |> count_codepoints(0)
+  end
+
+  defp encode_safe_byte_col(safe_byte_col, line_text, :utf16) do
     prefix = binary_part(line_text, 0, safe_byte_col)
     count_utf16_code_units(prefix, prefix, 0)
   end

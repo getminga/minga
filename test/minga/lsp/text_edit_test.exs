@@ -108,6 +108,17 @@ defmodule Minga.LSP.TextEditTest do
              {:error, :invalid_edit}
   end
 
+  test "index_lines and exact_external_offset validate mixed CR/CRLF endpoints strictly" do
+    content = "a\ré😀\r\ncat\n"
+    line_index = TextEdit.index_lines(content)
+
+    assert TextEdit.exact_external_offset(line_index, 0, 1, :utf16) == {:ok, 1, 1}
+    assert TextEdit.exact_external_offset(line_index, 1, 3, :utf16) == {:ok, 8, 6}
+    assert TextEdit.exact_external_offset(line_index, 2, 0, :utf16) == {:ok, 10, 0}
+    assert TextEdit.exact_external_offset(line_index, 1, 4, :utf16) == :error
+    assert TextEdit.exact_external_offset(line_index, 1, 7, :utf8) == :error
+  end
+
   defp edit(start_line, start_character, end_line, end_character, new_text) do
     %{
       "range" => %{

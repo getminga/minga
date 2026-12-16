@@ -113,9 +113,10 @@ defmodule Minga.Core.PositionEncodingTest do
     end
   end
 
-  describe "UTF-8 passthrough" do
-    test "returns byte columns unchanged" do
-      assert PositionEncoding.to_lsp({0, 3}, "é", :utf8) == position(0, 3)
+  describe "UTF-8 clamping" do
+    test "clamps byte columns to line byte length" do
+      assert PositionEncoding.to_lsp({0, 3}, "é", :utf8) == position(0, 2)
+      assert PositionEncoding.to_lsp({0, 7}, "é😀", :utf8) == position(0, 6)
       assert PositionEncoding.from_lsp(position(0, 9), "é", :utf8) == {0, 9}
     end
   end
