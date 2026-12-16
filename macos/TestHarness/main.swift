@@ -294,7 +294,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         if let empty = queue.empty { result["empty"] = emptyListJSON(empty) }
         return result
 
-    case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptVimMode, let promptVisibleRows, let promptCompletion, let pendingToolName, let pendingToolSummary, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, _, let lifecycle, _, let continueTarget, let promptFocused, let title, let contextUsage, let pendingModelChange, let thinkingOptions, let paneLabel, let modelPill, let paneTarget):
+    case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptVimMode, let promptVisibleRows, let promptCompletion, let pendingToolName, let pendingToolSummary, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, _, let lifecycle, _, let continueTarget, let promptFocused, let title, let contextUsage, let pendingModelChange, let thinkingOptions, let paneLabel, let modelPill, let paneTarget, let replyChrome):
         let phase: String
         let reason: String
         var startRemedy: AgentStartRemedy? = nil
@@ -323,6 +323,8 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             "pane_label": paneLabel.rawValue,
             "pane_target_window_id": Int(paneTarget?.windowID ?? 0),
             "pane_target_generation": Int(paneTarget?.generation ?? 0),
+            "session_started_at_unix_ms": replyChrome?.sessionStartedAtUnixMs ?? 0,
+            "reply_review_key": replyChrome?.reviewKey ?? "",
             "model_pill": modelPill,
             "model": model,
             "thinking_level": thinkingLevel,
@@ -431,7 +433,19 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             "base_count": Int(baseCount),
             "message_ids": messages.map { Int($0.beamId) },
             "approvals": approvals,
-            "source_links": sourceLinks
+            "source_links": sourceLinks,
+            "presentation": messages.compactMap { message -> [String: Any]? in
+                guard let presentation = message.presentation else { return nil }
+                var fields: [String: Any] = ["beam_id": message.beamId]
+                if let timestamp = presentation.timestamp { fields["timestamp"] = timestamp }
+                switch presentation.footer {
+                case .waiting(let label): fields["footer"] = ["kind": "waiting", "label": label]
+                case .changed(let label, let duration):
+                    fields["footer"] = ["kind": "changed", "label": label, "duration": duration]
+                case nil: break
+                }
+                return fields
+            }
         ]
 
     case .guiGutterSeparator(let col, let r, let g, let b):

@@ -375,6 +375,7 @@ defmodule MingaEditor.Control.Screen do
 
   @spec message(AgentChat.message()) :: map() | nil
   defp message({id, body}) when is_integer(id) and is_tuple(body), do: message(body)
+  defp message({id, body, _presentation}) when is_integer(id), do: message(body)
   defp message({:user, text}), do: text_message("user", text)
   defp message({:user, text, _attachments}), do: text_message("user", text)
   defp message({:user, text, _attachments, :sent_now}), do: text_message("user", text)

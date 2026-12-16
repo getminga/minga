@@ -333,8 +333,8 @@ defmodule Minga.Storyboard.RegistryTest do
 
         [{id, offer}] =
           Enum.flat_map(model.ui.agent_chat.resident_messages, fn
-            {id, {:tool_call, %{source_link: {offer, "retry.ex"}}}} -> [{id, offer}]
-            {id, {:styled_tool_call, %{source_link: {offer, "retry.ex"}}, _}} -> [{id, offer}]
+            {id, {:tool_call, %{source_link: {offer, "retry.ex"}}}, _} -> [{id, offer}]
+            {id, {:styled_tool_call, %{source_link: {offer, "retry.ex"}}, _}, _} -> [{id, offer}]
             _other -> []
           end)
 
@@ -426,9 +426,14 @@ defmodule Minga.Storyboard.RegistryTest do
 
           [{id, offer}] =
             Enum.flat_map(Session.model(returned).ui.agent_chat.resident_messages, fn
-              {id, {:tool_call, %{source_link: {offer, "retry.ex"}}}} -> [{id, offer}]
-              {id, {:styled_tool_call, %{source_link: {offer, "retry.ex"}}, _}} -> [{id, offer}]
-              _other -> []
+              {id, {:tool_call, %{source_link: {offer, "retry.ex"}}}, _} ->
+                [{id, offer}]
+
+              {id, {:styled_tool_call, %{source_link: {offer, "retry.ex"}}, _}, _} ->
+                [{id, offer}]
+
+              _other ->
+                []
             end)
 
           target = MingaEditor.Agent.TranscriptSourceTarget.new(offer, id)

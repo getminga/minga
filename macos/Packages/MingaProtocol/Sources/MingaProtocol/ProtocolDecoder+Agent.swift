@@ -18,6 +18,7 @@ func decodeGUIAgentChatCommand(data: Data, offset: Int, rest: Int) throws -> (Re
     var chatThinkingOptions: [AgentThinkingOption] = []
     var chatPaneLabel: AgentPaneLabel = .none
     var chatPaneTarget: AgentPaneTarget?
+    var replyChrome: AgentChatReplyChrome?
     var chatModelPill = ""
     var chatThinkingLevel = ""
     var chatPrompt = ""
@@ -326,13 +327,38 @@ func decodeGUIAgentChatCommand(data: Data, offset: Int, rest: Int) throws -> (Re
             guard end == csStart + csLen else { throw ProtocolDecodeError.malformed }
             chatPaneTarget = value.windowID > 0 ? AgentPaneTarget(windowID: value.windowID, generation: value.generation) : nil
 
+        case 0x19:
+            let (value, end) = try GeneratedProtocol.decodeGuiAgentChatReplyChrome(data, csStart, csStart + csLen)
+            guard end == csStart + csLen else { throw ProtocolDecodeError.malformed }
+            replyChrome = AgentChatReplyChrome(
+                sessionStartedAtUnixMs: value.sessionStartedAtUnixMs == 0 ? nil : value.sessionStartedAtUnixMs,
+                reviewKey: value.reviewKey.isEmpty ? nil : value.reviewKey
+            )
+
         default: break
         }
 
         chatPos = csStart + csLen
     }
 
-    return (.guiAgentChat(visible: chatVisible, status: AgentStatus(rawValue: chatStatus), model: chatModel, thinkingLevel: chatThinkingLevel, prompt: chatPrompt, promptLineCount: promptLineCount, promptCursorLine: promptCursorLine, promptCursorCol: promptCursorCol, promptMode: EditorMode(rawValue: promptVimMode), promptVisibleRows: promptVisibleRows, promptCompletion: promptCompletion, pendingToolName: pendingToolName, pendingToolSummary: pendingToolSummary, draftAttachmentCount: draftAttachmentCount, draftAttachmentOffer: draftAttachmentOffer, question: question, stopTarget: stopTarget, promptPresentation: promptPresentation ?? 0, queueTarget: queueTarget, lifecycle: lifecycle, composerHints: composerHints, continueTarget: continueTarget, promptFocused: promptFocused, title: chatTitle, contextUsage: chatContextUsage, pendingModelChange: chatPendingModelChange, thinkingOptions: chatThinkingOptions, paneLabel: chatPaneLabel, modelPill: chatModelPill, paneTarget: chatPaneTarget), chatPos - offset)
+    return (.guiAgentChat(visible: chatVisible, status: AgentStatus(rawValue: chatStatus), model: chatModel, thinkingLevel: chatThinkingLevel, prompt: chatPrompt, promptLineCount: promptLineCount, promptCursorLine: promptCursorLine, promptCursorCol: promptCursorCol, promptMode: EditorMode(rawValue: promptVimMode), promptVisibleRows: promptVisibleRows, promptCompletion: promptCompletion, pendingToolName: pendingToolName, pendingToolSummary: pendingToolSummary, draftAttachmentCount: draftAttachmentCount, draftAttachmentOffer: draftAttachmentOffer, question: question, stopTarget: stopTarget, promptPresentation: promptPresentation ?? 0, queueTarget: queueTarget, lifecycle: lifecycle, composerHints: composerHints, continueTarget: continueTarget, promptFocused: promptFocused, title: chatTitle, contextUsage: chatContextUsage, pendingModelChange: chatPendingModelChange, thinkingOptions: chatThinkingOptions, paneLabel: chatPaneLabel, modelPill: chatModelPill, paneTarget: chatPaneTarget, replyChrome: replyChrome), chatPos - offset)
+}
+
+private func turnPresentation(_ detail: GeneratedProtocol.AgentTranscriptEntryDetails) throws -> Wire.AgentTurnPresentation? {
+    let footer: Wire.AgentReplyFooter?
+    switch detail.footerKind {
+    case 0 where detail.footerLabel.isEmpty && detail.footerDuration.isEmpty:
+        footer = nil
+    case 1 where !detail.footerLabel.isEmpty && detail.footerDuration.isEmpty:
+        footer = .waiting(label: detail.footerLabel)
+    case 2 where !detail.footerLabel.isEmpty && !detail.footerDuration.isEmpty:
+        footer = .changed(label: detail.footerLabel, duration: detail.footerDuration)
+    default:
+        throw ProtocolDecodeError.malformed
+    }
+    let timestamp = detail.timestamp.isEmpty ? nil : detail.timestamp
+    guard timestamp != nil || footer != nil else { return nil }
+    return .init(timestamp: timestamp, footer: footer)
 }
 
 func decodeGUIAgentHelpCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
@@ -512,7 +538,15 @@ func decodeGUIAgentTranscriptCommand(data: Data, rest: Int, isSubagentPeek: Bool
             throw ProtocolDecodeError.malformed
         }
         try FrameDecodeAccounting.reserve(.arrayEntries, 1)
-        transcriptMessages.append(candidate.message)
+        let message = candidate.message
+        if let detail, let presentation = try turnPresentation(detail) {
+            transcriptMessages.append(.init(
+                beamId: message.beamId, content: message.content, retainedOutputOffer: message.retainedOutputOffer,
+                sourceOffer: message.sourceOffer, presentation: presentation
+            ))
+        } else {
+            transcriptMessages.append(message)
+        }
         transcriptPos = bodyEnd
     }
 
@@ -822,10 +856,13 @@ private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodySta
     }
 
     if let detail {
-        guard beamId != 0, detail.hasDiff <= 1,
-              msgType == 0x04 || msgType == 0x08 || msgType == 0x09 else {
+        guard beamId != 0, detail.hasDiff <= 1 else { throw ProtocolDecodeError.malformed }
+        let hasToolDetails = detail.hasDiff != 0 || detail.startedAtUnixMs != 0
+            || !detail.stopKey.isEmpty || !detail.editFilename.isEmpty
+        if hasToolDetails && msgType != 0x04 && msgType != 0x08 && msgType != 0x09 {
             throw ProtocolDecodeError.malformed
         }
+        if detail.footerKind == 1 && msgType != 0x09 { throw ProtocolDecodeError.malformed }
     }
     let diffCounts: Wire.LineDiffCounts? = detail.flatMap {
         $0.hasDiff == 1 ? .init(added: $0.linesAdded, removed: $0.linesRemoved) : nil

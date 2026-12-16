@@ -59,6 +59,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   # The model pill's label ("Sonnet 5 · Low"), as the BEAM authors it; omitted when empty.
   @section_chat_model_pill 0x17
   @section_chat_pane_target 0x18
+  @section_chat_reply_chrome 0x19
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do
@@ -145,6 +146,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> add_pane_label_section(model.pane_label)
       |> add_pane_target_section(model.pane_target)
       |> add_model_pill_section(model.model_pill)
+      |> add_reply_chrome_section(model.session_started_at_unix_ms, model.reply_review_key)
 
     sections =
       case model.prompt_presentation do
@@ -238,6 +240,20 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> IO.iodata_to_binary()
 
     [encode_section(@section_chat_pane_target, payload) | sections]
+  end
+
+  @spec add_reply_chrome_section([binary()], non_neg_integer() | nil, String.t() | nil) :: [
+          binary()
+        ]
+  defp add_reply_chrome_section(sections, nil, nil), do: sections
+
+  defp add_reply_chrome_section(sections, started_at, review_key) do
+    payload =
+      %{session_started_at_unix_ms: started_at || 0, review_key: review_key || ""}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_reply_chrome()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_reply_chrome, payload) | sections]
   end
 
   @spec add_model_pill_section([binary()], String.t() | nil) :: [binary()]

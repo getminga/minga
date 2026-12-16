@@ -143,6 +143,13 @@ defmodule Minga.Keymap.Scope.Agent do
   def folder_recovery_key_hint(leader_trie, _editing_model, _space_leader),
     do: leader_command_hint(leader_trie, :agent_folder_recovery)
 
+  @doc "Returns the current leader binding for reviewing agent changes, when reachable."
+  @spec reply_review_key_hint(Bindings.node_t(), :vim | :cua, :chord | :off) :: String.t() | nil
+  def reply_review_key_hint(_leader_trie, :cua, :off), do: nil
+
+  def reply_review_key_hint(leader_trie, _editing_model, _space_leader),
+    do: leader_command_hint(leader_trie, :task_review)
+
   @spec leader_command_hint(Bindings.node_t(), atom()) :: String.t() | nil
   defp leader_command_hint(leader_trie, command) do
     case Bindings.sequences_for_command(leader_trie, command) do

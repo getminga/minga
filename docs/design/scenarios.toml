@@ -1870,7 +1870,7 @@ exits = [
   { key = "gf ↩", click = "underlined edited filename", to = "edit.plain", note = "In transcript Normal mode, gf opens the completed-step source picker; confirm the chosen step with Return. Clicking its filename opens that same source directly." },
   { key = "q", click = "close split", to = "edit.plain" },
 ]
-notes = "Escape twice from the Insert composer to reach transcript Normal mode. The fixture executes a real read and conditional edit against a private project, rather than inferring source from seeded transcript text."
+notes = "Escape twice from the Insert composer to reach transcript Normal mode. The fixture executes a real read and conditional edit against a private project. The completed reply shows the original local time, a one-file Review footer and the turn duration."
 
 [[scenario]]
 id = "minga.conversation.edit_approval"
@@ -1886,7 +1886,7 @@ exits = [
   { key = "y", click = "Allow once", to = "minga.conversation.source_link" },
   { key = "⌘.", click = "Stop", to = "minga.conversation.stopped", back = true },
 ]
-notes = "The real conditional edit is still waiting for approval. Its header shows the target filename and the exact number of lines added and removed, independently of how many lines the preview shows."
+notes = "The real conditional edit is still waiting for approval. Its header shows the target filename and the exact number of lines added and removed, independently of how many lines the preview shows. The reply ends with a quiet Waiting for you footer."
 
 [[scenario]]
 id = "minga.queue"

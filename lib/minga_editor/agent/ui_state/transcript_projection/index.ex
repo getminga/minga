@@ -13,6 +13,11 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
   @separator_slots 2
 
   @type item :: {pos_integer(), term(), TranscriptProjection.rendered_message() | nil}
+  @type annotations :: %{
+          occurred_at: DateTime.t() | nil,
+          reply_summary: %{files_changed: pos_integer(), duration_ms: non_neg_integer()} | nil
+        }
+  @type display_item :: item() | {:annotated, item(), annotations()}
   @type position :: {pos_integer(), term(), non_neg_integer(), Transcript.line_type()}
   @type styler :: (term(), pos_integer(), map() -> TranscriptProjection.rendered_message() | nil)
   @type reading :: :follow | non_neg_integer()
@@ -23,7 +28,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
   Classes sort in display order: `0` pinned rows before the display cut, `1` the pinned separator, `2` the hidden-history separator, `3` rows at or after the cut. The second element is the source ordinal for rows and `0` for separators.
   """
   @type display_key :: {0 | 3, non_neg_integer()} | {1 | 2, 0}
-  @type display_change :: {:put, display_key(), item()} | {:delete, display_key()}
+  @type display_change :: {:put, display_key(), display_item()} | {:delete, display_key()}
   @typep update_context :: {t(), reading()}
 
   @enforce_keys [:tree, :ordinals, :cut, :cut_weights]
@@ -195,7 +200,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
   end
 
   @doc "Enumerates every displayed item with its stable display key, in display order."
-  @spec presentation_entries(t()) :: [{display_key(), item()}]
+  @spec presentation_entries(t()) :: [{display_key(), display_item()}]
   def presentation_entries(%__MODULE__{tree: tree, cut: cut} = index) do
     prefix = Tree.reduce_range(tree, 0, cut, :pinned, [], &prepend_entry(&1, &2, 0))
 
@@ -236,15 +241,15 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
     Enum.sort_by(separators ++ rows, &change_key/1)
   end
 
-  @spec display_entry(Row.t() | nil, non_neg_integer()) :: {display_key(), item()} | nil
+  @spec display_entry(Row.t() | nil, non_neg_integer()) :: {display_key(), display_item()} | nil
   defp display_entry(nil, _cut), do: nil
   defp display_entry(%Row{group: :member}, _cut), do: nil
 
   defp display_entry(%Row{entry: %Entry{ordinal: ordinal}} = row, cut) when ordinal >= cut,
-    do: {{3, ordinal}, row_item(row)}
+    do: {{3, ordinal}, display_item(row)}
 
   defp display_entry(%Row{entry: %Entry{ordinal: ordinal}, pinned?: true} = row, _cut),
-    do: {{0, ordinal}, row_item(row)}
+    do: {{0, ordinal}, display_item(row)}
 
   defp display_entry(%Row{}, _cut), do: nil
 
@@ -256,7 +261,10 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
   defp hidden_entry(%__MODULE__{cut: 0}), do: nil
   defp hidden_entry(%__MODULE__{cut: cut}), do: {{2, 0}, hidden_separator(cut)}
 
-  @spec entry_changes({display_key(), item()} | nil, {display_key(), item()} | nil) ::
+  @spec entry_changes(
+          {display_key(), display_item()} | nil,
+          {display_key(), display_item()} | nil
+        ) ::
           [display_change()]
   defp entry_changes(nil, nil), do: []
   defp entry_changes(same, same), do: []
@@ -288,7 +296,14 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
   defp prepend_entry(%Row{group: :member}, acc, _class), do: acc
 
   defp prepend_entry(%Row{entry: %Entry{ordinal: ordinal}} = row, acc, class),
-    do: [{{class, ordinal}, row_item(row)} | acc]
+    do: [{{class, ordinal}, display_item(row)} | acc]
+
+  @spec display_item(Row.t()) :: display_item()
+  defp display_item(%Row{entry: %Entry{occurred_at: nil, reply_summary: nil}} = row),
+    do: row_item(row)
+
+  defp display_item(%Row{entry: %Entry{occurred_at: at, reply_summary: summary}} = row),
+    do: {:annotated, row_item(row), %{occurred_at: at, reply_summary: summary}}
 
   defp row_item(%Row{entry: %Entry{id: id}} = row),
     do: {id, Row.displayed_message(row), Row.displayed_style(row)}
@@ -427,7 +442,8 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
     [{head, {:head, message}} | Enum.map(members, fn {ordinal, _row} -> {ordinal, :member} end)]
   end
 
-  defp groupable?(%Row{pinned?: false, entry: %Entry{message: message}}),
+  # Folding this row into a previous tool would hide the completed reply's footer.
+  defp groupable?(%Row{pinned?: false, entry: %Entry{message: message, reply_summary: nil}}),
     do: ToolGroup.groupable?(message)
 
   defp groupable?(_row), do: false

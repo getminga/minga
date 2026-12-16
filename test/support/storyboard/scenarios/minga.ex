@@ -264,13 +264,17 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   @spec user_messages(Model.t()) :: [tuple()]
   defp user_messages(%Model{ui: %{agent_chat: %{resident_messages: messages}}}) do
     for message <- messages,
-        body =
-          if(match?({id, _} when is_integer(id), message), do: elem(message, 1), else: message),
+        body = transcript_body(message),
         is_tuple(body) and elem(body, 0) == :user,
         do: body
   end
 
   defp user_messages(%Model{}), do: []
+
+  @spec transcript_body(Minga.RenderModel.UI.AgentChat.message()) :: tuple()
+  defp transcript_body({id, body}) when is_integer(id), do: body
+  defp transcript_body({id, body, _presentation}) when is_integer(id), do: body
+  defp transcript_body(body), do: body
 
   @spec queue_scene([String.t()], [Check.t()], keyword()) :: keyword()
   defp queue_scene(rows, checks, opts \\ []) do
@@ -1293,6 +1297,25 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                        Enum.filter(model.conversation.blocks, &match?({:source_link, _, _}, &1))
 
               assert {:notice, :info, "Modified lib/retry.ex"} in model.conversation.blocks
+              assert model.ui.agent_chat.session_started_at_unix_ms > 0
+              assert model.ui.agent_chat.reply_review_key == "SPC a r"
+
+              assert Enum.any?(model.ui.agent_chat.resident_messages, fn
+                       {_id, body, %{timestamp: time}}
+                       when elem(body, 0) == :user and is_binary(time) ->
+                         true
+
+                       _other ->
+                         false
+                     end)
+
+              assert Enum.any?(model.ui.agent_chat.resident_messages, fn
+                       {_id, _body, %{footer: {:changed, "1 file changed", duration}}} ->
+                         duration != ""
+
+                       _other ->
+                         false
+                     end)
 
               assert_mode(model, :normal)
             end
@@ -1312,14 +1335,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: fn model ->
           Model.open?(model, :agent_chat) and
             Enum.any?(model.ui.agent_chat.resident_messages, fn
-              {_id, {:approval_tool_call, %{filename: "retry.ex"}}} -> true
-              _other -> false
+              {_id, {:approval_tool_call, %{filename: "retry.ex"}},
+               %{footer: {:waiting, "Waiting for you"}}} ->
+                true
+
+              _other ->
+                false
             end)
         end,
         checks: [
           Check.new("the pending edit names its file and exact counts", fn model ->
             assert Enum.any?(model.ui.agent_chat.resident_messages, fn
-                     {_id, {:approval_tool_call, %{filename: "retry.ex", diff_counts: {1, 1}}}} ->
+                     {_id, {:approval_tool_call, %{filename: "retry.ex", diff_counts: {1, 1}}}, _} ->
                        true
 
                      _other ->

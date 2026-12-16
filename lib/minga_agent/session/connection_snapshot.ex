@@ -31,6 +31,7 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
   @type t :: %__MODULE__{
           target: ConnectionTarget.t(),
           conversation: reference() | nil,
+          created_at: DateTime.t() | nil,
           credential_readiness: Credentials.readiness(),
           model_selection: ModelSelection.t() | nil,
           queued_model_selection: ModelSelection.t() | nil,
@@ -59,6 +60,7 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
   defstruct [
     :target,
     :conversation,
+    :created_at,
     :credential_readiness,
     :model_selection,
     :queued_model_selection,
@@ -80,6 +82,11 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
   @spec project_conversation(t(), reference()) :: t()
   def project_conversation(%__MODULE__{} = snapshot, conversation),
     do: %{snapshot | conversation: conversation}
+
+  @doc "Projects the original creation time of the live conversation."
+  @spec project_creation_time(t(), DateTime.t()) :: t()
+  def project_creation_time(%__MODULE__{} = snapshot, %DateTime{} = created_at),
+    do: %{snapshot | created_at: created_at}
 
   @doc """
   Projects already-owned facts without discovery or credential acquisition.

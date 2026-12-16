@@ -613,7 +613,7 @@ struct SwiftRustDifferentialTests {
                     setSurface(&nextMask, .outputDrawer, open: drawer.offer != 0)
                 case .guiTasksDrawer(let drawer):
                     setSurface(&nextMask, .tasksDrawer, open: drawer.visible)
-                case .guiAgentChat(let visible, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
+                case .guiAgentChat(let visible, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
                     setSurface(&nextMask, .agentChat, open: visible)
                 case .guiAgentQueue(let queue):
                     setSurface(&nextMask, .agentQueue, open: queue != nil)

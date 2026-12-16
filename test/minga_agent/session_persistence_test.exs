@@ -12,6 +12,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   alias MingaAgent.TranscriptEntry
   alias MingaAgent.Session.Continuation
   alias MingaAgent.Session.FileChange
+  alias MingaAgent.Session.Outcome
   alias MingaAgent.ToolCall
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Output.Range
@@ -29,7 +30,8 @@ defmodule MingaAgent.SessionPersistenceTest do
     |> Index.new(snapshot.pinned_ids, snapshot.count)
     |> Index.presentation_entries()
     |> Enum.flat_map(fn
-      {{0, _ordinal}, {id, message, _style}} -> [{id, message}]
+      {{0, _ordinal}, {id, message, _style}} when is_integer(id) -> [{id, message}]
+      {{0, _ordinal}, {:annotated, {id, message, _style}, _details}} -> [{id, message}]
       _entry -> []
     end)
   end
@@ -580,7 +582,14 @@ defmodule MingaAgent.SessionPersistenceTest do
           "title" => "Legacy",
           "model_name" => "test-model",
           "provider_name" => "native",
-          "messages" => [%{"type" => "user", "text" => "legacy prompt"}],
+          "messages" => [
+            %{
+              "type" => "user",
+              "text" => "legacy prompt",
+              "timestamp" => "2026-01-01T00:05:00Z"
+            },
+            %{"type" => "assistant", "text" => "legacy reply"}
+          ],
           "usage" => %{}
         })
       )
@@ -615,6 +624,14 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert Session.session_id(session) != "legacy-session"
       assert {:ok, imported} = SessionStore.load(Session.session_id(session), dir)
+
+      assert %{created_at: ~U[2026-01-01 00:00:00Z]} = Session.editor_snapshot(session)
+
+      assert %{occurred_at: ~U[2026-01-01 00:05:00Z], reply_summary: nil} =
+               transcript_entry(session, {:user, "legacy prompt"})
+
+      assert %{occurred_at: nil, reply_summary: nil} =
+               transcript_entry(session, {:assistant, "legacy reply"})
 
       assert Enum.any?(imported.messages, fn
                {:system, message, :info} ->
@@ -1606,6 +1623,30 @@ defmodule MingaAgent.SessionPersistenceTest do
              Session.seed_messages(session, [running])
   end
 
+  test "seeding preserves a supplied occurrence time without inventing one for untimed history",
+       %{tmp_dir: dir} do
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionMockProvider,
+        persist?: true,
+        session_store_dir: dir
+      )
+
+    sent_at = ~U[2026-06-16 19:32:05Z]
+    prompt = {:user, "imported prompt"}
+    answer = {:assistant, "untimed imported reply"}
+
+    assert :ok = Session.seed_messages(session, [{prompt, sent_at}, answer])
+    assert %{occurred_at: ^sent_at} = transcript_entry(session, prompt)
+    assert %{occurred_at: nil} = transcript_entry(session, answer)
+
+    record_id = Session.session_id(session)
+    assert :ok = Session.new_session(session)
+    assert :ok = Session.load_session(session, record_id)
+    assert %{occurred_at: ^sent_at, reply_summary: nil} = transcript_entry(session, prompt)
+    assert %{occurred_at: nil, reply_summary: nil} = transcript_entry(session, answer)
+  end
+
   test "branching an entry without a model boundary leaves the transcript unchanged" do
     session =
       start_test_session(
@@ -1849,6 +1890,264 @@ defmodule MingaAgent.SessionPersistenceTest do
              Enum.find(Session.messages(session), &match?({:tool_call, _}, &1))
 
     refute_received {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{}}}
+  end
+
+  test "completed reply summaries follow distinct committed paths per turn and survive branch restore",
+       %{tmp_dir: dir} do
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    %{created_at: created_at, connection: %{created_at: created_at}} =
+      Session.editor_snapshot(session)
+
+    before_prompt = System.monotonic_time(:millisecond)
+    prompt_text = "edit two files"
+    answer_text = "first result"
+    prompt = {:user, prompt_text}
+    answer = {:assistant, answer_text}
+    file_a = Path.join(dir, "a.txt")
+    file_b = Path.join(dir, "b.txt")
+
+    assert :ok = Session.send_prompt(session, prompt_text)
+    after_prompt = System.monotonic_time(:millisecond)
+    assert_receive {:continuation_request, first}
+    :ok = admit_stub_dispatch!(session, first.request_id)
+    send_provider_event(session, %Event.AgentStart{})
+    send_provider_event(session, %Event.ThinkingDelta{delta: "plan"})
+
+    thinking = transcript_entry(session, {:thinking, "plan", false, nil})
+    assert %DateTime{} = thinking.occurred_at
+    send_provider_event(session, %Event.ThinkingDelta{delta: " edits"})
+
+    assert %{id: thinking_id, occurred_at: thinking_at} = thinking
+
+    assert %{id: ^thinking_id, occurred_at: ^thinking_at} =
+             transcript_entry(session, {:thinking, "plan edits", false, nil})
+
+    {_checkpoint, messages} = commit_reply_files(session, first, [file_a, file_a, file_b])
+
+    send_provider_event(session, %Event.ToolFileChanged{
+      tool_call_id: first.request_id <> "-0",
+      path: Path.join(dir, "preview-only.txt"),
+      before_content: :absent,
+      after_content: "not committed"
+    })
+
+    send_provider_event(session, %Event.TextDelta{delta: "first"})
+
+    assert %{id: answer_id, occurred_at: answer_at} =
+             transcript_entry(session, {:assistant, "first"})
+
+    send_provider_event(session, %Event.TextDelta{delta: " result"})
+
+    assert %{id: ^answer_id, occurred_at: ^answer_at, content_revision: answer_revision} =
+             transcript_entry(session, answer)
+
+    {:snapshot, %{cursor: cursor}} = Session.transcript_since(session, :snapshot)
+    usage = %MingaAgent.TurnUsage{input: 3, output: 2, cache_read: 0, cache_write: 0, cost: 0.0}
+
+    outcome = Outcome.new(first, messages ++ [Context.assistant(answer_text)])
+    before_completion = System.monotonic_time(:millisecond)
+    send_provider_event(session, %Event.AgentEnd{outcome: outcome, usage: usage})
+    assert Session.status(session) == :idle
+
+    assert {:changes, %{entries: changed}} = Session.transcript_since(session, cursor)
+
+    assert %{
+             id: ^answer_id,
+             content_revision: ^answer_revision,
+             occurred_at: ^answer_at,
+             reply_summary: %{files_changed: 2, duration_ms: duration} = first_summary
+           } = Enum.find(changed, &(&1.id == answer_id))
+
+    assert duration >= before_completion - after_prompt
+    assert duration <= System.monotonic_time(:millisecond) - before_prompt
+
+    assert %{occurred_at: %DateTime{} = user_at, reply_summary: nil} =
+             transcript_entry(session, prompt)
+
+    second_text = "second result"
+    second_answer = {:assistant, second_text}
+    assert :ok = Session.send_prompt(session, "edit the first file again")
+    assert_receive {:continuation_request, second}
+    :ok = admit_stub_dispatch!(session, second.request_id)
+    send_provider_event(session, %Event.AgentStart{})
+
+    {_checkpoint, messages} = commit_reply_files(session, second, [file_a])
+    send_provider_event(session, %Event.TextDelta{delta: second_text})
+
+    notice = "A notice that is not a reply entry."
+    send_provider_event(session, %Event.SystemMessage{message: notice})
+
+    outcome = Outcome.new(second, messages ++ [Context.assistant(second_text)])
+    send_provider_event(session, %Event.AgentEnd{outcome: outcome})
+    assert Session.status(session) == :idle
+
+    assert %{reply_summary: %{files_changed: 1} = second_summary, occurred_at: second_at} =
+             transcript_entry(session, second_answer)
+
+    assert %{reply_summary: nil} = transcript_entry(session, {:system, notice, :info})
+
+    record_id = Session.session_id(session)
+    assert {:ok, saved} = SessionStore.load(record_id, dir)
+    assert %{^answer_id => %{reply_summary: ^first_summary}} = saved.entry_facts
+
+    branch_index =
+      Enum.find_index(Session.messages_with_ids(session), &(elem(&1, 0) == answer_id))
+
+    assert {:ok, _notice} = Session.branch_at(session, branch_index)
+    refute transcript_entry(session, second_answer)
+
+    assert :ok = Session.new_session(session)
+    assert :ok = Session.load_session(session, record_id)
+
+    assert %{created_at: ^created_at, connection: %{created_at: ^created_at}} =
+             Session.editor_snapshot(session)
+
+    assert %{occurred_at: ^user_at} = transcript_entry(session, prompt)
+
+    assert %{occurred_at: ^answer_at, reply_summary: ^first_summary} =
+             transcript_entry(session, answer)
+
+    assert :ok = Session.switch_branch(session, 1)
+
+    assert %{occurred_at: ^second_at, reply_summary: ^second_summary} =
+             transcript_entry(session, second_answer)
+  end
+
+  test "stopped and yielded editing replies do not persist completed footers", %{tmp_dir: dir} do
+    for termination <- [:stop, :yield] do
+      session =
+        start_test_session(
+          provider: Minga.Test.SessionContinuationProvider,
+          provider_opts: [test_pid: self()],
+          session_store_dir: dir,
+          persist?: true
+        )
+
+      record_id = Session.session_id(session)
+      assert :ok = Session.send_prompt(session, "edit a file and wait")
+      assert_receive {:continuation_request, request}
+      :ok = admit_stub_dispatch!(session, request.request_id)
+      send_provider_event(session, %Event.AgentStart{})
+
+      {checkpoint_id, messages} =
+        commit_reply_files(session, request, [Path.join(dir, "one.txt")])
+
+      {:snapshot, %{entries: entries}} = Session.transcript_since(session, :snapshot)
+
+      [%{id: tool_id, occurred_at: %DateTime{}}] =
+        Enum.filter(entries, &match?(%{message: {:tool_call, _}}, &1))
+
+      case termination do
+        :stop ->
+          assert :ok = Session.stop_turn(session, Session.editor_snapshot(session).stop_target)
+          assert Session.status(session) == :stopped
+
+        :yield ->
+          :ok = admit_stub_dispatch!(session, request.request_id, {:checkpoint, checkpoint_id})
+          send(session, {:session_drain, :settle, self()})
+          assert_receive {:session_drain_state, ^record_id, true}
+
+          send_provider_event(session, %Event.AgentEnd{
+            outcome: Outcome.yielded(request, messages)
+          })
+
+          assert Session.status(session) == :idle
+      end
+
+      assert {:ok, %{file_changes: [%FileChange{}], entry_facts: facts}} =
+               SessionStore.load(record_id, dir)
+
+      assert %{^tool_id => %{reply_summary: nil}} = facts
+      assert Enum.all?(facts, fn {_id, fact} -> is_nil(fact.reply_summary) end)
+    end
+  end
+
+  defp commit_reply_files(session, request, paths) do
+    calls =
+      Enum.with_index(paths, fn path, index ->
+        %{
+          tool_call_id: "#{request.request_id}-#{index}",
+          name: "write_file",
+          arguments: %{"path" => path}
+        }
+      end)
+
+    assistant =
+      Context.assistant("",
+        tool_calls:
+          Enum.map(calls, fn call ->
+            ReqLLM.ToolCall.new(call.tool_call_id, call.name, JSON.encode!(call.arguments))
+          end)
+      )
+
+    checkpoint_messages = request.messages ++ [assistant]
+
+    assert {:ok, checkpoint_id} =
+             Call.call(
+               session,
+               {:checkpoint_tool_group, request.request_id, checkpoint_messages, calls}
+             )
+
+    results =
+      Enum.map(calls, fn %{tool_call_id: id, name: name, arguments: args} ->
+        identity = {request.request_id, checkpoint_id, id}
+
+        send_provider_event(session, %Event.ToolStart{
+          tool_call_id: id,
+          name: name,
+          args: args,
+          invocation_key: identity
+        })
+
+        assert {:ok, _store} =
+                 Call.call(
+                   session,
+                   {:admit_tool_effect, request.request_id, checkpoint_id, id, name, args}
+                 )
+
+        result =
+          Context.tool_result_message(name, id, "written", %{
+            tool_outcome: :complete,
+            is_error: false
+          })
+
+        change = %FileChange{
+          identity: identity,
+          path: args["path"],
+          before: :absent,
+          after: :unavailable
+        }
+
+        assert :ok =
+                 Call.call(
+                   session,
+                   {:complete_tool_effect, request.request_id, checkpoint_id, id, result, change,
+                    nil}
+                 )
+
+        send_provider_event(session, %Event.ToolEnd{
+          tool_call_id: id,
+          name: name,
+          outcome: :complete,
+          result: "written"
+        })
+
+        result
+      end)
+
+    {checkpoint_id, checkpoint_messages ++ results}
+  end
+
+  defp transcript_entry(session, message) do
+    {:snapshot, snapshot} = Session.transcript_since(session, :snapshot)
+    Enum.find(snapshot.entries, &(&1.message == message))
   end
 
   test "only successful admitted and saved file mutations receive source references", %{

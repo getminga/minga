@@ -110,6 +110,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
   alias MingaAgent.ToolApproval.Target, as: ApprovalTarget
   alias MingaAgent.ToolCall
+  alias MingaAgent.TranscriptEntry
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Output.Codec, as: OutputCodec
   alias MingaAgent.Tool.Output.Range
@@ -129,6 +130,14 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Tools.SandboxPolicy.Access
   alias MingaAgent.Providers.Native.ReqLLMAdapter
   alias ReqLLM.Context
+
+  @typep reply_facts :: %{
+           started_at_ms: integer(),
+           entry_id: pos_integer() | nil,
+           files: MapSet.t(String.t())
+         }
+
+  @typep seed_message :: Message.t() | {Message.t(), DateTime.t()}
 
   @typedoc "Agent session status."
   @type status :: TurnExecution.status()
@@ -234,6 +243,7 @@ defmodule MingaAgent.Session do
           turn_execution: TurnExecution.t(),
           cursor_turn: Admission.cursor_turn() | nil,
           request_authored_text: {String.t(), String.t()} | nil,
+          reply_facts: reply_facts() | nil,
           stopped_request_id: String.t() | nil,
           admission: admission() | nil,
           task_turn: TaskTurn.t() | nil,
@@ -510,14 +520,16 @@ defmodule MingaAgent.Session do
   Seeds a session transcript without sending a prompt.
 
   It takes user and assistant messages, and finished tool calls: a finished call becomes the assistant's call and its result in the model's history, so the two stay paired. A running call cannot be seeded.
+
+  Pair a message with its recorded `DateTime` when available. Untimed history does not acquire a new timestamp.
   """
-  @spec seed_messages(GenServer.server(), [Message.t()]) :: :ok | {:error, term()}
+  @spec seed_messages(GenServer.server(), [seed_message()]) :: :ok | {:error, term()}
   def seed_messages(session, messages) when is_list(messages) do
     GenServer.call(session, {:seed_messages, messages})
   end
 
   @doc "Starts a transcript seed without waiting; the reply is `seed_messages/2`'s result."
-  @spec request_seed_messages(pid(), [Message.t()]) :: :gen_server.request_id()
+  @spec request_seed_messages(pid(), [seed_message()]) :: :gen_server.request_id()
   def request_seed_messages(session, messages)
       when is_pid(session) and node(session) == node() and is_list(messages) do
     :gen_server.send_request(session, {:seed_messages, messages})
@@ -645,6 +657,7 @@ defmodule MingaAgent.Session do
   @typedoc "Snapshot of session state needed by the editor for rendering."
   @type editor_snapshot :: %{
           optional(:conversation_title) => String.t() | nil,
+          created_at: DateTime.t(),
           status: status(),
           display_status: TurnExecution.display_status(),
           stop_target: stop_target() | nil,
@@ -2157,6 +2170,7 @@ defmodule MingaAgent.Session do
       turn_execution: TurnExecution.new(),
       cursor_turn: nil,
       request_authored_text: nil,
+      reply_facts: nil,
       stopped_request_id: nil,
       admission: nil,
       task_turn: nil,
@@ -5210,15 +5224,13 @@ defmodule MingaAgent.Session do
        }),
        do: ArtifactStores.ensure_record(session_id, runtime)
 
-  @spec reply_to_seed_messages(state(), [Message.t()], [ReqLLM.Message.t()]) ::
+  @spec reply_to_seed_messages(state(), [seed_message()], [ReqLLM.Message.t()]) ::
           {:reply, term(), state()}
   defp reply_to_seed_messages(state, _messages, []), do: {:reply, :ok, state}
 
   defp reply_to_seed_messages(state, messages, model_messages) do
-    candidate = append_msgs(state, messages)
-
-    [{transcript_id, _message} | _rest] =
-      candidate.transcript |> Transcript.messages_with_ids() |> Enum.reverse()
+    candidate = append_msgs(state, Enum.map(messages, &seed_payload/1))
+    transcript_id = Transcript.last_entry_id(candidate.transcript)
 
     case Continuation.seed_messages(state.continuation, model_messages, transcript_id) do
       {:ok, continuation} -> commit_seed_messages(state, candidate, continuation)
@@ -5862,6 +5874,7 @@ defmodule MingaAgent.Session do
       | transcript: transcript,
         continuation: Continuation.reset(state.continuation),
         stopped_request_id: nil,
+        reply_facts: nil,
         checklist: Checklist.new(),
         checklist_archive: ChecklistArchive.new(),
         file_changes: [],
@@ -5903,6 +5916,8 @@ defmodule MingaAgent.Session do
             |> Transcript.touch(now)
           )
           |> Map.put(:continuation, Continuation.reset(state.continuation))
+          |> Map.put(:created_at, now)
+          |> Map.put(:reply_facts, nil)
           |> Map.put(:checklist, Checklist.new())
           |> Map.put(:checklist_archive, ChecklistArchive.new())
           |> Map.put(:file_changes, [])
@@ -6548,9 +6563,13 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec continue_provider_request(state(), TurnExecution.t() | nil, String.t() | nil) ::
-          {:reply, term(), state()}
-  defp continue_provider_request(state, proposed_execution, content) do
+  @spec continue_provider_request(
+          state(),
+          TurnExecution.t() | nil,
+          String.t() | nil,
+          :new_reply | :same_reply
+        ) :: {:reply, term(), state()}
+  defp continue_provider_request(state, proposed_execution, content, reply \\ :new_reply) do
     state = apply_queued_model(state)
 
     authored_text =
@@ -6561,6 +6580,12 @@ defmodule MingaAgent.Session do
 
     case begin_provider_request(state, {content, authored_text}) do
       {:ok, request, request_state} ->
+        request_state =
+          case {reply, state.reply_facts} do
+            {:same_reply, %{} = facts} -> %{request_state | reply_facts: facts}
+            _new_reply -> request_state
+          end
+
         dispatch_continue_request(state, request_state, request, proposed_execution)
 
       {:error, reason, failed_state} ->
@@ -6678,7 +6703,7 @@ defmodule MingaAgent.Session do
       end
 
     state = announce_turn_status(state, final_execution)
-    %{state | turn_execution: final_execution}
+    %{state | turn_execution: final_execution, reply_facts: nil}
   end
 
   @spec clear_blocked_stopped_request(state()) :: state()
@@ -6854,6 +6879,13 @@ defmodule MingaAgent.Session do
           |> apply_turn_usage(usage)
 
         {state, outcome_result} = apply_provider_outcome(state, outcome)
+
+        state =
+          case {outcome_result, outcome} do
+            {:accepted, %Outcome{yielded?: false}} -> summarize_completed_reply(state)
+            _incomplete -> state
+          end
+
         {state, boundary_result} = persist_completed_boundary(state)
 
         case {outcome_result, boundary_result} do
@@ -6923,6 +6955,7 @@ defmodule MingaAgent.Session do
       {:ok, state, transcript_id} ->
         state
         |> freeze_checklist(transcript_id)
+        |> summarize_completed_reply()
         |> persist_external_turn_boundary(completing, idle_execution, source_request)
 
       {:error, reason, state} ->
@@ -7651,6 +7684,29 @@ defmodule MingaAgent.Session do
       else: notify_messages_changed(collapsed)
   end
 
+  @spec summarize_completed_reply(state()) :: state()
+  defp summarize_completed_reply(%{reply_facts: %{entry_id: id} = facts} = state)
+       when is_integer(id) do
+    state = %{state | reply_facts: nil}
+
+    case MapSet.size(facts.files) do
+      0 ->
+        state
+
+      files ->
+        summary = %{
+          files_changed: files,
+          duration_ms: System.monotonic_time(:millisecond) - facts.started_at_ms
+        }
+
+        state
+        |> Map.update!(:transcript, &Transcript.summarize_reply(&1, id, summary))
+        |> broadcast(:messages_changed)
+    end
+  end
+
+  defp summarize_completed_reply(state), do: %{state | reply_facts: nil}
+
   @spec finish_provider_turn(state(), TurnExecution.t()) :: state()
   defp finish_provider_turn(%{drain_mode: mode} = state, completing) when mode != nil do
     {:ok, execution} = TurnExecution.hold_completion(completing)
@@ -7769,7 +7825,7 @@ defmodule MingaAgent.Session do
 
     state = announce_display_status(state, execution)
 
-    %{state | turn_execution: execution}
+    %{state | turn_execution: execution, reply_facts: nil}
   end
 
   @spec announce_turn_status(state(), TurnExecution.t()) :: state()
@@ -8040,9 +8096,9 @@ defmodule MingaAgent.Session do
         do: %{event | entry_id: state.transcript.next_id},
         else: event
 
-    state = append_msg(state, {:tool_call, tool_call})
-
     state
+    |> append_msg({:tool_call, tool_call})
+    |> remember_reply_entry()
     |> broadcast({:tool_started, event})
     |> notify_messages_changed()
   end
@@ -9460,8 +9516,14 @@ defmodule MingaAgent.Session do
   @spec maybe_retain_committed_file_change(state(), [FileChange.t()], [FileChange.t()]) :: state()
   defp maybe_retain_committed_file_change(state, same, same), do: state
 
-  defp maybe_retain_committed_file_change(state, _previous, [%FileChange{path: path} | _rest]),
-    do: retain_task_touched_file(state, path)
+  defp maybe_retain_committed_file_change(state, _previous, [%FileChange{path: path} | _rest]) do
+    state = retain_task_touched_file(state, path)
+
+    case state.reply_facts do
+      nil -> state
+      facts -> %{state | reply_facts: %{facts | files: MapSet.put(facts.files, path)}}
+    end
+  end
 
   defp maybe_retain_committed_file_change(state, _previous, _changes), do: state
 
@@ -9483,10 +9545,7 @@ defmodule MingaAgent.Session do
   defp handle_provider_event(%Event.TextDelta{delta: delta}, state) do
     state
     |> retain_task_delta(delta)
-    |> Map.update!(
-      :transcript,
-      &Transcript.append_stream_tail(&1, :assistant, [delta], System.monotonic_time(:millisecond))
-    )
+    |> append_reply_delta(:assistant, delta)
     |> broadcast({:text_delta, delta})
   end
 
@@ -9496,10 +9555,7 @@ defmodule MingaAgent.Session do
 
   defp handle_provider_event(%Event.ThinkingDelta{delta: delta}, state) do
     state
-    |> Map.update!(
-      :transcript,
-      &Transcript.append_stream_tail(&1, :thinking, [delta], System.monotonic_time(:millisecond))
-    )
+    |> append_reply_delta(:thinking, delta)
     |> broadcast({:thinking_delta, delta})
   end
 
@@ -9982,18 +10038,20 @@ defmodule MingaAgent.Session do
 
   # ── Message list helpers ────────────────────────────────────────────────────
 
-  # Appends a message and assigns it a new stable ID.
+  # Appends a live message and assigns it a new stable ID.
   @spec append_msg(state(), Message.t()) :: state()
   defp append_msg(state, message) do
-    %{
-      state
-      | transcript:
-          Transcript.append(state.transcript, message, System.monotonic_time(:millisecond))
-    }
+    append_msgs(state, [live_payload(message)])
   end
 
-  # Appends multiple messages, assigning each a new stable ID.
-  @spec append_msgs(state(), [Message.t()]) :: state()
+  @spec live_payload(Message.t()) :: TranscriptEntry.payload()
+  defp live_payload(message) when elem(message, 0) in [:user, :tool_call],
+    do: TranscriptEntry.occurring(message, DateTime.utc_now())
+
+  defp live_payload(message), do: message
+
+  # Appends multiple messages with their supplied occurrence facts.
+  @spec append_msgs(state(), [TranscriptEntry.payload()]) :: state()
   defp append_msgs(state, messages) do
     %{
       state
@@ -10001,6 +10059,37 @@ defmodule MingaAgent.Session do
           Transcript.append_many(state.transcript, messages, System.monotonic_time(:millisecond))
     }
   end
+
+  @spec append_reply_delta(state(), Transcript.stream_kind(), String.t()) :: state()
+  defp append_reply_delta(state, kind, delta) do
+    transcript =
+      Transcript.append_stream_tail(
+        state.transcript,
+        kind,
+        delta,
+        System.monotonic_time(:millisecond),
+        &DateTime.utc_now/0
+      )
+
+    state = %{state | transcript: transcript}
+    if delta == "", do: state, else: remember_reply_entry(state)
+  end
+
+  @spec remember_reply_entry(state()) :: state()
+  defp remember_reply_entry(%{reply_facts: nil} = state), do: state
+
+  defp remember_reply_entry(%{reply_facts: %{entry_id: previous} = facts} = state) do
+    case Transcript.last_entry_id(state.transcript) do
+      ^previous -> state
+      id -> %{state | reply_facts: %{facts | entry_id: id}}
+    end
+  end
+
+  @spec seed_payload(seed_message()) :: TranscriptEntry.payload()
+  defp seed_payload({message, %DateTime{} = occurred_at}),
+    do: TranscriptEntry.occurring(message, occurred_at)
+
+  defp seed_payload(message), do: message
 
   # A finished tool call in the model's history: the assistant's call, then its result.
   @spec seeded_tool_call(ToolCall.t()) :: [ReqLLM.Message.t()]
@@ -10023,10 +10112,15 @@ defmodule MingaAgent.Session do
   defp seeded_reason(meta, %ToolCall{terminal_reason: reason}),
     do: Map.put(meta, :tool_outcome_reason, reason)
 
-  @spec model_seed_messages([Message.t()]) ::
+  @spec model_seed_messages([seed_message()]) ::
           {:ok, [ReqLLM.Message.t()]} | {:error, {:unsupported_seed_message, term()}}
   defp model_seed_messages(messages) do
-    Enum.reduce_while(messages, {:ok, []}, fn
+    messages
+    |> Stream.map(fn
+      {message, %DateTime{}} -> message
+      message -> message
+    end)
+    |> Enum.reduce_while({:ok, []}, fn
       {:user, text}, {:ok, acc} when is_binary(text) ->
         {:cont, {:ok, [Context.user(text) | acc]}}
 
@@ -10772,6 +10866,7 @@ defmodule MingaAgent.Session do
     %{
       status: TurnExecution.status(state.turn_execution),
       conversation_title: state.custom_title,
+      created_at: state.created_at,
       display_status: TurnExecution.display_status(state.turn_execution),
       stop_target: active_turn_target(state),
       continue_target: continue_target(state),
@@ -10842,6 +10937,7 @@ defmodule MingaAgent.Session do
       Connection.problem(state.connection)
     )
     |> ConnectionSnapshot.project_conversation(state.connection.conversation)
+    |> ConnectionSnapshot.project_creation_time(state.created_at)
     |> ConnectionSnapshot.project_draft_persistence(Persistence.enabled?(state.persistence))
     |> ConnectionSnapshot.project_queued_selection(state.queued_model_selection)
   end
@@ -12296,6 +12392,7 @@ defmodule MingaAgent.Session do
     snapshot.target.session == self() and
       snapshot.target.session_id == state.session_id and
       snapshot.target.epoch == state.connection.epoch and
+      snapshot.created_at == state.created_at and
       snapshot.model_selection == state.model_selection and
       snapshot.queued_model_selection == state.queued_model_selection and
       provider_projection_current?(state, snapshot) and
@@ -12841,7 +12938,13 @@ defmodule MingaAgent.Session do
           {persisted.session_id, request.request_id}
         )
 
-        {:ok, request, persisted}
+        facts = %{
+          started_at_ms: System.monotonic_time(:millisecond),
+          entry_id: nil,
+          files: MapSet.new()
+        }
+
+        {:ok, request, %{persisted | reply_facts: facts}}
 
       {:error, reason} ->
         {:error, {:conversation_persistence_failed, reason}, persisted}
@@ -14925,7 +15028,7 @@ defmodule MingaAgent.Session do
 
   defp install_dispatch_source(state, continuation, execution, display) do
     %{state | continuation: continuation, turn_execution: execution}
-    |> append_msgs(display)
+    |> append_msgs(Enum.map(display, &live_payload/1))
     |> Map.update!(:transcript, &Transcript.touch(&1, DateTime.utc_now()))
   end
 
@@ -15022,11 +15125,12 @@ defmodule MingaAgent.Session do
           not MingaAgent.WorkingFolder.read_only?(state.working_folder) ->
         now = DateTime.to_iso8601(DateTime.utc_now())
         last_message_at = DateTime.to_iso8601(Transcript.last_changed_at(state.transcript))
-        {messages, message_ids} = Transcript.messages_and_ids(state.transcript)
+        {messages, message_ids, entry_facts} = Transcript.persistence_rows(state.transcript)
 
         data = %{
           id: state.session_id,
           timestamp: now,
+          created_at: state.created_at,
           last_message_at: last_message_at,
           title:
             readable_title(first_assistant_text(messages)) ||
@@ -15040,6 +15144,7 @@ defmodule MingaAgent.Session do
           selection_intent: saved_selection_intent(state),
           messages: messages,
           message_ids: message_ids,
+          entry_facts: entry_facts,
           pinned_ids: Transcript.pinned_ids(state.transcript),
           usage: Transcript.usage(state.transcript),
           branches: Transcript.branches(state.transcript),
@@ -15387,6 +15492,7 @@ defmodule MingaAgent.Session do
             | session_id: record_id,
               custom_title: nil,
               archived?: false,
+              created_at: now,
               transcript: state.transcript |> Transcript.reset([]) |> Transcript.touch(now),
               continuation: Continuation.reset(state.continuation),
               checklist: Checklist.new(),
@@ -15401,7 +15507,7 @@ defmodule MingaAgent.Session do
               tool_worktree: nil
           }
 
-          {:ok, restored} = install_loaded_session_state(state, staged, execution, now)
+          {:ok, restored} = install_loaded_session_state(state, staged, execution)
           {:reply, :ok, restart_external_provider(restored)}
 
         {:error, reason} ->
@@ -15621,7 +15727,8 @@ defmodule MingaAgent.Session do
         Map.get(data, :branches, []),
         data.usage,
         Map.get(data, :pinned_ids, MapSet.new()),
-        loaded_at
+        loaded_at,
+        Map.get(data, :entry_facts, %{})
       )
       |> drop_retired_selection_notices()
 
@@ -15656,7 +15763,7 @@ defmodule MingaAgent.Session do
         turn_execution: execution,
         queued_model_selection: nil,
         pending_thinking_level: nil,
-        created_at: loaded_at
+        created_at: Map.get(data, :created_at) || loaded_at
     }
 
     candidate =
@@ -15674,7 +15781,6 @@ defmodule MingaAgent.Session do
         data,
         staged,
         execution,
-        loaded_at,
         reservation
       )
     end
@@ -15942,20 +16048,12 @@ defmodule MingaAgent.Session do
           SessionStore.session_data(),
           state(),
           TurnExecution.t(),
-          DateTime.t(),
           SessionManager.identity_reservation() | :unchanged | :unmanaged
         ) :: {:ok, state()} | {:error, term()}
-  defp restore_loaded_memory_candidate(
-         state,
-         data,
-         staged,
-         execution,
-         loaded_at,
-         reservation
-       ) do
+  defp restore_loaded_memory_candidate(state, data, staged, execution, reservation) do
     case restore_loaded_memory(staged, data) do
       :ok ->
-        install_loaded_session(state, staged, execution, loaded_at, reservation)
+        install_loaded_session(state, staged, execution, reservation)
 
       {:error, memory_error} ->
         rollback_loaded_memory_restore(
@@ -16010,13 +16108,12 @@ defmodule MingaAgent.Session do
           state(),
           state(),
           TurnExecution.t(),
-          DateTime.t(),
           SessionManager.identity_reservation() | :unchanged | :unmanaged
         ) :: {:ok, state()} | {:error, term()}
-  defp install_loaded_session(state, staged, execution, loaded_at, reservation) do
+  defp install_loaded_session(state, staged, execution, reservation) do
     case commit_session_identity(state, reservation) do
       :ok ->
-        install_loaded_session_state(state, staged, execution, loaded_at)
+        install_loaded_session_state(state, staged, execution)
 
       {:error, reason} ->
         case rollback_loaded_provider_model(staged, state.model_selection, state.provider) do
@@ -16026,13 +16123,8 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec install_loaded_session_state(
-          state(),
-          state(),
-          TurnExecution.t(),
-          DateTime.t()
-        ) :: {:ok, state()}
-  defp install_loaded_session_state(state, staged, execution, loaded_at) do
+  @spec install_loaded_session_state(state(), state(), TurnExecution.t()) :: {:ok, state()}
+  defp install_loaded_session_state(state, staged, execution) do
     current =
       state
       |> cancel_save_timer()
@@ -16065,7 +16157,7 @@ defmodule MingaAgent.Session do
         tool_authority: %{current.tool_authority | revision: make_ref(), invocations: %{}},
         stopped_request_id: nil,
         queued_model_selection: nil,
-        created_at: loaded_at
+        created_at: staged.created_at
     }
 
     loaded = install_job_ledger(loaded, staged.job_ledger)
@@ -17426,7 +17518,7 @@ defmodule MingaAgent.Session do
   defp dispatch_overflow_retry(state) do
     with {:ok, execution} <- TurnExecution.begin_turn(state.turn_execution),
          {:reply, :ok, next} <-
-           continue_provider_request(state, execution, @overflow_retry_prompt) do
+           continue_provider_request(state, execution, @overflow_retry_prompt, :same_reply) do
       next
     else
       {:reply, {:error, reason}, next} ->
@@ -17620,7 +17712,7 @@ defmodule MingaAgent.Session do
   @spec resume_held_turn(state(), Request.t(), String.t() | nil) :: state()
   defp resume_held_turn(state, request, prompt) do
     with {:ok, execution} <- TurnExecution.begin_turn(state.turn_execution),
-         {:reply, :ok, next} <- continue_provider_request(state, execution, prompt) do
+         {:reply, :ok, next} <- continue_provider_request(state, execution, prompt, :same_reply) do
       follow_resumed_request(next, request)
     else
       {:reply, {:error, reason}, next} ->

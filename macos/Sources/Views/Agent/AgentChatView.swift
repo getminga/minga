@@ -268,9 +268,10 @@ struct AgentConversationList: View {
 
     var body: some View {
         let _ = evaluationProbe?.record()
+        let messages = state.messages
         let showWorkingTail = state.hasActiveTurn && state.status.isWorking && state.question == nil
         let segmentation = AgentTranscriptSegmentation.build(
-            state.messages,
+            messages,
             peekState: peekState,
             showWorkingTail: showWorkingTail
         )
@@ -287,7 +288,7 @@ struct AgentConversationList: View {
                     ForEach(segmentation.segments) { segment in
                         segmentRow(
                             segment,
-                            messages: state.messages,
+                            messages: messages,
                             activeUserID: segmentation.activeUserID,
                             animateIncremental: animateIncremental
                         )
@@ -427,9 +428,10 @@ struct AgentConversationList: View {
                 bottomTrailingRadius: placement.closes ? ConversationMetrics.cardRadius : 0,
                 topTrailingRadius: placement.opens ? ConversationMetrics.cardRadius : 0
             )
+            let presentation = segment.turnPresentation(in: messages)
             let baseRow = VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
                 if placement.opens {
-                    turnSpeaker(placement.speaker)
+                    turnSpeaker(placement.speaker, timestamp: presentation.timestamp)
                 }
                 switch segment.kind {
                 case .message(let offset):
@@ -454,6 +456,10 @@ struct AgentConversationList: View {
                         animateIncremental: animateIncremental,
                         sendAction: nil
                     )
+                }
+                if let footer = presentation.footer {
+                    AgentReplyFooterView(footer: footer, state: state, sendAction: sendAction)
+                        .padding(.top, Spacing.xs)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -578,11 +584,22 @@ struct AgentConversationList: View {
     static let youFill = 0.08
     static let mingaFill = 0.035
 
-    private func turnSpeaker(_ speaker: AgentTurnPlacement.Speaker) -> some View {
-        Text(speaker == .you ? "You" : "Minga")
-            .font(Typography.font(.emphasis, weight: .semibold))
-            .foregroundStyle(theme.roleColor(speaker == .you ? .you : .minga))
-            .accessibilityAddTraits(.isHeader)
+    private func turnSpeaker(_ speaker: AgentTurnPlacement.Speaker, timestamp: String?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.xl) {
+            Text(speaker == .you ? "You" : "Minga")
+                .font(Typography.font(.emphasis, weight: .semibold))
+                .foregroundStyle(theme.roleColor(speaker == .you ? .you : .minga))
+                .accessibilityAddTraits(.isHeader)
+
+            if let timestamp {
+                Spacer(minLength: 0)
+                Text(timestamp)
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .fixedSize()
+                    .anatomyPart("conversation.turnTimestamp", text: timestamp, font: .small)
+            }
+        }
     }
 
     @ViewBuilder
@@ -1025,6 +1042,84 @@ struct AgentConversationList: View {
     }
 }
 
+private struct AgentReplyFooterView: View {
+    let footer: Wire.AgentReplyFooter
+    let state: AgentChatState
+    let sendAction: ViewActionHandler<AgentChatView.Action>?
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        Group {
+            switch footer {
+            case .waiting(let label):
+                HStack(spacing: Spacing.sm) {
+                    StateMark(state: .needsYou)
+                        .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
+                        .accessibilityHidden(true)
+                    Text(label)
+                        .foregroundStyle(theme.stateColor(.needsYou))
+                }
+                .padding(.vertical, Spacing.sm)
+
+            case let .changed(label, duration):
+                // Read the live shortcut here so keymap changes don't invalidate the transcript list.
+                changedSummary(label: label, duration: duration, reviewKey: state.replyReviewKey)
+            }
+        }
+        .font(Typography.font(.small))
+        .foregroundStyle(theme.roleColor(.textMuted))
+        .padding(.horizontal, Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.roleColor(.surfaceBar).opacity(0.55), in: RoundedRectangle(cornerRadius: Radius.sm))
+        .anatomyPart("conversation.replyFooter")
+    }
+
+    private func changedSummary(label: String, duration: String, reviewKey: String?) -> some View {
+        let elapsed = Text(duration).fixedSize()
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+                Text(label).fixedSize()
+                Text("·").accessibilityHidden(true)
+                reviewButton(key: reviewKey).fixedSize()
+                Spacer(minLength: Spacing.md)
+                elapsed
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
+                    Text(label)
+                    Spacer(minLength: 0)
+                    elapsed
+                }
+                reviewButton(key: reviewKey)
+            }
+            .padding(.top, Spacing.xs)
+        }
+    }
+
+    private func reviewButton(key: String?) -> some View {
+        Button {
+            sendAction?(.executeCommand(name: "task_review"))
+        } label: {
+            HStack(spacing: Spacing.xs) {
+                if let key {
+                    Text(key)
+                        .font(Typography.monospacedSmall)
+                        .foregroundStyle(theme.roleColor(.minga))
+                }
+                Text("review")
+            }
+            .lineLimit(1)
+            .padding(.vertical, Spacing.sm)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(sendAction == nil)
+        .pointingHandCursor()
+        .accessibilityLabel("Review changes")
+        .accessibilityHint(key ?? "")
+    }
+}
+
 // MARK: - Previews
 
 private func agentChatPreviewState() -> AgentChatState {
@@ -1158,6 +1253,36 @@ struct AgentTranscriptSegment: Identifiable {
     let id: ID
     let kind: Kind
     let placement: AgentTurnPlacement
+
+    /// Only the opening row supplies a timestamp and only the closing reply segment can supply a footer.
+    func turnPresentation(in messages: AgentTranscriptMessages) -> (timestamp: String?, footer: Wire.AgentReplyFooter?) {
+        let showsFooter = placement.closes && placement.speaker == .minga
+        guard placement.opens || showsFooter else { return (nil, nil) }
+
+        switch kind {
+        case .message(let offset):
+            let timestamp = placement.opens ? messages.presentation(at: offset)?.timestamp : nil
+            let footer = showsFooter ? closingFooter(endingAt: offset, in: messages) : nil
+            return (timestamp, footer)
+        case .rail(let range, _, _):
+            let timestamp = placement.opens ? messages.presentation(at: range.lowerBound)?.timestamp : nil
+            // A rail can swallow the footer's row without that row being the rail's last entry.
+            let footer = showsFooter ? range.reversed().lazy.compactMap { messages.presentation(at: $0)?.footer }.first : nil
+            return (timestamp, footer)
+        case .milestoneGroup, .workingPlaceholder:
+            return (nil, nil)
+        }
+    }
+
+    /// Accounting rows belong to the same box but do not own the completed reply.
+    private func closingFooter(endingAt offset: Int, in messages: AgentTranscriptMessages) -> Wire.AgentReplyFooter? {
+        var index = offset
+        while case .usage = messages[index] {
+            guard !placement.opens, index > messages.startIndex else { return nil }
+            index -= 1
+        }
+        return messages.presentation(at: index)?.footer
+    }
 }
 
 /// Groups contiguous non-prose activity (`Thought` and `Tool` steps) between narrative replies into

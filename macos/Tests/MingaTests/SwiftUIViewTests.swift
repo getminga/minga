@@ -1218,6 +1218,108 @@ struct AgentChatViewTests {
         return state
     }
 
+    @Test("Timestamps come from the user row and the first row of a Minga reply starting with a rail")
+    @MainActor func turnTimestampsFollowBoxOpenings() throws {
+        let state = chatState()
+        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
+            .init(beamId: 1, content: .user(text: "Inspect the retry delay"),
+                  presentation: .init(timestamp: "8:55 PM", footer: nil)),
+            .init(beamId: 2, content: .thinking(text: "Read the retry path", collapsed: true),
+                  presentation: .init(timestamp: "8:56 PM", footer: .waiting(label: "Superseded approval notice"))),
+            .init(beamId: 3, content: .thinking(text: "Check the tests", collapsed: true),
+                  presentation: .init(timestamp: "8:57 PM", footer: nil)),
+            .init(beamId: 4, content: .assistant(text: "The retries have no cap."),
+                  presentation: .init(timestamp: "8:58 PM", footer: nil))
+        ])
+
+        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.filter { $0.hasSuffix(" PM") } == ["8:55 PM", "8:56 PM"])
+        #expect(!strings.contains("Superseded approval notice"))
+    }
+
+    @Test("A closing activity rail shows its last annotated footer and reviews changes even without a bound key")
+    @MainActor func completedRailFooterOpensReview() throws {
+        let state = chatState()
+        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
+            .init(beamId: 1, content: .user(text: "Make retries back off")),
+            .init(beamId: 2, content: .thinking(text: "Earlier step", collapsed: true),
+                  presentation: .init(timestamp: nil, footer: .waiting(label: "Superseded approval notice"))),
+            .init(beamId: 3, content: .thinking(text: "Changed the retry delay", collapsed: true),
+                  presentation: .init(timestamp: nil, footer: .changed(label: "1 file changed", duration: "12 s"))),
+            .init(beamId: 4, content: .thinking(text: "Check the result", collapsed: true))
+        ])
+        let spy = SpyEncoder()
+        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        })
+        .environment(\.themeColors, ThemeColors())
+        .inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("1 file changed"))
+        #expect(strings.contains("12 s"))
+        #expect(!strings.contains("Superseded approval notice"))
+        #expect(!strings.contains("SPC a r"))
+
+        let buttons = try body.findAll(ViewType.Button.self)
+        let review = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Review changes" })
+        try review.tap()
+        #expect(spy.actions == [.executeCommand(name: "task_review")])
+    }
+
+    @Test("A completed reply keeps its Review footer after trailing usage, without leaking into the next reply")
+    @MainActor func completedReplyFooterFollowsUsage() throws {
+        let state = chatState()
+        state.setReplyChrome(.init(sessionStartedAtUnixMs: nil, reviewKey: "SPC c r"))
+        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
+            .init(beamId: 1, content: .user(text: "Make retries back off")),
+            .init(beamId: 2, content: .assistant(text: "I updated the backoff."),
+                  presentation: .init(timestamp: "8:57 PM", footer: .changed(label: "1 file changed", duration: "12 s"))),
+            .init(beamId: 3, content: .usage(input: 5, output: 5, cacheRead: 0, cacheWrite: 0, costMicros: 0)),
+            .init(beamId: 4, content: .user(text: "Thanks")),
+            .init(beamId: 5, content: .assistant(text: "You're welcome.")),
+            .init(beamId: 6, content: .usage(input: 10, output: 10, cacheRead: 0, cacheWrite: 0, costMicros: 0))
+        ])
+
+        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors()).inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("1 file changed"))
+        #expect(strings.contains("12 s"))
+        #expect(strings.contains("SPC c r"))
+
+        let segments = AgentTranscriptSegmentation.build(state.messages, peekState: nil, showWorkingTail: false).segments
+        let footers = segments.compactMap { $0.turnPresentation(in: state.messages).footer }
+        #expect(footers == [.changed(label: "1 file changed", duration: "12 s")])
+    }
+
+    @Test("A pending approval shows the needs-you footer, not a review action")
+    @MainActor func approvalWaitingFooter() throws {
+        let state = chatState()
+        state.status = .approvalWaiting
+        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
+            .init(beamId: 1, content: .user(text: "Make retries back off")),
+            .init(beamId: 2,
+                  content: .approvalToolCall(
+                      name: "edit", summary: "Update retry delay", toolCallId: "call", sessionId: "session",
+                      requestId: "request", previewKind: 0, previewLines: [], offer: Self.standardApprovalOffer
+                  ),
+                  presentation: .init(timestamp: nil, footer: .waiting(label: "Waiting for you")))
+        ])
+
+        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let footer = try body.find(ViewType.HStack.self) { row in
+            row.findAll(ViewType.Text.self).contains { (try? $0.string()) == "Waiting for you" }
+        }
+        #expect(try footer.find(StateMark.self).actualView().state == .needsYou)
+        let buttons = try body.findAll(ViewType.Button.self)
+        #expect(!buttons.contains { (try? $0.accessibilityLabel().string()) == "Review changes" })
+    }
+
     @Test("Truncated transcript offers to browse retained messages")
     @MainActor func truncatedTranscriptOpensHistory() throws {
         let state = chatState()
@@ -2969,6 +3071,13 @@ struct AgentToolOutcomeViewTests {
         #expect(strings.firstIndex(of: "Session")! < strings.firstIndex(of: "Make the retry delay back off")!)
         #expect(label.findAll(StateMark.self).count == 1)
         #expect(label.findAll(ViewType.Button.self).isEmpty, "a label is a name, not a row of controls")
+    }
+
+    @Test("The split label counts full minutes from the session start")
+    @MainActor func sessionElapsedLabelUsesWholeMinutes() {
+        let startedAt = Date(timeIntervalSince1970: 1_800_000_012.5)
+        #expect(SplitPaneHeaderView.sessionElapsedLabel(startedAt: startedAt, now: startedAt.addingTimeInterval(239)) == "3 min")
+        #expect(SplitPaneHeaderView.sessionElapsedLabel(startedAt: startedAt, now: startedAt.addingTimeInterval(240)) == "4 min")
     }
 
     @Test("Motion is paused only where a capture host asks for it: a normal launch animates")

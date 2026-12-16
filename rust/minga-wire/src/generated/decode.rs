@@ -730,7 +730,7 @@ fn read_array_u32_agent_transcript_entry_details(cursor: &mut Cursor<'_>) -> Res
         Ok(v) => v as usize,
         Err(e) => return Err(e),
     };
-    if count > cursor.remaining() / 25 {
+    if count > cursor.remaining() / 32 {
         return Err(ErrorKind::CountExceedsWindow);
     }
     let mut items = Vec::new();
@@ -2919,6 +2919,22 @@ pub fn decode_agent_transcript_entry_details(cursor: &mut Cursor<'_>) -> Result<
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_timestamp = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_footer_kind = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_footer_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_footer_duration = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(AgentTranscriptEntryDetails {
         id: f_id,
         has_diff: f_has_diff,
@@ -2927,6 +2943,10 @@ pub fn decode_agent_transcript_entry_details(cursor: &mut Cursor<'_>) -> Result<
         edit_filename: f_edit_filename,
         started_at_unix_ms: f_started_at_unix_ms,
         stop_key: f_stop_key,
+        timestamp: f_timestamp,
+        footer_kind: f_footer_kind,
+        footer_label: f_footer_label,
+        footer_duration: f_footer_duration,
     })
 }
 
@@ -4830,6 +4850,22 @@ pub fn decode_gui_agent_chat_model_pill(cursor: &mut Cursor<'_>) -> Result<GuiAg
     };
     Ok(GuiAgentChatModelPill {
         label: f_label,
+    })
+}
+
+/// Decodes one `GuiAgentChatReplyChrome`.
+pub fn decode_gui_agent_chat_reply_chrome(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatReplyChrome, ErrorKind> {
+    let f_session_started_at_unix_ms = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_review_key = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiAgentChatReplyChrome {
+        session_started_at_unix_ms: f_session_started_at_unix_ms,
+        review_key: f_review_key,
     })
 }
 

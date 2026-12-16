@@ -157,7 +157,8 @@ version = "2.0.0"
 # protocol_version 113 appends content_epoch(u32) to scroll_batch (0x09), upgrading it to fixed:37 so same-pane buffer switches reject wheels from the prior epoch.
 # protocol_version 114 (#5494) appends u32 duration_ms to gui_agent_transcript thinking entries (0x03) so folded thoughts report how long Minga thought.
 # protocol_version 115 (#5553) adds gui_agent_transcript_details (0xB9), carrying metadata for entries in the immediately following resident transcript delta without changing its shared body layouts.
-protocol_version = 115
+# protocol_version 116 (#5552) adds the local timestamp and reply footer to gui_agent_transcript_details, and gui_agent_chat section 0x19 with the conversation clock anchor and active Review shortcut.
+protocol_version = 116
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -2781,6 +2782,10 @@ fields = [
   { name = "edit_filename", type = "string16" },
   { name = "started_at_unix_ms", type = "u64" },
   { name = "stop_key", type = "string16" },
+  { name = "timestamp", type = "string16" },
+  { name = "footer_kind", type = "u8" },
+  { name = "footer_label", type = "string16" },
+  { name = "footer_duration", type = "string16" },
 ]
 
 [[structures]]
@@ -3813,6 +3818,15 @@ fields = [
 ]
 
 # Identifies the conversation's split window and presentation generation so clicking its header can focus the pane.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x19
+name = "reply_chrome"
+fields = [
+  { name = "session_started_at_unix_ms", type = "u64" },
+  { name = "review_key", type = "string16" },
+]
+
 [[sections]]
 opcode = "gui_agent_chat"
 id = 0x18
