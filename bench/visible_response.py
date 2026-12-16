@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVE = runpy.run_path(str(ROOT / "scripts/minga-drive"))
 BUILD = ROOT / "tmp/response-build"
 APP = BUILD / "Build/Products/Release/Minga.app/Contents/MacOS/Minga"
+RECEIPT = BUILD / "visible-response-build.json"
 DELAY = 300  # WhichKeyWorkflow's default, in ms. Verify against the checkout being measured.
 CONFIG = """use Minga.Config
 set :editing_model, :vim
@@ -30,13 +31,42 @@ set :theme, :catppuccin_frappe
 """
 
 
+def revision():
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+
+
+def binary_hashes(app):
+    frameworks = app.parents[1] / "Frameworks"
+    paths = [app, *(directory / directory.stem for directory in sorted(frameworks.glob("*.framework")))]
+    if len(paths) == 1:
+        raise ValueError("No embedded renderer frameworks in the benchmark app")
+    hashes = {}
+    for path in paths:
+        with path.open("rb") as binary:
+            hashes[str(path.relative_to(app.parents[1]))] = hashlib.file_digest(binary, "sha256").hexdigest()
+    return hashes
+
+
+def verified_build(app, receipt):
+    if not receipt.exists():
+        raise ValueError("No benchmark build receipt. Run without --no-build first.")
+    info = json.loads(receipt.read_text())
+    if info["sha256"] != binary_hashes(app):
+        raise ValueError("The benchmark binaries changed. Rebuild without --no-build.")
+    return info
+
+
 def build():
+    commit = revision()
     for step in (["mix", "native.build.support"], ["mix", "protocol.gen"], ["mix", "compile"],
                  ["mix", "swift.build", "--", "-project", "macos/Minga.xcodeproj", "-scheme", "Minga",
                   "-configuration", "Release", "-derivedDataPath", str(BUILD), "-destination", f"platform=macOS,arch={platform.machine()}",
                   "SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) MINGA_VISIBLE_RESPONSE",
                   "MINGA_APP_BUNDLE_IDENTIFIER=com.minga.bench.response", "CODE_SIGNING_ALLOWED=NO", "build"]):
         subprocess.run(step, cwd=ROOT, check=True)
+    receipt = dict(commit=commit, sha256=binary_hashes(APP))
+    RECEIPT.write_text(json.dumps(receipt, indent=2))
+    return receipt
 
 
 def fixture(source):
@@ -116,16 +146,15 @@ def main():
     os.umask(0o077)
     out = args.out.resolve()
     out.mkdir(parents=True)
-    if not args.no_build:
-        build()
+    receipt = verified_build(APP, RECEIPT) if args.no_build else build()
 
     def command(*cmd):
         return subprocess.check_output(cmd, cwd=ROOT, text=True).strip()
 
-    info = {"commit": command("git", "rev-parse", "HEAD"), "model": command("sysctl", "-n", "hw.model"),
+    info = {"checkout": revision(), "model": command("sysctl", "-n", "hw.model"),
             "chip": command("sysctl", "-n", "machdep.cpu.brand_string"), "macOS": platform.mac_ver()[0],
             "build": "Release, MINGA_VISIBLE_RESPONSE; source BEAM", "smoke": args.smoke, "reusedBuild": args.no_build,
-            "rendererSHA256": hashlib.sha256(APP.read_bytes()).hexdigest(), "config": CONFIG,
+            "rendererBuild": receipt, "config": CONFIG,
             "input": "synthetic AppKit NSWindow.sendEvent, US keys and precise point deltas",
             "fixtures": {name: hashlib.sha256(fixture(src).encode()).hexdigest() for name, src in [("numbered", False), ("wrapped", True)]}}
     (out / "environment.json").write_text(json.dumps(info, indent=2))

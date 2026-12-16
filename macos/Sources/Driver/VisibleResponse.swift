@@ -18,7 +18,7 @@ enum VisibleTrace {
         case present(attempt: UInt64, drawable: Int)
         case display(attempt: UInt64, drawable: Int, presented: Double)
         case refresh(timestamp: Double)
-        case pixels(status: Int, time: Double, width: Int, height: Int, stride: Int)
+        case pixels(status: Int, time: Double, width: Int, height: Int, stride: Int, idle: Bool)
     }
 
     struct Stamp: Encodable {
@@ -79,18 +79,25 @@ private final class WindowSamples: NSObject, SCStreamOutput, Sendable {
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
-              let status = info[.status] as? Int else { return }
-        let time = (info[.displayTime] as? UInt64).map(Self.hostSeconds) ?? 0
+        let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
+        let status = info?[.status] as? Int ?? -1
+        let time = (info?[.displayTime] as? UInt64).map(Self.hostSeconds) ?? 0
+        func record(width: Int = 0, height: Int = 0, stride: Int = 0) {
+            let idle = time > 0 && status == SCFrameStatus.idle.rawValue
+            VisibleTrace.record(.pixels(status: status, time: time, width: width, height: height, stride: stride, idle: idle), always: true)
+        }
         guard status == SCFrameStatus.complete.rawValue, time > 0,
               let buffer = sample.imageBuffer, CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
-            VisibleTrace.record(.pixels(status: status, time: time, width: 0, height: 0, stride: 0), always: true)
+            record()
             return
         }
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else {
+            record()
+            return
+        }
         let height = CVPixelBufferGetHeight(buffer), stride = CVPixelBufferGetBytesPerRow(buffer)
-        VisibleTrace.record(.pixels(status: status, time: time, width: CVPixelBufferGetWidth(buffer), height: height, stride: stride), always: true)
+        record(width: CVPixelBufferGetWidth(buffer), height: height, stride: stride)
         do {
             try file.write(contentsOf: Data(bytesNoCopy: base, count: stride * height, deallocator: .none))
         } catch {
