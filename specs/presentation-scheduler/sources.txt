@@ -1,0 +1,15 @@
+macos/Sources/ContentView.swift
+macos/Sources/MingaApp.swift
+macos/Sources/Renderer/CommandDispatcher.swift
+macos/Sources/Renderer/CoreTextMetalRenderer.swift
+macos/Sources/Renderer/LineTextureAtlas.swift
+macos/Sources/Renderer/NativeRenderResources.swift
+macos/Sources/Views/Editor/EditorNSView.swift
+macos/Sources/Views/Editor/EditorNSView+IME.swift
+macos/Sources/Views/Editor/IMEComposition.swift
+macos/Sources/Views/EditorChrome/StatusBarView.swift
+rust/minga-gtk/src/app.rs
+rust/minga-gtk/src/editor/widget.rs
+rust/minga-gtk/src/shell/composition.rs
+rust/minga-gtk/src/surface/editor.rs
+rust/minga-gtk/src/surface/modeline.rs
