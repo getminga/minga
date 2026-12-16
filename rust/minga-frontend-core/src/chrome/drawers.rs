@@ -73,7 +73,7 @@ pub(super) fn check_quickfix_drawer(
     check_replace(drawer.replace_rows, drawer.rows.is_empty())
 }
 
-/// Refuses an output drawer the protocol does not name (`docs/GUI_PROTOCOL.md`, 0xB4): a flag other than 0 or 1, an anchor while following or below the first retained id, a hidden drawer with rows or a scroll position, and rows whose ids do not ascend from `first_retained_id` or whose level, subsystem or source flag is unknown.
+/// Refuses an output drawer the protocol does not name (`docs/GUI_PROTOCOL.md`, 0xB4): a flag other than 0 or 1, an anchor while following, a hidden drawer with rows or a scroll position, and rows whose ids do not ascend from `first_retained_id` or whose level, subsystem or source flag is unknown. An anchor below `first_retained_id` is not refused: its row has disappeared, and the protocol has the viewport clamp to the next matching row.
 pub(super) fn check_output_drawer(drawer: &GuiOutputDrawer) -> Result<(), FrameRejectionReason> {
     let flags = [
         drawer.focused,
@@ -81,8 +81,7 @@ pub(super) fn check_output_drawer(drawer: &GuiOutputDrawer) -> Result<(), FrameR
         drawer.replace_rows,
         drawer.filters_changed,
     ];
-    let anchor = drawer.anchor_id == 0
-        || (drawer.follow == 0 && drawer.anchor_id >= drawer.first_retained_id);
+    let anchor = drawer.anchor_id == 0 || drawer.follow == 0;
     let hidden_empty = drawer.offer != 0
         || (drawer.rows.is_empty()
             && drawer.anchor_id == 0

@@ -4852,9 +4852,6 @@ mod drawers {
         }
         let mut following_anchor = good.clone();
         following_anchor.anchor_id = 3;
-        let mut evicted_anchor = good.clone();
-        evicted_anchor.follow = 0;
-        evicted_anchor.anchor_id = 1;
         let mut hidden_rows = good.clone();
         hidden_rows.offer = 0;
         let hidden_scroll = GuiOutputDrawer {
@@ -4873,7 +4870,6 @@ mod drawers {
         source.rows[0].has_source = 2;
         cases.extend([
             following_anchor,
-            evicted_anchor,
             hidden_rows,
             hidden_scroll,
             unordered,
@@ -4895,7 +4891,7 @@ mod drawers {
             );
         }
         // A held anchor at or above the first retained id is accepted.
-        let mut anchored = good;
+        let mut anchored = good.clone();
         anchored.follow = 0;
         anchored.anchor_id = 2;
         let held = stage(
@@ -4906,5 +4902,17 @@ mod drawers {
         .unwrap()
         .chrome;
         assert_eq!(output_ids(&held), [2, 3]);
+        // So is one whose row has expired below it: the viewport clamps to the next matching row.
+        let mut expired = good;
+        expired.follow = 0;
+        expired.anchor_id = 1;
+        let clamped = stage(
+            &mut model,
+            &held,
+            &delta(3, vec![Command::GuiOutputDrawer(expired)]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(output_ids(&clamped), [2, 3]);
     }
 }
