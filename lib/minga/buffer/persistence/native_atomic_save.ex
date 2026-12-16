@@ -241,22 +241,10 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
 
   @spec close(port()) :: :ok
   defp close(port) do
-    try do
-      Port.close(port)
-    rescue
-      ArgumentError -> :ok
-    end
-
-    drain(port)
-  end
-
-  @spec drain(port()) :: :ok
-  defp drain(port) do
-    receive do
-      {^port, _message} -> drain(port)
-      {:EXIT, ^port, _reason} -> drain(port)
-    after
-      0 -> :ok
-    end
+    # This worker exits after reporting the outcome, so its Port messages do not need draining.
+    Port.close(port)
+    :ok
+  rescue
+    ArgumentError -> :ok
   end
 end
