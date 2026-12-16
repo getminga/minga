@@ -892,6 +892,10 @@ impl Chrome {
                     chrome.completion_command = open.then(|| Arc::new(()));
                 }
                 Command::GuiCompletionSelection(selection) => {
+                    // The protocol requires UTF-8 for every text field, and the shell matches the id against item ids.
+                    if !is_utf8(&selection.selected_item_id) {
+                        return Err(FrameRejectionReason::DecodeFailure);
+                    }
                     let documentation = if selection.documentation.is_empty() {
                         Vec::new()
                     } else {

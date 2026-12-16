@@ -3361,6 +3361,17 @@ fn completion_selection_lands_only_on_the_completion_of_its_generation_that_hold
                 );
             }
 
+            // A selected item id that is not UTF-8 refuses the frame.
+            assert_eq!(
+                stage(
+                    &mut model,
+                    &hidden,
+                    &delta(7, vec![completion_selection(7, &[0xFF], Vec::new())]),
+                )
+                .unwrap_err(),
+                FrameRejectionReason::DecodeFailure
+            );
+
             // A keyframe that sends no completion clears it.
             let cleared = stage(&mut model, &resent, &keyframe(7, vec![resident_window(1)]))
                 .unwrap()
