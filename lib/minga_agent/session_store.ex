@@ -2887,7 +2887,7 @@ defmodule MingaAgent.SessionStore do
       id: string_or_default(data["id"], "unknown"),
       timestamp: timestamp,
       last_message_at: string_or_default(data["last_message_at"], timestamp),
-      created_at: optional_datetime(data["created_at"]) || optional_datetime(timestamp),
+      created_at: optional_datetime(data["created_at"]),
       title: string_or_default(custom_title || data["title"], title_from_messages(messages)),
       custom_title: custom_title,
       archived?: data["archived"] == true,

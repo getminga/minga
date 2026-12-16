@@ -69,33 +69,32 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     end
   end
 
-  # The conversation's pane shows the split header whenever the layout labels its pane.
-  @spec pane_header_identity(Context.t()) :: {AgentChat.pane_label(), AgentChat.pane_target()}
-  defp pane_header_identity(%Context{windows: windows, layout: layout}) do
+  # The Talk footer needs the same exact pane identity as the header, even when there is no header.
+  @spec pane_identity(Context.t()) :: {AgentChat.pane_label(), AgentChat.pane_target()}
+  defp pane_identity(%Context{windows: windows, layout: layout}) do
     Enum.find_value(windows.map, fn {id, window} ->
-      labelled_chat_pane(window, Map.get(layout.window_layouts, id), id == windows.active)
+      displayed_chat_pane(window, Map.get(layout.window_layouts, id), id == windows.active)
     end) || {nil, nil}
   end
 
-  defp labelled_chat_pane(
+  defp displayed_chat_pane(
          %{id: id, content: {:agent_chat, _}, accessibility_generation: gen},
          win_layout,
          active?
        )
        when is_map(win_layout) do
-    if Layout.pane_header_visible?(win_layout) do
-      label = if active?, do: :focused, else: :unfocused
-      {label, {id, gen}}
-    end
+    label = if active?, do: :focused, else: :unfocused
+    label = if Layout.pane_header_visible?(win_layout), do: label
+    {label, {id, gen}}
   end
 
-  defp labelled_chat_pane(_window, _layout, _active?), do: nil
+  defp displayed_chat_pane(_window, _layout, _active?), do: nil
 
   @spec build_visible(Context.t(), UIState.chat_lifecycle(), {:chat, String.t() | nil} | nil) ::
           AgentChat.t()
   defp build_visible(%Context{prompt: nil} = ctx, _lifecycle, _conversation) do
     {messages, truncated?, epoch} = resident_transcript(ctx)
-    {pane_label, pane_target} = pane_header_identity(ctx)
+    {pane_label, pane_target} = pane_identity(ctx)
 
     %AgentChat{
       visible?: true,
@@ -140,7 +139,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     continue_target = bound_turn(shell_agent.continue_target, session)
     status = chat_status(ctx.intent.frame.shell_state, agent_ui, presentation, conversation)
 
-    {pane_label, pane_target} = pane_header_identity(ctx)
+    {pane_label, pane_target} = pane_identity(ctx)
 
     %AgentChat{
       visible?: true,

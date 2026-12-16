@@ -283,7 +283,7 @@ defmodule MingaAgent.Session do
           session_manager: pid() | nil,
           drain_mode: :settle | :now | nil,
           drain_reply_to: pid() | nil,
-          created_at: DateTime.t(),
+          created_at: DateTime.t() | nil,
           credentials_configured: boolean(),
           job_owner: pid() | nil,
           job_owner_ref: reference() | nil,
@@ -656,7 +656,7 @@ defmodule MingaAgent.Session do
   @typedoc "Snapshot of session state needed by the editor for rendering."
   @type editor_snapshot :: %{
           optional(:conversation_title) => String.t() | nil,
-          created_at: DateTime.t(),
+          created_at: DateTime.t() | nil,
           status: status(),
           display_status: TurnExecution.display_status(),
           stop_target: stop_target() | nil,
@@ -15819,7 +15819,7 @@ defmodule MingaAgent.Session do
         turn_execution: execution,
         queued_model_selection: nil,
         pending_thinking_level: nil,
-        created_at: Map.get(data, :created_at) || loaded_at
+        created_at: Map.get(data, :created_at)
     }
 
     candidate =

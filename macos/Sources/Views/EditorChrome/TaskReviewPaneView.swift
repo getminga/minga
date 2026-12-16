@@ -265,8 +265,6 @@ public struct TaskReviewPaneView: View {
         Button {
             if let closeMatch {
                 press(closeMatch.node, index: closeMatch.keyIndex)
-            } else {
-                sendAction?(.executeCommand(name: "task_review_close"))
             }
         } label: {
             HStack(spacing: Spacing.xs) {
@@ -288,6 +286,7 @@ public struct TaskReviewPaneView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(closeMatch == nil)
         .accessibilityLabel("Close")
         .accessibilityHint("q")
     }

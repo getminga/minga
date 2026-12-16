@@ -1239,9 +1239,11 @@ struct AgentChatViewTests {
         #expect(strings.filter { $0.hasSuffix(" PM") } == ["8:55 PM", "8:56 PM"])
     }
 
-    @Test("A closing activity rail shows its last annotated footer and reviews changes even without a bound key")
+    @Test("A closing activity rail reviews the displayed Talk pane even without a bound key")
     @MainActor func completedRailFooterOpensReview() throws {
         let state = chatState()
+        let displayed = AgentPaneTarget(windowID: 7, generation: 11)
+        state.setPaneTarget(displayed)
         state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
             .init(beamId: 1, content: .user(text: "Make retries back off")),
             .init(beamId: 2, content: .thinking(text: "Earlier step", collapsed: true),
@@ -1264,8 +1266,9 @@ struct AgentChatViewTests {
 
         let buttons = try body.findAll(ViewType.Button.self)
         let review = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Review changes" })
+        state.setPaneTarget(.init(windowID: 8, generation: 12))
         try review.tap()
-        #expect(spy.actions == [.executeCommand(name: "task_review")])
+        #expect(spy.actions == [.agentReviewOpen(displayed)])
     }
 
     @Test("A completed reply keeps its Review footer after trailing usage, without leaking into the next reply")

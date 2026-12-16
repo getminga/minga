@@ -83,9 +83,9 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
   def project_conversation(%__MODULE__{} = snapshot, conversation),
     do: %{snapshot | conversation: conversation}
 
-  @doc "Projects the original creation time of the live conversation."
-  @spec project_creation_time(t(), DateTime.t()) :: t()
-  def project_creation_time(%__MODULE__{} = snapshot, %DateTime{} = created_at),
+  @doc "Projects the recorded creation time of the live conversation, or nil if unknown."
+  @spec project_creation_time(t(), DateTime.t() | nil) :: t()
+  def project_creation_time(%__MODULE__{} = snapshot, created_at),
     do: %{snapshot | created_at: created_at}
 
   @doc """

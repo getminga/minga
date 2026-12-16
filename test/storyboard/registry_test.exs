@@ -422,7 +422,7 @@ defmodule Minga.Storyboard.RegistryTest do
           assert Session.model(decided).review_text =~
                    ~r/Nothing left to decide\.|Kept ·|Rejected ·/
 
-          returned = decided |> Session.press("q") |> Session.press("SPC a v")
+          returned = Session.press(decided, "q")
 
           [{id, offer}] =
             Enum.flat_map(Session.model(returned).ui.agent_chat.resident_messages, fn

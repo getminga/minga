@@ -148,7 +148,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
   describe "the conversation pane's label" do
     test "is absent while the conversation fills the window, and follows focus once the layout labels its pane" do
       ctx = context(fake_session_pid(), synced_panel([]))
-      assert AgentChatBuilder.build(ctx).pane_label == nil
+      assert %{pane_label: nil, pane_target: {1, _}} = AgentChatBuilder.build(ctx)
 
       chat = Map.fetch!(ctx.layout.window_layouts, 1)
       labelled = Map.put(chat, :file_label, {0, 41, 39, 1})

@@ -558,6 +558,57 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert Session.list_tool_trust(session) == %{}
     end
 
+    test "missing or invalid creation time stays unknown after reopening and saving",
+         %{tmp_dir: dir} do
+      session =
+        start_test_session(
+          provider: Minga.Test.SessionMockProvider,
+          persist?: true,
+          session_store_dir: dir
+        )
+
+      prompt = {:user, "Earlier prompt"}
+      follow_up = {:user, "Later prompt"}
+
+      for {id, creation_field} <- [
+            {"missing-creation", %{}},
+            {"invalid-creation", %{"created_at" => "not a date"}}
+          ] do
+        assert :ok =
+                 SessionStore.save(
+                   %{
+                     id: id,
+                     timestamp: "2026-01-02T00:00:00Z",
+                     last_message_at: "2026-01-03T00:00:00Z",
+                     model_name: "test-model",
+                     messages: [prompt],
+                     usage: MingaAgent.TurnUsage.new(),
+                     continuation: Continuation.new()
+                   },
+                   dir
+                 )
+
+        path = Path.join(SessionStore.sessions_dir(dir), "#{id}.json")
+        record = path |> File.read!() |> JSON.decode!() |> Map.merge(creation_field)
+        File.write!(path, JSON.encode!(record))
+
+        assert :ok = Session.load_session(session, id)
+
+        assert %{created_at: nil, connection: %{created_at: nil}} =
+                 Session.editor_snapshot(session)
+
+        assert :ok = Session.seed_messages(session, [follow_up])
+        assert {:ok, %{created_at: nil, messages: saved_messages}} = SessionStore.load(id, dir)
+        assert follow_up in saved_messages
+
+        assert :ok = Session.new_session(session)
+        assert :ok = Session.load_session(session, id)
+
+        assert %{created_at: nil, connection: %{created_at: nil}} =
+                 Session.editor_snapshot(session)
+      end
+    end
+
     test "explicit legacy import leaves existing memory and the source record unchanged",
          %{
            tmp_dir: dir
@@ -625,7 +676,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert Session.session_id(session) != "legacy-session"
       assert {:ok, imported} = SessionStore.load(Session.session_id(session), dir)
 
-      assert %{created_at: ~U[2026-01-01 00:00:00Z]} = Session.editor_snapshot(session)
+      assert %{created_at: nil, connection: %{created_at: nil}} = Session.editor_snapshot(session)
 
       assert %{occurred_at: ~U[2026-01-01 00:05:00Z], reply_summary: nil} =
                transcript_entry(session, {:user, "legacy prompt"})
@@ -1902,8 +1953,8 @@ defmodule MingaAgent.SessionPersistenceTest do
         persist?: true
       )
 
-    %{created_at: created_at, connection: %{created_at: created_at}} =
-      Session.editor_snapshot(session)
+    assert %{created_at: %DateTime{} = created_at, connection: %{created_at: created_at}} =
+             Session.editor_snapshot(session)
 
     before_prompt = System.monotonic_time(:millisecond)
     prompt_text = "edit two files"

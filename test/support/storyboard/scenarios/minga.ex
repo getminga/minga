@@ -1522,7 +1522,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           ]
         ],
         reach: "esc esc SPC a r",
-        click_reach: [{:gui_action, {:execute_command, "task_review"}}],
+        click_reach: [:talk_review],
         recognize: fn model ->
           Model.open?(model, :agent_chat) and review_text_has?(model, "retry.ex")
         end,

@@ -96,6 +96,7 @@ defmodule Minga.Test.Storyboard.Session do
           | {:picker_item, String.t()}
           | {:queue_row, String.t()}
           | {:queue_hint, Minga.RenderModel.UI.Queue.action()}
+          | :talk_review
 
   @doc """
   Starts a headless editor at the factory's cold start.
@@ -2504,6 +2505,11 @@ defmodule Minga.Test.Storyboard.Session do
     send(editor, {:minga_input, {:gui_action, action}})
     await_action!(ctx)
     record(session, "click #{inspect(action)}")
+  end
+
+  def click(%__MODULE__{} = session, :talk_review) do
+    %{ui: %{agent_chat: %{pane_target: {window, generation}}}} = model(session)
+    click(session, {:gui_action, {:execute_command, "task_review_open:#{window}:#{generation}"}})
   end
 
   def click(%__MODULE__{} = session, {:picker_item, label}) do

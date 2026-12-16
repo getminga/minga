@@ -40,6 +40,7 @@ public struct AgentChatView: View {
         case subagentPeek(Wire.SubagentPeek.Action, windowID: UInt16, displayed: String, target: String, row: UInt32, column: UInt32)
         case question(AgentQuestionRequest)
         case stopTurn(AgentStopTarget)
+        case reviewChanges(AgentPaneTarget)
         case continueTurn(AgentStopTarget)
         /// Runs the remedy a failed start offers, as sent by the BEAM.
         case startRemedy(AgentStartRemedy.Kind)
@@ -1061,8 +1062,9 @@ private struct AgentReplyFooterView: View {
                 .padding(.vertical, Spacing.sm)
 
             case let .changed(label, duration):
-                // Read the live shortcut here so keymap changes don't invalidate the transcript list.
-                changedSummary(label: label, duration: duration, reviewKey: state.replyReviewKey)
+                // Capture the target with this button, not from state when the click arrives.
+                changedSummary(label: label, duration: duration,
+                               reviewKey: state.replyReviewKey, target: state.paneTarget)
             }
         }
         .font(Typography.font(.small))
@@ -1073,13 +1075,13 @@ private struct AgentReplyFooterView: View {
         .anatomyPart("conversation.replyFooter")
     }
 
-    private func changedSummary(label: String, duration: String, reviewKey: String?) -> some View {
+    private func changedSummary(label: String, duration: String, reviewKey: String?, target: AgentPaneTarget?) -> some View {
         let elapsed = Text(duration).fixedSize()
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
                 Text(label).fixedSize()
                 Text("·").accessibilityHidden(true)
-                reviewButton(key: reviewKey).fixedSize()
+                reviewButton(key: reviewKey, target: target).fixedSize()
                 Spacer(minLength: Spacing.md)
                 elapsed
             }
@@ -1089,15 +1091,17 @@ private struct AgentReplyFooterView: View {
                     Spacer(minLength: 0)
                     elapsed
                 }
-                reviewButton(key: reviewKey)
+                reviewButton(key: reviewKey, target: target)
             }
             .padding(.top, Spacing.xs)
         }
     }
 
-    private func reviewButton(key: String?) -> some View {
+    private func reviewButton(key: String?, target: AgentPaneTarget?) -> some View {
         Button {
-            sendAction?(.executeCommand(name: "task_review"))
+            if let target {
+                sendAction?(.reviewChanges(target))
+            }
         } label: {
             HStack(spacing: Spacing.xs) {
                 if let key {
@@ -1112,7 +1116,7 @@ private struct AgentReplyFooterView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(sendAction == nil)
+        .disabled(sendAction == nil || target == nil)
         .pointingHandCursor()
         .accessibilityLabel("Review changes")
         .accessibilityHint(key ?? "")

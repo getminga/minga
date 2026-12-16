@@ -56,7 +56,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
   @type frame_labels :: {title :: String.t(), footer :: String.t(), keys :: String.t()}
 
-  @typep origin :: :manual | :conversation
+  @typep origin :: :manual | {:conversation, Window.id(), pos_integer()}
   @typep pane :: {Buffer.t(), Window.id(), Window.id(), ConnectionTarget.t(), origin()}
   @typep presentation :: {TaskReview.t(), pane()}
   @typep refresh_source :: :all | Buffer.t() | BufferEvent.t()
@@ -364,6 +364,20 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec open_file(State.t(), String.t()) :: State.t()
   def open_file(%State{} = state, path) when is_binary(path), do: open(state, {:open_file, path})
 
+  @doc "Opens Review for the exact Talk pane resolved from its committed footer."
+  @spec open_from_talk(State.t(), Window.t()) :: State.t()
+  def open_from_talk(state, %Window{content: {:agent_chat, task}} = conversation) do
+    case connection_target(state) do
+      %ConnectionTarget{session_id: ^task} = target ->
+        open_for_conversation(state, conversation, target, :open)
+
+      _changed ->
+        state
+    end
+  end
+
+  def open_from_talk(state, %Window{}), do: state
+
   @spec open(State.t(), :open | :open_with_quickfix | {:open_file, String.t()}) :: State.t()
   defp open(state, intent) do
     focused = Conversations.focused_id(state)
@@ -371,46 +385,56 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     case connection_target(state) do
       %ConnectionTarget{session_id: task} = target
       when is_binary(task) and (is_nil(focused) or focused == task) ->
-        open_for_target(state, focused, target, intent)
+        open_from_focus(state, focused, target, intent)
 
       _unconnected ->
         NoticeWorkflow.publish(state, "Open a task and a file to review its changes")
     end
   end
 
-  @spec open_for_target(
+  @spec open_from_focus(
           State.t(),
-          String.t() | nil,
+          Conversation.id() | nil,
           ConnectionTarget.t(),
           :open | :open_with_quickfix | {:open_file, String.t()}
         ) :: State.t()
-  defp open_for_target(state, focused, target, intent) do
-    case review_source(state, focused) do
-      %Window{} = parent ->
-        origin = if focused, do: :conversation, else: :manual
-        effect = capture(state, parent, current_or_new(state, target.session_id))
-        origin = retain_review_origin(state, target, origin)
-        schedule_open(state, %{effect | action: intent, origin: origin})
+  defp open_from_focus(state, nil, target, intent),
+    do: open_for_target(state, anchor(state), retain_manual_origin(state, target), target, intent)
 
-      _unavailable ->
-        NoticeWorkflow.publish(
-          state,
-          "Open a file in this task's workspace to review its changes"
-        )
+  defp open_from_focus(state, task, target, intent) when is_binary(task) do
+    case Windows.find_conversation(state.workspace.windows, task) do
+      {_id, conversation} -> open_for_conversation(state, conversation, target, intent)
+      nil -> open_for_target(state, nil, :manual, target, intent)
     end
   end
 
-  @spec review_source(State.t(), String.t() | nil) :: Window.t() | nil
-  defp review_source(state, nil), do: anchor(state)
-
-  defp review_source(state, task) do
-    windows = state.workspace.windows
-
-    case Windows.find_conversation(windows, task) do
-      {_id, %Window{} = conversation} -> conversation_review_source(windows, conversation)
-      nil -> nil
-    end
+  @spec open_for_conversation(
+          State.t(),
+          Window.t(),
+          ConnectionTarget.t(),
+          :open | :open_with_quickfix | {:open_file, String.t()}
+        ) :: State.t()
+  defp open_for_conversation(state, conversation, target, intent) do
+    anchor = conversation_review_source(state.workspace.windows, conversation)
+    origin = {:conversation, conversation.id, Window.accessibility_generation(conversation)}
+    open_for_target(state, anchor, origin, target, intent)
   end
+
+  @spec open_for_target(
+          State.t(),
+          Window.t() | nil,
+          origin(),
+          ConnectionTarget.t(),
+          :open | :open_with_quickfix | {:open_file, String.t()}
+        ) :: State.t()
+  defp open_for_target(state, %Window{} = anchor, origin, target, intent) do
+    effect = capture(state, anchor, current_or_new(state, target.session_id))
+    schedule_open(state, %{effect | action: intent, origin: origin})
+  end
+
+  defp open_for_target(state, nil, _origin, _target, _intent),
+    do:
+      NoticeWorkflow.publish(state, "Open a file in this task's workspace to review its changes")
 
   @spec conversation_review_source(Windows.t(), Window.t()) :: Window.t() | nil
   defp conversation_review_source(windows, %Window{launched_from: source} = conversation) do
@@ -420,18 +444,19 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
-  @spec retain_review_origin(State.t(), ConnectionTarget.t(), origin()) :: origin()
-  defp retain_review_origin(state, target, :manual) do
+  @spec retain_manual_origin(State.t(), ConnectionTarget.t()) :: origin()
+  defp retain_manual_origin(state, target) do
     case presentation(state) do
-      {_, {_, _, _, ^target, origin} = pane} ->
-        if pane_present?(state, pane), do: origin, else: :manual
+      {_, {_, _, _, ^target, {:conversation, _, _} = origin} = pane} ->
+        if pane_present?(state, pane) and
+             conversation_return(state, state.workspace.windows, target, origin) != nil,
+           do: origin,
+           else: :manual
 
       _ ->
         :manual
     end
   end
-
-  defp retain_review_origin(_state, _target, origin), do: origin
 
   @doc "Returns the review only when its exact generated buffer has keyboard focus."
   @spec focused(State.t()) :: {TaskReview.t(), {Buffer.t(), Window.id(), Window.id()}} | nil
@@ -831,7 +856,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         ) :: State.t()
   def press(state, window, generation, line, field, offer)
       when line >= 0 and field >= 0 do
-    with {review, {buffer, ^window, _, target, _} = pane, _, %{generation: ^generation} = view, _} <-
+    with {review, {buffer, ^window, _, _, _} = pane, _, %{generation: ^generation} = view, _} <-
            mounted(state.workspace),
          {:ok, %Window{content: {:buffer, ^buffer}} = review_window} <-
            Windows.fetch(state.workspace.windows, window),
@@ -839,7 +864,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       if action_offered?(view, action, offer) and
            action_available?(review, view, review_window.fold_map, action) and
            not FoldMap.folded?(review_window.fold_map, line) do
-        press_action(state, review, pane, target, action, 1)
+        press_action(state, review, pane, action, 1)
       else
         state
       end
@@ -999,7 +1024,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp press_painted_action(
          state,
          review,
-         {_, window, _, target, _} = pane,
+         {_, window, _, _, _} = pane,
          view,
          line,
          action,
@@ -1009,7 +1034,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       {:ok, review_window} ->
         if action_available?(review, view, review_window.fold_map, action) and
              not FoldMap.folded?(review_window.fold_map, line),
-           do: {:handled, press_action(state, review, pane, target, action, count)},
+           do: {:handled, press_action(state, review, pane, action, count)},
            else: {:handled, state}
 
       _ ->
@@ -1021,14 +1046,59 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           State.t(),
           TaskReview.t(),
           pane(),
-          ConnectionTarget.t(),
+          ReviewPresentation.action(),
+          pos_integer()
+        ) ::
+          State.t()
+  defp press_action(state, review, pane, action, click_count) do
+    if Minga.Editing.mode(state) in [:normal, :insert],
+      do:
+        press_focused_action(FocusOwner.derive(state), state, review, pane, action, click_count),
+      else: state
+  end
+
+  @spec press_focused_action(
+          Minga.RenderModel.UI.FocusOwner.t(),
+          State.t(),
+          TaskReview.t(),
+          pane(),
           ReviewPresentation.action(),
           pos_integer()
         ) :: State.t()
-  defp press_action(state, review, {buffer, window, _, _, _} = pane, target, action, click_count) do
-    if action_current?(state, review, target, action) and
-         Minga.Editing.mode(state) in [:normal, :insert] and
-         match?(%{surface: :editor}, FocusOwner.derive(state)) do
+  defp press_focused_action(%{surface: :editor}, state, review, pane, action, click_count),
+    do: press_editor_action(state, review, pane, action, click_count)
+
+  defp press_focused_action(
+         %{surface: :agent, window_id: window},
+         state,
+         _review,
+         {_, _, _, target, _} = pane,
+         {:command, :task_review_close},
+         _click_count
+       ) do
+    # Tab already put focus in Talk. Close the matched pane without taking focus back.
+    if Conversations.window_id(state.workspace.windows, window) == target.session_id,
+      do: remove_pane(state, pane),
+      else: state
+  end
+
+  defp press_focused_action(_focus, state, _review, _pane, _action, _click_count), do: state
+
+  @spec press_editor_action(
+          State.t(),
+          TaskReview.t(),
+          pane(),
+          ReviewPresentation.action(),
+          pos_integer()
+        ) :: State.t()
+  defp press_editor_action(
+         state,
+         review,
+         {buffer, window, _, target, _} = pane,
+         action,
+         click_count
+       ) do
+    if action_current?(state, review, target, action) do
       {press, mouse} =
         MouseState.press_buffer_control(
           state.workspace.mouse,
@@ -1569,7 +1639,13 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     state |> QuickfixWorkflow.jump_unit(parent, buffer, unit) |> bind_source(buffer)
   end
 
-  defp jump_to_source(state, parent, target, :conversation, {{buffer, unit}, path, _, _, _}) do
+  defp jump_to_source(
+         state,
+         parent,
+         target,
+         {:conversation, _, _},
+         {{buffer, unit}, path, _, _, _}
+       ) do
     case BufferRegistry.present_task_review_source(state, {target, parent}, buffer, path, unit) do
       {:ok, opened} ->
         bind_source(opened, buffer)
@@ -1637,23 +1713,24 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   end
 
   @spec remove_pane(State.t(), pane()) :: State.t()
-  defp remove_pane(state, {buffer, window, parent, _, _}) do
+  defp remove_pane(state, {_, window, _, _, _} = pane) do
     case Windows.remove_window(state.workspace.windows, window) do
       {:ok, windows} ->
-        close_pane(state, buffer, parent, windows)
+        close_pane(state, pane, windows)
 
       :error ->
         state
     end
   end
 
-  @spec close_pane(State.t(), Buffer.t(), Window.id(), Windows.t()) :: State.t()
-  defp close_pane(state, buffer, parent, windows) do
+  @spec close_pane(State.t(), pane(), Windows.t()) :: State.t()
+  defp close_pane(state, {buffer, review_window, parent, target, origin}, windows) do
     focused =
-      if Map.has_key?(windows.map, windows.active) do
+      if state.workspace.windows.active != review_window do
         %{state | workspace: SessionState.set_windows(state.workspace, windows)}
       else
-        WindowFocus.focus_surviving_window(state, windows, parent)
+        return = conversation_return(state, windows, target, origin) || parent
+        WindowFocus.focus_surviving_window(state, windows, return)
       end
 
     _ =
@@ -1673,6 +1750,25 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, buffer)
     Layout.invalidate(%{focused | workspace: workspace})
   end
+
+  @spec conversation_return(State.t(), Windows.t(), ConnectionTarget.t(), origin()) ::
+          Window.id() | nil
+  defp conversation_return(
+         state,
+         windows,
+         %ConnectionTarget{session_id: task},
+         {:conversation, id, generation}
+       ) do
+    with {:ok, %Conversation{}} <- Conversations.fetch(state, task),
+         {:ok, %Window{content: {:agent_chat, ^task}, accessibility_generation: ^generation}} <-
+           Windows.fetch(windows, id) do
+      id
+    else
+      _unavailable -> nil
+    end
+  end
+
+  defp conversation_return(_state, _windows, _target, :manual), do: nil
 
   @spec capture(State.t(), Window.t(), TaskReview.t()) :: t()
   defp capture(state, %Window{id: anchor, content: content}, review) do
@@ -2385,11 +2481,14 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec action_current?(State.t(), t()) :: boolean()
   defp action_current?(state, %{action: action} = effect)
        when action in [:open, :open_with_quickfix] or elem(action, 0) == :open_file do
-    state.workspace.windows.active == effect.focus_origin and
+    windows = state.workspace.windows
+
+    windows.active == effect.focus_origin and
       mount_epoch(state) == effect.mount_epoch and
+      open_origin_current?(state, effect) and
       match?(
         {:ok, %Window{content: content}} when content == effect.anchor_content,
-        Windows.fetch(state.workspace.windows, effect.anchor)
+        Windows.fetch(windows, effect.anchor)
       )
   end
 
@@ -2404,6 +2503,12 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   end
 
   defp action_current?(state, %{action: {:diff, pane, _}}), do: pane_present?(state, pane)
+
+  @spec open_origin_current?(State.t(), t()) :: boolean()
+  defp open_origin_current?(_state, %{origin: :manual}), do: true
+
+  defp open_origin_current?(state, %{target: target, origin: origin}),
+    do: conversation_return(state, state.workspace.windows, target, origin) != nil
 
   @spec same_anchor_kind?(Window.t() | nil, anchor_content()) :: boolean()
   defp same_anchor_kind?(%Window{content: {:buffer, _}}, {:buffer, _}), do: true
@@ -2432,10 +2537,19 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         mounted_anchor(state.workspace.windows, parent, target) || file_window(state)
 
       nil ->
-        case Conversations.focused_id(state) do
-          nil -> file_window(state)
-          task -> review_source(state, task)
-        end
+        focused_anchor(state, Conversations.focused_id(state))
+    end
+  end
+
+  @spec focused_anchor(State.t(), Conversation.id() | nil) :: Window.t() | nil
+  defp focused_anchor(state, nil), do: file_window(state)
+
+  defp focused_anchor(state, task) do
+    windows = state.workspace.windows
+
+    case Windows.find_conversation(windows, task) do
+      {_, conversation} -> conversation_review_source(windows, conversation)
+      nil -> nil
     end
   end
 

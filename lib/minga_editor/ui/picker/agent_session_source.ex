@@ -233,11 +233,15 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   @spec remote_description(MingaAgent.RemoteAPI.SessionInfo.metadata(), LocalTime.zone()) ::
           String.t()
   defp remote_description(meta, zone) do
-    created = meta |> Map.fetch!(:created_at) |> LocalTime.format("%b %d %H:%M", zone)
     provider = Map.fetch!(meta, :provider_name)
     model = Map.fetch!(meta, :model_name)
     message_count = Map.fetch!(meta, :message_count)
-    "#{provider}/#{model} · #{Plural.count(message_count, "msg", "msgs")} · #{created}"
+    description = "#{provider}/#{model} · #{Plural.count(message_count, "msg", "msgs")}"
+
+    case Map.fetch!(meta, :created_at) do
+      nil -> description
+      %DateTime{} = at -> "#{description} · #{LocalTime.format(at, "%b %d %H:%M", zone)}"
+    end
   end
 
   @spec unavailable_reason_text(MingaAgent.SessionListing.unavailable_reason()) :: String.t()
