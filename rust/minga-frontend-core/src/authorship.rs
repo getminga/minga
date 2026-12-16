@@ -111,6 +111,8 @@ pub enum AuthorshipError {
     OtherSource,
     /// A region whose last line is at or past the resident gutter's line count.
     PastLastLine,
+    /// A unit label for unit 0, an empty or non-UTF-8 label, or a second label for one unit. The label table is wire text, so this is a malformed command rather than a stale reference.
+    BadLabel,
 }
 
 const SNAPSHOT: u8 = 0;
@@ -122,12 +124,11 @@ fn unit_labels(labels: &[GutterAuthoredLabel]) -> Result<HashMap<u64, String>, A
     let mut map = HashMap::with_capacity(labels.len());
     for label in labels {
         if label.unit == 0 || label.label.is_empty() {
-            return Err(AuthorshipError::BadRegion);
+            return Err(AuthorshipError::BadLabel);
         }
-        let text =
-            String::from_utf8(label.label.clone()).map_err(|_| AuthorshipError::BadRegion)?;
+        let text = String::from_utf8(label.label.clone()).map_err(|_| AuthorshipError::BadLabel)?;
         if map.insert(label.unit, text).is_some() {
-            return Err(AuthorshipError::BadRegion);
+            return Err(AuthorshipError::BadLabel);
         }
     }
     Ok(map)
@@ -716,7 +717,7 @@ mod tests {
             };
             assert_eq!(
                 Authorship::resolve(None, &labelled),
-                Err(AuthorshipError::BadRegion),
+                Err(AuthorshipError::BadLabel),
                 "{labels:?}"
             );
         }

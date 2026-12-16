@@ -704,7 +704,12 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
             "        },\n"
           ]
         else
+          # A section that is not repeatable appears once; a second copy would silently replace the first.
           [
+            "        #{s["id"]} if message.#{ident}.is_some() => {\n",
+            "            cursor.pos = section.pos;\n",
+            "            return Err(ErrorKind::DuplicateSection);\n",
+            "        }\n",
             "        #{s["id"]} => match decode_#{name}_#{s["name"]}(&mut section) {\n",
             "            Ok(v) => message.#{ident} = Some(v),\n",
             "            Err(e) => {\n                cursor.pos = section.pos;\n                return Err(e);\n            }\n",

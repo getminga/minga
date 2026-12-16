@@ -1919,6 +1919,63 @@ struct GUIGutterDecoderTests {
         #expect(update.windowId == 1 && update.replacementEntries?.residentIdentity?.lineCount == 100)
     }
 
+    @Test("Authorship regions and labels still count toward the frame's array and text budgets with the gutter's other collections")
+    func authorshipChargesTheFrameDecodeBudget() throws {
+        let snapshot = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
+        // Two pending regions in one chunk.
+        var regions = Data([0, 2])
+        for line: UInt8 in [5, 9] {
+            regions.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, line, 0, 0, 0, 0, 0, 0, 0, line])
+        }
+        var labels = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 41])
+        appendString16(&labels, "Fix")
+        let overrides = [
+            Wire.GutterEntry(bufLine: 1, displayType: .normal, signType: .gitModified),
+            Wire.GutterEntry(bufLine: 2, displayType: .normal, signType: .gitAdded),
+        ]
+        func packet(authorship: Bool) -> Data {
+            var data = residentGutterData(epoch: 7, lineCount: 100, retain: false, overrides: overrides)
+            guard authorship else { return data }
+            let sections: [(UInt8, Data)] = [(0x06, snapshot), (0x07, regions), (0x0D, labels)]
+            data[1] += UInt8(sections.count)
+            for (id, section) in sections { data.append(contentsOf: buildSectionData(id, section)) }
+            return data
+        }
+        let plain = try decodeFrame(from: packet(authorship: false)).resourceWeight
+        let authored = try decodeFrame(from: packet(authorship: true)).resourceWeight
+        // Two regions plus one label are array entries; the label's three bytes are owned text.
+        #expect(authored.arrayEntries == plain.arrayEntries + 3)
+        #expect(authored.ownedUTF8Bytes == plain.ownedUTF8Bytes + 3)
+
+        let defaults = FrameResourcePolicy.default
+        func policy(arrayEntries: Int) -> FrameResourcePolicy {
+            FrameResourcePolicy(
+                wire: defaults.wire,
+                decode: .init(weight: .init(
+                    commands: 1, ownedUTF8Bytes: authored.ownedUTF8Bytes, arrayEntries: arrayEntries,
+                    rows: 0, spans: 0, overlays: 0, spliceEntries: 0, locatorEntries: 0
+                )),
+                staging: defaults.staging,
+                resident: defaults.resident
+            )
+        }
+        // At the limit the mixed frame decodes; one entry under it, the authorship pushes the frame over.
+        _ = try decodeFrame(from: packet(authorship: true), policy: policy(arrayEntries: authored.arrayEntries))
+        _ = try decodeFrame(from: packet(authorship: false), policy: policy(arrayEntries: authored.arrayEntries - 1))
+        do {
+            _ = try decodeFrame(from: packet(authorship: true), policy: policy(arrayEntries: authored.arrayEntries - 1))
+            Issue.record("expected the authorship entries to exceed the array budget")
+        } catch let error as ProtocolDecodeError {
+            #expect(error.isResourceFailure)
+        }
+        // A region chunk whose length disagrees with its count is malformed.
+        var short = residentGutterData(epoch: 7, lineCount: 100, retain: false, overrides: [])
+        short[1] += 2
+        short.append(contentsOf: buildSectionData(0x06, snapshot))
+        short.append(contentsOf: buildSectionData(0x07, regions.dropLast()))
+        #expect(throws: ProtocolDecodeError.self) { _ = try decodeCommand(data: short, offset: 0) }
+    }
+
     @Test("Resident gutter replacement requires explicit complete override section")
     func residentReplacementRequiresOverridesSection() {
         #expect(throws: ProtocolDecodeError.self) {

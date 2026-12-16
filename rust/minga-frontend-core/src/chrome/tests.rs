@@ -2245,3 +2245,65 @@ fn a_retained_focus_or_search_state_is_the_same_command_until_a_frame_sends_it_a
     assert!(!resent.chrome.same_focus_command(&retained.chrome));
     assert!(!resent.chrome.same_search_state_command(&retained.chrome));
 }
+
+#[test]
+fn a_malformed_unit_label_refuses_the_frame_as_a_decode_failure_and_keeps_the_committed_authorship()
+{
+    use minga_wire::generated::messages::GutterAuthoredLabel;
+    let labelled = |kind: u8, revision: u64, labels: Vec<(u64, &[u8])>| {
+        let Command::GuiGutter(mut gutter) = authored_gutter(kind, revision) else {
+            unreachable!()
+        };
+        if kind == 2
+            && let Some(header) = gutter.authorship.as_mut()
+        {
+            header.base_revision = 1;
+        }
+        gutter.authorship_labels = Some(
+            labels
+                .into_iter()
+                .map(|(unit, label)| GutterAuthoredLabel {
+                    unit,
+                    label: label.to_vec(),
+                })
+                .collect(),
+        );
+        Command::GuiGutter(gutter)
+    };
+    let committed_label = |chrome: &Chrome| {
+        chrome
+            .window(1)
+            .and_then(|w| w.gutter.as_ref())
+            .and_then(|g| g.authorship.as_ref())
+            .and_then(|a| a.unit_labels.get(&7).cloned())
+    };
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![resident_window(1), labelled(0, 1, vec![(7, b"agent")])],
+        ),
+    )
+    .unwrap();
+    assert_eq!(committed_label(&chrome).as_deref(), Some("agent"));
+
+    for labels in [
+        vec![(0, b"none" as &[u8])],
+        vec![(7, b"")],
+        vec![(7, b"\xFF\xFE")],
+        vec![(7, b"a"), (7, b"b")],
+    ] {
+        let refused = publish(
+            &mut model,
+            &mut chrome,
+            &delta(2, vec![labelled(2, 2, labels)]),
+        );
+        assert_eq!(refused, Err(FrameRejectionReason::DecodeFailure));
+        assert_eq!(model.committed().last_applied_frame_seq(), 1);
+        assert_eq!(authorship_revision(&chrome), Some(1));
+        assert_eq!(committed_label(&chrome).as_deref(), Some("agent"));
+    }
+}

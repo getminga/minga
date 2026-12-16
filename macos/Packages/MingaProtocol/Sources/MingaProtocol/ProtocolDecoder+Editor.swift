@@ -83,7 +83,14 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
                 data: data, start: gsStart, end: gsEnd, strict: true
             ))
 
-        // 0x06 to 0x08 and 0x0D (authorship) are the shared Rust core's: Swift reads authorship from its chrome snapshot and steps over them.
+        // 0x06 to 0x08 and 0x0D (authorship) are the shared Rust core's: Swift reads authorship from its chrome snapshot.
+        // Swift still charges their collections to this frame's decode budget, as it did when it decoded them, so authorship
+        // and every other collection in the frame stay under one aggregate limit. It reads only the counts and lengths.
+        case 0x07, 0x08:
+            try chargeAuthoredRegions(data: data, start: gsStart, end: gsEnd)
+
+        case 0x0D:
+            try chargeAuthorshipLabels(data: data, start: gsStart, end: gsEnd)
         case 0x09:
             guard cursorDiagnostic == nil, (3...4098).contains(gsLen),
                   Int(try readU16(data, gsStart)) == gsLen - 2,
@@ -1264,6 +1271,32 @@ private func validatedScrollPresentation(_ presentation: GUIScrollPresentation?,
         throw ProtocolDecodeError.malformed
     }
     return presentation
+}
+
+/// Charges one authored-region chunk (`count:u16` then 21-byte regions) to the frame's array budget without building the regions.
+private func chargeAuthoredRegions(data: Data, start: Int, end: Int) throws {
+    guard start + 2 <= end else { throw ProtocolDecodeError.malformed }
+    let count = Int(try readU16(data, start))
+    guard end - start - 2 == count * 21 else { throw ProtocolDecodeError.malformed }
+    try FrameDecodeAccounting.reserve(.arrayEntries, count)
+}
+
+/// Charges the unit-label table (`count:u16` then `unit:u64, label:string16` each) to the frame's array and text budgets without building it.
+private func chargeAuthorshipLabels(data: Data, start: Int, end: Int) throws {
+    guard start + 2 <= end else { throw ProtocolDecodeError.malformed }
+    let count = Int(try readU16(data, start))
+    try FrameDecodeAccounting.reserve(.arrayEntries, count)
+    var pos = start + 2
+    var textBytes = 0
+    for _ in 0..<count {
+        guard pos + 10 <= end else { throw ProtocolDecodeError.malformed }
+        let length = Int(try readU16(data, pos + 8))
+        pos += 10 + length
+        guard pos <= end else { throw ProtocolDecodeError.malformed }
+        textBytes += length
+    }
+    guard pos == end else { throw ProtocolDecodeError.malformed }
+    try FrameDecodeAccounting.reserve(.ownedUTF8Bytes, textBytes)
 }
 
 private func decodeGutterEntries(data: Data, start: Int, end: Int, strict: Bool) throws -> [Wire.GutterEntry] {

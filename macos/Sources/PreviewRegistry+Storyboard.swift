@@ -167,9 +167,10 @@ enum StoryboardCapture {
         var editor: EditorNSView?
         // The recorded packets replay through the same core the app uses, so the core commits, and produces the effects of, every frame.
         let framer = RecordedPacketFramer()
+        let core = EditorCoreSession()
         let dispatcher = CommandDispatcher(
             cols: UInt16(transcript.cols), rows: UInt16(transcript.rows), guiState: appState.gui,
-            frameAuthority: EditorCoreSession(),
+            frameAuthority: core,
             applicationEffectSink: { effect in
                 apply(effect, appState: appState, window: window, editor: editor, renderer: renderer, fontManager: fontManager, scale: scale)
             }
@@ -192,15 +193,43 @@ enum StoryboardCapture {
             appState.editorNSView = nil
         }
 
+        // A recorded transcript is a run the BEAM drove to completion, so every frame in it must settle as applied. A frame the
+        // core refused would otherwise leave an earlier snapshot on screen to be captured as this scenario.
+        var refusals: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { result in
+            if case .applied = result { return }
+            refusals.append(result)
+        }
+        var finalFrame: (generation: UInt32, frameSeq: UInt32)?
         for (index, encoded) in transcript.packets.enumerated() {
             guard let packet = Data(base64Encoded: encoded) else {
                 throw Failure.malformed("\(transcript.scenario): packet \(index) is not base64")
             }
             let inbound = framer.packet(packet)
-            if case .failure(let failure) = inbound.decoded {
+            switch inbound.decoded {
+            case .failure(let failure):
                 throw Failure.rejected("\(transcript.scenario): packet \(index) failed to decode: \(failure.error)")
+            case .frame(let frame):
+                for case .beginFrame(let frameSeq, _, let generation) in frame.commands.map(\.command) {
+                    finalFrame = (generation, frameSeq)
+                }
             }
             dispatcher.dispatch(inbound)
+            if let refusal = refusals.first {
+                throw Failure.rejected("\(transcript.scenario): packet \(index) was not applied: \(refusal)")
+            }
+        }
+        if let disagreement = core.disagreements.first {
+            throw Failure.rejected("\(transcript.scenario): \(EditorCoreSession.disagreementMessage(disagreement))")
+        }
+        guard let finalFrame else {
+            throw Failure.rejected("\(transcript.scenario): the transcript holds no frame")
+        }
+        guard dispatcher.lastCommittedGeneration == finalFrame.generation,
+              dispatcher.lastCommittedFrameSeq == finalFrame.frameSeq else {
+            throw Failure.rejected(
+                "\(transcript.scenario): the last frame (\(finalFrame.generation)/\(finalFrame.frameSeq)) was not the one committed "
+                    + "(\(dispatcher.lastCommittedGeneration)/\(dispatcher.lastCommittedFrameSeq))")
         }
         guard dispatcher.committedEditorSnapshot != nil else {
             throw Failure.rejected("\(transcript.scenario): no editor frame was committed")

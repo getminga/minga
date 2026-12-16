@@ -36,7 +36,7 @@ use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
 use minga_wire::hand::set_font::SetFont;
 use minga_wire::hand::window_rows::WindowSections;
 
-use crate::authorship::Authorship;
+use crate::authorship::{Authorship, AuthorshipError};
 use crate::columns::checked_text;
 use crate::gutter::{GutterLayout, LineNumberStyle};
 use crate::keys::CommitOwner;
@@ -916,7 +916,10 @@ fn stage_gutter(
         }
     };
     let authorship = Authorship::resolve(previous.and_then(|p| p.authorship.as_deref()), gutter)
-        .map_err(|_| INVALID_ROWS)?
+        .map_err(|error| match error {
+            AuthorshipError::BadLabel => FrameRejectionReason::DecodeFailure,
+            _ => INVALID_ROWS,
+        })?
         .map(Arc::new);
     let overview_revision = match (
         &gutter.diagnostic_overview,

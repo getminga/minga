@@ -5813,6 +5813,10 @@ fn decode_gui_picker_section(cursor: &mut Cursor<'_>, message: &mut GuiPicker) -
     };
     let end = section.bytes.len();
     match id {
+        1 if message.header.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         1 => match decode_gui_picker_header(&mut section) {
             Ok(v) => message.header = Some(v),
             Err(e) => {
@@ -5820,6 +5824,10 @@ fn decode_gui_picker_section(cursor: &mut Cursor<'_>, message: &mut GuiPicker) -
                 return Err(e);
             }
         },
+        2 if message.query.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         2 => match decode_gui_picker_query(&mut section) {
             Ok(v) => message.query = Some(v),
             Err(e) => {
@@ -5827,6 +5835,10 @@ fn decode_gui_picker_section(cursor: &mut Cursor<'_>, message: &mut GuiPicker) -
                 return Err(e);
             }
         },
+        3 if message.items.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         3 => match decode_gui_picker_items(&mut section) {
             Ok(v) => message.items = Some(v),
             Err(e) => {
@@ -5834,6 +5846,10 @@ fn decode_gui_picker_section(cursor: &mut Cursor<'_>, message: &mut GuiPicker) -
                 return Err(e);
             }
         },
+        5 if message.mode_prefix.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         5 => match decode_gui_picker_mode_prefix(&mut section) {
             Ok(v) => message.mode_prefix = Some(v),
             Err(e) => {
@@ -5841,6 +5857,10 @@ fn decode_gui_picker_section(cursor: &mut Cursor<'_>, message: &mut GuiPicker) -
                 return Err(e);
             }
         },
+        6 if message.load_status.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         6 => match decode_gui_picker_load_status(&mut section) {
             Ok(v) => message.load_status = Some(v),
             Err(e) => {
@@ -5848,6 +5868,10 @@ fn decode_gui_picker_section(cursor: &mut Cursor<'_>, message: &mut GuiPicker) -
                 return Err(e);
             }
         },
+        7 if message.empty.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         7 => match decode_gui_picker_empty(&mut section) {
             Ok(v) => message.empty = Some(v),
             Err(e) => {
@@ -5855,6 +5879,10 @@ fn decode_gui_picker_section(cursor: &mut Cursor<'_>, message: &mut GuiPicker) -
                 return Err(e);
             }
         },
+        8 if message.keys.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         8 => match decode_gui_picker_keys(&mut section) {
             Ok(v) => message.keys = Some(v),
             Err(e) => {
@@ -5862,6 +5890,10 @@ fn decode_gui_picker_section(cursor: &mut Cursor<'_>, message: &mut GuiPicker) -
                 return Err(e);
             }
         },
+        9 if message.enter_selection.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         9 => match decode_gui_picker_enter_selection(&mut section) {
             Ok(v) => message.enter_selection = Some(v),
             Err(e) => {
@@ -5869,6 +5901,10 @@ fn decode_gui_picker_section(cursor: &mut Cursor<'_>, message: &mut GuiPicker) -
                 return Err(e);
             }
         },
+        10 if message.hints.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         10 => match decode_gui_picker_hints(&mut section) {
             Ok(v) => message.hints = Some(v),
             Err(e) => {
@@ -5911,6 +5947,10 @@ fn decode_gui_gutter_section(cursor: &mut Cursor<'_>, message: &mut GuiGutter) -
     };
     let end = section.bytes.len();
     match id {
+        1 if message.window.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         1 => match decode_gui_gutter_window(&mut section) {
             Ok(v) => message.window = Some(v),
             Err(e) => {
@@ -5918,6 +5958,10 @@ fn decode_gui_gutter_section(cursor: &mut Cursor<'_>, message: &mut GuiGutter) -
                 return Err(e);
             }
         },
+        2 if message.config.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         2 => match decode_gui_gutter_config(&mut section) {
             Ok(v) => message.config = Some(v),
             Err(e) => {
@@ -5925,6 +5969,10 @@ fn decode_gui_gutter_section(cursor: &mut Cursor<'_>, message: &mut GuiGutter) -
                 return Err(e);
             }
         },
+        3 if message.entries.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         3 => match decode_gui_gutter_entries(&mut section) {
             Ok(v) => message.entries = Some(v),
             Err(e) => {
@@ -5932,6 +5980,10 @@ fn decode_gui_gutter_section(cursor: &mut Cursor<'_>, message: &mut GuiGutter) -
                 return Err(e);
             }
         },
+        4 if message.resident.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         4 => match decode_gui_gutter_resident(&mut section) {
             Ok(v) => message.resident = Some(v),
             Err(e) => {
@@ -5955,6 +6007,10 @@ fn decode_gui_gutter_section(cursor: &mut Cursor<'_>, message: &mut GuiGutter) -
                 }
             },
         },
+        6 if message.authorship.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         6 => match decode_gui_gutter_authorship(&mut section) {
             Ok(v) => message.authorship = Some(v),
             Err(e) => {
@@ -5994,6 +6050,10 @@ fn decode_gui_gutter_section(cursor: &mut Cursor<'_>, message: &mut GuiGutter) -
                 }
             },
         },
+        9 if message.cursor_diagnostic.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         9 => match decode_gui_gutter_cursor_diagnostic(&mut section) {
             Ok(v) => message.cursor_diagnostic = Some(v),
             Err(e) => {
@@ -6001,6 +6061,10 @@ fn decode_gui_gutter_section(cursor: &mut Cursor<'_>, message: &mut GuiGutter) -
                 return Err(e);
             }
         },
+        10 if message.diagnostic_overview.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         10 => match decode_gui_gutter_diagnostic_overview(&mut section) {
             Ok(v) => message.diagnostic_overview = Some(v),
             Err(e) => {
@@ -6040,6 +6104,10 @@ fn decode_gui_gutter_section(cursor: &mut Cursor<'_>, message: &mut GuiGutter) -
                 }
             },
         },
+        13 if message.authorship_labels.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         13 => match decode_gui_gutter_authorship_labels(&mut section) {
             Ok(v) => message.authorship_labels = Some(v),
             Err(e) => {
@@ -6082,6 +6150,10 @@ fn decode_gui_surface_layout_section(cursor: &mut Cursor<'_>, message: &mut GuiS
     };
     let end = section.bytes.len();
     match id {
+        1 if message.placements.is_some() => {
+            cursor.pos = section.pos;
+            return Err(ErrorKind::DuplicateSection);
+        }
         1 => match decode_gui_surface_layout_placements(&mut section) {
             Ok(v) => message.placements = Some(v),
             Err(e) => {

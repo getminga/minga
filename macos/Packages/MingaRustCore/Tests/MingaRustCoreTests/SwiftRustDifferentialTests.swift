@@ -1417,8 +1417,40 @@ struct SwiftRustDifferentialTests {
                 authorshipHeader: (kind: 1, base: 11, revision: 11), labels: [(42, "a")])),
         ]
 
+        // A second copy of a singleton section would otherwise silently replace the first.
+        func withExtraSection(_ gutter: Data, id: UInt8, body: Data) -> Data {
+            var out = gutter
+            out[out.startIndex + 1] += 1
+            out.append(id)
+            Self.appendU16(&out, UInt16(body.count))
+            out.append(body)
+            return out
+        }
+        var secondHeader = Data([2])
+        Self.appendU64(&secondHeader, 11)
+        Self.appendU64(&secondHeader, 13)
+        var secondLabels = Data()
+        Self.appendU16(&secondLabels, 1)
+        Self.appendU64(&secondLabels, 42)
+        Self.appendString16(&secondLabels, "later")
+        let duplicateSections: [(label: String, gutter: Data)] = [
+            ("duplicate authorship header", withExtraSection(Self.guiGutterCmd(
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12)), id: 0x06, body: secondHeader)),
+            ("duplicate label table", withExtraSection(Self.guiGutterCmd(
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), labels: [(42, "first")]), id: 0x0D, body: secondLabels)),
+        ]
+
+        // Malformed wire text (labels and duplicate sections) is a decode failure, as Swift's decoder reported it; a region that does not fit the committed set is invalid retained rows.
+        let decodeFailure = GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue
+        let invalidRows = GeneratedProtocol.FrameRejectionReason.invalidRetainedRows.rawValue
+        let decodeFailureCases: Set<String> = [
+            "label for unit 0", "empty label", "duplicate label", "duplicate authorship header", "duplicate label table",
+        ]
+
         var nextSeq: UInt32 = 4
-        for (label, badGutter) in invalidGutters {
+        for (label, badGutter) in invalidGutters + duplicateSections {
             let badFrame = Self.beginFrameCmd(frameSeq: nextSeq, baseFrameSeq: 3, generation: 1)
                 + badGutter
                 + Self.commitFrameCmd(frameSeq: nextSeq, inputSeq: 0)
@@ -1427,7 +1459,11 @@ struct SwiftRustDifferentialTests {
             #expect(rustStatus.ok, "\(label): stream framing stays ok")
             #expect(rustStatus.framesCommitted == 0 && rustStatus.framesRejected == 1, "\(label): refused")
             #expect(rust.revision == 3, "\(label): revision unchanged")
-            _ = rust.drainOutbound()
+            let rejected = rust.drainOutbound().first
+            #expect(rejected?[4] == OP_FRAME_REJECTED, "\(label): frame_rejected")
+            let expected = decodeFailureCases.contains(label) ? decodeFailure : invalidRows
+            #expect(rejected?[17] == expected, "\(label): reason \(rejected.map { String($0[17]) } ?? "none")")
+            #expect(rust.chromeSnapshot().authorship(windowID: 1)?.revision == 11, "\(label): committed revision")
         }
         try assertStrands(rust.chromeSnapshot(), Self.recordedPatchedStrands, context: "after the refusals")
     }
