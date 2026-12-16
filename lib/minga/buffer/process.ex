@@ -5754,7 +5754,7 @@ defmodule Minga.Buffer.Process do
     end
   end
 
-  defp external_change_content_reply(state, disk_metadata, {{:ok, content}, _backing} = disk) do
+  defp external_change_content_reply(state, disk_metadata, {{:ok, content}, backing} = disk) do
     case Persistence.file_metadata(state, state.file_path) do
       metadata when metadata != disk_metadata ->
         {:reply, {:error, :stale}, state}
@@ -5766,6 +5766,7 @@ defmodule Minga.Buffer.Process do
 
         cond do
           unchanged? ->
+            state = %{state | backing: Backing.acknowledged(state.backing, backing)}
             {:reply, :unchanged, BufState.acknowledge_disk_metadata(state, disk_metadata)}
 
           BufState.dirty?(state) ->
@@ -6292,15 +6293,17 @@ defmodule Minga.Buffer.Process do
           Admission.t() | nil
         ) ::
           keyword()
-  defp disk_check(%{file_path: path}, target, source, admission) do
+  defp disk_check(%{file_path: path} = state, target, source, admission) do
     buffer = self()
 
     cancel_check = fn -> CancellationGate.check_mutation(buffer, source, admission) end
 
     case target do
-      {{entry, _backing}, _resolve, stamp} when stamp != nil ->
+      {{entry, backing}, _resolve, stamp} when stamp != nil ->
         [
-          before_commit: cancel_check,
+          before_commit: fn ->
+            with :ok <- cancel_check.(), do: check_approved_disk_revision(state, backing, stamp)
+          end,
           authorize_target: fn
             ^entry -> Backing.check_target(target, path, :recheck)
             _other -> {:error, :write_target_changed}
@@ -6313,6 +6316,23 @@ defmodule Minga.Buffer.Process do
             with :ok <- cancel_check.(), do: Backing.check_target(target, path, :recheck)
           end
         ]
+    end
+  end
+
+  @spec check_approved_disk_revision(state(), String.t(), Backing.stamp()) ::
+          :ok | {:error, :file_changed | :write_target_changed}
+  defp check_approved_disk_revision(state, backing, stamp) do
+    saved = BufState.file_hash(state)
+
+    case Persistence.read_backed(state, backing) do
+      {{:ok, bytes}, {^backing, ^stamp}} ->
+        if Persistence.content_fingerprint(bytes) == saved, do: :ok, else: {:error, :file_changed}
+
+      {{:error, :enoent}, {^backing, :absent}} when stamp == :absent and is_nil(saved) ->
+        :ok
+
+      _changed ->
+        {:error, :write_target_changed}
     end
   end
 

@@ -71,6 +71,11 @@ defmodule Minga.Buffer.Persistence.Backing do
   def loaded(nil), do: nil
   def loaded(snapshot), do: {snapshot, make_ref()}
 
+  @doc "Acknowledges the observed backing without carrying an approval across an external replacement."
+  @spec acknowledged(t() | nil, snapshot() | nil) :: t() | nil
+  def acknowledged({snapshot, _lineage} = backing, snapshot), do: backing
+  def acknowledged(_backing, snapshot), do: loaded(snapshot)
+
   @doc "Carries a backing lineage forward only across a proven commit from its exact prior stamp."
   @spec committed(t() | nil, commit() | nil) :: t() | nil
   def committed({{path, _} = before, lineage}, {before, {path, _} = written}),

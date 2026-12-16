@@ -269,7 +269,7 @@ defmodule MingaAgent.ToolApprovalTest do
       assert Buffer.content(buffer) == "same text"
     end
 
-    for release <- [:undo, :reload, :save, :force_save] do
+    for release <- [:undo, :reload, :save, :force_save, :identical_replacement] do
       @release release
       test "a parked approval released by #{@release} only follows a proven save" do
         path = "source.txt"
@@ -296,17 +296,32 @@ defmodule MingaAgent.ToolApprovalTest do
 
         if @release != :save do
           replacement = Path.join(root, "incoming.txt")
-          File.write!(replacement, "base\nexternal edit\n")
+
+          bytes =
+            if @release == :identical_replacement, do: "base\n", else: "base\nexternal edit\n"
+
+          File.write!(replacement, bytes)
           File.rename!(replacement, file)
         end
 
         replacement_inode = File.stat!(file).inode
 
         case @release do
-          :undo -> assert :ok = Buffer.undo(buffer)
-          :reload -> assert :ok = Buffer.reload(buffer)
-          :save -> assert :ok = Buffer.save(buffer)
-          :force_save -> assert :ok = Buffer.force_save(buffer)
+          :undo ->
+            assert :ok = Buffer.undo(buffer)
+
+          :reload ->
+            assert :ok = Buffer.reload(buffer)
+
+          :save ->
+            assert :ok = Buffer.save(buffer)
+
+          :force_save ->
+            assert :ok = Buffer.force_save(buffer)
+
+          :identical_replacement ->
+            assert :unchanged = Buffer.Process.reconcile_disk_change(buffer, file, :native)
+            assert :ok = Buffer.undo(buffer)
         end
 
         result = Task.await(writer, wait_timeout())
@@ -320,6 +335,16 @@ defmodule MingaAgent.ToolApprovalTest do
             assert {:error, message} = result
             assert message =~ "write target"
             assert File.read!(file) == "base\nuser edit\n"
+
+          :identical_replacement ->
+            assert {:error, message} = result
+            assert message =~ "write target"
+            assert File.stat!(file).inode == replacement_inode
+
+            fresh = replace_args(context, path, "fresh approval\n")
+            fresh_write = approved_callback(context, "write_file", fresh)
+            assert {:ok, _receipt} = fresh_write.(fresh)
+            assert File.read!(file) == "fresh approval\n"
 
           _no_save ->
             assert {:error, message} = result
@@ -357,6 +382,33 @@ defmodule MingaAgent.ToolApprovalTest do
       assert message =~ "write target"
       assert File.read!(file) == "external replacement\n"
       assert File.stat!(file).inode == replacement_inode
+      assert Buffer.content(buffer) == "base\n"
+      refute File.exists?(temporary)
+    end
+
+    test "an approved replacement keeps an intervening in-place edit at commit" do
+      {context, path} = edit_target("base\n")
+      file = Path.join(context.project_root, path)
+
+      buffer =
+        start_supervised!(
+          {Buffer.Process,
+           file_path: file,
+           persistence_file_system: ControllableFileSystem,
+           persistence_file_system_options: [open_controller: self()]}
+        )
+
+      args = replace_args(context, path, "approved\n")
+      write = approved_callback(context, "write_file", args)
+      writer = Task.async(fn -> write.(args) end)
+      assert_receive {:local_save_temp_opened, ^buffer, temporary}
+
+      File.write!(file, "edit\n")
+      send(buffer, :continue_local_save_write)
+
+      assert {:error, message} = Task.await(writer, wait_timeout())
+      assert message =~ "changed"
+      assert File.read!(file) == "edit\n"
       assert Buffer.content(buffer) == "base\n"
       refute File.exists?(temporary)
     end
