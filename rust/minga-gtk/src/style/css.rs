@@ -3284,6 +3284,10 @@ mod tests {
         let rules = rules();
         let defined: Vec<String> = ColorRole::ALL.iter().map(|r| colour_name(*r)).collect();
         for word in rules.split('@').skip(1) {
+            // A keyframe at-rule declares an animation, not a named colour.
+            if word.starts_with("keyframes ") {
+                continue;
+            }
             let name: String = word
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
