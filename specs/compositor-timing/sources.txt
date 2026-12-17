@@ -1,0 +1,3 @@
+macos/Sources/Renderer/CoreTextMetalRenderer.swift
+macos/Sources/Renderer/NativeRenderResources.swift
+macos/Sources/Views/Editor/EditorNSView.swift
