@@ -6541,7 +6541,7 @@ defmodule MingaAgent.Session do
       "Your previous response was interrupted mid-stream. Please continue from where you left off. Do not repeat what you already said."
 
     if function_exported?(state.provider.module, :continue, 2) do
-      continue_provider_request(state, proposed_execution, content)
+      continue_provider_request(%{state | overflow_recovery: nil}, proposed_execution, content)
     else
       {:reply, {:error, "Provider does not support continue"}, state}
     end
@@ -8194,7 +8194,7 @@ defmodule MingaAgent.Session do
     with {:ok, prepared} <- prepare_provider_request(state),
          candidate = append_msg(%{prepared | turn_execution: execution}, user_message),
          {:ok, request, admitted} <-
-           admit_provider_request(prepared, candidate, {send_content, authored_text}) do
+           admit_fresh_prompt(prepared, candidate, {send_content, authored_text}) do
       # The queue left with this request: an open queue view must hear it, as it hears an edit.
       admitted =
         admitted
@@ -8972,7 +8972,7 @@ defmodule MingaAgent.Session do
     with {:ok, prepared} <- prepare_provider_request(prepared_source),
          candidate = append_msg(prepared, user_message),
          {:ok, request, admitted} <-
-           admit_provider_request(prepared, candidate, {send_content, authored_text}) do
+           admit_fresh_prompt(prepared, candidate, {send_content, authored_text}) do
       admitted =
         admitted
         |> record_user_message_event(user_message)
@@ -9299,7 +9299,7 @@ defmodule MingaAgent.Session do
     first_goal = first_goal(state, user_message)
     candidate = append_msg(state, user_message)
 
-    case admit_provider_request(
+    case admit_fresh_prompt(
            state,
            candidate,
            {send_content, authored_text},
@@ -12786,7 +12786,7 @@ defmodule MingaAgent.Session do
         ) :: {:ok, Request.t(), state()} | {:error, term(), state()}
   defp begin_provider_request(state, content) do
     case prepare_provider_request(state) do
-      {:ok, prepared} -> admit_provider_request(prepared, prepared, content)
+      {:ok, prepared} -> admit_provider_request(prepared, prepared, content, :preserve, nil)
       {:error, reason} -> {:error, reason, state}
     end
   end
@@ -12799,19 +12799,39 @@ defmodule MingaAgent.Session do
     end
   end
 
+  # A prompt gets its own recovery budget when it starts a turn, not when it queues.
+  @spec admit_fresh_prompt(state(), state(), prompt_input(), draft_admission(), String.t() | nil) ::
+          {:ok, Request.t(), state()} | {:error, term(), state()}
+  defp admit_fresh_prompt(
+         previous,
+         candidate,
+         input,
+         draft_revision \\ :preserve,
+         request_id \\ nil
+       ) do
+    admit_provider_request(
+      previous,
+      %{candidate | overflow_recovery: nil},
+      input,
+      draft_revision,
+      request_id
+    )
+  end
+
   @spec admit_provider_request(
           state(),
           state(),
           prompt_input(),
           draft_admission(),
           String.t() | nil
-        ) :: {:ok, Request.t(), state()} | {:error, term(), state()}
+        ) ::
+          {:ok, Request.t(), state()} | {:error, term(), state()}
   defp admit_provider_request(
          previous,
          candidate,
          {content, authored_text},
-         draft_revision \\ :preserve,
-         request_id \\ nil
+         draft_revision,
+         request_id
        ) do
     with {:ok, turn_id} <- request_turn_id(candidate),
          {:ok, request, continuation} <-
@@ -12840,7 +12860,7 @@ defmodule MingaAgent.Session do
            notice
          ) do
       {:ok, request, continuation} ->
-        candidate = put_request_authored_text(candidate, request.request_id, nil)
+        candidate = %{candidate | overflow_recovery: nil, request_authored_text: nil}
         commit_admitted_request(previous, candidate, request, continuation, :preserve)
 
       {:error, reason} ->
@@ -17300,7 +17320,7 @@ defmodule MingaAgent.Session do
       run.line_id,
       Message.system("#{message} The conversation is unchanged.", :error)
     )
-    |> Map.merge(%{overflow_recovery: nil, compaction_skip_revision: skip_revision(state, run)})
+    |> Map.put(:compaction_skip_revision, skip_revision(state, run))
     |> notify_messages_changed()
   end
 
@@ -17310,7 +17330,6 @@ defmodule MingaAgent.Session do
 
     state
     |> replace_compaction_line(run.line_id, Message.system(line, :info))
-    |> Map.put(:overflow_recovery, if(run.then == :retry, do: :retried, else: nil))
     |> notify_messages_changed()
   end
 
@@ -17475,7 +17494,7 @@ defmodule MingaAgent.Session do
   defp retry_after_overflow(state) do
     if function_exported?(state.provider.module, :continue, 2),
       do: dispatch_overflow_retry(state),
-      else: %{state | overflow_recovery: nil}
+      else: state
   end
 
   @spec dispatch_overflow_retry(state()) :: state()
@@ -17483,11 +17502,10 @@ defmodule MingaAgent.Session do
     with {:ok, execution} <- TurnExecution.begin_turn(state.turn_execution),
          {:reply, :ok, next} <-
            continue_provider_request(state, execution, @overflow_retry_prompt) do
-      next
+      %{next | overflow_recovery: :retried}
     else
       {:reply, {:error, reason}, next} ->
         next
-        |> Map.put(:overflow_recovery, nil)
         |> append_system_message(
           "The request was not retried after compaction: #{Redaction.format_error(reason)}",
           :error
@@ -17495,7 +17513,7 @@ defmodule MingaAgent.Session do
         |> notify_messages_changed()
 
       {:error, _turn_active} ->
-        %{state | overflow_recovery: nil}
+        state
     end
   end
 
@@ -17653,8 +17671,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  # The compaction settled, whether or not it succeeded: a failed one leaves the history as it
-  # was, and an overflow from there is recovered once by the overflow path.
+  # Resume the same turn after round compaction without replenishing its overflow retry.
   # A switch made while it ran applies now, and the history is measured against the new window.
   @spec resume_after_round_compaction(state(), Request.t()) :: state()
   defp resume_after_round_compaction(
