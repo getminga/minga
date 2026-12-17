@@ -8,7 +8,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
   ## The admitted-build cache
 
-  A build counts as installed only once it completed and passed admission. After admission the host writes `.minga-admitted.json` into the build's directory, naming the `ebin` directories it reported; before a build runs into that directory the host removes it. A failed build or one admission refused therefore never has the file. `installed?/3` asks for it, and `admit_cached/3` loads a cached build at startup without running Mix at all, through the same admission checks a fresh build passes, so a cached build can never shadow a host module either.
+  A build counts as installed only once it completed. The host then writes `.minga-admitted.json` into the build's directory, naming the `ebin` directories it reported; before a build runs into that directory the host removes it. A failed build therefore never has the file. An install writes it after the build passed admission in this VM, and one admission refused gets none. A staged build (an update for the next start) writes it as soon as it completed, because the running VM may still hold the previous build of the same applications and cannot judge the new one. `installed?/3` asks for the file, and `admit_cached/3` loads a cached build at startup without running Mix at all, through the same admission checks a fresh build passes, so neither kind of cached build can ever shadow a host module. A cached build admission refuses loses its file.
 
   The host never lets an installed dependency shadow a host module:
 
@@ -58,7 +58,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
   `extension_apps` names the declared extension applications. Returns the appended `ebin` directories.
 
-  The build counts as installed (`installed?/3`) only after it completed and was admitted. A staged build (`:stage_only`) is not admitted, so it is not counted either; the next start admits it through a fresh install, which Mix answers from its cache.
+  The build counts as installed (`installed?/3`) only after it completed and, for an install, was admitted. A staged build (`:stage_only`) is recorded as soon as it completed without touching this VM, so the next start loads it before the first frame through `admit_cached/3`, which admits it then.
 
   Options: `:install_dir` (default `default_install_dir/0`), `:force`, `:stage_only` (build without touching the host code path), `:timeout`, `:owner_uid`, `:on_output` (called with each line the installer prints, credentials redacted) and `:executable` (the `erl` to start, for tests).
   """
@@ -82,6 +82,9 @@ defmodule Minga.Extension.HexIsolatedInstall do
           {:ok, [String.t()]} | {:error, String.t()}
   defp maybe_admit_ebins(ebins, install_dir, extension_apps, admitted_file, opts) do
     if Keyword.get(opts, :stage_only, false) do
+      # Admission judges a build against this VM, which may still run the previous build of these applications, so a
+      # staged build is admitted when the next start loads it (admit_cached/3), like every cached build.
+      :ok = record_admitted(admitted_file, ebins)
       {:ok, ebins}
     else
       with {:ok, accepted} <- admit_ebins(ebins, install_dir, extension_apps) do
@@ -93,9 +96,9 @@ defmodule Minga.Extension.HexIsolatedInstall do
   end
 
   @doc """
-  Whether the build of `deps` completed and was admitted, so the next start can load it without an install.
+  Whether the build of `deps` completed (and, for an install, was admitted), so the next start can load it without an install.
 
-  It only reads files: the build's admitted-build record must exist and name an `ebin` directory, still on disk, for every application in `apps`.
+  It only reads files: the build's record must exist and name an `ebin` directory, still on disk, for every application in `apps`.
   """
   @spec installed?([dep()], [atom()], [option()]) :: boolean()
   def installed?(deps, apps, opts \\ []) do

@@ -45,7 +45,7 @@ defmodule Minga.Extension.Hex do
   individually so incompatible extensions are dropped and reported by name
   while compatible extensions still install and start.
 
-  Options: `:installer` replaces the install function (tests), `:only` limits the install to the named extensions, `:install_dir` replaces the install directory (tests), and `:on_output` is called with each chunk of installer output while it runs (a background install shows it live).
+  Options: `:installer` replaces the install function (tests), `:only` limits the install to the named extensions, `:install_dir` and `:executable` replace the install directory and the `erl` the installer runs (tests), and `:on_output` is called with each chunk of installer output while it runs (a background install shows it live).
   """
   @spec install_all() :: install_result()
   @spec install_all(GenServer.server()) :: install_result()
@@ -85,9 +85,7 @@ defmodule Minga.Extension.Hex do
   @doc """
   Stages Hex extension updates with `force: true` and `stage_only: true` for the next Minga start.
 
-  Downloads and compiles updates into the install cache using the same dependency list as
-  `install_all/2` (so the next startup hits the updated Mix cache) without modifying the
-  running VM's code path.
+  Downloads and compiles updates into the build of the same dependency list `install_all/2` asks for, without modifying the running VM's code path. A completed build is recorded, so the next start finds it installed (`installed?/2`) and loads it before the first frame. A failed stage leaves no build recorded, and the next start installs the list in the background.
   """
   @spec stage_updates(GenServer.server(), keyword()) :: :ok | {:error, String.t()}
   def stage_updates(registry \\ ExtRegistry, opts \\ []) when is_list(opts) do
@@ -130,7 +128,7 @@ defmodule Minga.Extension.Hex do
   @doc """
   Whether every Hex extension in the registry is already built and admitted, so starting them needs no download or compile.
 
-  The build of the dependency list `install_all/2` would install must have completed and passed admission (`Minga.Extension.HexIsolatedInstall.installed?/3`). A partial or refused build answers `false`, which costs a background install; it never starts an extension that is not built. A registry with no Hex extensions is installed.
+  The build of the dependency list `install_all/2` would install must have completed and, unless it was staged by `stage_updates/2`, passed admission (`Minga.Extension.HexIsolatedInstall.installed?/3`). A partial or refused build answers `false`, which costs a background install; it never starts an extension that is not built. A registry with no Hex extensions is installed.
   """
   @spec installed?(GenServer.server(), keyword()) :: boolean()
   def installed?(registry \\ ExtRegistry, opts \\ []) do
@@ -257,7 +255,7 @@ defmodule Minga.Extension.Hex do
       [
         force: Keyword.get(opts, :force, false),
         stage_only: Keyword.get(opts, :stage_only, false)
-      ] ++ Keyword.take(opts, [:on_output, :install_dir])
+      ] ++ Keyword.take(opts, [:on_output, :install_dir, :executable])
 
     case HexIsolatedInstall.install(deps, applications, install_opts) do
       {:ok, _ebins} -> :ok

@@ -2,6 +2,8 @@ defmodule Minga.Extension.HexTest do
   use ExUnit.Case, async: true
 
   alias Minga.Extension.Hex, as: ExtHex
+  alias Minga.Extension.HexIsolatedInstall
+  alias Minga.Extension.InstallPlan
   alias Minga.Extension.Registry, as: ExtRegistry
 
   setup do
@@ -117,6 +119,57 @@ defmodule Minga.Extension.HexTest do
       assert {:other_ext, ">= 0.0.0", hex: "other_ext"} in deps
       assert ExtHex.sdk_dep() in deps
     end
+
+    @tag :tmp_dir
+    test "the next start finds a staged update installed and loads it before the first frame",
+         %{registry: r, tmp_dir: root} do
+      app = :"hex_staged_ext_#{System.unique_integer([:positive])}"
+      ExtRegistry.register_hex(r, app, Atom.to_string(app), [])
+      install_dir = Path.join(root, "install")
+      File.mkdir_p!(install_dir)
+
+      deps = [ExtHex.sdk_dep() | ExtHex.collect_hex_deps(r)]
+      project_dir = HexIsolatedInstall.project_dir(install_dir, deps)
+      ebin = Path.join([project_dir, "_build", "dev", "lib", "#{app}", "ebin"])
+      File.mkdir_p!(ebin)
+      on_exit(fn -> Code.delete_path(ebin) end)
+
+      report = %{"status" => "ok", "ebin_paths" => [ebin]}
+
+      assert :ok =
+               ExtHex.stage_updates(r,
+                 install_dir: install_dir,
+                 executable: fake_installer(root, report)
+               )
+
+      # Startup plans no background install for it...
+      assert ExtHex.installed?(r, install_dir: install_dir)
+
+      assert InstallPlan.missing(r,
+               hex_installed?: &ExtHex.installed?(&1, install_dir: install_dir)
+             ) ==
+               []
+
+      # ...and loads it from the cache: an installer that cannot start would fail the install.
+      unavailable = Path.join(root, "no-such-erl")
+      assert :ok = ExtHex.install_all(r, install_dir: install_dir, executable: unavailable)
+      assert String.to_charlist(ebin) in :code.get_path()
+    end
+  end
+
+  # An `erl` that stands in for the installer child: it writes `report` where the request asks for it and exits.
+  defp fake_installer(root, report) do
+    path = Path.join(root, "fake-erl-#{System.unique_integer([:positive])}")
+
+    File.write!(path, """
+    #!/bin/sh
+    for request do :; done
+    report_path=$(sed -n 's/.*"report_path":"\\([^"]*\\)".*/\\1/p' "$request")
+    printf '%s' '#{JSON.encode!(report)}' > "$report_path"
+    """)
+
+    File.chmod!(path, 0o700)
+    path
   end
 
   describe "a partial install" do
