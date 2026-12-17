@@ -63,7 +63,7 @@ defmodule MingaEditor.Commands.BufferManagement do
           | {:quit_save, QuitPrompt.origin(), [{pid(), String.t()}], String.t()}
           | {:then,
              {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil,
-              CancellationGate.reject_token()}}
+              CancellationGate.reject_token() | nil}, CancellationGate.task_halt() | nil}
   @typedoc """
   What runs after `save_then/3` saves a buffer, or fails to: `apply(module, function, [state, outcome | args])`, where `outcome` is `:saved` or `{:not_saved, reason}`.
   """
@@ -173,6 +173,9 @@ defmodule MingaEditor.Commands.BufferManagement do
         {:save_after_format, _buffer, _version, {:quit_save, origin, _rest, _name}}
       ),
       do: quit_origin_current?(state, origin)
+
+  def format_continuation_current?(_state, {:save_after_format, _, _, {:then, _, halt}}),
+    do: CancellationGate.task_halt_current?(halt)
 
   def format_continuation_current?(_state, _continuation), do: true
 
@@ -2712,14 +2715,33 @@ defmodule MingaEditor.Commands.BufferManagement do
   @doc "Saves only the offered file revision, carrying the exact Reject units through formatting."
   @spec save_then_reject(state(), BufferProcess.task_reject_offer(), save_then(), [String.t()]) ::
           state()
-  def save_then_reject(state, %{buffer: buffer, version: version} = offer, then, drop_tasks) do
-    reject_token = CancellationGate.begin_reject_save(buffer, drop_tasks)
+  @spec save_then_reject(
+          state(),
+          BufferProcess.task_reject_offer(),
+          save_then(),
+          [String.t()],
+          CancellationGate.task_halt() | nil
+        ) :: state()
+  def save_then_reject(
+        state,
+        %{buffer: buffer, version: version} = offer,
+        then,
+        drop_tasks,
+        halt \\ nil
+      ) do
+    reject_token = if is_nil(halt), do: CancellationGate.begin_reject_save(buffer, drop_tasks)
 
     try do
       if BufferProcess.task_reject_current?(buffer, offer) do
         case Buffer.file_sync_revision(buffer) do
           {_, ^version, _} = snapshot ->
-            save_then_snapshot(state, buffer, snapshot, {then, drop_tasks, offer, reject_token})
+            save_then_snapshot(
+              state,
+              buffer,
+              snapshot,
+              {then, drop_tasks, offer, reject_token},
+              halt
+            )
 
           _stale ->
             CancellationGate.end_reject_save(reject_token)
@@ -2741,10 +2763,11 @@ defmodule MingaEditor.Commands.BufferManagement do
           pid(),
           TextSnapshot.identity(),
           {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil,
-           CancellationGate.reject_token()}
+           CancellationGate.reject_token() | nil},
+          CancellationGate.task_halt() | nil
         ) :: state()
-  defp save_then_snapshot(state, buffer, {_, _, _} = snapshot, then) do
-    continuation = {:save_after_format, buffer, snapshot, {:then, then}}
+  defp save_then_snapshot(state, buffer, {_, _, _} = snapshot, then, halt \\ nil) do
+    continuation = {:save_after_format, buffer, snapshot, {:then, then, halt}}
 
     case maybe_format_on_save(state, buffer, continuation) do
       {:pending, state} ->
@@ -2780,7 +2803,7 @@ defmodule MingaEditor.Commands.BufferManagement do
           pid(),
           TextSnapshot.identity(),
           {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil,
-           CancellationGate.reject_token()},
+           CancellationGate.reject_token() | nil},
           keyword()
         ) :: save_result()
   defp save_then_now(
@@ -2861,17 +2884,21 @@ defmodule MingaEditor.Commands.BufferManagement do
           save_result()
   defp finish_save_continuation(
          state,
-         {:save_after_format, buf, requested_snapshot, {:then, then}},
+         {:save_after_format, buf, requested_snapshot, {:then, then, halt}},
          terminal,
          opts
        ) do
-    case saved_snapshot(terminal, requested_snapshot) do
-      {:ok, snapshot} ->
-        save_then_now(state, buf, snapshot, then, opts)
+    if CancellationGate.task_halt_current?(halt) do
+      case saved_snapshot(terminal, requested_snapshot) do
+        {:ok, snapshot} ->
+          save_then_now(state, buf, snapshot, then, opts)
 
-      {:not_saved, reason} ->
-        CancellationGate.end_reject_save(elem(then, 3))
-        {:error, run_save_then(state, elem(then, 0), {:not_saved, reason})}
+        {:not_saved, reason} ->
+          CancellationGate.end_reject_save(elem(then, 3))
+          {:error, run_save_then(state, elem(then, 0), {:not_saved, reason})}
+      end
+    else
+      {:error, state}
     end
   end
 

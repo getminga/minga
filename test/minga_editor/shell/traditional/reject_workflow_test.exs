@@ -8,7 +8,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   import MingaEditor.CommandStateHelpers
 
   alias Minga.Buffer
-  alias Minga.Buffer.CancellationGate
+  alias Minga.Buffer.ControllableFileSystem
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.FileMutation
   alias Minga.Buffer.Process, as: BufferProcess
@@ -24,6 +24,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   alias MingaAgent.Test.ModelSelectionFixture
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Commands.Editing
+  alias MingaEditor.Commands.Formatting
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Handlers.LspEventHandler
@@ -39,6 +40,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   @moduletag :tmp_dir
   @moduletag capture_log: true
 
+  @fixture_task "wrflow-A"
+
   setup %{tmp_dir: dir} do
     events = :"reject_workflow_events_#{System.unique_integer([:positive])}"
     start_supervised!({Events, name: events})
@@ -48,7 +51,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   describe "SPC a d" do
     test "in a clean buffer rejects at once and restores the file", ctx do
       {path, buffer} = file_buffer(ctx, "one.txt", "one\ntwo\n")
-      minga_edit(buffer, path, {:edit, [{"two", "TWO"}]}, "task")
+      minga_edit(buffer, path, {:edit, [{"two", "TWO"}]}, @fixture_task)
       Buffer.move_to(buffer, {1, 0})
 
       state = Editing.execute(command_state(buffer), :reject_minga_change)
@@ -60,7 +63,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
 
     test "with unsaved edits asks to save, then saves and rejects, so the file holds both", ctx do
       {path, buffer} = file_buffer(ctx, "one.txt", "one\ntwo\n")
-      minga_edit(buffer, path, {:edit, [{"two", "TWO"}]}, "task")
+      minga_edit(buffer, path, {:edit, [{"two", "TWO"}]}, @fixture_task)
       user_edit(buffer, {0, 0}, "> ")
       Buffer.move_to(buffer, {1, 0})
 
@@ -79,10 +82,12 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
 
     test "drops the task's edit waiting on the buffer, so the save does not let it land", ctx do
       {path, buffer} = file_buffer(ctx, "one.txt", "one\ntwo\n")
-      minga_edit(buffer, path, {:edit, [{"two", "TWO"}]}, "task")
+      minga_edit(buffer, path, {:edit, [{"two", "TWO"}]}, @fixture_task)
       user_edit(buffer, {0, 0}, "> ")
 
-      waiting = Task.async(fn -> mutate(buffer, path, {:edit, [{"one", "ONE"}]}, "task") end)
+      waiting =
+        Task.async(fn -> mutate(buffer, path, {:edit, [{"one", "ONE"}]}, @fixture_task) end)
+
       await_parked(buffer)
       Buffer.move_to(buffer, {1, 0})
 
@@ -94,7 +99,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
 
     test "a save that stops at its own prompt stops the reject", ctx do
       {path, buffer} = file_buffer(ctx, "one.txt", "one\ntwo\n")
-      minga_edit(buffer, path, {:edit, [{"two", "TWO"}]}, "task")
+      minga_edit(buffer, path, {:edit, [{"two", "TWO"}]}, @fixture_task)
       user_edit(buffer, {0, 0}, "> ")
       File.write!(path, "changed outside\n")
       Buffer.move_to(buffer, {1, 0})
@@ -107,13 +112,13 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert messages(state) =~
                "Nothing rejected: one.txt was not saved: the file changed on disk."
 
-      assert {:ok, _target, {:minga, "task"}, 1} = Buffer.prepare_review(buffer, :latest)
+      assert {:ok, _target, {:minga, @fixture_task}, 1} = Buffer.prepare_review(buffer, :latest)
     end
 
     test "y blocks parked auto-save retries and clean-after-autosave edits during async format_on_save before save_task_reject arrives",
          ctx do
       {path, buffer} = file_buffer(ctx, "one.txt", "one\ntwo\n")
-      minga_edit(buffer, path, {:edit, [{"two", "TWO"}]}, "task")
+      minga_edit(buffer, path, {:edit, [{"two", "TWO"}]}, @fixture_task)
       user_edit(buffer, {0, 0}, "> ")
 
       # Arm a debounced auto-save and park a task edit behind the user's unsaved edit.
@@ -121,7 +126,9 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       token = :sys.get_state(buffer, :infinity).auto_save_token
       assert is_reference(token)
 
-      waiting = Task.async(fn -> mutate(buffer, path, {:edit, [{"one", "ONE"}]}, "task") end)
+      waiting =
+        Task.async(fn -> mutate(buffer, path, {:edit, [{"one", "ONE"}]}, @fixture_task) end)
+
       await_parked(buffer)
 
       # Configure an async LSP formatter so `y` stays suspended in format_on_save before calling save_task_reject.
@@ -146,12 +153,12 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert_receive {:format_request, ref, _caller}
 
       # Auto-save fires BEFORE save_task_reject arrives, cleaning the buffer!
-      # Both the parked wait and any subsequent clean-buffer edit from "task" must be stopped.
+      # Both the parked wait and any subsequent clean-buffer edit from the task must be stopped.
       send(buffer, {:auto_save, token})
       assert {:error, :stopped_while_waiting} = Task.await(waiting, wait_timeout())
       refute Buffer.dirty?(buffer)
 
-      assert {:error, :stopped} = mutate(buffer, path, {:edit, [{"one", "ONE"}]}, "task")
+      assert {:error, :stopped} = mutate(buffer, path, {:edit, [{"one", "ONE"}]}, @fixture_task)
       assert File.read!(path) == "> one\nTWO\n"
 
       # Finish formatting; save_task_reject + reject run cleanly without Minga's late edits.
@@ -168,8 +175,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       {first_path, first} = file_buffer(ctx, "first.txt", "a\n")
       {second_path, second} = file_buffer(ctx, "second.txt", "b\n")
       {third_path, third} = file_buffer(ctx, "third.txt", "c\n")
-      minga_edit(first, first_path, {:edit, [{"a", "A"}]}, "task")
-      minga_edit(second, second_path, {:edit, [{"b", "B"}]}, "task")
+      minga_edit(first, first_path, {:edit, [{"a", "A"}]}, @fixture_task)
+      minga_edit(second, second_path, {:edit, [{"b", "B"}]}, @fixture_task)
       minga_edit(third, third_path, {:edit, [{"c", "C"}]}, "other")
 
       prompt = open_offer(state_with([first, second, third]))
@@ -179,7 +186,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert File.read!(first_path) == "a\n"
       assert File.read!(second_path) == "b\n"
       assert File.read!(third_path) == "C\n"
-      assert NoticeWorkflow.message(state) == "Rejected agent task in 2 files"
+      assert NoticeWorkflow.message(state) == "Rejected agent #{@fixture_task} in 2 files"
     end
 
     test "a named task's full title and scope match the rejected bytes, not another followed task",
@@ -187,8 +194,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       title = "Clarify the plan limit message and explain when it resets"
       {first_path, first} = file_buffer(ctx, "first.txt", "a\nhuman\n")
       {second_path, second} = file_buffer(ctx, "second.txt", "b\n")
-      minga_edit(first, first_path, {:edit, [{"a\n", "A\n"}]}, "task")
-      minga_edit(second, second_path, {:edit, [{"b", "B"}]}, "task")
+      minga_edit(first, first_path, {:edit, [{"a\n", "A\n"}]}, @fixture_task)
+      minga_edit(second, second_path, {:edit, [{"b", "B"}]}, @fixture_task)
       user_edit(first, {1, 0}, "local ")
       :ok = Buffer.save(first)
 
@@ -196,7 +203,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
 
       connection =
         state.agent_connection
-        |> AgentConnection.follow_task(first, 0, session_id: "task", title: title)
+        |> AgentConnection.follow_task(first, 0, session_id: @fixture_task, title: title)
         |> AgentConnection.follow_task(second, 1, session_id: "other", title: "Different task")
 
       prompt = open_offer(%{state | agent_connection: connection})
@@ -245,12 +252,12 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
     test "a title too long for the wire label stays visible in its readonly value", ctx do
       title = "Clarify usage limits: " <> String.duplicate("利用制限 ", 18)
       {path, buffer} = file_buffer(ctx, "one.txt", "before\n")
-      minga_edit(buffer, path, {:edit, [{"before", "after"}]}, "task")
+      minga_edit(buffer, path, {:edit, [{"before", "after"}]}, @fixture_task)
       state = state_with([buffer])
 
       connection =
         AgentConnection.follow_task(state.agent_connection, buffer, 0,
-          session_id: "task",
+          session_id: @fixture_task,
           title: title
         )
 
@@ -284,8 +291,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       test "the #{scope} project prompt releases its observation-only closed-file lease", ctx do
         {first_path, first} = file_buffer(ctx, "first.txt", "a\n")
         {closed_path, closed} = file_buffer(ctx, "closed.txt", "b\n")
-        minga_edit(first, first_path, {:edit, [{"a", "A"}]}, "task")
-        minga_edit(closed, closed_path, {:edit, [{"b", "B"}]}, "task")
+        minga_edit(first, first_path, {:edit, [{"a", "A"}]}, @fixture_task)
+        minga_edit(closed, closed_path, {:edit, [{"b", "B"}]}, @fixture_task)
         assert :ok = GenServer.stop(closed)
         start_index(ctx)
         assert closed_path in ReviewIndex.files(ctx.dir)
@@ -327,7 +334,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
     test "a delayed scope cannot open after moving, Escape, or a newer prompt", ctx do
       {path, buffer} = file_buffer(ctx, "one.txt", "a\n")
       {_, other} = file_buffer(ctx, "two.txt", "b\n")
-      minga_edit(buffer, path, {:edit, [{"a", "A"}]}, "task")
+      minga_edit(buffer, path, {:edit, [{"a", "A"}]}, @fixture_task)
       state = state_with([buffer, other]) |> start_offer()
       outcome = claim_offer(state)
 
@@ -365,7 +372,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
 
     test "the exact originating offer must still be current when observation completes", ctx do
       {path, buffer} = file_buffer(ctx, "one.txt", "a\nb\n")
-      minga_edit(buffer, path, {:edit, [{"a", "A"}]}, "task")
+      minga_edit(buffer, path, {:edit, [{"a", "A"}]}, @fixture_task)
       state = state_with([buffer]) |> start_offer()
       outcome = claim_offer(state)
 
@@ -398,8 +405,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       {first_path, first} = file_buffer(ctx, "first.txt", "a\n")
       {other_path, other} = file_buffer(ctx, "other.txt", "b\nc\n")
       {late_path, late} = file_buffer(ctx, "late.txt", "z\n")
-      minga_edit(first, first_path, {:edit, [{"a", "A"}]}, "task")
-      minga_edit(other, other_path, {:edit, [{"b", "B"}]}, "task")
+      minga_edit(first, first_path, {:edit, [{"a", "A"}]}, @fixture_task)
+      minga_edit(other, other_path, {:edit, [{"b", "B"}]}, @fixture_task)
       options = [events_registry: ctx.events, swap_opts: [swap_dir: ctx.swap_dir]]
       start_index(ctx)
 
@@ -409,8 +416,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       prompt = open_offer(%{state | session: Session.new(swap_dir: ctx.swap_dir)})
       assert label(prompt) =~ "Reject all 2 changes in 2 files"
 
-      minga_edit(other, other_path, {:edit, [{"c", "C"}]}, "task")
-      minga_edit(late, late_path, {:edit, [{"z", "Z"}]}, "task")
+      minga_edit(other, other_path, {:edit, [{"c", "C"}]}, @fixture_task)
+      minga_edit(late, late_path, {:edit, [{"z", "Z"}]}, @fixture_task)
       :ok = GenServer.stop(late)
       assert :ok = ReviewIndex.rebuild(ctx.dir, options)
       assert late_path in ReviewIndex.files(ctx.dir)
@@ -425,13 +432,13 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
     test "save-first does not write edits made after the offer", ctx do
       {first_path, first} = file_buffer(ctx, "first.txt", "a\n")
       {second_path, second} = file_buffer(ctx, "second.txt", "b\n")
-      minga_edit(first, first_path, {:edit, [{"a", "A"}]}, "task")
-      minga_edit(second, second_path, {:edit, [{"b", "B"}]}, "task")
+      minga_edit(first, first_path, {:edit, [{"a", "A"}]}, @fixture_task)
+      minga_edit(second, second_path, {:edit, [{"b", "B"}]}, @fixture_task)
       user_edit(second, {0, 0}, "offered ")
       prompt = open_offer(state_with([first, second]))
 
       assert label(prompt) ==
-               "Save 1 file, then reject 2 changes in 2 files from agent task? Your edits stay."
+               "Save 1 file, then reject 2 changes in 2 files from agent #{@fixture_task}? Your edits stay."
 
       user_edit(second, {0, 0}, "new ")
       confirm_task(prompt)
@@ -443,15 +450,15 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
     test "with unsaved files asks to save them, saves, then rejects", ctx do
       {first_path, first} = file_buffer(ctx, "first.txt", "a\n")
       {second_path, second} = file_buffer(ctx, "second.txt", "b\n")
-      minga_edit(first, first_path, {:edit, [{"a", "A"}]}, "task")
-      minga_edit(second, second_path, {:edit, [{"b", "B"}]}, "task")
+      minga_edit(first, first_path, {:edit, [{"a", "A"}]}, @fixture_task)
+      minga_edit(second, second_path, {:edit, [{"b", "B"}]}, @fixture_task)
       user_edit(first, {0, 0}, "1 ")
       user_edit(second, {0, 0}, "2 ")
 
       prompt = open_offer(state_with([first, second]))
 
       assert label(prompt) ==
-               "Save 2 files, then reject 2 changes in 2 files from agent task? Your edits stay."
+               "Save 2 files, then reject 2 changes in 2 files from agent #{@fixture_task}? Your edits stay."
 
       assert File.read!(first_path) == "A\n"
       assert File.read!(second_path) == "B\n"
@@ -468,15 +475,15 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert File.read!(second_path) == "2 b\n"
       refute Buffer.dirty?(first)
       refute Buffer.dirty?(second)
-      assert NoticeWorkflow.message(state) == "Rejected agent task in 2 files"
+      assert NoticeWorkflow.message(state) == "Rejected agent #{@fixture_task} in 2 files"
     end
 
     test "a file that fails is named in *Messages*, the rest stay rejected, and pressing it again finishes",
          ctx do
       {first_path, first} = file_buffer(ctx, "first.txt", "a\n")
       {second_path, second} = file_buffer(ctx, "second.txt", "b\n")
-      minga_edit(first, first_path, {:edit, [{"a", "A"}]}, "task")
-      minga_edit(second, second_path, {:edit, [{"b", "B"}]}, "task")
+      minga_edit(first, first_path, {:edit, [{"a", "A"}]}, @fixture_task)
+      minga_edit(second, second_path, {:edit, [{"b", "B"}]}, @fixture_task)
       user_edit(second, {0, 0}, "2 ")
       File.write!(second_path, "changed outside\n")
 
@@ -488,16 +495,16 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert NoticeWorkflow.message(state) == "Nothing rejected. See *Messages*."
 
       assert messages(state) =~
-               "Did not reject agent task in first.txt (kept until the other files are rejected; " <>
+               "Did not reject agent #{@fixture_task} in first.txt (kept until the other files are rejected; " <>
                  "run SPC a u here again), second.txt (was not saved: the file changed on disk)."
 
       # Once the outside change is taken in, pressing it again finishes the task.
       :ok = Buffer.reload(second)
-      minga_edit(second, second_path, {:edit, [{"changed", "CHANGED"}]}, "task")
+      minga_edit(second, second_path, {:edit, [{"changed", "CHANGED"}]}, @fixture_task)
       state = state |> open_offer() |> confirm_task()
       assert File.read!(first_path) == "a\n"
       assert File.read!(second_path) == "changed outside\n"
-      assert NoticeWorkflow.message(state) == "Rejected agent task in 2 files"
+      assert NoticeWorkflow.message(state) == "Rejected agent #{@fixture_task} in 2 files"
     end
 
     test "on clean buffers still stops a running task and waits for halt before rejecting", ctx do
@@ -535,8 +542,9 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       current_turn = AgentSession.editor_snapshot(session).stop_target
       assert {^task_id, _req_id} = current_turn
       assert current_turn != first_turn
-      assert {session, first_turn} == Tasks.stoppable_task(state.agent_connection.tasks, task_id)
-      assert {session, current_turn} == CancellationGate.running_task_turn(task_id)
+
+      assert {:ok, %{stop_target: ^first_turn}} =
+               Tasks.fetch(state.agent_connection.tasks, session)
 
       prompt = open_offer(state)
       assert label(prompt) =~ "Save 1 file, then reject"
@@ -598,7 +606,6 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       complete_turn(provider, current, answer)
       assert_receive {:summary_held, worker}
       assert %{stop_target: nil} = AgentSession.editor_snapshot(session)
-      assert CancellationGate.running_task_turn(task_id) == nil
 
       refused = confirm_task(prompt)
       assert NoticeWorkflow.message(refused) =~ "Nothing rejected: couldn't confirm"
@@ -637,6 +644,121 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert :ok = Task.await(stop, wait_timeout())
     end
 
+    test "keeps a task and its replacement halted through a pending format-on-save", ctx do
+      session = start_notice_agent(ctx)
+      assert :ok = AgentSession.send_prompt(session, "Work on this file")
+      assert_receive {:continuation_request, _request}
+      task_id = AgentSession.session_id(session)
+
+      {path, _buffer, state, ref} = hold_task_reject(ctx, task_id, "held-reject.txt")
+      assert AgentSession.status(session) == :stopped
+      assert File.read!(path) == "A\nkeep\n"
+
+      spec = %{command: "check result", cwd: ctx.dir, background?: true, timeout_secs: 30}
+      assert {:ok, job, _owner} = AgentSession.admit_job(session, spec)
+      send(session, {:job_settled, job.id, job.epoch, :completed, 0, %{}})
+      assert {:ok, %{notice: :pending}} = AgentSession.job(session, job.id)
+
+      assert {:error, "Not sent: the editor is rejecting this task's changes."} =
+               AgentSession.send_prompt(session, "Don't start yet")
+
+      refute_received {:continuation_request, _request}
+
+      :ok = GenServer.stop(session)
+      replacement = start_notice_agent(ctx, session_id: task_id)
+
+      assert {:error, "Not sent: the editor is rejecting this task's changes."} =
+               AgentSession.send_prompt(replacement, "Still not yet")
+
+      {finished, _effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, []}})
+      assert NoticeWorkflow.message(finished) == "Rejected 1 change"
+      assert File.read!(path) == "a\nlocal keep\n"
+
+      assert :ok = AgentSession.send_prompt(replacement, "Start after reject")
+      assert_receive {:continuation_request, request}
+      assert Context.user("Start after reject") in request.messages
+    end
+
+    test "canceling the last pending save releases the task without a late reject", ctx do
+      session = start_slow_agent(ctx)
+      assert :ok = AgentSession.send_prompt(session, "Work on this file")
+      task_id = AgentSession.session_id(session)
+      {path, buffer, state, ref} = hold_task_reject(ctx, task_id, "canceled-reject.txt")
+
+      assert {:error, "Not sent: the editor is rejecting this task's changes."} =
+               AgentSession.send_prompt(session, "Wait for the reject")
+
+      assert {:canceled, canceled} = Formatting.cancel_pending_format(state)
+      assert :ok = AgentSession.send_prompt(session, "Start after cancellation")
+
+      {_state, _effects} = LspEventHandler.handle(canceled, {:lsp_response, ref, {:ok, []}})
+      assert File.read!(path) == "A\nkeep\n"
+      assert Buffer.content(buffer) == "A\nlocal keep\n"
+    end
+
+    test "an editor exiting mid-format releases its reservation without saving", ctx do
+      session = start_slow_agent(ctx)
+      assert :ok = AgentSession.send_prompt(session, "Work on this file")
+      task_id = AgentSession.session_id(session)
+      {path, buffer, prompt} = prepare_task_reject(ctx, task_id, "abandoned-reject.txt")
+
+      owner =
+        Task.async(fn ->
+          confirm_task(prompt)
+
+          receive do
+            :finish -> :ok
+          end
+        end)
+
+      assert_receive {:format_request, _ref, _caller}
+
+      assert {:error, "Not sent: the editor is rejecting this task's changes."} =
+               AgentSession.send_prompt(session, "Wait for the editor")
+
+      assert nil == Task.shutdown(owner, :brutal_kill)
+      assert :ok = AgentSession.send_prompt(session, "Work after the editor exits")
+      assert File.read!(path) == "A\nkeep\n"
+      assert Buffer.content(buffer) == "A\nlocal keep\n"
+    end
+
+    test "refuses after a successful stop while an untracked file write still owns its commit",
+         ctx do
+      session = start_slow_agent(ctx)
+      :ok = AgentSession.send_prompt(session, "Work on this file")
+      task = AgentSession.session_id(session)
+      {path, origin} = file_buffer(ctx, "offered.txt", "a\n")
+      minga_edit(origin, path, {:edit, [{"a", "A"}]}, task)
+      prompt = open_offer(state_with([origin]))
+
+      {other_path, other} =
+        file_buffer(ctx, "outside-offer.txt", "b\n",
+          persistence_file_system: ControllableFileSystem,
+          persistence_file_system_options: [controller: self()]
+        )
+
+      writer = Task.async(fn -> mutate(other, other_path, {:edit, [{"b", "B"}]}, task) end)
+      assert_receive {:local_save_before_commit, committer, _temporary, ^other_path}
+
+      refused =
+        try do
+          state = confirm_task(prompt)
+          assert AgentSession.status(session) == :stopped
+          assert NoticeWorkflow.message(state) =~ "Nothing rejected: couldn't confirm"
+          assert File.read!(path) == "A\n"
+          assert File.read!(other_path) == "b\n"
+          state
+        after
+          send(committer, :continue_local_save_commit)
+        end
+
+      assert {:ok, _receipt} = Task.await(writer, wait_timeout())
+      assert File.read!(other_path) == "B\n"
+      state = refused |> open_offer() |> confirm_task()
+      assert NoticeWorkflow.message(state) == "Rejected 1 change"
+      assert File.read!(path) == "a\n"
+    end
+
     test "rejects normally when the cached turn has already stopped", ctx do
       session = start_slow_agent(ctx)
       assert :ok = AgentSession.send_prompt(session, "work")
@@ -655,8 +777,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert File.read!(path) == "a\n"
     end
 
-    test "on clean buffers halts running session even when Tasks.stoppable_task has no stop_target yet",
-         ctx do
+    test "on clean buffers halts a running session with no cached stop target", ctx do
       session = start_slow_agent(ctx)
       assert :ok = AgentSession.send_prompt(session, "work")
       task_id = AgentSession.session_id(session)
@@ -665,7 +786,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       refute Buffer.dirty?(buffer)
 
       state = state_with([buffer])
-      assert nil == Tasks.stoppable_task(state.agent_connection.tasks, task_id)
+      assert :error = Tasks.fetch(state.agent_connection.tasks, session)
 
       prompt = open_offer(state)
       state = confirm_task(prompt)
@@ -682,15 +803,45 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
     assert :ok = SessionContinuationProvider.complete(provider, request, messages)
   end
 
-  defp start_slow_agent(ctx) do
-    start_supervised!(
-      {AgentSession,
-       workdir: ctx.dir,
-       provider: Minga.Test.SessionSlowMockProvider,
-       persist?: false,
-       hooks_enabled?: false,
-       session_start_hook_enabled?: false,
-       recover_interrupted_work?: false},
+  defp hold_task_reject(ctx, task_id, name) do
+    {path, buffer, prompt} = prepare_task_reject(ctx, task_id, name)
+    state = confirm_task(prompt)
+    assert_receive {:format_request, ref, _caller}
+    {path, buffer, state, ref}
+  end
+
+  defp prepare_task_reject(ctx, task_id, name) do
+    {path, buffer} = file_buffer(ctx, name, "a\nkeep\n")
+    minga_edit(buffer, path, {:edit, [{"a\n", "A\n"}]}, task_id)
+    user_edit(buffer, {1, 0}, "local ")
+    assert {:ok, true} = BufferProcess.set_option(buffer, :format_on_save, true)
+    Minga.LSP.SyncServer.put_clients(buffer, [fake_formatting_client(self())])
+    on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(buffer) end)
+
+    {path, buffer, open_offer(state_with([buffer]))}
+  end
+
+  defp start_notice_agent(ctx, opts \\ []) do
+    start_agent(
+      ctx,
+      SessionContinuationProvider,
+      Keyword.put(opts, :provider_opts, test_pid: self())
+    )
+  end
+
+  defp start_slow_agent(ctx), do: start_agent(ctx, Minga.Test.SessionSlowMockProvider, [])
+
+  defp start_agent(ctx, provider, opts) do
+    defaults = [
+      workdir: ctx.dir,
+      provider: provider,
+      persist?: false,
+      hooks_enabled?: false,
+      session_start_hook_enabled?: false,
+      recover_interrupted_work?: false
+    ]
+
+    start_supervised!({AgentSession, Keyword.merge(defaults, opts)},
       id: make_ref(),
       restart: :temporary
     )
@@ -766,16 +917,13 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
     end
   end
 
-  defp file_buffer(ctx, name, content) do
+  defp file_buffer(ctx, name, content, opts \\ []) do
     path = Path.join(ctx.dir, name)
     File.write!(path, content)
+    opts = [file_path: path, swap_dir: ctx.swap_dir, events_registry: ctx.events] ++ opts
 
     buffer =
-      start_supervised!(
-        {BufferProcess, file_path: path, swap_dir: ctx.swap_dir, events_registry: ctx.events},
-        id: {:buffer, name},
-        restart: :temporary
-      )
+      start_supervised!({BufferProcess, opts}, id: {:buffer, name}, restart: :temporary)
 
     {:ok, 0} = BufferProcess.set_option(buffer, :auto_save_delay_ms, 0)
     {path, buffer}

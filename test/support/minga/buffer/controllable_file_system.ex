@@ -59,8 +59,7 @@ defmodule Minga.Buffer.ControllableFileSystem do
   def rename(source, destination, opts) do
     before_commit(opts, source, destination)
 
-    result =
-      maybe_run(opts, :rename, fn -> SystemFileSystem.rename(source, destination, opts) end)
+    result = maybe_run(opts, :rename, fn -> commit(opts, :rename, [source, destination]) end)
 
     case {result, Keyword.get(opts, :fail_at)} do
       {:ok, :commit_receipt} -> {:error, :write_outcome_unconfirmed}
@@ -72,13 +71,25 @@ defmodule Minga.Buffer.ControllableFileSystem do
   @spec link(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def link(source, destination, opts) do
     before_commit(opts, source, destination)
-    maybe_run(opts, :rename, fn -> SystemFileSystem.link(source, destination, opts) end)
+    maybe_run(opts, :rename, fn -> commit(opts, :link, [source, destination]) end)
   end
 
   @impl Minga.Buffer.Persistence.FileSystem
   @spec remove(String.t(), keyword()) :: :ok | {:error, term()}
   def remove(path, opts) do
-    maybe_run(opts, :cleanup, fn -> SystemFileSystem.remove(path, opts) end)
+    maybe_run(opts, :cleanup, fn -> commit(opts, :remove, [path]) end)
+  end
+
+  @spec commit(keyword(), :rename | :link | :remove, [String.t()]) :: :ok | {:error, term()}
+  defp commit(opts, operation, paths) do
+    case Keyword.get(opts, :delegated_commit) do
+      {^operation, server} ->
+        timeout = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+        GenServer.call(server, {:commit, operation, paths}, timeout)
+
+      _inline ->
+        apply(SystemFileSystem, operation, Enum.concat(paths, [opts]))
+    end
   end
 
   @spec maybe_run(keyword(), atom(), (-> result)) :: result when result: term()
@@ -96,10 +107,16 @@ defmodule Minga.Buffer.ControllableFileSystem do
         :ok
 
       controller ->
+        monitor = Process.monitor(controller)
         send(controller, {:local_save_before_commit, self(), source, destination})
 
         receive do
-          :continue_local_save_commit -> :ok
+          :continue_local_save_commit ->
+            Process.demonitor(monitor, [:flush])
+            :ok
+
+          {:DOWN, ^monitor, :process, ^controller, _reason} ->
+            exit(:test_controller_down)
         end
     end
   end

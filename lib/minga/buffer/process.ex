@@ -57,7 +57,6 @@ defmodule Minga.Buffer.Process do
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.KeptReview.{GitEvidence, Ledger, Observation}
   alias Minga.Buffer.Persistence.Backing
-  alias Minga.Buffer.Persistence.LocalWriter
   alias Minga.Buffer.Persistence.SystemFileSystem
   alias Minga.Buffer.Provenance
   alias Minga.Buffer.State.LocalPersistence
@@ -6201,21 +6200,41 @@ defmodule Minga.Buffer.Process do
         {{:ok, receipt}, state}
 
       disk_edit ->
-        case EffectAdmission.claim(admission) do
-          :ok ->
-            state
-            |> write_admitted_minga_edit(
-              target,
-              disk_edit,
-              source,
-              geometry,
-              {disk_check(state, checked, source, admission), admission}
-            )
-            |> report_minga_write(target, source, admission, receipt)
-
-          {:error, :stopped} = error ->
-            {error, state}
+        case commit_task_disk_edit(
+               state,
+               target,
+               disk_edit,
+               source,
+               geometry,
+               {checked, admission}
+             ) do
+          {:error, :stopped} = error -> {error, state}
+          result -> report_minga_write(result, target, source, admission, receipt)
         end
+    end
+  end
+
+  @spec commit_task_disk_edit(
+          state(),
+          FileMutation.destination(),
+          {binary(), disk_operation()},
+          BufState.edit_source(),
+          FileMutation.geometry(),
+          checked_write()
+        ) :: {:ok, state()} | {:error, term(), state()} | {:error, :stopped}
+  defp commit_task_disk_edit(state, target, disk_edit, source, geometry, {checked, admission}) do
+    # A writer is either visible under the editor's halt, or sees the halt before claiming.
+    commit = CancellationGate.begin_file_commit(source, admission)
+
+    try do
+      with :ok <- CancellationGate.check_mutation(self(), source, admission),
+           :ok <- EffectAdmission.claim(admission) do
+        opts = disk_check(state, checked, source, admission)
+        opts = if commit, do: Keyword.put(opts, :file_commit, commit), else: opts
+        write_admitted_minga_edit(state, target, disk_edit, source, geometry, {opts, admission})
+      end
+    after
+      CancellationGate.end_file_commit(commit)
     end
   end
 
@@ -6470,8 +6489,7 @@ defmodule Minga.Buffer.Process do
   end
 
   defp write_disk(state, {entry, _content, :delete}, opts) do
-    with :ok <- LocalWriter.check_commit(entry, opts),
-         :ok <- Persistence.delete_content(state, entry) do
+    with :ok <- Persistence.delete_content(state, entry, opts) do
       {:ok, {:deleted, deleted_backing(state.storage, entry)}}
     end
   end

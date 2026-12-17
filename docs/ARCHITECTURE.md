@@ -219,6 +219,8 @@ One process per open file, plus per-buffer git tracking. `one_for_one` means eac
 
 Quit must not wait on buffers that write swaps into another directory. Both the editor and headless runtimes start `Minga.Buffer.SwapRegistry` before `Minga.Buffer.Supervisor`. Each file buffer registers its own directory and current path by process. The quit command selects writers for its directory before calling them. A failed or expired release leaves the writer registered and its swap recoverable.
 
+Rejecting a task holds it stopped across every save and reject, including when format on save waits for a reply. The editor and agent sessions register with `Minga.Buffer.CancellationGate.Registry` by task ID before rejecting changes or starting requests, respectively. The editor's registration ends when the reject finishes or the editor exits; replacing the agent session does not release it. File writers also register before they can commit, so the reject can refuse if an authorized write could still finish after its session or buffer exits. For a local write, the buffer checks permission and a separate worker keeps the registration until the filesystem replies.
+
 ```mermaid
 graph TD
     BUFSUP["Buffer.Supervisor<br/><i>DynamicSupervisor, one_for_one</i>"]

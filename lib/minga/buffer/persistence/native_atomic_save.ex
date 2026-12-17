@@ -1,6 +1,7 @@
 defmodule Minga.Buffer.Persistence.NativeAtomicSave do
   @moduledoc false
 
+  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.Persistence
 
   @default_synchronous Application.compile_env(:minga, :storage_default_synchronous, :full)
@@ -34,7 +35,8 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
   def write(target, staging_name, content, policy, opts, check) do
     owner = self()
     args = [mode(policy), durability(opts), target, staging_name]
-    {worker, monitor} = spawn_monitor(fn -> run(owner, args) end)
+    commit = Keyword.get(opts, :file_commit)
+    {worker, monitor} = spawn_monitor(fn -> run(owner, args, commit) end)
 
     receive do
       {^worker, {:opened, port}} ->
@@ -107,8 +109,9 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
     outcome
   end
 
-  @spec run(pid(), [String.t()]) :: {pid(), {:done, result()}}
-  defp run(owner, args) do
+  @spec run(pid(), [String.t()], CancellationGate.file_commit() | nil) ::
+          {pid(), {:done, result()}}
+  defp run(owner, args, commit) do
     # A broken stdin pipe can terminate the Port abnormally. Trap that link here,
     # not in the buffer that owns cancellation, authorization and backing state.
     Process.flag(:trap_exit, true)
@@ -121,7 +124,7 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
             send(owner, {self(), {:opened, port}})
 
             with :ok <- expect(reply(port, owner_ref), "P"),
-                 do: prepared(port, owner, owner_ref)
+                 do: prepared(port, owner, owner_ref, commit)
           end
         after
           close(port)
@@ -134,7 +137,15 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
   @spec open([String.t()]) :: {:ok, port()} | {:error, {:atomic_save_unavailable, term()}}
   defp open(args) do
     executable = Path.join(:code.priv_dir(:minga), "minga-atomic-save")
-    {:ok, Port.open({:spawn_executable, executable}, [:binary, :eof, packet: 4, args: args])}
+
+    {:ok,
+     Port.open({:spawn_executable, executable}, [
+       :binary,
+       :eof,
+       :exit_status,
+       packet: 4,
+       args: args
+     ])}
   rescue
     error in ErlangError -> {:error, {:atomic_save_unavailable, error.original}}
     ArgumentError -> {:error, {:atomic_save_unavailable, :badarg}}
@@ -160,10 +171,20 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
   defp send_content(_port, <<>>), do: :ok
   defp send_content(port, bytes), do: send_packet(port, [1, bytes])
 
-  @spec prepared(port(), pid(), reference()) :: result()
-  defp prepared(port, owner, owner_ref) do
-    send(owner, {self(), :prepared})
+  @spec prepared(port(), pid(), reference(), CancellationGate.file_commit() | nil) :: result()
+  defp prepared(port, owner, owner_ref, commit) do
+    :ok = CancellationGate.join_file_commit(commit)
 
+    try do
+      send(owner, {self(), :prepared})
+      await_decision(port, owner, owner_ref)
+    after
+      CancellationGate.end_file_commit(commit)
+    end
+  end
+
+  @spec await_decision(port(), pid(), reference()) :: result()
+  defp await_decision(port, owner, owner_ref) do
     receive do
       {^owner, :commit} ->
         commit(port, owner_ref)
@@ -193,16 +214,40 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
 
   @spec commit(port(), reference()) :: result()
   defp commit(port, owner_ref) do
-    send_packet(port, <<3>>)
-
-    case reply(port, owner_ref) do
-      "I" -> {:ok, :ok}
-      "W" -> {:ok, {:error, :io}}
-      "U" -> {:error, :write_outcome_unconfirmed}
-      {:error, _reason} = error -> error
-      _missing -> {:error, :write_outcome_unconfirmed}
+    case send_packet(port, <<3>>) do
+      :ok -> commit_reply(port, owner_ref)
+      :closed -> {:error, :write_outcome_unconfirmed}
     end
   end
+
+  # After authorizing the helper, the buffer's death no longer cancels the rename.
+  # Even stdout EOF without a receipt is not enough: retain the claim until exit.
+  @spec commit_reply(port(), reference()) :: result()
+  defp commit_reply(port, owner_ref) do
+    receive do
+      {^port, {:data, packet}} ->
+        commit_receipt(decode(packet), port, owner_ref)
+
+      {^port, :eof} ->
+        commit_reply(port, owner_ref)
+
+      {^port, {:exit_status, _status}} ->
+        {:error, :write_outcome_unconfirmed}
+
+      {:EXIT, ^port, _reason} ->
+        {:error, :write_outcome_unconfirmed}
+
+      {:DOWN, ^owner_ref, :process, _owner, _reason} ->
+        commit_reply(port, owner_ref)
+    end
+  end
+
+  @spec commit_receipt(reply(), port(), reference()) :: result()
+  defp commit_receipt("I", _port, _owner_ref), do: {:ok, :ok}
+  defp commit_receipt("W", _port, _owner_ref), do: {:ok, {:error, :io}}
+  defp commit_receipt("U", _port, _owner_ref), do: {:error, :write_outcome_unconfirmed}
+  defp commit_receipt({:error, _reason} = error, _port, _owner_ref), do: error
+  defp commit_receipt(_unknown, port, owner_ref), do: commit_reply(port, owner_ref)
 
   @spec expect(reply(), binary()) :: :ok | {:error, atom()}
   defp expect(packet, packet), do: :ok
@@ -217,6 +262,7 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
     receive do
       {^port, {:data, packet}} -> decode(packet)
       {^port, :eof} -> :closed
+      {^port, {:exit_status, _status}} -> :closed
       {:EXIT, ^port, _reason} -> :closed
       {:DOWN, ^owner_ref, :process, _owner, _reason} -> :closed
     end
