@@ -5738,3 +5738,271 @@ mod shell {
         assert_eq!(menu.section, BAD);
     }
 }
+
+/// A rows delta for resident window 1 that keeps its rows and carries `sections`.
+fn sections_delta(content_epoch: u32, sections: WindowSections) -> Command {
+    Command::GuiWindowRowsDelta(GuiWindowRowsDelta {
+        header: Some(GuiWindowRowsDeltaHeader {
+            window_id: 1,
+            content_epoch,
+            flags: 1,
+            ..GuiWindowRowsDeltaHeader::default()
+        }),
+        rows: None,
+        row_splices: Some(RowSplices {
+            base_row_count: 3,
+            result_row_count: 3,
+            splices: Vec::new(),
+            entries: Vec::new(),
+            buffer: RowBuffer::default(),
+        }),
+        sections,
+    })
+}
+
+fn task_cursor(row_id: u64, title: &[u8]) -> minga_wire::generated::messages::PaneMingaCursor {
+    minga_wire::generated::messages::PaneMingaCursor {
+        row_id,
+        column: 1,
+        label_column: 3,
+        title: title.to_vec(),
+        target: b"task".to_vec(),
+        label: b"Minga".to_vec(),
+    }
+}
+
+#[test]
+fn a_window_keeps_its_accessibility_text_and_task_cursors_as_sent_and_an_overlay_delta_moves_only_the_accessible_cursor()
+ {
+    use minga_wire::generated::messages::{
+        AccessibilityRange, GuiWindowContentMingaCursor, PaneMingaCursor,
+    };
+    use minga_wire::hand::gui_window_overlay_delta::{CursorShape, GuiWindowOverlayDelta};
+
+    let mut model = Model::new();
+    let mut window = match resident_window(1) {
+        Command::GuiWindowContent(content) => content,
+        other => panic!("expected GuiWindowContent, got {other:?}"),
+    };
+    let epoch = window.header.as_ref().expect("header").content_epoch;
+    // A label that is not UTF-8 is held as sent.
+    let label = vec![b'a', 0xFF, b'b'];
+    window.sections.accessibility = Some(GuiWindowContentAccessibility {
+        generation: 7,
+        cursor_row: 1,
+        cursor_utf16: 4,
+        selection_ranges: vec![AccessibilityRange {
+            row: 1,
+            start_utf16: 0,
+            end_utf16: 2,
+        }],
+        label: label.clone(),
+    });
+    window.sections.minga_cursor = Some(GuiWindowContentMingaCursor {
+        cursor: task_cursor(2, b"first"),
+    });
+    window.sections.minga_cursors = Some(vec![task_cursor(3, b"second")]);
+    let chrome = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![Command::GuiWindowContent(window)]),
+    )
+    .unwrap()
+    .chrome;
+    let held = chrome.window(1).unwrap();
+    let accessibility = held.accessibility.as_deref().unwrap();
+    assert_eq!(accessibility.label, label);
+    assert_eq!(accessibility.selection_ranges.len(), 1);
+    assert_eq!(held.accessibility_cursor, Some((1, 4)));
+    let titles: Vec<&[u8]> = held
+        .minga_cursors
+        .iter()
+        .map(|c| c.title.as_slice())
+        .collect();
+    assert_eq!(titles, [b"first".as_slice(), b"second".as_slice()]);
+
+    // A delta with neither section keeps both.
+    let chrome = stage(
+        &mut model,
+        &chrome,
+        &delta(2, vec![sections_delta(epoch, WindowSections::default())]),
+    )
+    .unwrap()
+    .chrome;
+    let held = chrome.window(1).unwrap();
+    assert_eq!(held.accessibility.as_deref().unwrap().label, label);
+    assert_eq!(held.minga_cursors.len(), 2);
+
+    // An overlay delta moves the accessible cursor to its own row, and u32::MAX takes it away; nothing else changes.
+    let overlay = |utf16: u32| {
+        Command::GuiWindowOverlayDelta(GuiWindowOverlayDelta {
+            window_id: 1,
+            content_epoch: epoch,
+            flags: 0,
+            cursor_row: 2,
+            cursor_col: 0,
+            cursor_shape: CursorShape::Block,
+            cursorline: None,
+            accessibility_cursor_utf16: utf16,
+            hover_source: None,
+        })
+    };
+    let chrome = stage(&mut model, &chrome, &delta(3, vec![overlay(9)]))
+        .unwrap()
+        .chrome;
+    let held = chrome.window(1).unwrap();
+    assert_eq!(held.accessibility_cursor, Some((2, 9)));
+    assert_eq!(held.accessibility.as_deref().unwrap().label, label);
+    let chrome = stage(&mut model, &chrome, &delta(4, vec![overlay(u32::MAX)]))
+        .unwrap()
+        .chrome;
+    assert_eq!(chrome.window(1).unwrap().accessibility_cursor, None);
+
+    // An all-zero primary with no list clears the cursors; a list alone sets them.
+    let clear = WindowSections {
+        minga_cursor: Some(GuiWindowContentMingaCursor {
+            cursor: PaneMingaCursor::default(),
+        }),
+        ..WindowSections::default()
+    };
+    let chrome = stage(
+        &mut model,
+        &chrome,
+        &delta(5, vec![sections_delta(epoch, clear)]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(chrome.window(1).unwrap().minga_cursors.is_empty());
+    let list_only = WindowSections {
+        minga_cursors: Some(vec![task_cursor(1, b"only")]),
+        ..WindowSections::default()
+    };
+    let chrome = stage(
+        &mut model,
+        &chrome,
+        &delta(6, vec![sections_delta(epoch, list_only)]),
+    )
+    .unwrap()
+    .chrome;
+    assert_eq!(chrome.window(1).unwrap().minga_cursors.len(), 1);
+
+    // A window content command without the sections leaves no label and no cursors.
+    let chrome = stage(&mut model, &chrome, &keyframe(7, vec![resident_window(1)]))
+        .unwrap()
+        .chrome;
+    let held = chrome.window(1).unwrap();
+    assert!(held.accessibility.is_none());
+    assert_eq!(held.accessibility_cursor, None);
+    assert!(held.minga_cursors.is_empty());
+}
+
+#[test]
+fn a_gutter_keeps_its_overview_marks_review_marks_and_cursor_diagnostic_and_a_retain_keeps_the_marks()
+ {
+    use minga_wire::generated::messages::GuiGutterCursorDiagnostic;
+
+    let mut model = Model::new();
+    let mut sent = match gutter_with_mark_chunks(
+        Some(GuiGutterDiagnosticOverview {
+            revision: 7,
+            retain: 0,
+        }),
+        &[diagnostic_mark_chunk(&[1, 3]), review_mark_chunk(&[9, 4])],
+    ) {
+        Command::GuiGutter(gutter) => gutter,
+        other => panic!("expected GuiGutter, got {other:?}"),
+    };
+    sent.cursor_diagnostic = Some(GuiGutterCursorDiagnostic {
+        message: vec![b'x', 0xFE],
+    });
+    let staged = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), Command::GuiGutter(sent)]),
+    )
+    .unwrap();
+    let gutter = staged.chrome.window(1).unwrap().gutter.as_deref().unwrap();
+    let lines: Vec<u32> = gutter.overview_marks.iter().map(|m| m.line).collect();
+    assert_eq!(lines, [1, 3]);
+    let rows: Vec<u64> = gutter.review_marks.iter().map(|m| m.row_id).collect();
+    assert_eq!(rows, [9, 4]);
+    assert_eq!(
+        gutter.cursor_diagnostic.as_deref(),
+        Some([b'x', 0xFE].as_slice())
+    );
+
+    // A retain of the same revision keeps the marks; the review marks and the diagnostic are the new command's.
+    let retain = gutter_with_mark_chunks(
+        Some(GuiGutterDiagnosticOverview {
+            revision: 7,
+            retain: 1,
+        }),
+        &[],
+    );
+    let staged = stage(&mut model, &staged.chrome, &delta(2, vec![retain])).unwrap();
+    let gutter = staged.chrome.window(1).unwrap().gutter.as_deref().unwrap();
+    assert_eq!(gutter.overview_marks.len(), 2);
+    assert!(gutter.review_marks.is_empty());
+    assert_eq!(gutter.cursor_diagnostic, None);
+
+    // A gutter without an overview has no marks.
+    let none = gutter_with_mark_chunks(None, &[]);
+    let staged = stage(&mut model, &staged.chrome, &delta(3, vec![none])).unwrap();
+    let gutter = staged.chrome.window(1).unwrap().gutter.as_deref().unwrap();
+    assert!(gutter.overview_marks.is_empty());
+    assert_eq!(gutter.overview_revision, None);
+}
+
+#[test]
+fn the_cursor_shape_is_a_setting_the_gutter_separator_goes_with_a_keyframe_and_a_presentation_target_names_only_its_frame()
+ {
+    use minga_wire::generated::messages::GuiGutterSep;
+    use minga_wire::hand::presentation_target::PresentationTarget;
+    use minga_wire::hand::set_cursor_shape::{CursorShape, SetCursorShape};
+
+    let mut model = Model::new();
+    let target = PresentationTarget {
+        token: 5,
+        window_id: 1,
+        revision: 2,
+        focus_required: true,
+    };
+    let chrome = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::SetCursorShape(SetCursorShape {
+                    shape: CursorShape::Beam,
+                }),
+                Command::GuiGutterSep(GuiGutterSep {
+                    col: 6,
+                    bg: 0x123456,
+                }),
+                Command::PresentationTarget(target.clone()),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert_eq!(chrome.cursor_shape(), Some(CursorShape::Beam));
+    assert_eq!(
+        chrome.gutter_separator().map(|s| (s.col, s.bg)),
+        Some((6, 0x123456))
+    );
+    assert_eq!(chrome.presentation_target(), Some(&target));
+
+    let chrome = stage(&mut model, &chrome, &delta(2, Vec::new()))
+        .unwrap()
+        .chrome;
+    assert_eq!(chrome.presentation_target(), None);
+    assert!(chrome.gutter_separator().is_some());
+
+    let chrome = stage(&mut model, &chrome, &keyframe(3, vec![resident_window(1)]))
+        .unwrap()
+        .chrome;
+    assert_eq!(chrome.cursor_shape(), Some(CursorShape::Beam));
+    assert!(chrome.gutter_separator().is_none());
+}

@@ -18,10 +18,11 @@ use minga_wire::Command;
 use minga_wire::generated::enums::{AgentQueueAction, FrameRejectionReason};
 use minga_wire::generated::messages::{
     GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion, GuiExtensionOverlay,
-    GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiPickerEmpty, GuiPickerHeader,
+    GuiFocusOwner, GuiGutter, GuiGutterSep, GuiGutterWindow, GuiPickerEmpty, GuiPickerHeader,
     GuiPickerLoadStatus, GuiPickerQuery, GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout,
-    GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel, GutterEntry, KeyHint, NotificationCard,
-    PaneFileIcon, PaneFileIdentity, PaneReviewSource, PickerItem, PickerKey, Rect,
+    GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel, GuiWindowContentAccessibility,
+    GutterDiagnosticMark, GutterEntry, GutterReviewMark, KeyHint, NotificationCard, PaneFileIcon,
+    PaneFileIdentity, PaneMingaCursor, PaneReviewSource, PickerItem, PickerKey, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
@@ -48,7 +49,9 @@ use minga_wire::hand::gui_signature_help::{GuiSignatureHelp, SignatureHelp};
 use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
 use minga_wire::hand::gui_status_bar::GuiStatusBar;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
+use minga_wire::hand::presentation_target::PresentationTarget;
 use minga_wire::hand::rich_lines::{self, Line, SegmentStyle};
+use minga_wire::hand::set_cursor_shape::CursorShape;
 use minga_wire::hand::set_font::SetFont;
 use minga_wire::hand::window_rows::WindowSections;
 
@@ -93,6 +96,12 @@ pub struct Gutter {
     pub authorship: Option<Arc<Authorship>>,
     /// The revision of the committed diagnostic overview, which a later retain must name.
     pub overview_revision: Option<u64>,
+    /// The committed diagnostic overview's marks, ascending by line: the ones the overview that set `overview_revision` sent, kept by a retain. Empty when there is no overview.
+    pub overview_marks: Arc<[GutterDiagnosticMark]>,
+    /// The cursor line's diagnostic message (section 0x09), as the BEAM sent it; `None` when the command carried none.
+    pub cursor_diagnostic: Option<Box<[u8]>>,
+    /// The number-column marks of signed review rows (section 0x0C), keyed by exact row id, in the order sent.
+    pub review_marks: Arc<[GutterReviewMark]>,
 }
 
 /// What the shell keeps for one window beside its committed content.
@@ -107,6 +116,12 @@ pub struct WindowChrome {
     pub review_source: Option<PaneReviewSource>,
     /// Generation of the last `accessibility` section (0x0C), mirrored in `PaneRowFit` / geometry tracking.
     pub accessibility_generation: u64,
+    /// The last whole window command's `accessibility` section (0x0C): its label as sent, its selection ranges and its generation. `None` when that command carried none. An overlay delta (0xA0) changes only [`Self::accessibility_cursor`].
+    pub accessibility: Option<Arc<GuiWindowContentAccessibility>>,
+    /// The row-local UTF-16 accessibility cursor `(row, utf16)`: the accessibility section's, replaced by each overlay delta. `None` for no accessible cursor.
+    pub accessibility_cursor: Option<(u16, u32)>,
+    /// The task cursors the pane draws (sections 0x11 and 0x12), primary first. A window content command sets them; a row or viewport delta keeps them unless it carries a cursor section, and an all-zero primary with no list clears them.
+    pub minga_cursors: Arc<[PaneMingaCursor]>,
 }
 
 /// The committed picker payload retained across deltas until closed or replaced by a keyframe.
@@ -157,6 +172,12 @@ pub struct Chrome {
     cursor_animation: Option<bool>,
     /// Line spacing times 100.
     line_spacing: Option<u16>,
+    /// The editor cursor shape from `set_cursor_shape`, a setting kept across keyframes until a frame sends it again.
+    cursor_shape: Option<CursorShape>,
+    /// The last `gui_gutter_sep`: the active gutter's column count and the separator colour.
+    gutter_separator: Option<GuiGutterSep>,
+    /// The `presentation_target` this frame sent. It names only the frame that carries it, so every frame starts without one.
+    presentation_target: Option<PresentationTarget>,
     status_bar: Option<Arc<GuiStatusBar>>,
     search_state: Option<Arc<GuiSearchState>>,
     /// Which surfaces the BEAM last said are open.
@@ -637,6 +658,26 @@ impl Chrome {
         self.agent_pane_target.clone()
     }
 
+    /// The editor cursor shape the last `set_cursor_shape` named, kept across keyframes.
+    pub fn cursor_shape(&self) -> Option<CursorShape> {
+        self.cursor_shape
+    }
+
+    /// The last `gui_gutter_sep` since the last keyframe.
+    pub fn gutter_separator(&self) -> Option<&GuiGutterSep> {
+        self.gutter_separator.as_ref()
+    }
+
+    /// The `presentation_target` the published frame itself sent, or `None` when it sent none.
+    pub fn presentation_target(&self) -> Option<&PresentationTarget> {
+        self.presentation_target.as_ref()
+    }
+
+    /// Every window that holds chrome, by id.
+    pub fn windows(&self) -> &BTreeMap<u16, WindowChrome> {
+        &self.windows
+    }
+
     pub fn split_separators(&self) -> Option<&GuiSplitSeparators> {
         self.split_separators.as_deref()
     }
@@ -758,6 +799,7 @@ impl Chrome {
             Chrome {
                 cursor_animation: self.cursor_animation,
                 line_spacing: self.line_spacing,
+                cursor_shape: self.cursor_shape,
                 config_state: self.config_state.clone(),
                 menu_bar: self.menu_bar.clone(),
                 ..Chrome::default()
@@ -768,6 +810,7 @@ impl Chrome {
         if let FrameEnd::Commit(commit) = frame.end {
             chrome.last_input_seq = commit.input_seq;
         }
+        chrome.presentation_target = None;
         let mut effects = Vec::new();
         let mut gutters_seen = HashSet::new();
         // The frame's last hover popup and last hover action pair once the frame is read, so their order in the frame does not decide what the popup shows.
@@ -811,6 +854,13 @@ impl Chrome {
                 }
                 Command::GuiLineSpacing(spacing) => {
                     chrome.line_spacing = Some(spacing.spacing_x100)
+                }
+                Command::SetCursorShape(shape) => chrome.cursor_shape = Some(shape.shape),
+                Command::GuiGutterSep(separator) => {
+                    chrome.gutter_separator = Some(separator.clone())
+                }
+                Command::PresentationTarget(target) => {
+                    chrome.presentation_target = Some(target.clone())
                 }
                 Command::GuiStatusBar(bar) => {
                     check_status_bar(bar)?;
@@ -1039,6 +1089,15 @@ impl Chrome {
                             false,
                         );
                     }
+                }
+                Command::GuiWindowOverlayDelta(delta) => {
+                    // The model refuses an overlay delta for a window the frame does not hold, so the entry exists by the time this frame publishes.
+                    chrome
+                        .windows
+                        .entry(delta.window_id)
+                        .or_default()
+                        .accessibility_cursor =
+                        accessible_cursor(delta.cursor_row, delta.accessibility_cursor_utf16);
                 }
                 Command::GuiAgentChat(chat) => {
                     let mut pane_target = None;
@@ -1656,23 +1715,24 @@ fn stage_gutter(
             _ => INVALID_ROWS,
         })?
         .map(Arc::new);
-    let overview_revision = match (
+    let (overview_revision, overview_marks) = match (
         &gutter.diagnostic_overview,
         &gutter.diagnostic_overview_marks,
     ) {
-        (None, None) => None,
+        (None, None) => (None, Arc::from([])),
         (Some(overview), None)
             if overview.retain == 1
-                && previous.and_then(|p| p.overview_revision) == Some(overview.revision) =>
+                && let Some(prior) = previous
+                && prior.overview_revision == Some(overview.revision) =>
         {
-            Some(overview.revision)
+            (Some(overview.revision), Arc::clone(&prior.overview_marks))
         }
         (Some(overview), Some(marks))
             if overview.retain == 0
                 && overview.revision != 0
                 && marks.windows(2).all(|pair| pair[0].line < pair[1].line) =>
         {
-            Some(overview.revision)
+            (Some(overview.revision), Arc::from(marks.as_slice()))
         }
         _ => return Err(INVALID_ROWS),
     };
@@ -1691,6 +1751,15 @@ fn stage_gutter(
         resident,
         authorship,
         overview_revision,
+        overview_marks,
+        cursor_diagnostic: gutter
+            .cursor_diagnostic
+            .as_ref()
+            .map(|diagnostic| diagnostic.message.clone().into_boxed_slice()),
+        review_marks: gutter
+            .review_marks
+            .as_deref()
+            .map_or_else(|| Arc::from([]), Arc::from),
     })
 }
 
@@ -1732,6 +1801,8 @@ fn apply_window_sections(
             .and_then(|s| (!is_empty_review_source(&s.source)).then(|| s.source.clone()));
         window.accessibility_generation =
             sections.accessibility.as_ref().map_or(0, |a| a.generation);
+        set_accessibility(window, sections.accessibility.as_ref());
+        window.minga_cursors = minga_cursors(sections).unwrap_or_else(|| Arc::from([]));
     } else {
         if let Some(s) = sections.file_identity.as_ref() {
             window.file_identity =
@@ -1745,6 +1816,49 @@ fn apply_window_sections(
         }
         if let Some(a) = sections.accessibility.as_ref() {
             window.accessibility_generation = a.generation;
+            set_accessibility(window, Some(a));
+        }
+        if let Some(cursors) = minga_cursors(sections) {
+            window.minga_cursors = cursors;
         }
     }
+}
+
+/// The row-local UTF-16 cursor an accessibility section or an overlay delta names; `u16::MAX` or `u32::MAX` means none.
+fn accessible_cursor(row: u16, utf16: u32) -> Option<(u16, u32)> {
+    (row != u16::MAX && utf16 != u32::MAX).then_some((row, utf16))
+}
+
+fn set_accessibility(window: &mut WindowChrome, section: Option<&GuiWindowContentAccessibility>) {
+    window.accessibility_cursor =
+        section.and_then(|a| accessible_cursor(a.cursor_row, a.cursor_utf16));
+    window.accessibility = section.map(|a| Arc::new(a.clone()));
+}
+
+/// Whether a primary task cursor section is the all-zero clear.
+fn is_cleared_minga_cursor(cursor: &PaneMingaCursor) -> bool {
+    cursor.row_id == 0
+        && cursor.column == 0
+        && cursor.label_column == 0
+        && cursor.title.is_empty()
+        && cursor.target.is_empty()
+        && cursor.label.is_empty()
+}
+
+/// The task cursors a command's sections name, primary first, or `None` when it carries neither cursor section. An all-zero primary contributes no cursor.
+fn minga_cursors(sections: &WindowSections) -> Option<Arc<[PaneMingaCursor]>> {
+    if sections.minga_cursor.is_none() && sections.minga_cursors.is_none() {
+        return None;
+    }
+    let primary = sections
+        .minga_cursor
+        .as_ref()
+        .map(|section| &section.cursor)
+        .filter(|cursor| !is_cleared_minga_cursor(cursor));
+    let cursors: Vec<PaneMingaCursor> = primary
+        .into_iter()
+        .chain(sections.minga_cursors.iter().flatten())
+        .cloned()
+        .collect();
+    Some(cursors.into())
 }
