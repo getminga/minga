@@ -6,8 +6,7 @@
 ///
 /// Note: testing regular character input (e.g., typing "a") requires
 /// the NSTextInputClient / IME pipeline, which needs a window and input
-/// context. These tests focus on the special key mapping and modifier
-/// encoding that bypass IME.
+/// context. Windowed tests exercise that route and its layer invalidation.
 
 import MingaCore
 @testable import MingaUI
@@ -61,8 +60,8 @@ struct KeyboardInputTests {
     }
 
     @MainActor
-    private func makeRequiredWindowedView(spy: SpyEncoder) -> (view: EditorNSView, window: NSWindow, textField: NSTextField)? {
-        guard let view = makeRequiredView(spy: spy) else { return nil }
+    private func makeRequiredWindowedView(spy: SpyEncoder, guiState: GUIState? = nil) -> (view: EditorNSView, window: NSWindow, textField: NSTextField)? {
+        guard let view = makeRequiredView(spy: spy, guiState: guiState) else { return nil }
         view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
         let container = NSView(frame: view.frame)
@@ -706,16 +705,79 @@ struct KeyboardInputTests {
         #expect(view.hasMarkedText() == false)
     }
 
-    @Test("a multi-scalar AppKit text commit emits one complete ordered action")
-    @MainActor func multiScalarTextCommitIsOneAction() throws {
+    @Test("ordinary keys, repeats and multi-scalar commits wait for the editor frame without cancelling pending draws")
+    @MainActor func ordinaryTextPreservesInvalidation() throws {
         let spy = SpyEncoder()
-        let view = try #require(makeRequiredView(spy: spy))
+        let (view, window, _) = try #require(makeRequiredWindowedView(spy: spy))
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
         view.focusPolicy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 0))
-        let before = spy.actions.count
-        view.insertText("日本", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try #require(window.makeFirstResponder(view))
+        let layer = try #require(view.layer)
+        window.displayIfNeeded()
+        CATransaction.flush()
+        try #require(!layer.needsDisplay())
 
+        for repeating in [false, true] {
+            let event = try #require(keyEvent(
+                keyCode: 14, characters: "e", charactersIgnoringModifiers: "e",
+                isRepeat: repeating, windowNumber: window.windowNumber
+            ))
+            window.sendEvent(event)
+            #expect(!layer.needsDisplay())
+        }
+        #expect(spy.keyPressCalls.map(\.codepoint) == [0x65, 0x65])
+
+        let replacement = NSRange(location: NSNotFound, length: 0)
+        let before = spy.actions.count
+        view.insertText("日本", replacementRange: replacement)
+        #expect(!layer.needsDisplay())
         #expect(Array(spy.actions.dropFirst(before)) == [.textCommit("日本", origin: .ordered)])
-        #expect(spy.keyPressCalls.isEmpty)
+        #expect(spy.keyPressCalls.count == 2)
+
+        view.needsDisplay = true
+        try #require(layer.needsDisplay())
+        view.insertText("a", replacementRange: replacement)
+        #expect(layer.needsDisplay())
+        #expect(spy.keyPressCalls.map(\.codepoint) == [0x65, 0x65, 0x61])
+    }
+
+    @Test("clearing an accent redraws before any editor reply, even if search closed", arguments: [false, true])
+    @MainActor func markedTextClearInvalidates(searchClosed: Bool) throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let (view, window, _) = try #require(makeRequiredWindowedView(spy: spy, guiState: gui))
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+        view.focusPolicy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+        gui.minibufferState.mode = .searchForward
+        gui.minibufferState.visible = true
+        let replacement = NSRange(location: NSNotFound, length: 0)
+        let layer = try #require(view.layer)
+        window.displayIfNeeded()
+        CATransaction.flush()
+        try #require(!layer.needsDisplay())
+        view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: replacement)
+        #expect(layer.needsDisplay())
+        // A closed prompt changes the commit target without changing AppKit responders.
+        if searchClosed { gui.minibufferState.visible = false }
+        CATransaction.flush()
+        try #require(view.hasMarkedText())
+        try #require(!layer.needsDisplay())
+
+        let before = spy.actions.count
+        view.insertText("é", replacementRange: replacement)
+        #expect(!view.hasMarkedText())
+        #expect(layer.needsDisplay())
+        if searchClosed {
+            #expect(spy.actions.count == before)
+        } else {
+            #expect(spy.keyPressCalls.map(\.codepoint) == [0xE9])
+        }
     }
 
     @Test("a committed focus change with the same window rejects the previous marked text")

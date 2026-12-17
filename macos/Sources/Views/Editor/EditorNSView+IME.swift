@@ -139,12 +139,15 @@ extension EditorNSView: @MainActor NSTextInputClient {
         imeComposition.clear()
         imeCommitTarget = nil
         focusPolicy.nativeTextEditingDidEnd()
-        if wasComposing && !targetIsCurrent { textInputCallbacksSuppressed = true }
+        // Only marked text changes locally. Clear it even if the commit is rejected.
+        if wasComposing {
+            needsDisplay = true
+            if !targetIsCurrent { textInputCallbacksSuppressed = true }
+        }
 
         // Send committed text to the BEAM.
         guard !textInputCallbacksSuppressed, targetIsCurrent, !text.isEmpty else { return }
         commitIMEText(text, target: target, wasComposing: wasComposing)
-        needsDisplay = true
     }
 
     /// Called during IME composition to show intermediate text.
