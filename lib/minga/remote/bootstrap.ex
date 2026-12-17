@@ -507,7 +507,13 @@ defmodule Minga.Remote.Bootstrap do
     set_cookie_fun = Keyword.get(opts, :set_cookie_fun, &Node.set_cookie/2)
     connect_fun = Keyword.get(opts, :connect_fun, &Node.connect/1)
     monitor_fun = Keyword.get(opts, :monitor_fun, &Node.monitor/2)
-    drain_fun = Keyword.get(opts, :drain_fun, &default_drain_call/2)
+    receipt = make_ref()
+
+    drain_fun =
+      Keyword.get(opts, :drain_fun, fn node, drain_opts ->
+        default_drain_call(node, Keyword.put(drain_opts, :failure_receipt, {self(), receipt}))
+      end)
+
     wait_timeout = Keyword.get(opts, :drain_wait_timeout_ms, @default_drain_wait_timeout_ms)
     now? = Keyword.get(opts, :now?, false)
 
@@ -518,7 +524,7 @@ defmodule Minga.Remote.Bootstrap do
         monitor_fun.(node, true)
 
         with {:ok, _reply} <- drain_fun.(node, now?: now?),
-             :ok <- await_node_down(node, wait_timeout, opts) do
+             :ok <- await_node_down(node, wait_timeout, receipt, opts) do
           {:ok, true}
         end
 
@@ -531,6 +537,7 @@ defmodule Minga.Remote.Bootstrap do
   defp default_drain_call(node, drain_opts) do
     case :erpc.call(node, MingaAgent.RemoteAPI, :drain, [drain_opts], 10_000) do
       {:ok, result} -> {:ok, result}
+      {:error, :writer_exit_unconfirmed} -> {:error, {:drain_writer_exit_unconfirmed, node}}
       {:error, reason} -> {:error, reason}
       other -> {:ok, other}
     end
@@ -548,14 +555,21 @@ defmodule Minga.Remote.Bootstrap do
     :exit, reason -> {:error, reason}
   end
 
-  @spec await_node_down(node(), non_neg_integer(), keyword()) :: :ok | {:error, term()}
-  defp await_node_down(node, timeout_ms, opts) do
+  @spec await_node_down(node(), non_neg_integer(), reference(), keyword()) ::
+          :ok | {:error, term()}
+  defp await_node_down(node, timeout_ms, receipt, opts) do
     if Keyword.get(opts, :skip_nodedown_wait, false) do
       :ok
     else
       receive do
-        {:nodedown, ^node} -> :ok
-        {:nodedown, ^node, _reason} -> :ok
+        {:nodedown, ^node} ->
+          :ok
+
+        {:nodedown, ^node, _reason} ->
+          :ok
+
+        {:minga_drain_failed, ^receipt, :writer_exit_unconfirmed} ->
+          {:error, {:drain_writer_exit_unconfirmed, node}}
       after
         timeout_ms -> {:error, {:drain_timeout, node}}
       end

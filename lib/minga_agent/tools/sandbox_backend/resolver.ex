@@ -32,6 +32,10 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   @type wrap_result :: {:ok, String.t()} | {:error, {refusal(), String.t()}}
   @type argv_result :: {:ok, [String.t(), ...]} | {:error, {refusal(), String.t()}}
   @type option :: {:backend, module()} | {:fail_if_unavailable, boolean()} | {:enabled, boolean()}
+  @type shell_transport :: :group | :bubblewrap
+  @typep shell_tracking :: :ordinary | {:tracked, boolean()}
+  @typep launcher ::
+           {:ok, {[String.t(), ...], shell_transport()}} | {:error, {refusal(), String.t()}}
 
   @doc """
   Returns the sandbox backend module for the current OS.
@@ -53,19 +57,31 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   """
   @spec wrap(SandboxPolicy.t(), String.t(), [option()]) :: wrap_result()
   def wrap(%SandboxPolicy{} = policy, command, opts \\ []) when is_binary(command) do
-    cond do
-      not enabled?(opts) ->
-        {:ok, command}
+    with {:ok, {script, _transport}} <- wrap_shell(policy, command, opts, :ordinary),
+         do: {:ok, script}
+  end
 
-      SandboxPolicy.runs_unconfined?(policy, command) ->
-        with {:ok, argv} <- unconfined_argv(policy, ["/bin/sh", "-c", command]) do
-          {:ok, SandboxBackend.shell_join(argv)}
-        end
+  @doc "Selects any additional lifetime admission needed by the actually chosen sandbox backend."
+  @spec wrap_tracked_shell(SandboxPolicy.t(), String.t(), [option()], boolean()) ::
+          {:ok, {String.t(), shell_transport()}} | {:error, {refusal(), String.t()}}
+  def wrap_tracked_shell(%SandboxPolicy{} = policy, command, opts, input?),
+    do: wrap_shell(policy, command, opts, {:tracked, input?})
 
-      true ->
-        with {:ok, argv} <- wrap_argv(policy, ["/bin/sh", "-c", command], opts) do
-          {:ok, SandboxBackend.shell_join(argv)}
-        end
+  @spec wrap_shell(SandboxPolicy.t(), String.t(), [option()], shell_tracking()) ::
+          {:ok, {String.t(), shell_transport()}} | {:error, {refusal(), String.t()}}
+  defp wrap_shell(policy, command, opts, tracking) do
+    if enabled?(opts) do
+      argv = ["/bin/sh", "-c", command]
+
+      launcher =
+        if SandboxPolicy.runs_unconfined?(policy, command),
+          do: unconfined_launcher(policy, argv),
+          else: confine_argv(policy, argv, opts, tracking)
+
+      with {:ok, {wrapped, transport}} <- launcher,
+           do: {:ok, {SandboxBackend.shell_join(wrapped), transport}}
+    else
+      {:ok, {command, :group}}
     end
   end
 
@@ -76,24 +92,47 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   """
   @spec wrap_argv(SandboxPolicy.t(), [String.t(), ...], [option()]) :: argv_result()
   def wrap_argv(%SandboxPolicy{} = policy, [_ | _] = argv, opts \\ []) do
-    if enabled?(opts), do: confine_argv(policy, argv, opts), else: {:ok, argv}
+    if enabled?(opts) do
+      with {:ok, {wrapped, _transport}} <- confine_argv(policy, argv, opts, :ordinary),
+           do: {:ok, wrapped}
+    else
+      {:ok, argv}
+    end
   end
 
-  @spec confine_argv(SandboxPolicy.t(), [String.t(), ...], [option()]) :: argv_result()
-  defp confine_argv(policy, argv, opts) do
+  @spec confine_argv(SandboxPolicy.t(), [String.t(), ...], [option()], shell_tracking()) ::
+          launcher()
+  defp confine_argv(policy, argv, opts, tracking) do
     case select(opts) do
       {:ok, backend} ->
-        with :ok <- ensure_temp(policy),
-             do: backend_result(backend.wrap_argv(policy, argv), backend)
+        with :ok <- ensure_temp(policy), do: backend_launcher(backend, policy, argv, tracking)
 
       {:error, reason, message} when reason in [:unsupported_platform, :backend_unavailable] ->
         if fail_if_unavailable?(opts),
           do: {:error, {reason, refused(message)}},
-          else: unconfined_argv(policy, argv)
+          else: unconfined_launcher(policy, argv)
 
       {:error, reason, message} ->
         {:error, {reason, message}}
     end
+  end
+
+  @spec backend_launcher(module(), SandboxPolicy.t(), [String.t(), ...], shell_tracking()) ::
+          launcher()
+  defp backend_launcher(Bubblewrap, policy, argv, {:tracked, input?}) do
+    with {:ok, wrapped} <-
+           backend_result(Bubblewrap.wrap_tracked_argv(policy, argv, input?), Bubblewrap),
+         do: {:ok, {wrapped, :bubblewrap}}
+  end
+
+  defp backend_launcher(backend, policy, argv, _tracking) do
+    with {:ok, wrapped} <- backend_result(backend.wrap_argv(policy, argv), backend),
+         do: {:ok, {wrapped, :group}}
+  end
+
+  @spec unconfined_launcher(SandboxPolicy.t(), [String.t(), ...]) :: launcher()
+  defp unconfined_launcher(policy, argv) do
+    with {:ok, wrapped} <- unconfined_argv(policy, argv), do: {:ok, {wrapped, :group}}
   end
 
   @doc """

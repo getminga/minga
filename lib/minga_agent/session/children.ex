@@ -410,6 +410,40 @@ defmodule MingaAgent.Session.Children do
     end
   end
 
+  @doc "Resolves the current runner only if it owns this exact hosted child Session."
+  @spec runner_for_child(t(), Record.id(), pid()) ::
+          {:ok, pid(), reference()} | {:error, :stale_child}
+  def runner_for_child(%__MODULE__{} = children, id, child) do
+    with {:ok, %Record{runner: runner}} when is_pid(runner) <-
+           ChildLedger.fetch(children.ledger, id),
+         {:ok, {_owner, run}} <- Map.fetch(children.capabilities, runner) do
+      if Enum.any?(children.starts, &accepted_child?(&1, runner, child)),
+        do: {:ok, runner, run},
+        else: {:error, :stale_child}
+    else
+      _stale -> {:error, :stale_child}
+    end
+  end
+
+  @spec accepted_child?({reference(), launch_state()}, pid(), pid()) :: boolean()
+  defp accepted_child?(
+         {_key, {:accepted, %Launch{runner: runner, child: child}, _}},
+         runner,
+         child
+       ),
+       do: true
+
+  defp accepted_child?(_start, _runner, _child), do: false
+
+  @doc "Routes an exact user stop rather than stopping whatever request the child has now."
+  @spec stop_turn(t(), Record.id(), pid(), {String.t(), String.t()}) ::
+          :ok | {:error, :stale_child}
+  def stop_turn(%__MODULE__{} = children, id, child, turn) do
+    with {:ok, runner, run} <- runner_for_child(children, id, child) do
+      Runner.stop_turn(runner, run, turn)
+    end
+  end
+
   @doc "Returns ended children whose result the agent has not received."
   @spec pending_notices(t()) :: [Record.t()]
   def pending_notices(%__MODULE__{ledger: ledger}), do: ChildLedger.pending_notices(ledger)

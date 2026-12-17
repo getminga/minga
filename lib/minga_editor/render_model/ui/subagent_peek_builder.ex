@@ -86,8 +86,11 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
   @spec windows_for(Windows.t(), String.t()) :: {Window.id(), Window.t() | nil}
   defp windows_for(windows, task_id) do
     Enum.find_value(windows.map, {windows.active, nil}, fn
-      {_id, %Window{content: {:subagent_peek, {parent, {^task_id, _}}}} = peek} -> {parent, peek}
-      _other -> nil
+      {_id, %Window{content: {:subagent_peek, {parent, {^task_id, _, _}}}} = peek} ->
+        {parent, peek}
+
+      _other ->
+        nil
     end)
   end
 
@@ -100,15 +103,15 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
         ) ::
           {SubagentPeek.pane() | nil, TranscriptProjection.t() | nil}
   defp pane_for(
-         %Window{id: id, content: {:subagent_peek, {_, {_, key} = identity}}},
+         %Window{id: id, content: {:subagent_peek, {_, {_, key, pid} = identity}}},
          active,
          {entry, subagents},
          connection,
          now
        ) do
-    siblings = Subagent.siblings(subagents, key)
+    siblings = Subagent.siblings(subagents, {key, pid})
 
-    case Enum.find_index(siblings, &(&1.id == key)) do
+    case Enum.find_index(siblings, &match?(%Subagent{id: ^key, pid: ^pid}, &1)) do
       nil ->
         {nil, nil}
 
@@ -130,7 +133,7 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
            elapsed: format_elapsed(selected, mixed_hosts?, now),
            siblings:
              Enum.map(siblings, fn sibling ->
-               token = Subagent.action_token({entry.task_id, sibling.id})
+               token = Subagent.action_token(Subagent.identity(entry.task_id, sibling))
                {token, sibling.title, sibling.state}
              end),
            index: index + 1,
@@ -161,7 +164,9 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
   defp steps(task, subagents) do
     for [%Subagent{entry_id: id} = first | _] = siblings <- Subagent.calls(subagents),
         is_integer(id),
-        do: {id, Subagent.action_token({task, first.id}), started(siblings), report(siblings)}
+        do:
+          {id, Subagent.action_token(Subagent.identity(task, first)), started(siblings),
+           report(siblings)}
   end
 
   @spec started([Subagent.t(), ...]) :: String.t()

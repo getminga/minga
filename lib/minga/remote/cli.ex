@@ -340,5 +340,8 @@ defmodule Minga.Remote.CLI do
   defp format_error({:drain_timeout, node}),
     do: "timed out waiting for #{node} to drain active work"
 
+  defp format_error({:drain_writer_exit_unconfirmed, node}),
+    do: "#{node} could not confirm a checkout writer stopped; the checkout was preserved"
+
   defp format_error(reason), do: inspect(reason)
 end

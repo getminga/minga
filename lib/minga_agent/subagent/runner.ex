@@ -111,6 +111,10 @@ defmodule MingaAgent.Subagent.Runner do
   @spec stop(pid(), reference()) :: :ok
   def stop(runner, run_key), do: GenServer.cast(runner, {run_key, :stop})
 
+  @doc "Stops only the displayed request, without an abort fallback."
+  @spec stop_turn(pid(), reference(), {String.t(), String.t()}) :: :ok
+  def stop_turn(runner, run_key, target), do: GenServer.cast(runner, {run_key, {:stop, target}})
+
   @doc "Ends the child's session and the runner."
   @spec shut_down(pid(), reference()) :: :ok
   def shut_down(runner, owner_key), do: GenServer.cast(runner, {:shut_down, owner_key})
@@ -221,6 +225,11 @@ defmodule MingaAgent.Subagent.Runner do
 
   defp run_control({:steer, prompt}, state) do
     report(state, {:steer_missed, prompt})
+    {:noreply, state}
+  end
+
+  defp run_control({:stop, target}, %{phase: {:awaiting, _reminders, _seen?}} = state) do
+    _ = stop_child_turn(state, target)
     {:noreply, state}
   end
 

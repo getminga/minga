@@ -71,7 +71,7 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
 
   @spec parent_conversation?(Windows.t(), Window.id(), Subagent.identity()) ::
           boolean()
-  defp parent_conversation?(windows, parent, {conversation_id, _child}) do
+  defp parent_conversation?(windows, parent, {conversation_id, _, _}) do
     case Windows.fetch(windows, parent) do
       {:ok, %Window{content: {:agent_chat, ^conversation_id}}} -> true
       _not_parent -> false

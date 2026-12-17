@@ -494,12 +494,14 @@ defmodule MingaEditor.Agent.TasksTest do
                Subagent.calls(subagents)
 
       assert Subagent.reports(siblings) == {1, 2}
-      assert Enum.map(Subagent.siblings(subagents, "child-3"), & &1.id) == ["child-2", "child-3"]
+
+      assert Enum.map(Subagent.siblings(subagents, {"child-3", right}), & &1.id) ==
+               ["child-2", "child-3"]
 
       task = entry(tasks, parent).task_id
-      assert %Subagent{pid: ^right} = Tasks.subagent(tasks, {task, "child-3"})
-      assert Tasks.parent_session(tasks, {task, "child-3"}) == parent
-      assert Tasks.parent_session(tasks, {task, "child-9"}) == nil
+      assert %Subagent{pid: ^right} = Tasks.subagent(tasks, {task, "child-3", right})
+      assert Tasks.child_action(tasks, {task, "child-3", right}) == {parent, {"child-3", right}}
+      assert Tasks.child_action(tasks, {task, "child-3", left}) == nil
     end
 
     test "a restarted session keeps its task; a stopped one is forgotten" do

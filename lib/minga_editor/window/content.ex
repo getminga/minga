@@ -46,8 +46,9 @@ defmodule MingaEditor.Window.Content do
 
   @doc "References one child in a peek beside its originating conversation window."
   @spec subagent_peek(peek_ref()) :: t()
-  def subagent_peek({parent_window, {parent_task, child}} = ref)
-      when is_integer(parent_window) and is_binary(parent_task) and is_binary(child),
+  def subagent_peek({parent_window, {parent_task, child, session}} = ref)
+      when is_integer(parent_window) and is_binary(parent_task) and is_binary(child) and
+             is_pid(session),
       do: {:subagent_peek, ref}
 
   @doc "Creates a semantic empty-state (launchpad) content reference."

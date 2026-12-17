@@ -39,6 +39,7 @@ defmodule MingaAgent.Tools.JobOwner do
           artifact_store: GenServer.server() | nil,
           capture_key: term() | nil,
           helper_path: String.t(),
+          register_group: Shell.Operation.register_group(),
           auto_background_ms: pos_integer(),
           readiness_timeout_ms: pos_integer()
         ]
@@ -61,7 +62,11 @@ defmodule MingaAgent.Tools.JobOwner do
           {:job_settled, Record.id(), Record.epoch(), Record.outcome(), integer() | nil,
            Record.output()}
 
-  @type init_opts :: [session: pid(), epoch: Record.epoch()]
+  @type init_opts :: [
+          session: pid(),
+          epoch: Record.epoch(),
+          register_group: Shell.Operation.register_group()
+        ]
 
   # ── Public API ──────────────────────────────────────────────────────────────
 
@@ -165,6 +170,7 @@ defmodule MingaAgent.Tools.JobOwner do
   @typep state :: %{
            session: pid(),
            epoch: Record.epoch(),
+           register_group: Shell.Operation.register_group() | nil,
            live: %{Record.id() => live_entry()},
            tasks: MapSet.t(pid()),
            cancelled_unstarted: MapSet.t(Record.id())
@@ -180,6 +186,7 @@ defmodule MingaAgent.Tools.JobOwner do
      %{
        session: Keyword.fetch!(opts, :session),
        epoch: Keyword.fetch!(opts, :epoch),
+       register_group: Keyword.get(opts, :register_group),
        live: %{},
        tasks: MapSet.new(),
        cancelled_unstarted: MapSet.new()
@@ -346,7 +353,14 @@ defmodule MingaAgent.Tools.JobOwner do
     streaming = if placement == :foreground, do: :atomics.new(1, []), else: nil
     if streaming, do: :atomics.put(streaming, 1, 1)
 
-    {state, entry} = spawn_job(state, record, job_opts(record, opts, streaming), streaming)
+    opts = job_opts(record, opts, streaming)
+
+    opts =
+      if state.register_group,
+        do: Keyword.put(opts, :register_group, state.register_group),
+        else: opts
+
+    {state, entry} = spawn_job(state, record, opts, streaming)
     send(state.session, {:job_started, record.id, record.epoch})
 
     case placement do

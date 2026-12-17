@@ -1182,24 +1182,24 @@ defmodule MingaAgent.Session do
   end
 
   @typedoc "The exact published child a user gesture selected, independent of reused ledger IDs."
-  @type child_action_target :: {ChildRecord.id(), String.t()}
+  @type child_action_target :: {ChildRecord.id(), pid()}
 
   @doc "Messages the exact published child: steer a working request or follow up once it ends."
   @spec message_child(GenServer.server(), child_action_target(), String.t()) ::
           :ok
           | {:error,
              :stale_child | :child_not_found | :child_starting | :child_busy | :child_session_gone}
-  def message_child(session, {id, child_session_id} = target, text)
-      when is_binary(id) and is_binary(child_session_id) and is_binary(text) do
+  def message_child(session, {id, child} = target, text)
+      when is_binary(id) and is_pid(child) and is_binary(text) do
     GenServer.call(session, {:message_child_at, target, text})
   end
 
-  @doc "Stops the current request of the exact published child selected by the caller."
-  @spec stop_child(GenServer.server(), child_action_target()) ::
-          :ok | {:error, :stale_child | :child_not_found | :already_ended}
-  def stop_child(session, {id, child_session_id} = target)
-      when is_binary(id) and is_binary(child_session_id),
-      do: GenServer.call(session, {:stop_child_at, target})
+  @doc "Asks the exact published child to stop the request the caller saw."
+  @spec stop_child(GenServer.server(), child_action_target(), stop_target()) ::
+          :ok | {:error, :stale_child}
+  def stop_child(session, {id, child} = target, {record, request} = turn)
+      when is_binary(id) and is_pid(child) and is_binary(record) and is_binary(request),
+      do: GenServer.call(session, {:stop_child_at, target, turn})
 
   @doc """
   Loads a previously saved session, replacing the current conversation history.
@@ -2047,13 +2047,25 @@ defmodule MingaAgent.Session do
   @impl GenServer
   @dialyzer {:no_contracts, init: 1}
   @dialyzer {:no_opaque, init: 1}
-  @spec init(keyword()) :: {:ok, state()} | {:stop, :launch_folder_changed}
+  @spec init(keyword()) :: {:ok, state()} | {:stop, :launch_folder_changed | :retired_child}
   def init(opts) do
     Minga.Telemetry.span([:minga, :agent, :session_init], %{}, fn ->
-      with :ok <- admit_launch_folder(Keyword.get(opts, :launch_folder)) do
+      with :ok <- claim_runner_session(opts),
+           :ok <- admit_launch_folder(Keyword.get(opts, :launch_folder)) do
         do_init(opts)
       end
     end)
+  end
+
+  @spec claim_runner_session(keyword()) :: :ok | {:stop, :retired_child}
+  defp claim_runner_session(opts) do
+    case Keyword.get(opts, :runner_child_admission) do
+      nil ->
+        :ok
+
+      admission ->
+        LaunchCustody.claim_session(admission, Keyword.fetch!(opts, :runner_custody_writer))
+    end
   end
 
   @spec admit_launch_folder(MingaAgent.WorkingFolder.launch_selection() | nil) ::
@@ -3098,16 +3110,15 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp session_call({:message_child_at, {id, _session_id} = target, text}, _from, state) do
-    if current_child_action?(state, target),
-      do: message_child_in_ledger(state, id, text),
-      else: {:reply, {:error, :stale_child}, state}
+  defp session_call({:message_child_at, {id, child}, text}, _from, state) do
+    case Children.runner_for_child(state.children, id, child) do
+      {:ok, _runner, _run} -> message_child_in_ledger(state, id, text)
+      {:error, :stale_child} = error -> {:reply, error, state}
+    end
   end
 
-  defp session_call({:stop_child_at, {id, _session_id} = target}, _from, state) do
-    if current_child_action?(state, target),
-      do: stop_child_in_ledger(state, id),
-      else: {:reply, {:error, :stale_child}, state}
+  defp session_call({:stop_child_at, {id, child}, turn}, _from, state) do
+    {:reply, Children.stop_turn(state.children, id, child, turn), state}
   end
 
   defp session_call({:cancel_job, job_id}, _from, state) do
@@ -10922,7 +10933,22 @@ defmodule MingaAgent.Session do
   @spec start_job_owner(state()) :: state()
   defp start_job_owner(state) do
     epoch = state.job_epoch + 1
-    {:ok, pid} = JobOwner.start_link(session: self(), epoch: epoch)
+    opts = [session: self(), epoch: epoch]
+
+    opts =
+      case state.runner_child_admission do
+        nil ->
+          opts
+
+        admission ->
+          Keyword.put(
+            opts,
+            :register_group,
+            LaunchCustody.shell_writer(admission, state.runner_custody_writer)
+          )
+      end
+
+    {:ok, pid} = JobOwner.start_link(opts)
     :ok = track_runner_writer(state, pid, :peer)
     ref = Process.monitor(pid)
     %{state | job_owner: pid, job_owner_ref: ref, job_epoch: epoch}
@@ -11147,14 +11173,6 @@ defmodule MingaAgent.Session do
       {:ok, children} -> {:reply, :ok, wake_for_job_notices(%{state | children: children})}
       {:error, _reason} = error -> {:reply, error, state}
     end
-  end
-
-  @spec current_child_action?(state(), child_action_target()) :: boolean()
-  defp current_child_action?(state, {id, session_id}) do
-    match?(
-      {:ok, %ChildRecord{session_id: ^session_id, runner: runner}} when is_pid(runner),
-      Children.fetch(state.children, id)
-    )
   end
 
   @spec child_tool_request(Invocation.t(), child_tool_operation()) ::
@@ -17442,6 +17460,7 @@ defmodule MingaAgent.Session do
         file_changes: staged.file_changes,
         persistence: persistence,
         provider: staged.provider,
+        runner_provider_effect_key: staged.runner_provider_effect_key,
         recorded_folder: staged.recorded_folder,
         working_folder: staged.working_folder,
         stored_working_folder: staged.stored_working_folder,

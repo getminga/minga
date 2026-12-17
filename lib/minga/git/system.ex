@@ -112,9 +112,12 @@ defmodule Minga.Git.System do
           Minga.Git.Backend.worktree_removal()
   defp remove_owned_worktree(root, path, ref, oid, created?) do
     with {:ok, records} <- read_worktree_records(root) do
-      case registered_worktree_branch(records, Path.expand(path)) do
-        ^ref ->
+      case registered_worktree(records, Path.expand(path)) do
+        {^ref, false} ->
           remove_registered_checkout(root, path, ref, oid)
+
+        {^ref, true} ->
+          {:preserved, :locked}
 
         :missing ->
           discard_without_checkout(root, path, records, ref, oid, created?)
@@ -143,22 +146,28 @@ defmodule Minga.Git.System do
           :ok
 
         {:error, _reason} = error ->
-          classify_remove_failure(path, branch, error)
+          classify_remove_failure(root, path, branch, error)
       end
     end
   end
 
-  @spec classify_remove_failure(String.t(), String.t(), {:error, String.t()}) ::
+  @spec classify_remove_failure(String.t(), String.t(), String.t(), {:error, String.t()}) ::
           Minga.Git.Backend.worktree_removal()
-  defp classify_remove_failure(path, branch, error) do
-    case check_checkout_contents(path, branch) do
-      :ok -> error
+  defp classify_remove_failure(root, path, branch, error) do
+    with {:ok, records} <- read_worktree_records(root),
+         {"refs/heads/" <> ^branch, false} <- registered_worktree(records, Path.expand(path)),
+         :ok <- check_checkout_contents(path, branch) do
+      error
+    else
+      {"refs/heads/" <> ^branch, true} -> {:preserved, :locked}
+      {:error, _reason} = failure -> failure
       {:preserved, _reason} = preserved -> preserved
+      {_branch, _locked} -> {:preserved, :not_owned}
+      :missing -> error
     end
   end
 
-  @spec check_checkout_contents(String.t(), String.t()) ::
-          :ok | {:preserved, Minga.Git.Backend.worktree_preservation()}
+  @spec check_checkout_contents(String.t(), String.t()) :: Minga.Git.Backend.worktree_removal()
   defp check_checkout_contents(path, branch) do
     args = [
       "--no-optional-locks",
@@ -175,7 +184,9 @@ defmodule Minga.Git.System do
          {output, 0} <- git_cmd(args, cd: path, stderr_to_stdout: true) do
       classify_worktree_contents(output, "# branch.head " <> branch)
     else
-      _unverified -> {:preserved, :uncertain}
+      {:ok, _other_type} -> {:preserved, :not_owned}
+      {:error, reason} -> {:error, "git worktree path unavailable: #{:file.format_error(reason)}"}
+      {output, _status} -> {:error, "git worktree status failed: #{String.trim(output)}"}
     end
   end
 
@@ -210,11 +221,16 @@ defmodule Minga.Git.System do
     end
   end
 
-  @spec registered_worktree_branch([[binary()]], String.t()) :: String.t() | :missing | :detached
-  defp registered_worktree_branch(records, path) do
+  @spec registered_worktree([[binary()]], String.t()) ::
+          {String.t() | :detached, boolean()} | :missing
+  defp registered_worktree(records, path) do
     Enum.find_value(records, :missing, fn
-      ["worktree " <> ^path | attributes] -> worktree_branch(attributes)
-      _other -> nil
+      ["worktree " <> ^path | attributes] ->
+        locked? = Enum.any?(attributes, &(&1 == "locked" or String.starts_with?(&1, "locked ")))
+        {worktree_branch(attributes), locked?}
+
+      _other ->
+        nil
     end)
   end
 
@@ -1296,9 +1312,37 @@ defmodule Minga.Git.System do
     end
   end
 
+  @doc "Runs the enclosed worktree operation with a custodian-provided command runner."
+  @spec with_command_runner(
+          (String.t(), [String.t()], keyword(), pos_integer() -> {String.t(), non_neg_integer()}),
+          (-> result)
+        ) :: result
+        when result: var
+  def with_command_runner(runner, work) do
+    previous = Process.put({__MODULE__, :command_runner}, runner)
+
+    try do
+      work.()
+    after
+      case previous do
+        nil -> Process.delete({__MODULE__, :command_runner})
+        value -> Process.put({__MODULE__, :command_runner}, value)
+      end
+    end
+  end
+
   @spec run_cmd_with_timeout(String.t(), [String.t()], keyword(), pos_integer()) ::
           {String.t(), non_neg_integer()}
   defp run_cmd_with_timeout(executable, args, opts, timeout_ms) do
+    case Process.get({__MODULE__, :command_runner}) do
+      nil -> run_unowned_command(executable, args, opts, timeout_ms)
+      runner -> runner.(executable, args, opts, timeout_ms)
+    end
+  end
+
+  @spec run_unowned_command(String.t(), [String.t()], keyword(), pos_integer()) ::
+          {String.t(), non_neg_integer()}
+  defp run_unowned_command(executable, args, opts, timeout_ms) do
     task = Task.async(fn -> System.cmd(executable, args, opts) end)
 
     case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do

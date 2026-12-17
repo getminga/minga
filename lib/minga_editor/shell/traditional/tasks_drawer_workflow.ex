@@ -1006,11 +1006,9 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
           do: MingaEditor.Commands.Agent.stop_displayed_turn(state, target),
           else: stopped(state, Session.stop_turn(pid, target))
 
-      %Entry{parent: parent, spawn: %{child_id: child_id}}
+      %Entry{parent: parent, pid: child, spawn: %{child_id: child_id}}
       when is_pid(parent) and node(parent) == node() and is_binary(child_id) ->
-        {child_session_id, _request_id} = target
-
-        case Session.stop_child(parent, {child_id, child_session_id}) do
+        case Session.stop_child(parent, {child_id, child}, target) do
           :ok -> NoticeWorkflow.publish(state, "Stopping #{child_id}...")
           {:error, _other} -> NoticeWorkflow.publish(state, "That agent is no longer running")
         end
@@ -1077,7 +1075,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   end
 
   @spec inspect_child(EditorState.t(), child_inspect()) :: EditorState.t()
-  defp inspect_child(state, {_row, session, {id, _child}} = target) do
+  defp inspect_child(state, {_row, session, {id, _, _}} = target) do
     case Conversations.fetch(state, id) do
       {:ok, %{session: ^session}} ->
         next = state |> Conversations.open_in_split(id) |> focus()

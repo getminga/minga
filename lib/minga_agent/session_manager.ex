@@ -37,7 +37,9 @@ defmodule MingaAgent.SessionManager do
           strategy: drain_mode(),
           pending: MapSet.t(String.t() | LaunchCustody.launch_key()),
           stop_fun: (-> term()),
-          stopped?: boolean()
+          stopped?: boolean(),
+          writer_failure?: boolean(),
+          failure_receipts: MapSet.t({pid(), reference()})
         }
 
   @typedoc "Internal state of the SessionManager."
@@ -95,7 +97,8 @@ defmodule MingaAgent.SessionManager do
            timer_token: reference(),
            authority: reference(),
            ready_tag: reference() | nil,
-           phase: :preparing | :prepared | :ready | :active | :retiring,
+           phase: :preparing | :starting | :prepared | :ready | :active | :retiring,
+           startup: {String.t(), String.t(), keyword()} | nil,
            handle: Handle.t() | nil
          }
 
@@ -856,7 +859,7 @@ defmodule MingaAgent.SessionManager do
   def handle_info({:runner_prepare_expired, ref, token}, state) do
     case Map.get(state.runner_launches, ref) do
       %{phase: phase, timer_token: ^token, deadline: deadline}
-      when phase in [:preparing, :prepared, :ready] ->
+      when phase in [:preparing, :starting, :prepared, :ready] ->
         if System.monotonic_time(:millisecond) >= deadline,
           do: {:noreply, retire_runner_launch(state, ref)},
           else: {:noreply, state}
@@ -872,6 +875,38 @@ defmodule MingaAgent.SessionManager do
       )
       when broker == self(),
       do: {:noreply, runner_prepare_result(state, ref, result)}
+
+  def handle_info(
+        {:launch_custody, token, {:started, {broker, ref}, result}},
+        %{custody_token: token} = state
+      )
+      when broker == self(),
+      do: {:noreply, runner_start_result(state, ref, result)}
+
+  def handle_info(
+        {:launch_custody, token, {:writer_exit_unconfirmed, key}},
+        %{custody_token: token, drain: %{pending: pending, writer_failure?: false} = drain} =
+          state
+      ) do
+    if MapSet.member?(pending, key) do
+      Minga.Log.error(
+        :agent,
+        "[SessionManager] Drain failed: writer exit unconfirmed; preserving checkout"
+      )
+
+      Enum.each(drain.failure_receipts, fn {pid, receipt} ->
+        :erlang.send(pid, {:minga_drain_failed, receipt, :writer_exit_unconfirmed}, [
+          :noconnect,
+          :nosuspend
+        ])
+      end)
+
+      {:noreply,
+       %{state | drain: %{drain | writer_failure?: true, failure_receipts: MapSet.new()}}}
+    else
+      {:noreply, state}
+    end
+  end
 
   def handle_info(
         {:launch_custody, token, {:closed, {broker, ref} = key}},
@@ -1287,6 +1322,7 @@ defmodule MingaAgent.SessionManager do
         authority: make_ref(),
         ready_tag: nil,
         phase: :preparing,
+        startup: nil,
         handle: nil
       }
 
@@ -1365,44 +1401,75 @@ defmodule MingaAgent.SessionManager do
 
   @spec start_runner_session(state(), reference(), runner_launch(), keyword()) :: state()
   defp start_runner_session(state, ref, launch, opts) do
+    {id, opts} = session_id_for_start(state, opts)
+
     opts =
       opts
+      |> Keyword.put(:session_id, id)
       |> Keyword.put(:runner_child_admission, {state.runner_admission, self(), ref})
       |> background_session_opts(state.background_provider_opts)
 
-    case start_managed_session(state, opts) do
-      {:ok, id, child, state} ->
-        receipt = Launch.prepared(launch.receipt, self(), child)
-
-        handle =
-          Handle.new(
-            session_id: id,
-            pid: child,
-            parent_pid: receipt.parent,
-            task: launch.task,
-            call: launch.call,
-            child_id: receipt.child_id,
-            model: Keyword.get(opts, :model_name)
-          )
-
-        token = state.sessions[id].token
-        GenServer.reply(launch.from, {:ok, receipt, handle, token})
-
-        put_runner_launch(state, ref, %{
-          launch
-          | receipt: receipt,
-            handle: handle,
-            phase: :prepared,
-            from: nil
-        })
-
-      {:existing, _id, _pid, state} ->
-        finish_runner_prepare(state, ref, launch, {:error, :session_already_exists})
-
-      {:error, reason} ->
-        finish_runner_prepare(state, ref, launch, {:error, reason})
+    with false <- occupied_session_id?(state, id) or Map.has_key?(state.identity_reservations, id),
+         {:ok, token, opts} <- managed_start_options(state, id, opts),
+         :ok <- LaunchCustody.start_session(state.custody_token, ref, opts) do
+      put_runner_launch(state, ref, %{launch | phase: :starting, startup: {id, token, opts}})
+    else
+      true -> finish_runner_prepare(state, ref, launch, {:error, :session_already_exists})
+      {:error, reason} -> finish_runner_prepare(state, ref, launch, {:error, reason})
     end
   end
+
+  @spec runner_start_result(state(), reference(), {:ok, pid()} | {:error, term()}) :: state()
+  defp runner_start_result(state, ref, result) do
+    case Map.get(state.runner_launches, ref) do
+      %{phase: :starting} = launch ->
+        finish_runner_start(state, ref, launch, result)
+
+      _closed ->
+        state
+    end
+  end
+
+  @spec finish_runner_start(
+          state(),
+          reference(),
+          runner_launch(),
+          {:ok, pid()} | {:error, term()}
+        ) ::
+          state()
+  defp finish_runner_start(state, ref, %{startup: {id, token, opts}} = launch, {:ok, child}) do
+    if runner_prepare_live?(state, launch) do
+      state = install_managed_session(state, id, child, token, opts)
+      receipt = Launch.prepared(launch.receipt, self(), child)
+
+      handle =
+        Handle.new(
+          session_id: id,
+          pid: child,
+          parent_pid: receipt.parent,
+          task: launch.task,
+          call: launch.call,
+          child_id: receipt.child_id,
+          model: Keyword.get(opts, :model_name)
+        )
+
+      GenServer.reply(launch.from, {:ok, receipt, handle, token})
+
+      put_runner_launch(state, ref, %{
+        launch
+        | phase: :prepared,
+          receipt: receipt,
+          handle: handle,
+          startup: nil,
+          from: nil
+      })
+    else
+      retire_runner_launch(state, ref)
+    end
+  end
+
+  defp finish_runner_start(state, ref, launch, {:error, _reason} = error),
+    do: finish_runner_prepare(state, ref, launch, error)
 
   @spec ready_runner_launch(state(), Launch.t(), Handle.t(), reference()) :: state()
   defp ready_runner_launch(state, %Launch{ref: ref, parent: parent} = receipt, handle, tag) do
@@ -1706,13 +1773,10 @@ defmodule MingaAgent.SessionManager do
   defp start_managed_session(state, opts) do
     {session_id, opts} = session_id_for_start(state, opts)
 
-    case Map.fetch(state.identity_reservations, session_id) do
-      {:ok, _reservation} ->
-        {:error, :session_id_in_use}
-
-      :error ->
-        start_or_get_unreserved_session(state, opts, session_id)
-    end
+    if Map.has_key?(state.identity_reservations, session_id) or
+         runner_start_pending?(state, session_id),
+       do: {:error, :session_id_in_use},
+       else: start_or_get_unreserved_session(state, opts, session_id)
   end
 
   @spec start_or_get_unreserved_session(state(), keyword(), String.t()) ::
@@ -1743,6 +1807,15 @@ defmodule MingaAgent.SessionManager do
   @spec do_start_managed_session(state(), keyword(), String.t()) ::
           {:ok, String.t(), pid(), state()} | {:error, term()}
   defp do_start_managed_session(state, opts, session_id) do
+    with {:ok, token, session_opts} <- managed_start_options(state, session_id, opts),
+         {:ok, pid} <- MingaAgent.Supervisor.start_session(state.session_supervisor, session_opts) do
+      {:ok, session_id, pid, install_managed_session(state, session_id, pid, token, session_opts)}
+    end
+  end
+
+  @spec managed_start_options(state(), String.t(), keyword()) ::
+          {:ok, String.t(), keyword()} | {:error, term()}
+  defp managed_start_options(state, session_id, opts) do
     {supplied_token, session_opts} = Keyword.pop(opts, :remote_token)
 
     session_opts =
@@ -1751,46 +1824,49 @@ defmodule MingaAgent.SessionManager do
       |> Keyword.put_new(:artifact_runtime, state.artifact_runtime)
 
     with :ok <- check_task_conversation_capacity(state, session_opts),
-         {:ok, token} <-
-           session_token_for_start(session_id, supplied_token, session_opts),
-         {:ok, pid} <- start_session_process(state, session_opts) do
-      ref = Process.monitor(pid)
-
-      entry = %{
-        pid: pid,
-        monitor_ref: ref,
-        provider_pid: nil,
-        provider_monitor_ref: nil,
-        effect_worker_refs: %{},
-        token: token,
-        # A restarted Session is re-subscribed by its owner after the restart
-        # event; the initial subscribers and start token belong to this start only.
-        restart_opts: Keyword.drop(session_opts, [:subscribers, :start_token]),
-        restart_state: nil,
-        startup_delivery: nil,
-        stop_pending?: false,
-        runner_launch: runner_launch_ref(session_opts)
-      }
-
-      sessions = Map.put(state.sessions, session_id, entry)
-      next_id = next_id_after_start(state, session_id)
-      new_state = %{state | sessions: sessions, next_id: next_id}
-
-      if is_nil(entry.runner_launch) do
-        Minga.Log.info(:agent, "[SessionManager] Started session #{session_id} (#{inspect(pid)})")
-      end
-
-      {:ok, session_id, pid, new_state}
+         {:ok, token} <- session_token_for_start(session_id, supplied_token, session_opts) do
+      {:ok, token, session_opts}
     end
   end
 
-  @spec start_session_process(state(), keyword()) :: {:ok, pid()} | {:error, term()}
-  defp start_session_process(state, opts) do
-    case runner_launch_ref(opts) do
-      nil -> MingaAgent.Supervisor.start_session(state.session_supervisor, opts)
-      ref -> LaunchCustody.start_session(state.custody_token, ref, opts)
+  @spec install_managed_session(state(), String.t(), pid(), String.t(), keyword()) :: state()
+  defp install_managed_session(state, session_id, pid, token, session_opts) do
+    entry = %{
+      pid: pid,
+      monitor_ref: Process.monitor(pid),
+      provider_pid: nil,
+      provider_monitor_ref: nil,
+      effect_worker_refs: %{},
+      token: token,
+      # The owner resubscribes after restart; the initial subscribers belong to this start only.
+      restart_opts: Keyword.drop(session_opts, [:subscribers, :start_token]),
+      restart_state: nil,
+      startup_delivery: nil,
+      stop_pending?: false,
+      runner_launch: runner_launch_ref(session_opts)
+    }
+
+    if is_nil(entry.runner_launch) do
+      Minga.Log.info(:agent, "[SessionManager] Started session #{session_id} (#{inspect(pid)})")
     end
+
+    %{
+      state
+      | sessions: Map.put(state.sessions, session_id, entry),
+        next_id: next_id_after_start(state, session_id)
+    }
   end
+
+  @spec runner_start_pending?(state(), String.t()) :: boolean()
+  defp runner_start_pending?(state, id),
+    do:
+      Enum.any?(state.runner_launches, fn {_ref, launch} ->
+        match?(%{startup: {^id, _, _}}, launch)
+      end)
+
+  @spec occupied_session_id?(state(), String.t()) :: boolean()
+  defp occupied_session_id?(state, id),
+    do: Map.has_key?(state.sessions, id) or runner_start_pending?(state, id)
 
   @spec check_task_conversation_capacity(state(), keyword()) :: :ok | {:error, :live_capacity}
   defp check_task_conversation_capacity(state, opts) do
@@ -1886,7 +1962,7 @@ defmodule MingaAgent.SessionManager do
           {:ok, identity_reservation(), state()} | {:error, term()}
   defp reserve_target_identity(state, owner_pid, source_id, target_id, entry) do
     available? =
-      not Map.has_key?(state.sessions, target_id) and
+      not occupied_session_id?(state, target_id) and
         not Map.has_key?(state.identity_reservations, target_id) and
         not Map.has_key?(state.identity_reservations_by_owner, owner_pid)
 
@@ -1938,7 +2014,7 @@ defmodule MingaAgent.SessionManager do
          {:ok, %{owner_pid: ^owner_pid, source_id: source_id, reference: ^reservation_ref}} <-
            Map.fetch(state.identity_reservations, target_id),
          {:ok, %{pid: ^owner_pid, stop_pending?: false}} <- Map.fetch(state.sessions, source_id),
-         false <- Map.has_key?(state.sessions, target_id),
+         false <- occupied_session_id?(state, target_id),
          false <- owner_has_staged_identity_commit?(state, owner_pid) do
       ref = make_ref()
 
@@ -2065,7 +2141,7 @@ defmodule MingaAgent.SessionManager do
   defp commit_identity_rekey(state, target_id, reservation, entry, token) do
     source_id = reservation.source_id
 
-    if Map.has_key?(state.sessions, target_id) do
+    if occupied_session_id?(state, target_id) do
       :stale
     else
       entry = reset_startup_delivery_after_rekey(entry)
@@ -3300,11 +3376,18 @@ defmodule MingaAgent.SessionManager do
   end
 
   @spec begin_drain(state(), keyword()) ::
-          {{:ok, %{draining?: boolean(), mode: drain_mode()}}, state()}
+          {{:ok, %{draining?: boolean(), mode: drain_mode()}}
+           | {:error, :writer_exit_unconfirmed}, state()}
+  defp begin_drain(%{drain: %{writer_failure?: true, pending: pending} = failed} = state, opts) do
+    if MapSet.size(pending) == 0,
+      do: begin_drain(%{state | drain: %{failed | writer_failure?: false}}, opts),
+      else: {{:error, :writer_exit_unconfirmed}, state}
+  end
+
   defp begin_drain(%{drain: %{} = existing} = state, opts) do
     requested_mode = if Keyword.get(opts, :now?, false), do: :now, else: :settle
     strategy = if existing.strategy == :now or requested_mode == :now, do: :now, else: :settle
-    drain = %{existing | strategy: strategy}
+    drain = add_drain_receipt(%{existing | strategy: strategy}, opts)
     notify_sessions_drain(state.sessions, strategy)
     send(self(), :check_drain_complete)
     {{:ok, %{draining?: true, mode: strategy}}, %{state | drain: drain}}
@@ -3330,13 +3413,32 @@ defmodule MingaAgent.SessionManager do
       strategy: strategy,
       pending: pending,
       stop_fun: stop_fun,
-      stopped?: false
+      stopped?: false,
+      writer_failure?: false,
+      failure_receipts: MapSet.new()
     }
 
-    state = Enum.reduce(provisional, %{state | drain: drain}, &retire_runner_launch(&2, &1))
+    state =
+      Enum.reduce(
+        provisional,
+        %{state | drain: add_drain_receipt(drain, opts)},
+        &retire_runner_launch(&2, &1)
+      )
+
     notify_sessions_drain(Map.new(live_sessions), strategy)
     send(self(), :check_drain_complete)
     {{:ok, %{draining?: true, mode: strategy}}, state}
+  end
+
+  @spec add_drain_receipt(drain_state(), keyword()) :: drain_state()
+  defp add_drain_receipt(drain, opts) do
+    case Keyword.get(opts, :failure_receipt) do
+      {pid, ref} = receipt when is_pid(pid) and is_reference(ref) ->
+        %{drain | failure_receipts: MapSet.put(drain.failure_receipts, receipt)}
+
+      _none ->
+        drain
+    end
   end
 
   @spec notify_sessions_drain(%{String.t() => session_entry()}, drain_mode()) :: :ok
@@ -3357,7 +3459,9 @@ defmodule MingaAgent.SessionManager do
   end
 
   @spec maybe_complete_drain(state()) :: state()
-  defp maybe_complete_drain(%{drain: %{stopped?: false, pending: pending} = drain} = state) do
+  defp maybe_complete_drain(
+         %{drain: %{stopped?: false, writer_failure?: false, pending: pending} = drain} = state
+       ) do
     if MapSet.size(pending) == 0 do
       Minga.Log.info(:agent, "[SessionManager] Drain settled; stopping daemon")
       stop_fun = drain.stop_fun

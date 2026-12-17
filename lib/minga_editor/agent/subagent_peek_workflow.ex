@@ -35,7 +35,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
   @spec open_from_current(State.t()) :: State.t()
   def open_from_current(%State{} = state) do
     with id when is_integer(id) <- parent_window(state.workspace.windows),
-         {_, _} = child <- latest_child(state, id) do
+         {_, _, _} = child <- latest_child(state, id) do
       open(state, id, child)
     else
       _empty ->
@@ -87,8 +87,8 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
   def click(state, action, parent, displayed, target, {0, 0})
       when action in [:started, :started_key] and byte_size(displayed) <= 20 do
     with {task, subagents} <- current_task(state, parent),
-         id when is_binary(id) <- identify(subagents, task, target) do
-      activate_started(state, action, parent, {task, id}, displayed)
+         {_, _, _} = identity <- identify(subagents, task, target) do
+      activate_started(state, action, parent, identity, displayed)
     else
       _stale -> state
     end
@@ -107,11 +107,13 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
 
   def click(state, action, window_id, displayed, target, position)
       when action not in [:started, :started_key] do
-    with {:ok, %Window{content: {:subagent_peek, {parent, {task, _key} = identity}}}} <-
+    with {:ok, %Window{content: {:subagent_peek, {parent, {task, _, _} = identity}}}} <-
            Windows.fetch(state.workspace.windows, window_id),
          ^displayed <- Subagent.action_token(identity),
          {^task, subagents} <- current_task(state, parent) do
-      click_peek(state, action, {window_id, identity}, parent, subagents, target, position)
+      if selected_child?(subagents, identity),
+        do: click_peek(state, action, {window_id, identity}, parent, subagents, target, position),
+        else: state
     else
       _stale -> state
     end
@@ -156,12 +158,17 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
     end
   end
 
-  @spec identify([Subagent.t()], String.t(), binary()) :: String.t() | nil
+  @spec identify([Subagent.t()], String.t(), binary()) :: Subagent.identity() | nil
   defp identify(subagents, task, target) do
-    Enum.find_value(subagents, fn %Subagent{id: id} ->
-      if Subagent.action_token({task, id}) == target, do: id
+    Enum.find_value(subagents, fn child ->
+      identity = Subagent.identity(task, child)
+      if Subagent.action_token(identity) == target, do: identity
     end)
   end
+
+  @spec selected_child?([Subagent.t()], Subagent.identity()) :: boolean()
+  defp selected_child?(subagents, {_, key, pid}),
+    do: Enum.any?(subagents, &match?(%Subagent{id: ^key, pid: ^pid}, &1))
 
   @spec click_peek(
           State.t(),
@@ -172,10 +179,10 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
           binary(),
           {non_neg_integer(), non_neg_integer()}
         ) :: State.t()
-  defp click_peek(state, :sibling, {_, {task, key}}, parent, subagents, target, {0, 0}) do
-    case identify(Subagent.siblings(subagents, key), task, target) do
+  defp click_peek(state, :sibling, {_, {task, key, pid}}, parent, subagents, target, {0, 0}) do
+    case identify(Subagent.siblings(subagents, {key, pid}), task, target) do
       nil -> state
-      sibling -> open(state, parent, {task, sibling})
+      sibling -> open(state, parent, sibling)
     end
   end
 
@@ -221,7 +228,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
   @spec open_latest(State.t(), Window.id()) :: State.t()
   def open_latest(%State{} = state, parent_window) do
     case latest_child(state, parent_window) do
-      {_, _} = child -> open(state, parent_window, child)
+      {_, _, _} = child -> open(state, parent_window, child)
       nil -> state
     end
   end
@@ -229,8 +236,8 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
   @spec latest_child(State.t(), Window.id()) :: Subagent.identity() | nil
   defp latest_child(state, parent) do
     with {parent_task, subagents} <- current_task(state, parent),
-         [[%Subagent{id: first} | _] | _] <- Enum.reverse(Subagent.calls(subagents)) do
-      {parent_task, first}
+         [[first | _] | _] <- Enum.reverse(Subagent.calls(subagents)) do
+      Subagent.identity(parent_task, first)
     else
       _unavailable -> nil
     end
@@ -238,13 +245,13 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
 
   @doc "Opens an exact child beside the named, still-present parent window."
   @spec open(State.t(), Window.id(), Subagent.identity()) :: State.t()
-  def open(%State{} = state, parent_window, {parent_task, child} = identity) do
+  def open(%State{} = state, parent_window, {parent_task, _, _} = identity) do
     windows = state.workspace.windows
 
     with {:ok, %Window{content: {:agent_chat, _id}} = parent} <-
            Windows.fetch(windows, parent_window),
          {^parent_task, subagents} <- current_task(state, parent_window) do
-      if Enum.any?(subagents, &(&1.id == child)) do
+      if selected_child?(subagents, identity) do
         show(state, windows, parent, {parent_window, identity})
       else
         state
@@ -257,11 +264,12 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
   @doc "Moves one sibling, staying at either end of the children its `task` call started."
   @spec step(State.t(), :previous | :next) :: State.t()
   def step(%State{} = state, direction) do
-    with %Window{content: {:subagent_peek, {parent, {task, key}}}} <-
+    with %Window{content: {:subagent_peek, {parent, {task, key, pid}}}} <-
            Windows.active_struct(state.workspace.windows),
          {^task, subagents} <- current_task(state, parent),
-         %Subagent{id: next} <- neighbor(Subagent.siblings(subagents, key), key, direction) do
-      open(state, parent, {task, next})
+         target = {key, pid},
+         %Subagent{} = next <- neighbor(Subagent.siblings(subagents, target), target, direction) do
+      open(state, parent, Subagent.identity(task, next))
     else
       _unavailable -> state
     end
@@ -298,7 +306,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
       end)
 
     case peek do
-      %Window{content: {:subagent_peek, {parent, {task, _} = identity}}} = window ->
+      %Window{content: {:subagent_peek, {parent, {task, _, _} = identity}}} = window ->
         cond do
           visible_parent?(state, parent, task) ->
             SubagentPeekSession.select(state, identity)
@@ -418,13 +426,13 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
 
   defp current_task(%State{}), do: nil
 
-  @spec neighbor([Subagent.t()], String.t(), :previous | :next) :: Subagent.t() | nil
+  @spec neighbor([Subagent.t()], {String.t(), pid()}, :previous | :next) :: Subagent.t() | nil
   defp neighbor(subagents, key, direction), do: neighbor(subagents, key, direction, nil)
 
-  @spec neighbor([Subagent.t()], String.t(), :previous | :next, Subagent.t() | nil) ::
+  @spec neighbor([Subagent.t()], {String.t(), pid()}, :previous | :next, Subagent.t() | nil) ::
           Subagent.t() | nil
-  defp neighbor([%{id: id} | _], id, :previous, previous), do: previous
-  defp neighbor([%{id: id} | rest], id, :next, _previous), do: List.first(rest)
+  defp neighbor([%{id: id, pid: pid} | _], {id, pid}, :previous, previous), do: previous
+  defp neighbor([%{id: id, pid: pid} | rest], {id, pid}, :next, _previous), do: List.first(rest)
 
   defp neighbor([item | rest], key, direction, _previous),
     do: neighbor(rest, key, direction, item)

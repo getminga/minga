@@ -12,6 +12,10 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
   alias MingaAgent.Session.{ProviderLifecycle, SubscriberLifecycle}
   alias MingaAgent.SessionStore
   alias MingaAgent.Subagent.{Handle, Launch, LaunchCustody}
+  alias MingaAgent.Tools.SandboxBackend.Bubblewrap
+  alias MingaAgent.Tools.SandboxPolicy
+  alias MingaAgent.Tools.Shell
+  alias MingaAgent.Tools.Shell.Operation
 
   @moduletag :tmp_dir
 
@@ -377,7 +381,7 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     assert git_oid(repo, info.branch) == advanced
   end
 
-  defp prepare_real_child(repo, dir) do
+  defp prepare_real_child(repo, dir, remove_worktree \\ &GitSystem.remove_worktree/3) do
     assert {:ok, receipt, info} =
              RemoteAPI.prepare_remote_subagent(Launch.new(self(), "agent-1", 1),
                task: "private recurring Git cleanup",
@@ -386,7 +390,7 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
                session_opts: child_opts(repo),
                head_commit_fun: &GitSystem.head_commit/1,
                worktree_fun: &GitSystem.add_worktree/3,
-               remove_worktree_fun: &GitSystem.remove_worktree/3
+               remove_worktree_fun: remove_worktree
              )
 
     {receipt, info}
@@ -503,6 +507,47 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     assert git_oid(repo, other.branch) == git_oid(repo, "HEAD")
   end
 
+  test "a locked clean private worktree is preserved and does not block drain", %{tmp_dir: dir} do
+    owner = self()
+    repo = init_repo(dir)
+    {_receipt, info} = prepare_real_child(repo, dir)
+    git!(repo, ["worktree", "lock", "--reason", "retain for operator", info.worktree_path])
+
+    assert {:ok, %{draining?: true}} =
+             SessionManager.drain(stop_fun: fn -> send(owner, :locked_checkout_drained) end)
+
+    assert_receive :locked_checkout_drained
+    assert File.dir?(info.worktree_path)
+    assert git_oid(repo, info.branch) == git_oid(repo, "HEAD")
+  end
+
+  test "a temporarily unavailable checkout inspection is retried rather than treating it as preserved",
+       %{tmp_dir: dir} do
+    owner = self()
+    repo = init_repo(dir)
+
+    {_receipt, info} =
+      prepare_real_child(repo, dir, fn root, checkout, opts ->
+        result = GitSystem.remove_worktree(root, checkout, opts)
+        send(owner, {:checkout_inspected, result})
+        result
+      end)
+
+    gitfile = Path.join(info.worktree_path, ".git")
+    registration = File.read!(gitfile)
+    File.write!(gitfile, "temporary invalid worktree pointer")
+
+    assert {:ok, %{draining?: true}} =
+             SessionManager.drain(stop_fun: fn -> send(owner, :inspected_checkout_drained) end)
+
+    assert_receive {:checkout_inspected, {:error, "git worktree status failed:" <> _}}
+    refute_received :inspected_checkout_drained
+    File.write!(gitfile, registration)
+    assert_receive {:checkout_inspected, :ok}
+    assert_receive :inspected_checkout_drained
+    refute File.exists?(info.worktree_path)
+  end
+
   test "a private child neither starts an idle reclaim nor persists an unregister notification",
        %{tmp_dir: dir} do
     launch = Launch.new(self(), "agent-1", 1)
@@ -612,6 +657,15 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
       assert_receive {:DOWN, ^ref, :process, ^broker, :killed}
       assert {:error, :broker_exited} = Task.await(prepare, wait_timeout())
       assert {:error, :child_not_active} = Session.send_prompt(child, "not published")
+
+      replacement =
+        start_supervised!(
+          {SessionManager, name: :replacement_creation_broker, session_supervisor: proxy},
+          id: :replacement_creation_broker,
+          restart: :temporary
+        )
+
+      assert [] = SessionManager.list_background_subagents(replacement, nil)
     after
       send(proxy, :return_child)
     end
@@ -619,6 +673,266 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     assert_receive {:DOWN, ^child_ref, :process, ^child, _reason}
     assert_receive {:discarded_checkout, ^path, ^branch}
     refute File.exists?(path)
+  end
+
+  test "a broker still serves reads and expires the launch while Session start is held", %{
+    tmp_dir: dir
+  } do
+    owner = self()
+    real_sessions = start_supervised!(DynamicSupervisor)
+    proxy = spawn_link(fn -> hold_session_start(real_sessions, owner) end)
+
+    broker =
+      start_supervised!(
+        {SessionManager, name: :expiry_creation_broker, session_supervisor: proxy}
+      )
+
+    launch = Launch.new(self(), "agent-1", 1)
+    {opts, allocate} = gated_checkout(dir)
+
+    prepare =
+      Task.async(fn ->
+        prepare_from_broker(launch, Keyword.put(opts, :session_manager, broker))
+      end)
+
+    assert_receive {^allocate, worker, path, branch}
+    send(worker, allocate)
+    assert_receive {:custody_child_created, child}
+    child_ref = Process.monitor(child)
+
+    try do
+      assert [] = SessionManager.list_background_subagents(broker, nil)
+      assert {:error, :child_not_active} = Session.send_prompt(child, "too early")
+
+      state =
+        :sys.replace_state(broker, fn state ->
+          put_in(
+            state.runner_launches[launch.ref].deadline,
+            System.monotonic_time(:millisecond) - 1
+          )
+        end)
+
+      %{timer_token: token} = state.runner_launches[launch.ref]
+      send(broker, {:runner_prepare_expired, launch.ref, token})
+      assert {:error, :retired_child} = Task.await(prepare, wait_timeout())
+      assert {:error, :child_not_active} = Session.send_prompt(child, "too late")
+    after
+      send(proxy, :return_child)
+    end
+
+    assert_receive {:DOWN, ^child_ref, :process, ^child, _}
+    assert_receive {:discarded_checkout, ^path, ^branch}
+  end
+
+  test "drain waits for the actual writer group after its BEAM task is killed", %{tmp_dir: dir} do
+    owner = self()
+    repo = init_repo(dir)
+    {_receipt, info} = published_real_child(repo, dir)
+    child_ref = Process.monitor(info.pid)
+    register = shell_writer(info.pid)
+
+    worker =
+      Task.Supervisor.async_nolink(Minga.Eval.TaskSupervisor, fn ->
+        {:ok, port} =
+          Operation.open(["printf 'ready\\n'; IFS= read -r ignored"], info.worktree_path, [], [],
+            input?: true,
+            deadline: System.monotonic_time(:millisecond) + wait_timeout(),
+            register_group: register
+          )
+
+        receive do
+          {^port, {:data, "ready\n"}} ->
+            {:os_pid, helper_pid} = Port.info(port, :os_pid)
+            send(owner, {:writer_ready, helper_pid})
+        end
+
+        receive do: (:finish -> :ok)
+      end)
+
+    assert_receive {:writer_ready, helper_pid}
+    # Hold this test's exact helper so logical cancellation and the real group exit
+    # are separate observations even on a heavily loaded runner.
+    signal_helper!("STOP", helper_pid)
+
+    try do
+      Process.exit(worker.pid, :kill)
+      assert {:exit, :killed} = Task.yield(worker, wait_timeout())
+      failure = make_ref()
+
+      assert {:ok, %{draining?: true}} =
+               SessionManager.drain(
+                 stop_fun: fn -> send(owner, :shell_writer_drained) end,
+                 failure_receipt: {owner, failure}
+               )
+
+      child = info.pid
+      assert_receive {:DOWN, ^child_ref, :process, ^child, _}
+      refute_received :shell_writer_drained
+      assert_receive {:minga_drain_failed, ^failure, :writer_exit_unconfirmed}
+      assert {:error, :writer_exit_unconfirmed} = SessionManager.drain()
+      assert File.dir?(info.worktree_path)
+    after
+      signal_helper!("CONT", helper_pid)
+    end
+
+    HandledObserver.await(SessionManager, fn state ->
+      if MapSet.size(state.drain.pending) == 0, do: :old_group_settled
+    end)
+
+    refute_received :shell_writer_drained
+    assert {:ok, %{draining?: true}} = SessionManager.drain()
+    assert_receive :shell_writer_drained
+    assert File.dir?(info.worktree_path)
+  end
+
+  test "retiring a launch before the shell bootstrap release never runs the payload", %{
+    tmp_dir: dir
+  } do
+    owner = self()
+    repo = init_repo(dir)
+    {receipt, info} = prepare_real_child(repo, dir)
+    {handle, tag, authority} = ready(receipt, info, "shell bootstrap")
+    :ok = SessionManager.finalize_runner_child(receipt, handle, authority, tag)
+    assert_receive {:runner_child_finalized, ^receipt, ^authority, ^tag, :ok}
+    :ok = SessionManager.acknowledge_runner_child(receipt, authority, tag)
+    register = shell_writer(info.pid)
+
+    writer =
+      Task.async(fn ->
+        Operation.open(["printf started > marker"], info.worktree_path, [], [],
+          deadline: System.monotonic_time(:millisecond) + wait_timeout(),
+          register_group: fn port, pgid, transport ->
+            send(owner, {:writer_held, self()})
+            receive do: (:release -> register.(port, pgid, transport))
+          end
+        )
+      end)
+
+    worker = writer.pid
+    assert_receive {:writer_held, ^worker}
+    child = info.pid
+    child_ref = Process.monitor(child)
+    assert :ok = SessionManager.retire_runner_child(receipt, authority)
+    assert_receive {:DOWN, ^child_ref, :process, ^child, _reason}
+    send(worker, :release)
+    assert {:error, "retired_child"} = Task.await(writer)
+    refute File.exists?(Path.join(info.worktree_path, "marker"))
+  end
+
+  @tag :sandbox_os
+  @tag skip: if(:os.type() == {:unix, :linux}, do: false, else: "Bubblewrap is Linux only")
+  test "a vanished launcher group cannot discharge a Bubblewrap namespace writer", %{tmp_dir: dir} do
+    Minga.Test.SandboxEnabled.use!()
+    owner = self()
+    {receipt, info} = published_real_child(init_repo(dir), dir)
+    child = info.pid
+    child_ref = Process.monitor(child)
+    key = {receipt.manager, receipt.ref}
+    register = shell_writer(child)
+
+    task =
+      Task.Supervisor.async_nolink(Minga.Eval.TaskSupervisor, fn ->
+        bubblewrap_shell(
+          info.worktree_path,
+          ~s(IFS= read -r input; printf 'got:%s\\n' "$input"; IFS= read -r hold),
+          register,
+          input?: true,
+          on_input_ready: fn writer ->
+            send(owner, {:sandbox_input, writer})
+            :ok
+          end,
+          on_data: fn bytes ->
+            send(owner, {:sandbox_output, bytes})
+            :ok
+          end
+        )
+      end)
+
+    assert_receive {:sandbox_input, input}
+    assert :ok = input.("original input\n", false)
+    assert_receive {:sandbox_output, "got:original input\n"}
+    %{os_writers: writers} = :sys.get_state(LaunchCustody).launches[key]
+    [{writer_ref, %{namespace: %{observer: observer}}}] = Map.to_list(writers)
+
+    # Hold only the namespace's independent observation, not the launcher group
+    # observer or the broker. The real sandbox and its launcher both get cancelled.
+    assert :erlang.suspend_process(observer)
+
+    try do
+      Process.exit(task.pid, :kill)
+      assert {:exit, :killed} = Task.yield(task, wait_timeout())
+
+      assert {:ok, %{draining?: true}} =
+               SessionManager.drain(stop_fun: fn -> send(owner, :sandbox_writer_drained) end)
+
+      assert_receive {:DOWN, ^child_ref, :process, ^child, _reason}
+
+      assert :launcher_gone =
+               HandledObserver.await(LaunchCustody, fn state ->
+                 case get_in(state.launches, [key, :os_writers, writer_ref]) do
+                   %{group: %{status: :gone}} -> :launcher_gone
+                   nil -> :wrongly_reclaimed
+                   _still_running -> nil
+                 end
+               end)
+
+      refute_received :sandbox_writer_drained
+      assert File.dir?(info.worktree_path)
+    after
+      :erlang.resume_process(observer)
+    end
+
+    assert_receive :sandbox_writer_drained
+    assert File.dir?(info.worktree_path)
+  end
+
+  @tag :sandbox_os
+  @tag skip: if(:os.type() == {:unix, :linux}, do: false, else: "Bubblewrap is Linux only")
+  test "a Bubblewrap command cannot run if its launch retires before namespace admission", %{
+    tmp_dir: dir
+  } do
+    Minga.Test.SandboxEnabled.use!()
+    owner = self()
+    {_receipt, info} = published_real_child(init_repo(dir), dir)
+    child = info.pid
+    child_ref = Process.monitor(child)
+    register = shell_writer(child)
+    marker = Path.join(info.worktree_path, "ran")
+
+    assert {:ok, "stdin-eof"} =
+             bubblewrap_shell(
+               info.worktree_path,
+               "IFS= read -r input || printf stdin-eof",
+               register
+             )
+
+    task =
+      Task.async(fn ->
+        bubblewrap_shell(info.worktree_path, "printf executed > ran", fn port,
+                                                                         pgid,
+                                                                         :bubblewrap ->
+          with {:ok, grant} <- register.(port, pgid, :bubblewrap) do
+            {:ok,
+             fn pid, deadline ->
+               send(owner, {:sandbox_before_grant, pid})
+               receive do: (:try_grant -> grant.(pid, deadline))
+             end}
+          end
+        end)
+      end)
+
+    assert_receive {:sandbox_before_grant, sandbox_pid}
+    assert is_integer(sandbox_pid) and sandbox_pid > 1
+    refute File.exists?(marker)
+
+    assert {:ok, %{draining?: true}} =
+             SessionManager.drain(stop_fun: fn -> send(owner, :unreleased_sandbox_drained) end)
+
+    assert_receive {:DOWN, ^child_ref, :process, ^child, _reason}
+    send(task.pid, :try_grant)
+    assert {:error, :retired_child} = Task.await(task, wait_timeout())
+    assert_receive :unreleased_sandbox_drained
+    refute File.exists?(marker)
   end
 
   test "a replacement broker waits for an old published writer and retains the checkout", %{
@@ -910,6 +1224,26 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     {receipt, info} = prepare_real_child(repo, dir)
     activate(receipt, info, "published child")
     {receipt, info}
+  end
+
+  defp bubblewrap_shell(cwd, command, register, opts \\ []) do
+    {:ok, policy} = SandboxPolicy.for_workspace(cwd)
+
+    Shell.execute(
+      command,
+      cwd,
+      30,
+      [sandbox: policy, sandbox_backend: Bubblewrap, register_group: register] ++ opts
+    )
+  end
+
+  defp shell_writer(child) do
+    state = :sys.get_state(child)
+    LaunchCustody.shell_writer(state.runner_child_admission, state.runner_custody_writer)
+  end
+
+  defp signal_helper!(signal, helper_pid) do
+    assert {"", 0} = System.cmd("/bin/kill", ["-#{signal}", Integer.to_string(helper_pid)])
   end
 
   defp prepare_from_broker(launch, opts) do

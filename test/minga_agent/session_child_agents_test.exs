@@ -10,11 +10,13 @@ defmodule MingaAgent.SessionChildAgentsTest do
   alias MingaAgent.Event
   alias MingaAgent.OAuth
   alias MingaAgent.Providers.Native
+  alias MingaAgent.RemoteAPI
   alias MingaAgent.Session
   alias MingaAgent.Session.ChildLedger.Record
   alias MingaAgent.Session.JobNotice
+  alias MingaAgent.Session.ProviderLifecycle
   alias MingaAgent.SessionManager
-  alias MingaAgent.Subagent.{Handle, Launch}
+  alias MingaAgent.Subagent.{Handle, Launch, LaunchCustody}
   alias MingaAgent.Test.ModelSelectionFixture
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Registry, as: ToolRegistry
@@ -234,15 +236,25 @@ defmodule MingaAgent.SessionChildAgentsTest do
     assert_receive {:parent_request, _after_spawn}
     await_idle(parent)
 
-    assert :ok = Session.stop_child(parent, {"agent-1", session_id})
+    assert {:ok, child} = SessionManager.get_session(ctx.manager, session_id)
+    target = Session.editor_snapshot(child).stop_target
+    assert :ok = Session.stop_child(parent, {"agent-1", child}, target)
     assert_receive {:parent_request, messages}
     assert [notice] = Enum.filter(messages, &JobNotice.notice?/1)
     assert notice_text(notice) =~ "Agent agent-1 (task: slow work) was stopped."
     assert {:ok, %Record{status: {:ended, :cancelled}}} = Session.child(parent, "agent-1")
     await_idle(parent)
 
-    assert :ok = Session.message_child(parent, {"agent-1", session_id}, "please finish now")
+    assert :ok = Session.message_child(parent, {"agent-1", child}, "please finish now")
     assert_receive {:child_request, turn, "please finish now"}
+    current = Session.editor_snapshot(child).stop_target
+    assert {^session_id, _request} = current
+    refute target == current
+
+    assert :ok = Session.stop_child(parent, {"agent-1", child}, target)
+    {:ok, %Record{runner: runner}} = Session.child(parent, "agent-1")
+    _barrier = :sys.get_state(runner)
+    assert Session.editor_snapshot(child).stop_target == current
     send(turn, {:answer, "finished after the follow-up"})
 
     assert_receive {:parent_request, messages}
@@ -308,7 +320,8 @@ defmodule MingaAgent.SessionChildAgentsTest do
       Session.child(parent, "agent-1")
 
     old_key = child_run_key(parent, old_runner)
-    assert :ok = Session.message_child(parent, {"agent-1", child_session_id}, "second pass")
+    assert {:ok, child} = SessionManager.get_session(ctx.manager, child_session_id)
+    assert :ok = Session.message_child(parent, {"agent-1", child}, "second pass")
     assert_receive {:child_request, turn2, "second pass"}
     {:ok, %Record{runner: runner, run_seq: run2_seq}} = Session.child(parent, "agent-1")
     assert run2_seq > 1
@@ -550,6 +563,88 @@ defmodule MingaAgent.SessionChildAgentsTest do
     refute_received {:parent_request, _messages}
   end
 
+  test "saved load installs the effect authority of the staged Native child provider", ctx do
+    saved = start_parent(ctx, nil, persist?: true)
+    saved_id = Session.session_id(saved)
+    assert :ok = Session.send_prompt(saved, "saved model")
+    assert_receive {:parent_request, _}
+    await_idle(saved)
+    assert :ok = SessionManager.stop_session(ctx.manager, saved_id)
+
+    assert {:ok, receipt, info} =
+             RemoteAPI.prepare_remote_subagent(Launch.new(self(), "agent-1", 1),
+               session_manager: ctx.manager,
+               task: "restore saved model",
+               worktree?: false,
+               session_opts: [
+                 provider: Native,
+                 model_name: @model,
+                 session_store_dir: ctx.store_dir,
+                 artifact_runtime: ctx.artifact_runtime
+               ]
+             )
+
+    child = info.pid
+
+    handle =
+      Handle.new(
+        session_id: info.session_id,
+        pid: child,
+        parent_pid: self(),
+        task: "restore saved model",
+        child_id: "agent-1"
+      )
+
+    tag = make_ref()
+    assert :ok = SessionManager.ready_runner_child(receipt, handle, tag)
+    assert_receive {:runner_child_ready, ^receipt, ^tag, {:ok, authority}}
+    assert :ok = SessionManager.finalize_runner_child(receipt, handle, authority, tag)
+    assert_receive {:runner_child_finalized, ^receipt, ^authority, ^tag, :ok}
+    assert :ok = SessionManager.acknowledge_runner_child(receipt, authority, tag)
+
+    # Enter the detached lifecycle without scheduling a retry that could race the staged start.
+    previous = Session.get_provider(child)
+
+    :sys.replace_state(child, fn state ->
+      {:stop_provider, stopping, ^previous, _monitor, _timer} =
+        ProviderLifecycle.stop(state.provider)
+
+      %{state | provider: stopping}
+    end)
+
+    :ok = GenServer.stop(previous)
+
+    HandledObserver.await(child, fn state ->
+      ProviderLifecycle.phase(state.provider) == :stopped
+    end)
+
+    assert :ok = Session.load_session(child, saved_id)
+    assert {:user, "saved model"} in Session.messages(child)
+    current = Session.get_provider(child)
+    assert is_pid(current) and current != previous
+
+    owner = self()
+    writer = spawn_link(fn -> receive do: (:done -> :ok) end)
+
+    try do
+      :sys.replace_state(current, fn native ->
+        {admission, provider_key} = native.runner_effect_authority
+
+        send(
+          owner,
+          {:effect_registration,
+           LaunchCustody.register_effect_workers(admission, provider_key, [writer])}
+        )
+
+        native
+      end)
+
+      assert_receive {:effect_registration, :ok}
+    after
+      send(writer, :done)
+    end
+  end
+
   test "MCP Clear keeps children on a failed write and retires them once history clears", ctx do
     fail_write = :atomics.new(1, [])
 
@@ -741,7 +836,9 @@ defmodule MingaAgent.SessionChildAgentsTest do
 
     sibling = await_started_child(parent, sibling_id)
     sibling_session_id = sibling.session_id
-    stale_action = {sibling_id, sibling_session_id}
+    assert {:ok, sibling_pid} = SessionManager.get_session(ctx.manager, sibling_session_id)
+    stale_action = {sibling_id, sibling_pid}
+    stale_turn = Session.editor_snapshot(sibling_pid).stop_target
     gate = hold_runner_activation(ctx.manager, :finalize_runner_child)
 
     assert {:ok, [%Record{id: id, runner: retired}]} =
@@ -785,7 +882,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
     assert_current_child_launch(ctx.manager, parent, current)
     assert Session.session_id(parent) == parent_id
     assert {:error, :stale_child} = Session.message_child(parent, stale_action, "old draft")
-    assert {:error, :stale_child} = Session.stop_child(parent, stale_action)
+    assert {:error, :stale_child} = Session.stop_child(parent, stale_action, stale_turn)
     assert {:ok, %Record{status: :running}} = Session.child(parent, sibling_id)
     refute_received {:child_request, _, "old draft"}
   end
