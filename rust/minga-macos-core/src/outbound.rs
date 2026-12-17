@@ -172,7 +172,7 @@ pub fn build(slots: &OutboundSlots<'_>) -> Option<Outbound> {
             last_good_frame_seq: s.u32s[0],
             failed_generation: s.u32s[1],
         }),
-        // scroll_batch: u16s[0] window, u8s[0] flags, i32s[0] delta rows, kind direction (0 down, 1 up), u32s[0] seq, u32s[1] anchor line, u16s[1] anchor offset, u64s[0] buffer sequence, u32s[2] authoritative scroll seq, u32s[3] fold generation, u32s[4] content epoch.
+        // scroll_batch: u16s[0] window, u8s[0] flags, i32s[0] delta rows, kind direction (0 down, 1 up), u32s[0] seq, u32s[1] anchor line, u16s[1] anchor offset, u64s[0] buffer sequence, u64s[1] authoritative scroll seq (an opaque ordered token echoed unchanged), u32s[2] fold generation, u32s[3] content epoch.
         op::SCROLL_BATCH => Outbound::ScrollBatch(ScrollBatch {
             window_id: s.u16s[0],
             flags: s.u8s[0],
@@ -186,9 +186,9 @@ pub fn build(slots: &OutboundSlots<'_>) -> Option<Outbound> {
             anchor_line: s.u32s[1],
             anchor_offset: s.u16s[1],
             buffer_sequence: s.u64s[0],
-            authoritative_scroll_seq: s.u32s[2],
-            fold_generation: s.u32s[3],
-            content_epoch: s.u32s[4],
+            authoritative_scroll_seq: s.u64s[1],
+            fold_generation: s.u32s[2],
+            content_epoch: s.u32s[3],
         }),
         // frame_applied: u32s[0] generation, u32s[1] frame seq.
         op::FRAME_APPLIED => Outbound::FrameApplied(FrameApplied {
@@ -1025,18 +1025,27 @@ mod tests {
     }
 
     #[test]
-    fn a_scroll_batch_writes_its_content_epoch() {
+    fn a_scroll_batch_writes_its_authoritative_token_and_content_epoch() {
         let slots = OutboundSlots {
             opcode: op::SCROLL_BATCH,
             kind: 1,
             i32s: [-2, 0],
             u16s: [7, 0, 0, 0],
-            u32s: [1, 0, 0, 0, 9, 0],
+            u32s: [1, 0, 0, 9, 0, 0],
+            u64s: [0, 3, 0, 0],
             ..OutboundSlots::default()
         };
         let bytes = encoded(&slots);
-        assert_eq!(bytes.len(), 37);
-        assert_eq!(&bytes[33..37], &9u32.to_be_bytes());
+        // The token is a u64 from protocol version 117 and a u32 before it, so the checks measure from the end.
+        let token_width = if op::PROTOCOL_VERSION >= 117 { 8 } else { 4 };
+        assert_eq!(bytes.len(), 33 + token_width);
+        assert_eq!(bytes[25 + token_width - 1], 3);
+        assert!(
+            bytes[25..25 + token_width - 1]
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+        assert_eq!(&bytes[bytes.len() - 4..], &9u32.to_be_bytes());
     }
 
     #[test]
