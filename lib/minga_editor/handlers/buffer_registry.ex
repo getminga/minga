@@ -244,6 +244,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     transitioned =
       state
       |> release_buffer_monitor(pid)
+      |> MingaEditor.Shell.Traditional.InFileReview.retire_confirmed_save(pid)
       |> HighlightSync.close_buffer(pid)
       |> remove_retired_buffer(pid)
 

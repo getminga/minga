@@ -10,6 +10,7 @@ defmodule MingaEditor.QuickfixWorkflow do
   alias MingaEditor.Quickfix
   alias MingaEditor.ResultListWorkflow
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State
@@ -163,18 +164,32 @@ defmodule MingaEditor.QuickfixWorkflow do
     visit_unit(state, window_id, buffer, unit)
   end
 
-  defp visit(state, {_path, _position, {kind, _target}} = entry)
+  defp visit(state, {path, _position, {kind, _target}} = entry)
        when kind in [:captured_file, :picker_file] do
-    case ResultListWorkflow.open_location(state, entry) do
-      {:ok, opened} -> {:ok, opened}
-      {:unavailable, retained} -> {:error, retained}
-    end
+    visit_file_path(state, path, fn ->
+      case ResultListWorkflow.open_location(state, entry) do
+        {:ok, opened} -> {:ok, opened}
+        {:unavailable, retained} -> {:error, retained}
+      end
+    end)
   end
 
   defp visit(state, {path, position, :file}) do
+    visit_file_path(state, path, fn -> visit_plain_file(state, path, position) end)
+  end
+
+  @spec visit_file_path(State.t(), Path.t(), (-> {:ok | :error, State.t()})) ::
+          {:ok | :error, State.t()}
+  defp visit_file_path(state, path, visit) do
+    if InFileReview.rejecting_path?(state, path), do: {:error, state}, else: visit.()
+  end
+
+  @spec visit_plain_file(State.t(), Path.t(), Buffer.position()) :: {:ok | :error, State.t()}
+  defp visit_plain_file(state, path, position) do
     opened = BufferManagement.execute(state, {:execute_ex_command, {:edit, path}})
 
     with buffer when is_pid(buffer) <- opened.workspace.buffers.active,
+         false <- InFileReview.rejecting_buffer?(opened, buffer),
          {^path, _ver, _seq} = identity <- Buffer.file_sync_revision(buffer),
          {:ok, ^position} <- Buffer.move_to_if_snapshot(buffer, identity, position) do
       {:ok, opened}
@@ -197,7 +212,8 @@ defmodule MingaEditor.QuickfixWorkflow do
   defp visit_unit(state, window_id, buffer, unit) do
     windows = state.workspace.windows
 
-    with {:ok, %Window{content: {:buffer, _}} = window} <- Windows.fetch(windows, window_id),
+    with false <- InFileReview.rejecting_buffer?(state, buffer),
+         {:ok, %Window{content: {:buffer, _}} = window} <- Windows.fetch(windows, window_id),
          {:ok, position} <- Buffer.move_to_review_unit(buffer, unit) do
       target =
         window

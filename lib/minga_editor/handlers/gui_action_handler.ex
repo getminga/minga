@@ -1081,14 +1081,30 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   @spec execute_clipboard_edit(state(), :cmd_copy | :cmd_cut) :: state()
   defp execute_clipboard_edit(state, command) do
     execute_text_command(state, fn scoped ->
-      if InFileReview.rejecting_buffer?(scoped, scoped.workspace.buffers.active),
-        do:
+      buffer = scoped.workspace.buffers.active
+
+      cond do
+        InFileReview.rejecting_buffer?(scoped, buffer) ->
           NoticeWorkflow.publish(
             scoped,
             "Reject is writing this file. Try again when it finishes."
-          ),
-        else: Commands.Editing.execute(scoped, command)
+          )
+
+        command == :cmd_cut ->
+          execute_ordered_cut(scoped, buffer)
+
+        true ->
+          Commands.Editing.execute(scoped, command)
+      end
     end)
+  end
+
+  @spec execute_ordered_cut(state(), pid() | nil) :: state()
+  defp execute_ordered_cut(state, buffer) do
+    case InFileReview.defer_reject_input(state, buffer, {:command, buffer, :cmd_cut}) do
+      {:held, state} -> state
+      :independent -> Commands.Editing.execute(state, :cmd_cut)
+    end
   end
 
   @spec execute_text_command(state(), (state() -> state())) :: state()

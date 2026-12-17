@@ -235,6 +235,84 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     )
   end
 
+  for {format_reply, focus} <- [
+        {{:ok, []}, :same},
+        {{:error, :formatter_failed}, :same},
+        {{:ok, []}, :other},
+        {:timeout, :same}
+      ] do
+    test "confirmed Save As holds later edits through #{inspect(format_reply)} with #{focus} focus",
+         %{
+           tmp_dir: root
+         } do
+      path = Path.join(root, "source.txt")
+      File.write!(path, "original")
+      ctx = start_editor("original", file_path: path)
+      buffer = ctx.buffer
+      assert {:ok, 0} = Buffer.set_option(buffer, :auto_save_delay_ms, 0)
+      assert {:ok, _} = Buffer.set_option(buffer, :format_on_save, true)
+
+      if unquote(focus) == :other do
+        other = Path.join(root, "other.txt")
+        File.write!(other, "other")
+        :ok = MingaEditor.open_file(ctx.editor, other)
+        run_command(ctx, "buffer_prev")
+        assert active_buffer(ctx) == buffer
+      end
+
+      client = fake_lsp_client(self())
+      Minga.LSP.SyncServer.put_clients(buffer, [client])
+      on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(buffer) end)
+
+      Call.replace_state(ctx.editor, fn state ->
+        caps = %MingaEditor.Frontend.Capabilities{frontend_type: :native_gui, semantic_ui: true}
+        put_in(state.frontend.capabilities, caps)
+      end)
+
+      assert %{frontend: %{file_dialog: {:save_as, id, ^buffer}}} =
+               run_command(ctx, "save_as_dialog")
+
+      destination = Path.join(root, "copy.txt")
+
+      send(
+        ctx.editor,
+        {:minga_input, {:gui_action, {:file_dialog_result, id, {:save_as, destination}}}}
+      )
+
+      assert_receive {:format_request, ref, _caller}
+
+      send(ctx.editor, {:minga_input, {:paste_event, "later "}})
+      Call.state(ctx.editor)
+      assert Buffer.content(buffer) == "original"
+      refute File.exists?(destination)
+
+      if unquote(focus) == :other do
+        run_command(ctx, "buffer_next")
+        refute active_buffer(ctx) == buffer
+      end
+
+      admit_format(ctx, buffer, client, ref)
+
+      case unquote(Macro.escape(format_reply)) do
+        :timeout -> send(ctx.editor, {:lsp_format_timeout, ref})
+        reply -> send(ctx.editor, {:lsp_response, ref, reply})
+      end
+
+      Call.state(ctx.editor)
+
+      assert File.read!(destination) == "original"
+
+      if unquote(focus) == :other do
+        assert Buffer.content(buffer) == "original"
+        assert Buffer.content(active_buffer(ctx)) == "other"
+        run_command(ctx, "buffer_prev")
+      end
+
+      assert Buffer.content(buffer) =~ "later "
+      assert Buffer.dirty?(buffer)
+    end
+  end
+
   test "failed :wq keeps the window open and preserves the save notice" do
     ctx = start_editor("")
     send_ex_sync(ctx, "new")

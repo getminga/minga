@@ -23,7 +23,7 @@ defmodule MingaEditor.Shell.Traditional.ReviewWriteRelay do
   def reject(relay, write), do: GenServer.call(relay, {:reject, write}, :infinity)
 
   @doc "Closes admission without interrupting a call that is already in the Buffer's mailbox."
-  @spec close(pid()) :: {:released, [receipt()]} | :draining
+  @spec close(pid()) :: {:released, [receipt()]} | {:draining, pid(), [receipt()]}
   def close(relay), do: GenServer.call(relay, :close)
 
   @spec idle(state()) :: :ok
@@ -48,11 +48,15 @@ defmodule MingaEditor.Shell.Traditional.ReviewWriteRelay do
   end
 
   @spec await_receipt(state(), request(), :open | :closing) :: :ok
-  defp await_receipt({editor, monitor, _, _} = state, {buffer, caller, id} = request, phase) do
+  defp await_receipt(
+         {editor, monitor, allowed, receipts} = state,
+         {buffer, caller, id} = request,
+         phase
+       ) do
     receive do
       {:"$gen_call", {^editor, _} = from, :close} ->
-        GenServer.reply(from, :draining)
-        await_receipt(state, request, :closing)
+        GenServer.reply(from, {:draining, buffer, Enum.reverse(receipts)})
+        await_receipt({editor, monitor, allowed, []}, request, :closing)
 
       {:DOWN, ^monitor, :process, ^editor, _reason} ->
         await_receipt(state, request, :closing)

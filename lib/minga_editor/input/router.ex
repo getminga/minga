@@ -257,9 +257,10 @@ defmodule MingaEditor.Input.Router do
     |> dispatch_split(codepoint, modifiers, tasks_offer)
     |> record_keystroke(codepoint, modifiers, old_mode, record?)
     |> then(fn state ->
-      if leader_key? or leader_panel_open?(state),
-        do: state,
-        else: maybe_handle_completion(state, was_inserting, codepoint, modifiers)
+      if leader_key? or leader_panel_open?(state) or
+           InFileReview.document_write_pending?(state, state.workspace.buffers.active),
+         do: state,
+         else: maybe_handle_completion(state, was_inserting, codepoint, modifiers)
     end)
   end
 

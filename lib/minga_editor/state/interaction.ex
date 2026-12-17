@@ -29,6 +29,9 @@ defmodule MingaEditor.State.Interaction do
           queued_input_edit: MingaEditor.Agent.QueuedInputEdit.edit() | nil,
           keep_requests: :gen_server.request_id_collection() | nil,
           review_writers: %{optional(pid() | reference()) => %{pid() => Path.t()}},
+          confirmed_saves: %{
+            optional(pid()) => MingaEditor.Shell.Traditional.InFileReview.save_state()
+          },
           held_review_operations: [{term(), (MingaEditor.State.t() -> MingaEditor.State.t())}],
           review_disk_changes: %{
             optional(reference() | pid()) => [
@@ -56,6 +59,7 @@ defmodule MingaEditor.State.Interaction do
             queued_input_edit: nil,
             keep_requests: nil,
             review_writers: %{},
+            confirmed_saves: %{},
             held_review_operations: [],
             review_disk_changes: %{},
             quickfix: %Quickfix{}
@@ -125,6 +129,17 @@ defmodule MingaEditor.State.Interaction do
   @spec put_keep_requests(t(), :gen_server.request_id_collection() | nil) :: t()
   def put_keep_requests(%__MODULE__{} = interaction, requests),
     do: %{interaction | keep_requests: requests}
+
+  @doc "Records or removes the pending confirmed save and its dependent document input."
+  @spec put_confirmed_save(
+          t(),
+          pid(),
+          MingaEditor.Shell.Traditional.InFileReview.save_state() | nil
+        ) :: t()
+  def put_confirmed_save(%__MODULE__{confirmed_saves: saves} = interaction, buffer, entry) do
+    saves = if entry, do: Map.put(saves, buffer, entry), else: Map.delete(saves, buffer)
+    %{interaction | confirmed_saves: saves}
+  end
 
   @doc "Records the exact files whose review writes the owner may still settle."
   @spec reserve_review_writer(t(), reference() | pid(), %{pid() => Path.t()}) :: t()

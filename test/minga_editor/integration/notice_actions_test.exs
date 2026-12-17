@@ -577,10 +577,10 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       send(buffer, :continue_local_save_commit)
     end
 
-    wait_until(
-      editor,
-      &(NoticeWorkflow.message(&1) == "Rejected the blocking Minga change in #{path}.")
-    )
+    await_input(editor)
+
+    assert NoticeWorkflow.message(editor_state(editor)) ==
+             "Rejected the blocking Minga change in #{path}."
 
     assert File.read!(path) == "hello world"
     assert buffer_content(editor) == "pasted native hello world"
@@ -660,20 +660,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     other = Path.join(Path.dirname(path), "other.ex")
     File.write!(other, "unrelated")
 
-    Call.replace_state(editor.editor, fn state ->
-      shell = state.shell_runtime.state
-      {tabs, tab} = TabBar.insert(shell.tab_bar, :file, "other.ex")
-
-      runtime =
-        Runtime.install_traditional_state(
-          state.shell_runtime,
-          ShellState.install_tab_bar(shell, tabs)
-        )
-
-      MingaEditor.TabWorkflow.switch(%{state | shell_runtime: runtime}, tab.id)
-    end)
-
-    :ok = MingaEditor.open_file(editor.editor, other)
+    open_in_new_test_tab(editor, other)
     other_buffer = active_buffer(editor)
     other_tab = editor_state(editor).shell_runtime.state.tab_bar.active_id
     refute source_tab == other_tab
@@ -777,6 +764,8 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
         match?(%{mode_state: %Minga.Mode.EvalState{input: "1 + 2"}}, state.workspace.editing)
       end)
 
+      state = send_held_return(editor)
+      assert NoticeWorkflow.message(state) == "3"
       assert File.read!(path) == "hello there"
     after
       send(editor.buffer, :continue_local_save_commit)
@@ -1097,6 +1086,390 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     end
   end
 
+  @tag :tmp_dir
+  test "native Quit inventories after a parser-suspended physical tail", %{tmp_dir: dir} do
+    {editor, path} = parser_blocked_file_editor(dir)
+    buffer = editor.buffer
+    hold_inspector_reject(editor, path)
+
+    try do
+      send_keys_async(editor, "0%x")
+      send(editor.editor, {:minga_input, {:application_quit_request, 522}})
+      assert :sys.get_state(editor.editor, 1_000).session.application_quit == {:requesting, 522}
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+
+    assert_receive {:parser_query, reply, ^buffer, _, {:match_item, {0, 0}}, _}
+    assert :sys.get_state(editor.editor, 1_000).session.application_quit == {:requesting, 522}
+    GenServer.reply(reply, {:ok, {0, 6}})
+
+    wait_until(
+      editor,
+      &match?(%{pending_quit: %{origin: {:application, 522}, unsaved: 1}}, &1.session)
+    )
+
+    assert buffer_content(editor) == "(world (code) tail"
+    assert File.read!(path) == "(world) (code) tail"
+  end
+
+  @tag :tmp_dir
+  test "native Quit cancels rather than discard a physical edit parked in another document", %{
+    tmp_dir: dir
+  } do
+    {editor, path} = blocked_file_editor(dir)
+    other = Path.join(Path.dirname(path), "other.txt")
+    File.write!(other, "unrelated")
+    :ok = MingaEditor.open_file(editor.editor, other)
+    send_gui_action_sync(editor, {:execute_command, "buffer_prev"})
+    send_keys_sync(editor, "u")
+    hold_inspector_reject(editor, path)
+
+    try do
+      send_keys_async(editor, "0x")
+      switched = send_gui_action_sync(editor, {:execute_command, "buffer_next"})
+      refute switched.workspace.buffers.active == editor.buffer
+      send(editor.editor, {:minga_input, {:application_quit_request, 523}})
+      assert :sys.get_state(editor.editor, 1_000).session.application_quit == {:requesting, 523}
+    after
+      send(editor.buffer, :continue_local_save_commit)
+    end
+
+    wait_until(editor, &(&1.session.application_quit == :idle))
+    assert buffer_content(editor) == "hello world"
+    send_gui_action_sync(editor, {:execute_command, "buffer_prev"})
+    await_input(editor)
+    assert buffer_content(editor) == "ello world"
+    assert File.read!(path) == "hello world"
+  end
+
+  @tag :tmp_dir
+  test "Select All cannot replace the meaning of an earlier document paste", %{tmp_dir: dir} do
+    {editor, path} = blocked_file_editor(dir)
+    hold_inspector_reject(editor, path)
+
+    try do
+      send(editor.editor, {:minga_input, {:paste_event, "pasted "}})
+      send(editor.editor, {:minga_input, {:gui_action, {:execute_command, "select_all"}}})
+      assert :sys.get_state(editor.editor, 1_000).workspace.editing.mode == :normal
+    after
+      send(editor.buffer, :continue_local_save_commit)
+    end
+
+    await_input(editor)
+    assert editor_state(editor).workspace.editing.mode == :visual
+    assert buffer_content(editor) =~ "hello"
+    assert buffer_content(editor) =~ "world"
+    assert buffer_content(editor) =~ "pasted "
+    assert File.read!(path) == "hello world"
+  end
+
+  @tag :tmp_dir
+  test "CUA Return enters the document tail without sampling the writing Buffer", %{tmp_dir: dir} do
+    {editor, path} = blocked_file_editor(dir)
+    hold_inspector_reject(editor, path)
+
+    try do
+      Call.replace_state(editor.editor, &put_in(&1.interaction.editing_model, :cua))
+      assert send_held_return(editor).workspace.editing.mode == :normal
+      assert File.read!(path) == "hello there"
+    after
+      send(editor.buffer, :continue_local_save_commit)
+    end
+
+    await_input(editor)
+    assert buffer_content(editor) == "hello \nworld"
+  end
+
+  @tag :tmp_dir
+  test "a native paste captures clipboard text before Reject settles", %{tmp_dir: dir} do
+    clipboard = Minga.Test.ClipboardFixture.start!()
+    {:ok, source} = Agent.start_link(fn -> "original paste " end)
+    owner = self()
+
+    Hammox.stub(Minga.Clipboard.Mock, :read, fn ->
+      text = Agent.get(source, & &1)
+      send(owner, {:captured_clipboard, text})
+      text
+    end)
+
+    {editor, path} = blocked_file_editor(dir, clipboard_server: clipboard)
+    hold_inspector_reject(editor, path)
+
+    try do
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:execute_command, "paste_system_clipboard"}}}
+      )
+
+      assert_receive {:captured_clipboard, "original paste "}
+      Agent.update(source, fn _ -> "replacement paste " end)
+      assert File.read!(path) == "hello there"
+    after
+      send(editor.buffer, :continue_local_save_commit)
+    end
+
+    await_input(editor)
+    assert buffer_content(editor) =~ "original paste "
+    refute buffer_content(editor) =~ "replacement paste "
+  end
+
+  @tag :tmp_dir
+  test "a marked composition survives a refused Reject at its still-current revision", %{
+    tmp_dir: dir
+  } do
+    {editor, path} = blocked_file_editor(dir)
+    window_id = active_window_id(editor)
+
+    %{text_presentation_id: presentation_id} =
+      Minga.Test.HeadlessPort.window(editor.port, window_id)
+
+    Call.replace_state(editor_state(editor).render.renderer, fn state ->
+      rendered = state.resident_windows[window_id].render_cache.text_presentation
+
+      presentations =
+        MingaEditor.Renderer.TextPresentations.acknowledge(state.text_presentations, [rendered])
+
+      %{state | text_presentations: presentations}
+    end)
+
+    send(
+      editor.editor,
+      {:minga_input, {:text_presentation_state, window_id, presentation_id, :active}}
+    )
+
+    hold_inspector_reject(editor, path, fail_at: :rename)
+
+    try do
+      Call.replace_state(editor.editor, &put_in(&1.interaction.editing_model, :cua))
+
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:text_commit, {:document, window_id, presentation_id}, "日本"}}}
+      )
+
+      _state = :sys.get_state(editor.editor, 1_000)
+      assert File.read!(path) == "hello there"
+    after
+      send(editor.buffer, :continue_local_save_commit)
+    end
+
+    await_input(editor)
+    assert buffer_content(editor) =~ "日本"
+    assert String.replace(buffer_content(editor), "日本", "") == "hello there"
+    assert File.read!(path) == "hello there"
+  end
+
+  @tag :tmp_dir
+  test "Save As confirmed during a released Reject's parser wait follows the earlier edit",
+       %{tmp_dir: dir} do
+    {editor, path} = parser_blocked_file_editor(dir)
+    buffer = editor.buffer
+    request_id = open_save_as_panel(editor, buffer)
+    hold_inspector_reject(editor, path)
+
+    try do
+      send_keys_async(editor, "0%x")
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+
+    assert_receive {:parser_query, reply, ^buffer, _, {:match_item, {0, 0}}, _}
+    destination = Path.join(Path.dirname(path), "copy.ex")
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:file_dialog_result, request_id, {:save_as, destination}}}}
+    )
+
+    assert :sys.get_state(editor.editor, 1_000).frontend.file_dialog == :idle
+    refute File.exists?(destination)
+    GenServer.reply(reply, {:ok, {0, 6}})
+
+    try do
+      assert_receive {:local_save_before_commit, ^buffer, _, ^destination}
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+
+    await_input(editor)
+    assert File.read!(destination) == "(world (code) tail"
+    assert File.read!(path) == "(world) (code) tail"
+  end
+
+  @tag :tmp_dir
+  test "Save As confirmed after settlement stays behind keys parked in the original tab", %{
+    tmp_dir: dir
+  } do
+    {editor, path} = blocked_file_editor(dir)
+    buffer = editor.buffer
+    request = open_save_as_panel(editor, buffer)
+    other = Path.join(Path.dirname(path), "other.txt")
+    File.write!(other, "other")
+    open_in_new_test_tab(editor, other)
+    send_gui_action_sync(editor, {:execute_command, "buffer_prev"})
+    assert active_buffer(editor) == buffer
+    send_keys_sync(editor, "u")
+    hold_inspector_reject(editor, path)
+
+    try do
+      send_keys_async(editor, "0x")
+      switched = send_gui_action_sync(editor, {:execute_command, "buffer_next"})
+      refute switched.workspace.buffers.active == buffer
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+
+    wait_until(editor, &is_nil(&1.interaction.keep_requests))
+    destination = Path.join(Path.dirname(path), "copy.txt")
+
+    try do
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:file_dialog_result, request, {:save_as, destination}}}}
+      )
+
+      inactive = :sys.get_state(editor.editor, 1_000)
+      refute inactive.workspace.buffers.active == buffer
+      assert inactive.frontend.file_dialog == :idle
+      assert buffer_content(editor) == "hello world"
+      refute File.exists?(destination)
+
+      send(editor.editor, {:minga_input, {:gui_action, {:execute_command, "buffer_prev"}}})
+      assert_receive {:local_save_before_commit, ^buffer, _, ^destination}
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+
+    await_input(editor)
+    assert File.read!(destination) == "ello world"
+    assert File.read!(other) == "other"
+    assert Buffer.file_path(buffer) == destination
+  end
+
+  @tag :tmp_dir
+  test "Save As confirmation cannot get ahead of an earlier clipboard read", %{tmp_dir: dir} do
+    clipboard = Minga.Test.ClipboardFixture.start!()
+    owner = self()
+
+    Hammox.stub(Minga.Clipboard.Mock, :read, fn ->
+      send(owner, {:reading_clipboard, self()})
+
+      receive do
+        :release_earlier_paste -> "earlier "
+      end
+    end)
+
+    {editor, path} = blocked_file_editor(dir, clipboard_server: clipboard)
+    buffer = editor.buffer
+    request = open_save_as_panel(editor, buffer)
+    hold_inspector_reject(editor, path)
+    destination = Path.join(Path.dirname(path), "copy.txt")
+
+    worker =
+      try do
+        send_keys_async(editor, "0")
+
+        send(
+          editor.editor,
+          {:minga_input, {:gui_action, {:execute_command, "paste_system_clipboard"}}}
+        )
+
+        assert_receive {:reading_clipboard, worker}
+
+        send(
+          editor.editor,
+          {:minga_input, {:gui_action, {:file_dialog_result, request, {:save_as, destination}}}}
+        )
+
+        assert :sys.get_state(editor.editor, 1_000).frontend.file_dialog == :idle
+        refute File.exists?(destination)
+        worker
+      after
+        send(buffer, :continue_local_save_commit)
+      end
+
+    try do
+      wait_until(editor, &is_nil(&1.interaction.keep_requests))
+      refute File.exists?(destination)
+    after
+      send(worker, :release_earlier_paste)
+    end
+
+    try do
+      assert_receive {:local_save_before_commit, ^buffer, _, ^destination}
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+
+    await_input(editor)
+    assert File.read!(destination) == "earlier hello world"
+    assert File.read!(path) == "hello world"
+  end
+
+  @tag :tmp_dir
+  test "Quickfix refuses a real-path jump to a symlink-open Buffer without waiting", %{
+    tmp_dir: dir
+  } do
+    {editor, link} = blocked_file_editor(dir, symlink: true)
+    buffer = editor.buffer
+    real = Path.join(Path.dirname(link), "real.txt")
+    assert {:ok, ^buffer} = Buffer.registered_file_buffer(real)
+    assert :not_found = Buffer.pid_for_path(real)
+    rows = [{{real, {0, 0}, :file}, "visited through backing name"}]
+    list = MingaEditor.Quickfix.replace(:captured, "locations", rows, nil)
+    Call.replace_state(editor.editor, &MingaEditor.State.put_quickfix(&1, list))
+    hold_inspector_reject(editor, real)
+
+    try do
+      send(editor.editor, {:minga_input, {:gui_action, {:execute_command, "quickfix_next"}}})
+      state = :sys.get_state(editor.editor, 1_000)
+      assert NoticeWorkflow.message(state) == "The quickfix location is unavailable"
+      assert File.read!(real) == "hello there"
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+
+    await_input(editor)
+    assert File.read!(real) == "hello world"
+  end
+
+  defp open_in_new_test_tab(editor, path) do
+    Call.replace_state(editor.editor, fn state ->
+      shell = state.shell_runtime.state
+      {tabs, tab} = TabBar.insert(shell.tab_bar, :file, Path.basename(path))
+
+      runtime =
+        Runtime.install_traditional_state(
+          state.shell_runtime,
+          ShellState.install_tab_bar(shell, tabs)
+        )
+
+      MingaEditor.TabWorkflow.switch(%{state | shell_runtime: runtime}, tab.id)
+    end)
+
+    :ok = MingaEditor.open_file(editor.editor, path)
+  end
+
+  defp send_held_return(editor) do
+    send(editor.editor, {:minga_input, {:key_press, 13, 0}})
+    :sys.get_state(editor.editor, 1_000)
+  catch
+    :exit, {:timeout, _} -> flunk(inspect(Process.info(editor.editor, :current_stacktrace)))
+  end
+
+  defp open_save_as_panel(editor, buffer) do
+    Call.replace_state(editor.editor, fn state ->
+      caps = %MingaEditor.Frontend.Capabilities{frontend_type: :native_gui, semantic_ui: true}
+      put_in(state.frontend.capabilities, caps)
+    end)
+
+    dialog = send_gui_action_sync(editor, {:execute_command, "save_as_dialog"})
+    assert {:save_as, request_id, ^buffer} = dialog.frontend.file_dialog
+    request_id
+  end
+
   defp parser_blocked_file_editor(dir) do
     parser =
       start_supervised!(Supervisor.child_spec({ParserQueryFixture, self()}, id: make_ref()))
@@ -1108,12 +1481,12 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     )
   end
 
-  defp hold_inspector_reject(editor, path) do
+  defp hold_inspector_reject(editor, path, options \\ []) do
     buffer = editor.buffer
     test = self()
 
     Call.replace_state(buffer, fn state ->
-      put_in(state.local_persistence.file_system_options, controller: test)
+      put_in(state.local_persistence.file_system_options, Keyword.put(options, :controller, test))
     end)
 
     open_blocked_picker(editor)
@@ -1131,7 +1504,15 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     dir = Path.join(root, "run-#{System.unique_integer([:positive])}")
     File.mkdir!(dir)
     path = Path.join(dir, Keyword.get(opts, :name, "blocked.txt"))
-    File.write!(path, "")
+
+    if opts[:symlink] do
+      real = Path.join(dir, "real.txt")
+      File.write!(real, "")
+      File.ln_s!(real, path)
+    else
+      File.write!(path, "")
+    end
+
     keymap = start_supervised!({Active, name: nil})
     options = start_supervised!({Minga.Config.Options, name: nil})
 

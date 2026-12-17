@@ -158,7 +158,7 @@ defmodule Minga.Buffer do
   @spec acquire_unleased(String.t(), Minga.Events.registry(), keyword()) ::
           {:ok, pid(), :existing | :started} | {:error, term()}
   defp acquire_unleased(abs_path, events_registry, opts) do
-    with {:ok, pid} <- file_buffer(abs_path),
+    with {:ok, pid} <- registered_file_buffer(abs_path),
          :ok <- opened_by_you(pid) do
       {:ok, pid, :existing}
     else
@@ -183,12 +183,15 @@ defmodule Minga.Buffer do
     end
   end
 
-  # Editor opens prefer the spelling being opened, then fall back to a buffer visiting the same file.
-  @spec file_buffer(String.t()) :: {:ok, pid()} | :not_found
-  defp file_buffer(abs_path) do
-    case pid_for_path(abs_path) do
+  @doc """
+  Looks up the same local Buffer as an unleased file acquisition without calling that Buffer.
+  Prefers the requested spelling, then falls back to the shared backing-file identity.
+  """
+  @spec registered_file_buffer(String.t()) :: {:ok, pid()} | :not_found
+  def registered_file_buffer(path) do
+    case pid_for_path(path) do
       {:ok, pid} -> {:ok, pid}
-      :not_found -> pid_for_file(abs_path)
+      :not_found -> pid_for_file(path)
     end
   end
 
@@ -253,7 +256,7 @@ defmodule Minga.Buffer do
 
     existing =
       if policy == :backing_file,
-        do: file_buffer(path),
+        do: registered_file_buffer(path),
         else: pid_for_path(path)
 
     case existing do

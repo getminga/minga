@@ -1776,7 +1776,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec start_reject_writer(State.t(), t(), [decision_job()], [ReviewWriteRelay.write()]) ::
           {:ok, State.t(), t()} | {:error, term()}
   defp start_reject_writer(state, effect, jobs, writes) do
-    if Enum.any?(writes, fn {buffer, _, _} -> InFileReview.rejecting_buffer?(state, buffer) end) do
+    if Enum.any?(writes, fn {buffer, _, _} ->
+         InFileReview.document_write_pending?(state, buffer)
+       end) do
       {:error, :review_write_pending}
     else
       supervisor = EffectScheduler.task_supervisor(state.effect_scheduler)
@@ -1813,8 +1815,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         {:released, _receipts} ->
           InFileReview.settle_writer(state, relay)
 
-        :draining ->
-          state
+        {:draining, active, receipts} ->
+          files = Map.fetch!(state.interaction.review_writers, relay)
+          state = log_writer_receipts(state, files, receipts)
+          InFileReview.restrict_writer(state, relay, %{active => Map.fetch!(files, active)})
       end
     else
       state
@@ -1826,16 +1830,19 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   def writer_settled(state, relay, receipts) do
     case Map.fetch(state.interaction.review_writers, relay) do
       {:ok, files} ->
-        state =
-          Enum.reduce(receipts, state, fn {buffer, result}, current ->
-            late_reject_message(current, Map.fetch!(files, buffer), result)
-          end)
-
-        InFileReview.settle_writer(state, relay)
+        state |> log_writer_receipts(files, receipts) |> InFileReview.settle_writer(relay)
 
       :error ->
         state
     end
+  end
+
+  @spec log_writer_receipts(State.t(), %{pid() => Path.t()}, [ReviewWriteRelay.receipt()]) ::
+          State.t()
+  defp log_writer_receipts(state, files, receipts) do
+    Enum.reduce(receipts, state, fn {buffer, result}, current ->
+      late_reject_message(current, Map.fetch!(files, buffer), result)
+    end)
   end
 
   @spec late_reject_message(State.t(), Path.t(), term()) :: State.t()

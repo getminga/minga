@@ -242,7 +242,7 @@ defmodule MingaEditor.VimState do
 
   def hold_keep_key(%__MODULE__{}, _buffer, _key), do: :independent
 
-  @doc "Holds an operation that needs a file whose blocker Reject is writing."
+  @doc "Holds input for a writing Reject, or appends a confirmed save to its parked tail."
   @spec hold_reject_input(t(), pid() | nil, PendingKeep.input()) :: {:held, t()} | :independent
   def hold_reject_input(
         %__MODULE__{
@@ -253,6 +253,14 @@ defmodule MingaEditor.VimState do
         input
       ),
       do: {:held, %{vim | pending_keep: PendingKeep.enqueue(reject, input)}}
+
+  def hold_reject_input(
+        %__MODULE__{pending_keep: {:ready, buffer, {:blocking_reject, _} = continuation, queue}} =
+          vim,
+        buffer,
+        {:save_as, buffer, _, _} = save
+      ),
+      do: {:held, %{vim | pending_keep: {:ready, buffer, continuation, :queue.in(save, queue)}}}
 
   def hold_reject_input(%__MODULE__{}, _buffer, _input), do: :independent
 
@@ -327,10 +335,11 @@ defmodule MingaEditor.VimState do
   def take_keep_input(%__MODULE__{}, _buffer), do: :none
 
   @doc "Takes confirmed saves that precede any remaining input of an unfocused document."
-  @spec take_ready_saves(t()) :: {[{:save_as, pid(), Path.t()}], t()}
+  @spec take_ready_saves(t()) ::
+          {[MingaEditor.Shell.Traditional.InFileReview.confirmed_save()], t()}
   def take_ready_saves(%__MODULE__{pending_keep: {:ready, buffer, continuation, input}} = vim) do
     case :queue.out(input) do
-      {{:value, {:save_as, _, _}}, _} ->
+      {{:value, {:save_as, _, _, _}}, _} ->
         {saves, rest} = take_leading_saves(input, [])
         keep = if not :queue.is_empty(rest), do: {:ready, buffer, continuation, rest}
         {saves, %{vim | pending_keep: keep}}
@@ -342,11 +351,15 @@ defmodule MingaEditor.VimState do
 
   def take_ready_saves(%__MODULE__{} = vim), do: {[], vim}
 
-  @spec take_leading_saves(:queue.queue(PendingKeep.input()), [{:save_as, pid(), Path.t()}]) ::
-          {[{:save_as, pid(), Path.t()}], :queue.queue(PendingKeep.input())}
+  @spec take_leading_saves(
+          :queue.queue(PendingKeep.input()),
+          [MingaEditor.Shell.Traditional.InFileReview.confirmed_save()]
+        ) ::
+          {[MingaEditor.Shell.Traditional.InFileReview.confirmed_save()],
+           :queue.queue(PendingKeep.input())}
   defp take_leading_saves(input, acc) do
     case :queue.out(input) do
-      {{:value, {:save_as, _, _} = save}, rest} -> take_leading_saves(rest, [save | acc])
+      {{:value, {:save_as, _, _, _} = save}, rest} -> take_leading_saves(rest, [save | acc])
       _physical_or_empty -> {Enum.reverse(acc), input}
     end
   end

@@ -14,6 +14,7 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   alias MingaEditor.Input.Ordered
   alias MingaEditor.Input.Router
   alias MingaEditor.Input.Target
+  alias MingaEditor.Input.TextCommit
   alias MingaEditor.KeyDispatch
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
@@ -311,6 +312,149 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
     Enum.reduce(operations, state, fn {_key, resume}, current -> resume.(current) end)
   end
 
+  @doc "Whether the exact document has a pending Reject or confirmed Save As."
+  @spec document_write_pending?(State.t(), pid() | nil) :: boolean()
+  def document_write_pending?(state, buffer) do
+    match?({:pending, _, _}, Map.get(state.interaction.confirmed_saves, buffer)) or
+      rejecting_buffer?(state, buffer)
+  end
+
+  @doc "Whether a global inventory still has an admitted document write ahead of it."
+  @spec document_writes_pending?(State.t()) :: boolean()
+  def document_writes_pending?(state) do
+    writing?(state) or
+      Enum.any?(state.interaction.confirmed_saves, &match?({_, {:pending, _, _}}, &1))
+  end
+
+  @doc "Whether an inactive document still owns input which cannot be discarded to quit."
+  @spec parked_input?(State.t()) :: boolean()
+  def parked_input?(state) do
+    Enum.any?(state.interaction.confirmed_saves, &match?({_, {:ready, _}}, &1)) or
+      parked_editing?(state.workspace.editing) or
+      case Runtime.traditional_tab_bar(state.shell_runtime) do
+        %TabBar{tabs: tabs, active_id: active} ->
+          Enum.any?(tabs, fn
+            %Tab{id: id, context: %TabContext{editing: editing}} ->
+              id != active and parked_editing?(editing)
+
+            _other ->
+              false
+          end)
+
+        nil ->
+          false
+      end
+  end
+
+  @spec parked_editing?(VimState.t()) :: boolean()
+  defp parked_editing?(%VimState{pending_keep: {:ready, _, {:blocking_reject, _}, _}}), do: true
+  defp parked_editing?(_editing), do: false
+
+  @type confirmed_save :: {:save_as, pid(), Path.t(), reference()}
+  @type saved_input :: {replay_source(), PendingKeep.input()}
+  @type save_state :: {:pending, reference(), [saved_input()]} | {:ready, [saved_input()]}
+
+  @doc "Reserves a confirmed Save As until its actual save result is known."
+  @spec begin_confirmed_save(State.t(), pid(), reference()) :: State.t()
+  def begin_confirmed_save(state, buffer, id) do
+    inputs =
+      case Map.get(state.interaction.confirmed_saves, buffer) do
+        {:ready, inputs} -> inputs
+        nil -> []
+      end
+
+    State.put_confirmed_save(state, buffer, {:pending, id, inputs})
+  end
+
+  @doc "Whether the formatter continuation still owns the exact confirmed save."
+  @spec confirmed_save_current?(State.t(), pid(), reference()) :: boolean()
+  def confirmed_save_current?(state, buffer, id),
+    do: match?({:pending, ^id, _}, Map.get(state.interaction.confirmed_saves, buffer))
+
+  @doc "Releases the accepted document tail only when its confirmed save finishes."
+  @spec settle_confirmed_save(State.t(), pid(), reference()) :: State.t()
+  def settle_confirmed_save(state, buffer, id) do
+    case Map.fetch(state.interaction.confirmed_saves, buffer) do
+      {:ok, {:pending, ^id, inputs}} ->
+        if ClipboardPaste.capturing?(state, buffer) do
+          Ordered.on_settle(state, &settle_confirmed_save(&1, buffer, id, &2))
+        else
+          release_confirmed_input(state, buffer, inputs)
+        end
+
+      _retired ->
+        state
+    end
+  end
+
+  @spec settle_confirmed_save(State.t(), pid(), reference(), Ordered.outcome()) :: State.t()
+  defp settle_confirmed_save(state, buffer, id, _outcome),
+    do: settle_confirmed_save(state, buffer, id)
+
+  @spec release_confirmed_input(State.t(), pid(), [saved_input()]) :: State.t()
+  defp release_confirmed_input(state, buffer, inputs) do
+    state = replay_confirmed_input(state, buffer, inputs)
+    wake_operations(state)
+    state
+  end
+
+  @spec replay_confirmed_input(State.t(), pid(), [saved_input()]) :: State.t()
+  defp replay_confirmed_input(state, buffer, inputs) do
+    source = active_source(state)
+    document? = FocusOwner.document_keyboard?(state)
+
+    {ready, parked} =
+      Enum.split_while(Enum.reverse(inputs), &ready_save_input?(&1, source, document?))
+
+    state =
+      State.put_confirmed_save(
+        state,
+        buffer,
+        if(parked != [], do: {:ready, Enum.reverse(parked)})
+      )
+
+    case ready do
+      [] ->
+        state
+
+      _ ->
+        steps = for {source, input} <- ready, do: held_step(input, source)
+        Ordered.prepend_held(state, fn _ -> true end, steps, finish_replay_frame(state))
+    end
+  end
+
+  @spec ready_save_input?(saved_input(), replay_source(), boolean()) :: boolean()
+  defp ready_save_input?({_, {:save_as, _, _, _}}, _source, _document?), do: true
+  defp ready_save_input?({source, _}, source, document?), do: document?
+  defp ready_save_input?(_input, _source, _document?), do: false
+
+  @spec resume_confirmed_input(State.t()) :: State.t()
+  defp resume_confirmed_input(state) do
+    buffer = state.workspace.buffers.active
+
+    case Map.get(state.interaction.confirmed_saves, buffer) do
+      {:ready, inputs} -> replay_confirmed_input(state, buffer, inputs)
+      _ -> state
+    end
+  end
+
+  @doc "Retires a save for a dead document without applying its text to another Buffer."
+  @spec retire_confirmed_save(State.t(), pid()) :: State.t()
+  def retire_confirmed_save(state, buffer) do
+    case Map.get(state.interaction.confirmed_saves, buffer) do
+      {:pending, _, _} ->
+        state = State.put_confirmed_save(state, buffer, nil)
+        wake_operations(state)
+        NoticeWorkflow.publish_failure(state, "Save As failed: original buffer closed")
+
+      {:ready, _inputs} ->
+        State.put_confirmed_save(state, buffer, nil)
+
+      nil ->
+        state
+    end
+  end
+
   @doc "Whether preparing a frame would synchronously consult a buffer that is writing a reject."
   @spec rejecting_visible_file?(State.t()) :: boolean()
   def rejecting_visible_file?(state) do
@@ -322,8 +466,27 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   @spec settle_writer(State.t(), pid() | reference()) :: State.t()
   def settle_writer(state, owner) do
     {events, state} = State.settle_review_writer(state, owner)
-    if state.interaction.held_review_operations != [], do: send(self(), :resume_review_operations)
+    wake_operations(state)
+    reconcile_disk_events(state, events)
+  end
 
+  @doc "Drops a canceled effect's unused reservations but retains its admitted Buffer call."
+  @spec restrict_writer(State.t(), pid(), %{pid() => Path.t()}) :: State.t()
+  def restrict_writer(state, owner, files) do
+    {events, state} = State.settle_review_writer(state, owner)
+    state = State.reserve_review_writer(state, owner, files)
+    wake_operations(state)
+    reconcile_disk_events(state, events)
+  end
+
+  @spec wake_operations(State.t()) :: :ok
+  defp wake_operations(state) do
+    if state.interaction.held_review_operations != [], do: send(self(), :resume_review_operations)
+    :ok
+  end
+
+  @spec reconcile_disk_events(State.t(), list()) :: State.t()
+  defp reconcile_disk_events(state, events) do
     Enum.reduce(events, state, fn {path, source}, current ->
       MingaEditor.reconcile_file_change(current, path, source)
     end)
@@ -346,6 +509,19 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
            | interaction:
                Interaction.defer_review_disk_change(state.interaction, id, path, source)
          }}
+    end
+  end
+
+  @doc "Whether opening this exact local path would reach a writing review Buffer."
+  @spec rejecting_path?(State.t(), Path.t()) :: boolean()
+  def rejecting_path?(state, path) do
+    if writing?(state) do
+      case Buffer.registered_file_buffer(path) do
+        {:ok, buffer} -> rejecting_buffer?(state, buffer)
+        :not_found -> false
+      end
+    else
+      false
     end
   end
 
@@ -419,8 +595,8 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
          continuation,
          path
        ) do
-    if rejecting_buffer?(state, buffer) do
-      NoticeWorkflow.publish(state, "A review decision is still pending here")
+    if document_write_pending?(state, buffer) do
+      NoticeWorkflow.publish(state, "A file write is still pending here")
     else
       id = make_ref()
       requests = state.interaction.keep_requests || :gen_server.reqids_new()
@@ -457,7 +633,20 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   @doc "Queues a dependent file key without holding other editing contexts."
   @spec defer_key(State.t(), non_neg_integer(), non_neg_integer()) ::
           {:held, State.t()} | :independent
-  def defer_key(state, codepoint, modifiers) do
+  def defer_key(
+        %State{workspace: %{buffers: %{active: buffer}, editing: vim}} = state,
+        codepoint,
+        modifiers
+      ) do
+    if (vim.pending_keep != nil or Map.has_key?(state.interaction.confirmed_saves, buffer) or
+          rejecting_buffer?(state, buffer)) and FocusOwner.document_keyboard?(state),
+       do: defer_document_key(state, codepoint, modifiers),
+       else: :independent
+  end
+
+  @spec defer_document_key(State.t(), non_neg_integer(), non_neg_integer()) ::
+          {:held, State.t()} | :independent
+  defp defer_document_key(state, codepoint, modifiers) do
     case VimState.hold_keep_key(
            state.workspace.editing,
            state.workspace.buffers.active,
@@ -487,29 +676,62 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
         {:held, put_editing(state, vim)}
 
       :independent ->
-        if rejecting_buffer?(state, buffer),
-          do:
-            {:held,
-             NoticeWorkflow.publish(
-               state,
-               "Reject is still writing this file. Try again when it finishes."
-             )},
-          else: :independent
+        case hold_confirmed_input(state, buffer, input) do
+          {:held, _} = held -> held
+          :independent -> refuse_busy_input(state, buffer)
+        end
     end
   end
 
-  @doc "Orders the confirmed native Save As with the exact Buffer's already accepted input."
-  @spec defer_save_as(State.t(), pid(), Path.t()) :: {:held, State.t()} | :independent
-  def defer_save_as(state, buffer, path) do
-    if rejecting_buffer?(state, buffer) do
-      input = {:save_as, buffer, path}
+  @spec hold_confirmed_input(State.t(), pid() | nil, PendingKeep.input()) ::
+          {:held, State.t()} | :independent
+  defp hold_confirmed_input(state, buffer, input) do
+    case Map.fetch(state.interaction.confirmed_saves, buffer) do
+      {:ok, {:pending, id, inputs}} ->
+        {:held,
+         State.put_confirmed_save(
+           state,
+           buffer,
+           {:pending, id, [{active_source(state), input} | inputs]}
+         )}
 
-      case VimState.hold_reject_input(state.workspace.editing, buffer, input) do
-        {:held, vim} -> {:held, put_editing(state, vim)}
-        :independent -> hold_inactive_save(state, buffer, input)
-      end
-    else
-      :independent
+      {:ok, {:ready, inputs}} ->
+        {:held,
+         State.put_confirmed_save(
+           state,
+           buffer,
+           {:ready, [{active_source(state), input} | inputs]}
+         )}
+
+      :error ->
+        :independent
+    end
+  end
+
+  @spec refuse_busy_input(State.t(), pid() | nil) :: {:held, State.t()} | :independent
+  defp refuse_busy_input(state, buffer) do
+    if rejecting_buffer?(state, buffer),
+      do:
+        {:held,
+         NoticeWorkflow.publish(
+           state,
+           "Reject is still writing this file. Try again when it finishes."
+         )},
+      else: :independent
+  end
+
+  @doc "Orders the confirmed native Save As with the exact Buffer's already accepted input."
+  @spec defer_save_as(State.t(), confirmed_save()) :: {:held, State.t()} | :independent
+  def defer_save_as(state, {:save_as, buffer, _, _} = input) do
+    case VimState.hold_reject_input(state.workspace.editing, buffer, input) do
+      {:held, vim} ->
+        {:held, put_editing(state, vim)}
+
+      :independent ->
+        case hold_inactive_save(state, buffer, input) do
+          {:held, _} = held -> held
+          :independent -> hold_confirmed_input(state, buffer, input)
+        end
     end
   end
 
@@ -557,7 +779,7 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
 
   @doc "Resumes held input only in its original editing context and buffer."
   @spec resume_ready(State.t()) :: State.t()
-  def resume_ready(state), do: resume_ready(state, nil)
+  def resume_ready(state), do: state |> resume_confirmed_input() |> resume_ready(nil)
 
   @typep replay_finish :: (State.t(), Ordered.outcome() -> State.t())
 
@@ -587,7 +809,7 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   defp replay_available_saves(state) do
     case VimState.take_ready_saves(state.workspace.editing) do
       {[], _vim} -> state
-      {saves, vim} -> Enum.reduce(saves, put_editing(state, vim), &replay_save_as/2)
+      {saves, vim} -> enqueue_saves(put_editing(state, vim), saves)
     end
   end
 
@@ -601,7 +823,11 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
 
   defp replay_keep(state, buffer, input), do: replay_document_input(state, buffer, input)
 
-  @typep replay_source :: {Tab.id() | nil, MingaEditor.Window.id() | nil, pid()}
+  @typep replay_source :: {Tab.id() | nil, MingaEditor.Window.id() | nil, pid() | nil}
+
+  @spec active_source(State.t()) :: replay_source()
+  defp active_source(state),
+    do: {active_tab_id(state), state.workspace.windows.active, state.workspace.buffers.active}
 
   @spec finish_ready(State.t(), replay_finish() | nil) :: State.t()
   defp finish_ready(state, nil), do: state
@@ -615,11 +841,7 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
         ) ::
           State.t()
   defp queue_document_batch(state, source, inputs, finish) do
-    steps =
-      Enum.map(inputs, fn
-        {:save_as, _, _} = save -> {:unbound, &replay_save_as(save, &1)}
-        input -> {:stream, &replay_reject(&1, source, input)}
-      end)
+    steps = Enum.map(inputs, &held_step(&1, source))
 
     Ordered.prepend_held(
       state,
@@ -629,10 +851,18 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
     )
   end
 
-  @spec replay_save_as({:save_as, pid(), Path.t()}, State.t()) :: State.t()
-  defp replay_save_as({:save_as, buffer, path}, state) do
-    BufferManagement.confirm_save_as(state, buffer, path)
+  @spec enqueue_saves(State.t(), [confirmed_save()]) :: State.t()
+  defp enqueue_saves(state, saves) do
+    Enum.reduce(saves, state, fn save, current ->
+      Ordered.enqueue_action(current, &BufferManagement.execute_confirmed_save_as(&1, save))
+    end)
   end
+
+  @spec held_step(PendingKeep.input(), replay_source()) :: Ordered.held_step()
+  defp held_step({:save_as, _, _, _} = save, _source),
+    do: {:unbound, &BufferManagement.execute_confirmed_save_as(&1, save)}
+
+  defp held_step(input, source), do: {:stream, &replay_reject(&1, source, input)}
 
   @spec finish_replay_frame(State.t()) :: replay_finish()
   defp finish_replay_frame(state) do
@@ -646,9 +876,14 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
          {tab, pane, buffer},
          input
        ) do
-    if active_tab_id(state) == tab and replay_document_owner?(state),
-      do: replay_document_input(state, buffer, input),
-      else: state
+    if active_tab_id(state) == tab and replay_document_owner?(state) do
+      case hold_confirmed_input(state, buffer, input) do
+        {:held, state} -> state
+        :independent -> replay_document_input(state, buffer, input)
+      end
+    else
+      state
+    end
   end
 
   defp replay_reject(state, _source, _retargeted), do: state
@@ -724,9 +959,12 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   defp replay_document_input(
          %{workspace: %{buffers: %{active: buffer}}} = state,
          buffer,
-         {:clipboard, buffer, source}
+         {:clipboard, buffer, source, text}
        ),
-       do: ClipboardPaste.replay(state, source)
+       do: ClipboardPaste.replay(state, source, text)
+
+  defp replay_document_input(state, buffer, {:ime, buffer, revision, text}),
+    do: TextCommit.replay(state, buffer, revision, text)
 
   defp replay_document_input(state, _buffer, _input), do: state
 
@@ -814,15 +1052,50 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
           State.t()
   defp finish_request(state, tab_id, id, result, feedback \\ nil) do
     if active_tab_id(state) == tab_id do
-      finish_active(state, tab_id, id, result, feedback)
+      finish_or_capture(state, tab_id, id, result, feedback)
     else
       state |> finish_inactive(tab_id, id, result) |> report_without_replay(feedback)
     end
   end
 
-  @spec finish_active(State.t(), Tab.id() | nil, reference(), result(), reject_feedback() | nil) ::
+  @spec finish_or_capture(
+          State.t(),
+          Tab.id() | nil,
+          reference(),
+          result(),
+          reject_feedback() | nil
+        ) :: State.t()
+  defp finish_or_capture(state, tab, id, result, {_, buffer, _, _} = feedback) do
+    if ClipboardPaste.capturing?(state, buffer) do
+      Ordered.on_settle(state, fn current, _ ->
+        finish_after_capture(current, tab, id, result, feedback)
+      end)
+    else
+      finish_active(state, tab, id, result, feedback)
+    end
+  end
+
+  defp finish_or_capture(state, tab, id, result, feedback),
+    do: finish_active(state, tab, id, result, feedback)
+
+  @spec finish_after_capture(State.t(), Tab.id() | nil, reference(), result(), reject_feedback()) ::
           State.t()
-  defp finish_active(state, tab_id, id, result, feedback) do
+  defp finish_after_capture(state, tab, id, result, feedback) do
+    if active_tab_id(state) == tab,
+      do: finish_active(state, tab, id, result, feedback, :after_pending_input),
+      else: finish_request(state, tab, id, result, feedback)
+  end
+
+  @spec finish_active(
+          State.t(),
+          Tab.id() | nil,
+          reference(),
+          result(),
+          reject_feedback() | nil,
+          :after_held_input | :after_pending_input
+        ) ::
+          State.t()
+  defp finish_active(state, tab_id, id, result, feedback, boundary \\ :after_held_input) do
     %{editing: vim, buffers: %{active: buffer}} = state.workspace
 
     selection = current_selection(vim, buffer, result)
@@ -833,7 +1106,7 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
 
         state
         |> put_editing(updated)
-        |> report_after_replay(tab_id, feedback, result, keep, snapshot)
+        |> report_after_replay(tab_id, feedback, result, keep, snapshot, boundary)
 
       :stale ->
         report_without_replay(state, feedback)
@@ -846,26 +1119,36 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
           reject_feedback() | nil,
           result(),
           PendingKeep.t(),
-          Router.snapshot()
+          Router.snapshot(),
+          :after_held_input | :after_pending_input
         ) ::
           State.t()
-  defp report_after_replay(state, _tab_id, nil, result, keep, snapshot) do
+  defp report_after_replay(state, _tab_id, nil, result, keep, snapshot, _boundary) do
     state
     |> report(result, keep.count, keep.continuation)
     |> Router.post_action_housekeeping(snapshot)
   end
 
-  defp report_after_replay(state, tab_id, feedback, _result, _keep, snapshot) do
+  defp report_after_replay(state, tab_id, feedback, _result, _keep, snapshot, boundary) do
     resume_ready(state, fn
+      current, :resume when boundary == :after_pending_input ->
+        Ordered.enqueue_action(current, &report_replayed_reject(&1, tab_id, feedback, snapshot))
+
       current, :resume ->
-        current
-        |> report_reject_feedback(tab_id, feedback)
-        |> Router.post_action_housekeeping(snapshot)
+        report_replayed_reject(current, tab_id, feedback, snapshot)
 
       current, :abort ->
         report_without_replay(current, feedback)
     end)
   end
+
+  @spec report_replayed_reject(State.t(), Tab.id() | nil, reject_feedback(), Router.snapshot()) ::
+          State.t()
+  defp report_replayed_reject(state, tab_id, feedback, snapshot),
+    do:
+      state
+      |> report_reject_feedback(tab_id, feedback)
+      |> Router.post_action_housekeeping(snapshot)
 
   @spec report_without_replay(State.t(), reject_feedback() | nil) :: State.t()
   defp report_without_replay(state, nil), do: state
@@ -901,7 +1184,7 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
       {saves, updated} = VimState.take_ready_saves(updated)
       context = TabContext.put_fields(context, editing: updated)
       state = install_editing_context(state, tab_bar, tab_id, context)
-      Enum.reduce(saves, state, &replay_save_as/2)
+      enqueue_saves(state, saves)
     else
       _closed_or_changed -> state
     end

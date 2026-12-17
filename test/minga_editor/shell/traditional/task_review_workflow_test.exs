@@ -41,6 +41,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
   }
 
   alias MingaEditor.Shell.Traditional.{
+    InFileReview,
     NoticeWorkflow,
     QuickfixDrawerWorkflow,
     TaskReviewWorkflow,
@@ -704,13 +705,17 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, "independent")
   end
 
-  test "canceling a running quickfix effect retains its exact writer until a definitive receipt",
-       %{state: state, buffer: buffer} do
+  test "canceling a Quickfix Reject releases only the later file, while busy locations never wait",
+       %{state: state, buffer: buffer} = ctx do
     change(buffer, @first, "first")
+    later = file_buffer(ctx, "z-later.ex", "later")
+    change(later, "later edited", "later")
     path = Buffer.file_path(buffer)
+    later_path = Buffer.file_path(later)
 
     state =
       state
+      |> add_background(later)
       |> TaskReviewWorkflow.open_quickfix()
       |> finish(:open_with_quickfix)
       |> QuickfixDrawerWorkflow.close()
@@ -727,6 +732,13 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert_receive {:local_save_before_commit, ^buffer, _temp, ^path}
 
     try do
+      assert InFileReview.rejecting_buffer?(deciding, later)
+      list = deciding.interaction.quickfix
+      assert [{^path, _, _}, {^later_path, _, _}] = Quickfix.entries(list)
+
+      move = Task.async(fn -> QuickfixWorkflow.jump(deciding, list.id, 0) end)
+      assert {:error, _} = Task.await(move, 1_000)
+
       assert :ok = EffectScheduler.cancel(scheduler, id)
 
       assert_receive {:effect_result, ^scheduler,
@@ -734,6 +746,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
       state = apply_candidate(deciding, canceled)
       refute EffectScheduler.admitted?(scheduler, id)
+      refute InFileReview.rejecting_buffer?(state, later)
+      assert {:ok, visited} = QuickfixWorkflow.jump(state, list.id, 1)
+      assert visited.workspace.buffers.active == later
 
       # The originating Buffer is busy, not the picker or the editor's UI.
       state = GuiActionHandler.dispatch(state, {:execute_command, "enter_eval"})
@@ -748,6 +763,39 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
       refute MingaEditor.Shell.Traditional.InFileReview.rejecting_buffer?(state, buffer)
       assert MessageStore.newest_matching(state.render.message_store, :info, path) != nil
       assert File.read!(path) == @original
+      assert File.read!(later_path) == "later edited"
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+  end
+
+  test "dismissing Task Review does not wait for a Reject writing the parent Buffer",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "first")
+    {state, _, _, _} = open_review(state)
+    path = Buffer.file_path(buffer)
+    controller = self()
+
+    Minga.Test.Call.replace_state(
+      buffer,
+      &put_in(&1.local_persistence.file_system_options, controller: controller)
+    )
+
+    deciding = decision(state, :task_review_reject)
+    assert_receive {:local_save_before_commit, ^buffer, _, ^path}
+
+    try do
+      close = Task.async(fn -> TaskReviewWorkflow.close(deciding) end)
+
+      closed =
+        case Task.yield(close, 1_000) do
+          {:ok, closed} -> closed
+          nil -> flunk(inspect(Process.info(close.pid, :current_stacktrace)))
+        end
+
+      assert TaskReviewWorkflow.focused(closed) == nil
+      assert closed.workspace.buffers.active == buffer
+      assert File.read!(path) == @first
     after
       send(buffer, :continue_local_save_commit)
     end

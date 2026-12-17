@@ -60,6 +60,7 @@ defmodule MingaEditor.Commands.BufferManagement do
           :save
           | {:save_quit, save_quit_origin()}
           | {:save_as, Buffer.save_intent()}
+          | {:confirmed_save_as, Buffer.save_intent(), reference()}
           | {:quit_save, QuitPrompt.origin(), [{pid(), String.t()}], String.t()}
           | {:then,
              {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil,
@@ -178,6 +179,12 @@ defmodule MingaEditor.Commands.BufferManagement do
         {:save_after_format, _buffer, _version, {:quit_save, origin, _rest, _name}}
       ),
       do: quit_origin_current?(state, origin)
+
+  def format_continuation_current?(
+        state,
+        {:save_after_format, buffer, _, {:confirmed_save_as, _, ref}}
+      ),
+      do: InFileReview.confirmed_save_current?(state, buffer, ref)
 
   def format_continuation_current?(_state, _continuation), do: true
 
@@ -333,7 +340,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec retry_application_quit_inventory(state(), non_neg_integer(), String.t(), String.t()) ::
           state()
   defp retry_application_quit_inventory(state, request_id, buffer_name, detail) do
-    if quit_prompt_blocked?(state) do
+    if quit_prompt_blocked?(state) or InFileReview.parked_input?(state) do
       prepare_application_quit_response(state, request_id, :inventory, :cancelled, 0, "", "")
     else
       case quit_prompt(state, {:application, request_id}, true) do
@@ -1130,7 +1137,7 @@ defmodule MingaEditor.Commands.BufferManagement do
          {:save_as, _request_id, buffer},
          {:save_as, path}
        ),
-       do: confirm_save_as(state, buffer, Path.expand(path))
+       do: admit_confirmed_save_as(state, {:save_as, buffer, Path.expand(path), make_ref()})
 
   defp apply_file_dialog_result(state, request, result) do
     Minga.Log.warning(
@@ -1870,10 +1877,18 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec after_review_inventory(state(), term(), (state() -> state())) :: state()
   defp after_review_inventory(state, key, operation) do
-    if InFileReview.writing?(state),
-      do:
-        EditorState.hold_review_operation(state, key, &after_review_inventory(&1, key, operation)),
-      else: operation.(state)
+    if InFileReview.document_writes_pending?(state) do
+      EditorState.hold_review_operation(state, key, &resume_review_inventory(&1, key, operation))
+    else
+      operation.(state)
+    end
+  end
+
+  @spec resume_review_inventory(state(), term(), (state() -> state())) :: state()
+  defp resume_review_inventory(state, key, operation) do
+    if InFileReview.document_writes_pending?(state),
+      do: after_review_inventory(state, key, operation),
+      else: Ordered.enqueue_action(state, &after_review_inventory(&1, key, operation))
   end
 
   # What a quit puts at stake: your unsaved files (unless `confirm_quit` is off for editor quits) and the
@@ -2144,7 +2159,7 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec resolve_application_quit(state(), non_neg_integer()) :: state()
   defp resolve_application_quit(state, request_id) do
-    if quit_prompt_blocked?(state) do
+    if quit_prompt_blocked?(state) or InFileReview.parked_input?(state) do
       prepare_application_quit_response(state, request_id, :inventory, :cancelled, 0, "", "")
     else
       case quit_prompt(state, {:application, request_id}, true) do
@@ -2528,7 +2543,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec save_quit_target(state(), pid() | nil, save_quit_origin()) :: state()
   defp save_quit_target(state, buffer, target) do
     cond do
-      InFileReview.rejecting_buffer?(state, buffer) ->
+      InFileReview.document_write_pending?(state, buffer) ->
         EditorState.hold_review_operation(
           state,
           {:save_quit, target},
@@ -2752,38 +2767,53 @@ defmodule MingaEditor.Commands.BufferManagement do
     NoticeWorkflow.publish(state, "No active buffer")
   end
 
-  @doc "Applies a confirmed native Save As in the exact review-buffer input sequence."
-  @spec confirm_save_as(state(), pid(), Path.t()) :: state()
-  def confirm_save_as(state, buffer, path) do
-    case InFileReview.defer_save_as(state, buffer, path) do
+  @spec admit_confirmed_save_as(state(), InFileReview.confirmed_save()) :: state()
+  defp admit_confirmed_save_as(state, save),
+    do: Ordered.enqueue_action(state, &route_confirmed_save_as(&1, save))
+
+  @spec route_confirmed_save_as(state(), InFileReview.confirmed_save()) :: state()
+  defp route_confirmed_save_as(state, {:save_as, buffer, path, ref} = save) do
+    case InFileReview.defer_save_as(state, save) do
       {:held, held} -> held
-      :independent -> save_buffer_as(state, buffer, path, overwrite: true)
+      :independent -> save_buffer_as(state, buffer, path, true, ref)
     end
   end
 
-  @spec save_buffer_as(state(), pid(), String.t(), overwrite: boolean()) :: state()
-  defp save_buffer_as(state, buf, path, overwrite: overwrite) when is_pid(buf) do
-    cond do
-      InFileReview.rejecting_buffer?(state, buf) ->
-        target = Path.expand(path)
+  @doc "Applies only the confirmed Buffer and path once the document action reaches its turn."
+  @spec execute_confirmed_save_as(state(), InFileReview.confirmed_save()) :: state()
+  def execute_confirmed_save_as(state, {:save_as, buffer, path, ref} = save) do
+    if InFileReview.document_write_pending?(state, buffer),
+      do: route_confirmed_save_as(state, save),
+      else: save_buffer_as(state, buffer, path, true, ref)
+  end
 
-        EditorState.hold_review_operation(state, {:save_as, buf, target, overwrite}, fn current ->
-          save_buffer_as(current, buf, target, overwrite: overwrite)
+  @spec save_buffer_as(state(), pid(), String.t(), overwrite: boolean()) :: state()
+  defp save_buffer_as(state, buf, path, overwrite: overwrite),
+    do: save_buffer_as(state, buf, Path.expand(path), overwrite, nil)
+
+  @spec save_buffer_as(state(), pid(), Path.t(), boolean(), reference() | nil) :: state()
+  defp save_buffer_as(state, buf, path, overwrite, request) do
+    cond do
+      InFileReview.document_write_pending?(state, buf) ->
+        key = {:save_as, buf, path, overwrite, request}
+
+        EditorState.hold_review_operation(state, key, fn current ->
+          Ordered.enqueue_action(current, &save_buffer_as(&1, buf, path, overwrite, request))
         end)
 
       BufferRegistry.buffer_tracked?(state, buf) ->
-        prepare_save_as(state, buf, path, overwrite)
+        prepare_save_as(state, buf, path, overwrite, request)
 
       true ->
         NoticeWorkflow.publish_failure(state, "Save As failed: original buffer is no longer open")
     end
   end
 
-  @spec prepare_save_as(state(), pid(), String.t(), boolean()) :: state()
-  defp prepare_save_as(state, buf, path, overwrite) do
-    case Buffer.prepare_save_as(buf, Path.expand(path), overwrite) do
+  @spec prepare_save_as(state(), pid(), Path.t(), boolean(), reference() | nil) :: state()
+  defp prepare_save_as(state, buf, path, overwrite, request) do
+    case Buffer.prepare_save_as(buf, path, overwrite) do
       {:ok, intent} ->
-        write_buffer_as(state, buf, intent)
+        write_buffer_as(state, buf, intent, request)
 
       {:error, :file_exists} ->
         NoticeWorkflow.publish(state, "File exists: #{Path.basename(path)} (use :w! to override)")
@@ -2800,15 +2830,16 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp save_destination_open_message(path),
     do: "Save As failed: #{Path.basename(path)} is already open in another buffer"
 
-  @spec write_buffer_as(state(), pid(), Buffer.save_intent()) :: state()
-  defp write_buffer_as(state, buf, intent) do
+  @spec write_buffer_as(state(), pid(), Buffer.save_intent(), reference() | nil) :: state()
+  defp write_buffer_as(state, buf, intent, request) do
     adopt_target_filetype(buf, intent.target)
     snapshot = Buffer.file_sync_revision(buf)
-    continuation = {:save_after_format, buf, snapshot, {:save_as, intent}}
+    action = if request, do: {:confirmed_save_as, intent, request}, else: {:save_as, intent}
+    continuation = {:save_after_format, buf, snapshot, action}
 
     case maybe_format_on_save(state, buf, continuation) do
       {:pending, state} ->
-        state
+        if request, do: InFileReview.begin_confirmed_save(state, buf, request), else: state
 
       {:rejected, state} ->
         state
@@ -2995,10 +3026,23 @@ defmodule MingaEditor.Commands.BufferManagement do
           state()
   def continue_after_format(
         state,
-        {:save_after_format, buffer, _, _} = continuation,
+        continuation,
         terminal,
         opts \\ []
       ) do
+    if format_continuation_current?(state, continuation),
+      do: complete_current_format_save(state, continuation, terminal, opts),
+      else: state
+  end
+
+  @spec complete_current_format_save(state(), save_continuation(), format_terminal(), keyword()) ::
+          state()
+  defp complete_current_format_save(
+         state,
+         {:save_after_format, buffer, _, action} = continuation,
+         terminal,
+         opts
+       ) do
     # Even a formatter failure can fall back to saving the submitted revision.
     # The exact receipt may arrive while Reject has that Buffer's mailbox.
     terminal = if InFileReview.rejecting_buffer?(state, buffer), do: :stale, else: terminal
@@ -3009,7 +3053,12 @@ defmodule MingaEditor.Commands.BufferManagement do
         _ -> opts
       end
 
-    elem(finish_save_continuation(state, continuation, terminal, opts), 1)
+    {_result, state} = finish_save_continuation(state, continuation, terminal, opts)
+
+    case action do
+      {:confirmed_save_as, _, ref} -> InFileReview.settle_confirmed_save(state, buffer, ref)
+      _ -> state
+    end
   end
 
   @spec finish_save_continuation(state(), save_continuation(), format_terminal(), keyword()) ::
@@ -3284,6 +3333,9 @@ defmodule MingaEditor.Commands.BufferManagement do
       {:error, state}
     end
   end
+
+  defp save_continued(state, buf, snapshot, {:confirmed_save_as, intent, _ref}, opts),
+    do: save_continued(state, buf, snapshot, {:save_as, intent}, opts)
 
   defp save_continued(state, buf, snapshot, {:save_as, intent}, opts) do
     case save_with_snapshot(

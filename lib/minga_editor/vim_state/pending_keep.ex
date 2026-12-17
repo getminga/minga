@@ -13,8 +13,9 @@ defmodule MingaEditor.VimState.PendingKeep do
           {:key, ChangeRecorder.key()}
           | {:command, pid(), Minga.Mode.command()}
           | {:paste, pid(), String.t()}
-          | {:clipboard, pid() | nil, tuple()}
-          | {:save_as, pid(), Path.t()}
+          | {:clipboard, pid(), tuple(), String.t()}
+          | {:ime, pid(), {non_neg_integer(), non_neg_integer()}, String.t()}
+          | MingaEditor.Shell.Traditional.InFileReview.confirmed_save()
 
   @enforce_keys [:id, :buffer, :count, :continuation, :repeat_revision, :input]
   defstruct @enforce_keys

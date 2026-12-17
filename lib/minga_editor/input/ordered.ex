@@ -103,6 +103,13 @@ defmodule MingaEditor.Input.Ordered do
 
   def await(state, _key, _timeout, _abandon), do: state
 
+  @doc "Runs an accepted exact action after input already in the stream, including nested waits."
+  @spec enqueue_action(State.t(), continuation()) :: State.t()
+  def enqueue_action(%{interaction: %{ordered_input: order}} = state, action) do
+    event = {{:held_input, action}, :unbound, order.epoch}
+    put(state, %{order | queue: :queue.in(event, order.queue)})
+  end
+
   @type held_step :: {:stream | :unbound, continuation()}
 
   @doc "Prepends admitted physical steps and exact confirmed actions, outside command expansions."

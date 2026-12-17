@@ -134,6 +134,15 @@ defmodule MingaEditor.State do
   def put_keep_requests(%__MODULE__{} = state, requests),
     do: %{state | interaction: Interaction.put_keep_requests(state.interaction, requests)}
 
+  @doc "Installs the exact confirmed Save As owner and the physical input it holds."
+  @spec put_confirmed_save(
+          t(),
+          pid(),
+          MingaEditor.Shell.Traditional.InFileReview.save_state() | nil
+        ) :: t()
+  def put_confirmed_save(%__MODULE__{} = state, buffer, entry),
+    do: %{state | interaction: Interaction.put_confirmed_save(state.interaction, buffer, entry)}
+
   @doc "Reserves Buffers under the exact request that owns each review receipt."
   @spec reserve_review_writer(t(), reference() | pid(), %{pid() => Path.t()}) :: t()
   def reserve_review_writer(%__MODULE__{} = state, owner, files),

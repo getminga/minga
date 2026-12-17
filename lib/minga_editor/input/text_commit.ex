@@ -38,11 +38,10 @@ defmodule MingaEditor.Input.TextCommit do
     reader = state.render.text_interaction_reader
 
     if reader && is_pid(buffer) && FocusOwner.document_keyboard?(state) &&
-         FocusOwner.derive(state).window_id == window_id &&
-         not InFileReview.rejecting_buffer?(state, buffer) do
+         FocusOwner.derive(state).window_id == window_id do
       case Reader.source_revision(reader, window_id, presentation_id) do
         {:ok, {^buffer, version, sequence}} when is_integer(sequence) ->
-          commit_to_source(state, buffer, version, sequence, text)
+          admit_presented_text(state, buffer, version, sequence, text)
 
         _stale ->
           state
@@ -50,6 +49,23 @@ defmodule MingaEditor.Input.TextCommit do
     else
       state
     end
+  end
+
+  @spec admit_presented_text(State.t(), pid(), non_neg_integer(), non_neg_integer(), String.t()) ::
+          State.t()
+  defp admit_presented_text(state, buffer, version, sequence, text) do
+    case InFileReview.defer_reject_input(state, buffer, {:ime, buffer, {version, sequence}, text}) do
+      {:held, state} -> state
+      :independent -> commit_to_source(state, buffer, version, sequence, text)
+    end
+  end
+
+  @doc "Revalidates a text commit whose exact presentation was admitted before a write."
+  @spec replay(State.t(), pid(), {non_neg_integer(), non_neg_integer()}, String.t()) :: State.t()
+  def replay(state, buffer, {version, sequence}, text) do
+    if FocusOwner.document_keyboard?(state),
+      do: commit_to_source(state, buffer, version, sequence, text),
+      else: state
   end
 
   defp commit_to_source(state, buffer, version, sequence, text) do

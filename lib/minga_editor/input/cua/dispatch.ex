@@ -28,6 +28,7 @@ defmodule MingaEditor.Input.CUA.Dispatch do
   alias MingaEditor.FocusTree.Node, as: FocusNode
   alias MingaEditor.Input.Paste
   alias MingaEditor.Mouse
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.State, as: EditorState
 
   @impl true
@@ -37,7 +38,10 @@ defmodule MingaEditor.Input.CUA.Dispatch do
     if Minga.Editing.prompt_mode?(state) do
       MingaEditor.Input.ModeFSM.handle_key(state, codepoint, modifiers)
     else
-      dispatch_document_key(state, codepoint, modifiers)
+      case InFileReview.defer_key(state, codepoint, modifiers) do
+        {:held, state} -> {:handled, state}
+        :independent -> dispatch_document_key(state, codepoint, modifiers)
+      end
     end
   end
 

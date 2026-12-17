@@ -1883,7 +1883,7 @@ defmodule MingaEditor do
   @lsp_format_timer_tags [:lsp_format_spinner, :lsp_format_cancellable, :lsp_format_timeout]
 
   def handle_info({tag, _ref} = msg, state) when tag in @lsp_format_timer_tags do
-    {:noreply, LspEventHandler.dispatch(state, msg)}
+    {:noreply, state |> LspEventHandler.dispatch(msg) |> observe_input_focus()}
   end
 
   @lsp_debounce_atoms [:inlay_hint_scroll_debounce, :document_highlight_debounce]
@@ -2249,11 +2249,12 @@ defmodule MingaEditor do
   # request's domain handler. The Editor has no resource- or lane-specific switch.
   def handle_info({:effect_lifecycle, %Outcome{} = outcome}, state) do
     {new_state, final_outcome} = apply_effect_lifecycle(state, outcome)
-    {:noreply, maybe_render_effect_outcome(new_state, final_outcome)}
+    {:noreply, new_state |> drain_input() |> maybe_render_effect_outcome(final_outcome)}
   end
 
   def handle_info(:resume_review_operations, state) do
-    {:noreply, state |> InFileReview.resume_operations() |> Renderer.render_or_async()}
+    {:noreply,
+     state |> InFileReview.resume_operations() |> drain_input() |> Renderer.render_or_async()}
   end
 
   def handle_info({:review_writer_settled, relay, receipts}, state) when is_pid(relay) do
@@ -2482,7 +2483,7 @@ defmodule MingaEditor do
       if Outcome.terminal?(final_outcome),
         do: EffectScheduler.finalize(scheduler, final_outcome)
 
-      {:noreply, maybe_render_effect_outcome(new_state, final_outcome)}
+      {:noreply, new_state |> drain_input() |> maybe_render_effect_outcome(final_outcome)}
     else
       _not_current -> {:noreply, state}
     end
