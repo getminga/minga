@@ -1067,6 +1067,10 @@ fn read_exact_or_eof<R: Read>(reader: &mut R, mut buf: &mut [u8]) -> io::Result<
 }
 
 #[cfg(test)]
+#[path = "../../minga-parser-core/src/test_support.rs"]
+mod test_support;
+
+#[cfg(test)]
 mod tests {
     use std::io::Cursor;
 
@@ -1079,8 +1083,28 @@ mod tests {
         TextobjectKind, encode_packet_into, types::MAX_NODE_TYPE_NAME_BYTES,
     };
 
+    use super::test_support::{Json, base64_decode, parse_json};
     use super::*;
     use crate::query_loader::{self, QueryType};
+
+    const BEAM_TO_PARSER_JSON: &str =
+        include_str!("../../../test/fixtures/protocol_golden/beam_to_parser.json");
+    const PARSER_TO_BEAM_JSON: &str =
+        include_str!("../../../test/fixtures/protocol_golden/parser_to_beam.json");
+
+    fn fixture_payload(fixture: &Json) -> Vec<u8> {
+        base64_decode(fixture.get("payload").and_then(Json::as_str).unwrap()).unwrap()
+    }
+
+    fn named_payload(fixtures: &Json, name: &str) -> Vec<u8> {
+        let fixture = fixtures
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|fixture| fixture.get("name").and_then(Json::as_str) == Some(name))
+            .unwrap_or_else(|| panic!("missing parser fixture {name}"));
+        fixture_payload(fixture)
+    }
 
     fn encode_command_bytes(cmd: &ParserCommand) -> Vec<u8> {
         let mut out = Vec::new();
@@ -1415,6 +1439,94 @@ mod tests {
     }
 
     #[test]
+    fn port_unknown_and_repeated_language_preparation_is_silent() {
+        let commands = parse_json(BEAM_TO_PARSER_JSON).unwrap();
+        let events = parse_json(PARSER_TO_BEAM_JSON).unwrap();
+        let prepare_elixir = named_payload(&commands, "prepare_language.typical");
+        let mut rt = ParserRuntime::new();
+        let mut sink = RecordingSink::default();
+        rt.run_packet(&prepare_elixir, &mut sink);
+
+        let mut packet = named_payload(&commands, "prepare_language.multibyte");
+        packet.extend_from_slice(&prepare_elixir);
+        packet.extend_from_slice(&encode_command_bytes(&ParserCommand::QueryLanguageAt(
+            QueryLanguageAt {
+                buffer_id: BARRIER_BUFFER_ID,
+                request_id: 1,
+                byte_offset: 0,
+            },
+        )));
+        rt.run_packet(&packet, &mut sink);
+        assert_eq!(
+            sink.frames,
+            [named_payload(&events, "language_at_response.empty")]
+        );
+    }
+
+    #[test]
+    fn port_buffer_lifecycle_matches_golden_frames() {
+        let commands = parse_json(BEAM_TO_PARSER_JSON).unwrap();
+        let events = parse_json(PARSER_TO_BEAM_JSON).unwrap();
+        let insert = named_payload(&commands, "edit_buffer.single_insert_utf8");
+        let delete = named_payload(&commands, "edit_buffer.single_delete");
+
+        let mut rt = ParserRuntime::new();
+        let register_and_parse = |rt: &mut ParserRuntime, source: &[u8]| {
+            run_cmds(
+                rt,
+                &[
+                    ParserCommand::SetLanguage(SetLanguage {
+                        buffer_id: 7,
+                        name: b"elixir".to_vec(),
+                    }),
+                    ParserCommand::ParseBuffer(ParseBuffer {
+                        buffer_id: 7,
+                        version: 3,
+                        source: source.to_vec(),
+                    }),
+                ],
+            )
+        };
+        let complete = named_payload(&events, "parse_complete.typical");
+        let initial = register_and_parse(&mut rt, b"# a # 123456789\n");
+        assert_eq!(initial.last(), Some(&complete));
+
+        let mut edit_sink = RecordingSink::default();
+        rt.run_packet(&insert, &mut edit_sink);
+        assert_eq!(
+            edit_sink.frames.last().map(Vec::as_slice),
+            Some(&[minga_parser_core::OP_PARSE_COMPLETE, 0, 0, 0, 7, 0, 0, 0, 2][..])
+        );
+        edit_sink.frames.clear();
+        rt.run_packet(&delete, &mut edit_sink);
+        assert_eq!(edit_sink.frames.last(), Some(&complete));
+        assert_eq!(rt.buffers[&7].source, "# a λ\n# 189\n".as_bytes());
+
+        // Late work in the same packet must not see or recreate the released tree.
+        let mut packet = named_payload(&commands, "close_buffer.typical");
+        packet.extend_from_slice(&insert);
+        packet.extend_from_slice(&encode_command_bytes(&ParserCommand::QueryLanguageAt(
+            QueryLanguageAt {
+                buffer_id: 7,
+                request_id: 1,
+                byte_offset: 0,
+            },
+        )));
+        let mut late = RecordingSink::default();
+        rt.run_packet(&packet, &mut late);
+        let [log, reparse, lang] = late.frames.as_slice() else {
+            panic!("unexpected late-work frames: {:?}", late.frames);
+        };
+        assert_eq!(log[0], minga_parser_core::OP_LOG_MESSAGE);
+        assert_eq!(*reparse, named_payload(&events, "request_reparse.typical"));
+        assert_eq!(*lang, named_payload(&events, "language_at_response.empty"));
+        assert!(!rt.buffers.contains_key(&7));
+
+        let reopened = register_and_parse(&mut rt, b"# fresh\n");
+        assert_eq!(reopened.last(), Some(&complete));
+    }
+
+    #[test]
     fn port_stale_edit_sends_request_reparse_and_valid_edit_updates_source() {
         let mut rt = ParserRuntime::new();
         let _ = run_cmds(
@@ -1432,11 +1544,10 @@ mod tests {
             ],
         );
 
-        let frames_ok = run_cmds(
-            &mut rt,
-            &[ParserCommand::EditBuffer(EditBuffer {
+        let replace_number = |version| {
+            ParserCommand::EditBuffer(EditBuffer {
                 buffer_id: 1,
-                version: 2,
+                version,
                 edits: vec![EditDelta {
                     start_byte: 4,
                     old_end_byte: 5,
@@ -1449,8 +1560,9 @@ mod tests {
                     new_end_col: 6,
                     text: b"42".to_vec(),
                 }],
-            })],
-        );
+            })
+        };
+        let frames_ok = run_cmds(&mut rt, &[replace_number(2)]);
         assert_eq!(
             frames_ok.last().unwrap()[0],
             minga_parser_core::OP_PARSE_COMPLETE
@@ -1476,10 +1588,63 @@ mod tests {
                 }],
             })],
         );
-        assert_eq!(frames_stale[0][0], minga_parser_core::OP_LOG_MESSAGE);
-        assert_eq!(frames_stale[1][0], minga_parser_core::OP_REQUEST_REPARSE);
-        assert!(rt.buffers.get(&1).unwrap().source.is_empty());
-        assert!(rt.buffers.get(&1).unwrap().tree.is_none());
+        let reparse = encode_request_reparse_fixed(&RequestReparse { buffer_id: 1 });
+        let [log, reply] = frames_stale.as_slice() else {
+            panic!("unexpected stale-edit frames: {frames_stale:?}");
+        };
+        assert_eq!(log[0], minga_parser_core::OP_LOG_MESSAGE);
+        assert_eq!(reply.as_slice(), reparse);
+        assert!(rt.buffers[&1].source.is_empty());
+        assert!(rt.buffers[&1].tree.is_none());
+
+        // Losing the base does not remove the slot's registration. A query must
+        // still answer, and even an edit with no deltas cannot establish a base.
+        let unavailable = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::RequestIndent(RequestIndent {
+                    buffer_id: 1,
+                    request_id: 17,
+                    line: 0,
+                }),
+                ParserCommand::EditBuffer(EditBuffer {
+                    buffer_id: 1,
+                    version: 4,
+                    edits: Vec::new(),
+                }),
+            ],
+        );
+        let [indent, log, reply] = unavailable.as_slice() else {
+            panic!("unexpected frames without a parse base: {unavailable:?}");
+        };
+        assert_eq!(indent.as_slice(), encode_indent_unavailable_fixed(17));
+        assert_eq!(log[0], minga_parser_core::OP_LOG_MESSAGE);
+        assert_eq!(reply.as_slice(), reparse);
+
+        let restored = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::ParseBuffer(ParseBuffer {
+                    buffer_id: 1,
+                    version: 5,
+                    source: b"y = 7\n".to_vec(),
+                }),
+                replace_number(6),
+            ],
+        );
+        let completions: Vec<_> = restored
+            .iter()
+            .map(Vec::as_slice)
+            .filter(|frame| frame[0] == minga_parser_core::OP_PARSE_COMPLETE)
+            .collect();
+        assert_eq!(
+            completions,
+            [5, 6].map(|version| encode_parse_complete_fixed(&ParseComplete {
+                buffer_id: 1,
+                version,
+            }))
+        );
+        assert_eq!(rt.buffers[&1].source, b"y = 42\n");
     }
 
     #[test]
@@ -1634,63 +1799,44 @@ mod tests {
     }
 
     #[test]
-    fn port_request_indent_returns_unavailable_for_missing_tree_or_truncated_with_id() {
+    fn port_correlated_indent_unavailable_matches_golden_frames() {
+        let fixtures = parse_json(include_str!(
+            "../../../test/fixtures/protocol_golden/parser_indent_unavailable.json"
+        ))
+        .unwrap();
         let mut rt = ParserRuntime::new();
-        // Missing buffer -> 5-byte unavailable indent_result.
-        let missing = run_cmds(
+        run_cmds(
             &mut rt,
-            &[ParserCommand::RequestIndent(RequestIndent {
-                buffer_id: 500,
-                request_id: 11,
-                line: 0,
+            &[ParserCommand::SetLanguage(SetLanguage {
+                buffer_id: 1,
+                name: b"elixir".to_vec(),
             })],
         );
-        assert_eq!(missing.len(), 1);
-        assert_eq!(missing[0], encode_indent_unavailable_fixed(11).to_vec());
 
-        // Language set but not parsed yet (no tree) -> 5-byte unavailable indent_result.
-        let unparsed = run_cmds(
-            &mut rt,
-            &[
-                ParserCommand::SetLanguage(SetLanguage {
-                    buffer_id: 1,
-                    name: b"elixir".to_vec(),
-                }),
-                ParserCommand::RequestIndent(RequestIndent {
-                    buffer_id: 1,
-                    request_id: 12,
-                    line: 0,
-                }),
-            ],
-        );
-        assert_eq!(unparsed.len(), 1);
-        assert_eq!(unparsed[0], encode_indent_unavailable_fixed(12).to_vec());
+        for fixture in fixtures.as_array().unwrap() {
+            let name = fixture.get("name").and_then(Json::as_str).unwrap();
+            let request_id = fixture
+                .get("expected")
+                .and_then(|expected| expected.get("RequestID"))
+                .and_then(Json::as_u64)
+                .and_then(|id| u32::try_from(id).ok())
+                .unwrap();
+            let payload = fixture_payload(fixture);
 
-        // Truncated request_indent carrying its full 4-byte request_id -> 5-byte unavailable indent_result.
-        let mut sink = RecordingSink::default();
-        let truncated_with_id = [
-            OP_REQUEST_INDENT,
-            0,
-            0,
-            0,
-            1, // buffer_id
-            0x00,
-            0x00,
-            0x00,
-            0x2A, // request_id = 42
-            0x00, // truncated line byte
-        ];
-        rt.run_packet(&truncated_with_id, &mut sink);
-        assert_eq!(sink.frames.len(), 2);
-        assert_eq!(sink.frames[0][0], minga_parser_core::OP_LOG_MESSAGE);
-        assert_eq!(sink.frames[1], encode_indent_unavailable_fixed(42).to_vec());
-
-        // Truncated request_indent with incomplete request_id -> no indent_result invented.
-        let mut short_sink = RecordingSink::default();
-        let truncated_short_id = [OP_REQUEST_INDENT, 0, 0, 0, 1, 0x00, 0x2A];
-        rt.run_packet(&truncated_short_id, &mut short_sink);
-        assert_eq!(short_sink.frames.len(), 1);
-        assert_eq!(short_sink.frames[0][0], minga_parser_core::OP_LOG_MESSAGE);
+            // Both an unregistered buffer and a registered buffer without a tree reply.
+            for buffer_id in [500, 1] {
+                let frames = run_cmds(
+                    &mut rt,
+                    &[ParserCommand::RequestIndent(RequestIndent {
+                        buffer_id,
+                        request_id,
+                        line: 0,
+                    })],
+                );
+                assert_eq!(frames.len(), 1, "{name}: buffer {buffer_id}");
+                assert_eq!(frames[0], payload, "{name}: buffer {buffer_id}");
+            }
+        }
     }
 
     fn parse_ancestor_fixture(rt: &mut ParserRuntime, language: &[u8], source: Vec<u8>) {
@@ -1946,69 +2092,128 @@ mod tests {
     }
 
     #[test]
-    fn port_budget_exceeded_parse_and_request_behavior() {
-        let mut big_elixir = String::from("defmodule A do\n");
+    fn port_budget_exceeded_matches_goldens_and_isolates_stopped_parse() {
+        let events = parse_json(PARSER_TO_BEAM_JSON).unwrap();
+        let mut source = String::from("defmodule A do\n");
         for i in 0..80 {
-            big_elixir.push_str(&format!("  def f{i}(x), do: x + {i}\n"));
+            source.push_str(&format!("  def f{i}(x), do: x + {i}\n"));
         }
-        big_elixir.push_str("end\n");
+        source.push_str("end\n");
 
         let mut rt = ParserRuntime::new();
-        let _ = run_cmds(
-            &mut rt,
-            &[
-                ParserCommand::SetLanguage(SetLanguage {
-                    buffer_id: 5,
-                    name: b"elixir".to_vec(),
-                }),
-                ParserCommand::ParseBuffer(ParseBuffer {
-                    buffer_id: 5,
-                    version: 1,
-                    source: big_elixir.as_bytes().to_vec(),
-                }),
-            ],
-        );
+        for buffer_id in [7, 8] {
+            run_cmds(
+                &mut rt,
+                &[
+                    ParserCommand::SetLanguage(SetLanguage {
+                        buffer_id,
+                        name: b"elixir".to_vec(),
+                    }),
+                    ParserCommand::ParseBuffer(ParseBuffer {
+                        buffer_id,
+                        version: 1,
+                        source: source.as_bytes().to_vec(),
+                    }),
+                ],
+            );
+        }
 
+        // Use the production budget checks, but stop by check count rather than wall time.
         rt.hl.budget.set_checks_left(0);
         let mut sink = RecordingSink::default();
-        // Call dispatch directly after priming deterministic check limit without clearing frame budget.
         rt.dispatch_command(
             &ParserCommandRef::RequestDocumentSymbols(RequestDocumentSymbols {
-                buffer_id: 5,
-                request_id: 88,
+                buffer_id: 7,
+                request_id: 42,
             }),
             &mut sink,
         );
-        assert_eq!(sink.frames.len(), 1);
-        assert_eq!(sink.frames[0][0], minga_parser_core::OP_BUDGET_EXCEEDED);
-        assert_eq!(sink.frames[0][1], BudgetSubject::Request.to_wire());
-        assert!(rt.buffers.get(&5).unwrap().tree.is_some());
+        // Match-item can still traverse the preserved tree with the exhausted budget.
+        rt.dispatch_command(
+            &ParserCommandRef::RequestMatchItem(RequestMatchItem {
+                buffer_id: 7,
+                request_id: 43,
+                row: 1,
+                col: 8,
+            }),
+            &mut sink,
+        );
+        let (matched, matched_len) = encode_match_item_result_fixed(&MatchItemResult {
+            request_id: 43,
+            position: Some(minga_parser_core::Position { row: 1, col: 10 }),
+        });
+        let [exceeded, reply] = sink.frames.as_slice() else {
+            panic!(
+                "unexpected budget-exhausted request frames: {:?}",
+                sink.frames
+            );
+        };
+        assert_eq!(*exceeded, named_payload(&events, "budget_exceeded.request"));
+        assert_eq!(reply.as_slice(), &matched[..matched_len]);
+        assert!(rt.buffers[&7].tree.is_some());
 
-        // Stopped parse discards the buffer's tree and emits BudgetExceeded(Parse).
         rt.hl.budget.set_checks_left(0);
-        let mut parse_sink = RecordingSink::default();
+        sink.frames.clear();
         rt.dispatch_command(
             &ParserCommandRef::ParseBuffer(ParseBufferRef {
-                buffer_id: 5,
-                version: 2,
-                source: big_elixir.as_bytes(),
+                buffer_id: 7,
+                version: 3,
+                source: source.as_bytes(),
             }),
-            &mut parse_sink,
+            &mut sink,
         );
-        assert_eq!(parse_sink.frames.len(), 1);
+        // A barrier in the still-exhausted frame must answer without a budget check.
+        rt.dispatch_command(
+            &ParserCommandRef::QueryLanguageAt(QueryLanguageAt {
+                buffer_id: BARRIER_BUFFER_ID,
+                request_id: 1,
+                byte_offset: 0,
+            }),
+            &mut sink,
+        );
         assert_eq!(
-            parse_sink.frames[0][0],
-            minga_parser_core::OP_BUDGET_EXCEEDED
+            sink.frames,
+            [
+                named_payload(&events, "budget_exceeded.parse"),
+                named_payload(&events, "language_at_response.empty"),
+            ]
         );
-        assert_eq!(parse_sink.frames[0][1], BudgetSubject::Parse.to_wire());
-        assert!(rt.buffers.get(&5).unwrap().tree.is_none());
+        assert!(rt.buffers[&7].tree.is_none());
 
-        // SetBudget cleared at start of next normal frame.
-        let frames_ok = run_cmds(
+        // The next packet still sees an unusable tree, but the same registration
+        // can complete a full reparse with the same version and a fresh budget.
+        let recovered = run_cmds(
             &mut rt,
-            &[ParserCommand::SetBudget(SetBudget { milliseconds: 5000 })],
+            &[
+                ParserCommand::RequestIndent(RequestIndent {
+                    buffer_id: 7,
+                    request_id: 44,
+                    line: 0,
+                }),
+                ParserCommand::ParseBuffer(ParseBuffer {
+                    buffer_id: 7,
+                    version: 3,
+                    source: source.into_bytes(),
+                }),
+            ],
         );
-        assert!(frames_ok.is_empty());
+        assert_eq!(
+            recovered.first().map(Vec::as_slice),
+            Some(&encode_indent_unavailable_fixed(44)[..])
+        );
+        assert_eq!(
+            recovered.last(),
+            Some(&named_payload(&events, "parse_complete.typical"))
+        );
+
+        // Stopping and reparsing buffer 7 did not discard buffer 8's tree.
+        let next = run_cmds(&mut rt, &[ancestor_request(8, 45, 1, 6)]);
+        let [reply] = next.as_slice() else {
+            panic!("unexpected frames after budget stop: {next:?}");
+        };
+        assert_eq!(reply[0], minga_parser_core::OP_ANCESTOR_CHAIN_RESULT);
+        assert_eq!(reply[1..5], 45u32.to_be_bytes());
+        assert!(reply.len() > 9, "the other buffer lost its tree");
     }
 
     #[test]
