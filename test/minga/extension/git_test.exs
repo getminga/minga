@@ -139,13 +139,14 @@ defmodule Minga.Extension.GitTest do
   describe "a checkout of another repository" do
     @describetag :tmp_dir
 
-    # Two repositories that each tag a different commit `v1`.
+    # Two repositories that each tag a different commit `v1`, named `extension` and `extension.git` side by side, so
+    # their locators differ only by the `.git` suffix.
     setup %{tmp_dir: tmp_dir} do
       identity = ~w(-c user.email=test@example.com -c user.name=Test -c commit.gpgsign=false)
 
       repos =
         for label <- ["first", "second"], into: %{} do
-          repo = Path.join(tmp_dir, label)
+          repo = Path.join(tmp_dir, %{"first" => "extension", "second" => "extension.git"}[label])
           File.mkdir_p!(repo)
 
           git = fn args ->
@@ -190,8 +191,9 @@ defmodule Minga.Extension.GitTest do
       assert ExtGit.cloned?(ctx.name, second, data_dir: ctx.data_dir)
       refute ExtGit.cloned?(ctx.name, first, data_dir: ctx.data_dir)
 
-      # The same repository written with a trailing slash is the same source.
-      assert ExtGit.cloned?(ctx.name, %{second | url: second.url <> "/"}, data_dir: ctx.data_dir)
+      # Switching back to `extension` from `extension.git` checks out the first repository's commit again.
+      assert {:ok, ^dest} = ExtGit.ensure_cloned(ctx.name, first, data_dir: ctx.data_dir)
+      assert checkout_head(dest) == ctx.repos["first"].commit
     end
 
     test "an older checkout that recorded only its pin is checked against the configured repository",

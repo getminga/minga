@@ -150,15 +150,11 @@ defmodule Minga.Extension.Git do
   defp source_key(%{url: url} = git_opts),
     do: normalize_url(url) <> "\n" <> (Map.get(git_opts, :ref) || "")
 
-  # The same repository written with or without a trailing slash or `.git` is one source.
+  # The locator is compared exactly, apart from surrounding whitespace: `repo` and `repo.git`, or a path with and
+  # without a trailing slash, can name different repositories, so two spellings count as two sources. A config
+  # that switches spelling costs one reclone, never the wrong code.
   @spec normalize_url(String.t()) :: String.t()
-  defp normalize_url(url) do
-    url
-    |> String.trim()
-    |> String.trim_trailing("/")
-    |> String.replace_suffix(".git", "")
-    |> String.trim_trailing("/")
-  end
+  defp normalize_url(url), do: String.trim(url)
 
   # Whether an existing checkout is the source `git_opts` names, asking only the local repository: its `origin` is
   # the configured repository and its `HEAD` is the pinned commit.
