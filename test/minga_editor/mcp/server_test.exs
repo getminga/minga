@@ -25,7 +25,7 @@ defmodule MingaEditor.MCP.ServerTest do
   setup do
     base =
       Path.join(
-        System.tmp_dir!(),
+        Minga.Test.TempDir.root!(),
         "minga-mcp-test-#{System.unique_integer([:positive])}"
       )
 

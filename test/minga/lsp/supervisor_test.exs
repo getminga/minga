@@ -43,7 +43,7 @@ defmodule Minga.LSP.SupervisorTest do
   describe "ensure_client/3" do
     test "starts and lists one ready client per server and root", %{supervisor: sup} do
       config = MockLSPServer.server_config()
-      root1 = System.tmp_dir!()
+      root1 = Minga.Test.TempDir.root!()
       root2 = Minga.Test.TempDir.create!()
 
       {:ok, pid1} = LSPSupervisor.ensure_client(sup, config, root1)
@@ -245,7 +245,7 @@ defmodule Minga.LSP.SupervisorTest do
   describe "restart_all_clients/1" do
     test "restarts each running server root pair", %{supervisor: sup} do
       config = MockLSPServer.server_config()
-      root1 = System.tmp_dir!()
+      root1 = Minga.Test.TempDir.root!()
       root2 = Minga.Test.TempDir.create!()
 
       {:ok, pid1} = LSPSupervisor.ensure_client(sup, config, root1)

@@ -28,7 +28,7 @@ defmodule Minga.LSP.ClientTest do
       start_supervised!(
         {Client,
          server_config: MockLSPServer.server_config(),
-         root_path: System.tmp_dir!(),
+         root_path: Minga.Test.TempDir.root!(),
          diagnostics: shared_diag},
         id: :shared_client
       )
@@ -99,7 +99,9 @@ defmodule Minga.LSP.ClientTest do
       client =
         start_supervised!(
           {Client,
-           server_config: server_config, root_path: System.tmp_dir!(), diagnostics: diag_server}
+           server_config: server_config,
+           root_path: Minga.Test.TempDir.root!(),
+           diagnostics: diag_server}
         )
 
       wait_until_ready(client)
@@ -130,7 +132,8 @@ defmodule Minga.LSP.ClientTest do
       client =
         start_supervised!(
           Supervisor.child_spec(
-            {Client, server_config: MockLSPServer.server_config(), root_path: System.tmp_dir!()},
+            {Client,
+             server_config: MockLSPServer.server_config(), root_path: Minga.Test.TempDir.root!()},
             id: :default_diagnostics_lsp_client
           )
         )
@@ -288,7 +291,9 @@ defmodule Minga.LSP.ClientTest do
         start_supervised!(
           Supervisor.child_spec(
             {Client,
-             server_config: config, root_path: System.tmp_dir!(), diagnostics: diag_server},
+             server_config: config,
+             root_path: Minga.Test.TempDir.root!(),
+             diagnostics: diag_server},
             id: :silent_lsp_client
           )
         )
@@ -337,7 +342,7 @@ defmodule Minga.LSP.ClientTest do
           Supervisor.child_spec(
             {Client,
              server_config: MockLSPServer.server_config(),
-             root_path: System.tmp_dir!(),
+             root_path: Minga.Test.TempDir.root!(),
              diagnostics: second_diagnostics},
             id: :second_diagnostics_lsp_client
           )
