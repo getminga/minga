@@ -1244,6 +1244,9 @@ See [Session Recovery](SESSION-RECOVERY.md) for the save, restart, interruption,
 Ordinary and retained Agent shell output use the same demand-driven byte transport. `MingaAgent.Tools.Shell.OutputReader` grants one bounded read from a private FIFO at a time. Retained output waits for `ArtifactStore` to admit the previous bytes before requesting more.
 The FIFO reader never starts or signals the command. The operation's linked Port owns a native helper that keeps the process-group leader's identity until the FIFO reader confirms EOF and the shell has exited.
 Timeout or loss of the controlling Port stops the process group with TERM followed by KILL. This does not contain descendants that deliberately leave the group.
+
+Runner-managed launches also wait for proof that their checkout writers have stopped. The launcher registers a command's process group before it can write. On Linux, a Bubblewrap launch also registers the process that owns its PID namespace, because the sandbox can still have a live writer after the outer launcher exits. If custody cannot confirm exit, it preserves the checkout and reports that drain did not settle.
+
 Quota, storage, reader and deadline failures retain only the durably admitted prefix and report an incomplete capture.
 See [Remote Agents](REMOTE_AGENTS.md#recover-complete-shell-output) for paged retrieval after compaction and session reload.
 
