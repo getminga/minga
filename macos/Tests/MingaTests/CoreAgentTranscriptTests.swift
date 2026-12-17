@@ -196,6 +196,74 @@ struct CoreAgentTranscriptTests {
         #expect(peekState.transcript.messages.isEmpty)
     }
 
+    @Test("tool calls and approvals carry the line counts, start time, Stop key and filename their update's details companion gave them")
+    func detailsReachTheirEntries() throws {
+        let (harness, dispatcher, gui) = makeFeed()
+        let step = Wire.ToolStep(text: "Editing", state: 1, diffCounts: .init(added: 3, removed: 0), startedAtUnixMs: 1_800_000_000_000, stopKey: "\u{2318}.")
+        let approval = Wire.ApprovalOffer(
+            accessLines: [], ruleText: "", actions: [Wire.ApprovalAction(key: "y", decision: .approve, label: "Allow once")],
+            filename: "lib/\u{3bb}.ex", diffCounts: .init(added: 0, removed: 2)
+        )
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(model: "m")
+            + TranscriptWire.agentTranscript(.fullReplace, epoch: 4, [
+                user(1, "edit it"),
+                .toolCall(id: 2, name: "edit_file", summary: "lib/a.ex", status: 0, isError: false, collapsed: false,
+                          autoApprovedScope: 0, durationMs: 0, result: "", previewKind: 0, previewLines: [], step: step),
+                .approvalToolCall(id: 3, name: "edit_file", summary: "lib/b.ex", toolCallId: "t", sessionId: "s", requestId: "r",
+                                  previewKind: 0, previewLines: [], offer: approval),
+                .toolCall(id: 4, name: "read_file", summary: "lib/c.ex", status: 1, isError: false, collapsed: false,
+                          autoApprovedScope: 0, durationMs: 9, result: "ok", previewKind: 0, previewLines: []),
+            ]))
+        let messages = gui.agentChatState.messages
+        #expect(messages.count == 4)
+        guard case .toolCall(_, _, _, _, _, _, _, _, _, _, _, _, _, let held) = messages[1] else { Issue.record("a tool call"); return }
+        #expect(held == step)
+        guard case .approvalToolCall(_, _, _, _, _, _, _, _, let offer) = messages[2] else { Issue.record("an approval"); return }
+        #expect(offer == approval)
+        guard case .toolCall(_, _, _, _, _, _, _, _, _, _, _, _, _, let plain) = messages[3] else { Issue.record("a tool call"); return }
+        #expect(plain == Wire.ToolStep(), "a message no detail names has none")
+
+        // A streaming patch resends the running tool without details; the approval it keeps keeps its own.
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: TranscriptWire.agentTranscript(
+            .append(trimFront: 0, baseCount: 1), epoch: 4, [
+                .toolCall(id: 2, name: "edit_file", summary: "lib/a.ex", status: 1, isError: false, collapsed: false,
+                          autoApprovedScope: 0, durationMs: 12, result: "done", previewKind: 0, previewLines: []),
+                .approvalToolCall(id: 3, name: "edit_file", summary: "lib/b.ex", toolCallId: "t", sessionId: "s", requestId: "r",
+                                  previewKind: 0, previewLines: [], offer: approval),
+            ]))
+        let patched = gui.agentChatState.messages
+        guard case .toolCall(_, _, _, _, _, _, _, _, _, _, _, _, _, let finished) = patched[1] else { Issue.record("a tool call"); return }
+        #expect(finished == Wire.ToolStep())
+        guard case .approvalToolCall(_, _, _, _, _, _, _, _, let resent) = patched[2] else { Issue.record("an approval"); return }
+        #expect(resent == approval)
+    }
+
+    @Test("a subagent draft that is not UTF-8 shows U+FFFD and is marked lossy, so a click on it keeps the BEAM's cursor")
+    func peekDraftThatIsNotUTF8IsLossy() throws {
+        let rect = Wire.SubagentPeek.Rect(row: 1, col: 2, width: 40, height: 20)
+        let pane = Wire.SubagentPeek.Pane(
+            windowID: 8, parentRect: rect, peekRect: rect, token: "one", parent: "Parent", title: "Child",
+            state: 1, elapsed: "2s", index: 1, siblings: [.init(token: "one", title: "Child", state: 1)],
+            brief: "", result: "", prompt: "PROMPTX", cursorRow: 0, cursorColumn: 2, flags: 3, notice: ""
+        )
+        var command = TranscriptWire.subagentPeek(.init(parentWindowID: 7, steps: [], pane: pane))
+        // Swap the draft for bytes that are not UTF-8 and fix the command's length.
+        let placeholder = Data([0, 0, 0, 7]) + Data("PROMPTX".utf8)
+        let range = try #require(command.range(of: placeholder))
+        command.replaceSubrange(range, with: Data([0, 0, 0, 3, 0x61, 0xFF, 0x62]))
+        let length = UInt32(command.count - 5).bigEndian
+        withUnsafeBytes(of: length) { command.replaceSubrange(1..<5, with: $0) }
+
+        let (harness, dispatcher, gui) = makeFeed()
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: command)
+        let held = try #require(gui.subagentPeekState.metadata.pane)
+        #expect(held.prompt == "a\u{FFFD}b")
+        #expect(held.promptIsLossy)
+
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: TranscriptWire.subagentPeek(.init(parentWindowID: 7, steps: [], pane: pane)))
+        #expect(gui.subagentPeekState.metadata.pane?.promptIsLossy == false)
+    }
+
     @Test("a pane Swift's retired decoder refused draws as the core committed it")
     func peekPaneDrawsAsCommitted() {
         let rect = Wire.SubagentPeek.Rect(row: 0, col: 0, width: 10, height: 5)

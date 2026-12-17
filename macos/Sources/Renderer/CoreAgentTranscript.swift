@@ -154,6 +154,8 @@ extension ChatMessageEntry {
             return
         }
         let id = Int(message.id)
+        let details = message.details
+        let diffCounts = details?.diffCounts.map { Wire.LineDiffCounts(added: $0.added, removed: $0.removed) }
         switch message.body {
         case .user(let text):
             self = .user(id: id, text: text)
@@ -179,7 +181,9 @@ extension ChatMessageEntry {
                 text: call.step, state: call.state,
                 folderRecovery: call.folderRecovery.map {
                     Wire.FolderRecoveryOffer(high: $0.offer.high, low: $0.offer.low, label: $0.label, keyHint: $0.keyHint)
-                }
+                },
+                diffCounts: diffCounts, startedAtUnixMs: details?.startedAtUnixMs,
+                stopKey: details.flatMap { $0.stopKey.isEmpty ? nil : $0.stopKey }
             )
             let retained = call.retainedOutput.map { Wire.RetainedOutputOffer(high: $0.high, low: $0.low) }
             let source = call.source.map { Wire.TranscriptSourceOffer(high: $0.offer.high, low: $0.offer.low, label: $0.label) }
@@ -206,7 +210,9 @@ extension ChatMessageEntry {
                         Wire.ApprovalAction(key: action.key, decision: $0, label: action.label)
                     }
                 },
-                keyHint: card.keyHintKeys.isEmpty ? nil : AgentComposerHint(keys: card.keyHintKeys, action: card.keyHintAction)
+                keyHint: card.keyHintKeys.isEmpty ? nil : AgentComposerHint(keys: card.keyHintKeys, action: card.keyHintAction),
+                filename: details.flatMap { $0.editFilename.isEmpty ? nil : $0.editFilename },
+                diffCounts: diffCounts
             )
             self = .approvalToolCall(
                 id: id, name: card.name, summary: card.summary, toolCallId: card.toolCallID, sessionId: card.sessionID,
@@ -280,7 +286,8 @@ extension Wire.SubagentPeek {
                 elapsed: fields.elapsed, index: fields.index,
                 siblings: fields.siblings.map { Sibling(token: $0.token, title: $0.title, state: $0.state) },
                 brief: fields.brief, result: fields.result, prompt: fields.prompt,
-                cursorRow: fields.cursorRow, cursorColumn: fields.cursorColumn, flags: fields.flags, notice: fields.notice
+                cursorRow: fields.cursorRow, cursorColumn: fields.cursorColumn, flags: fields.flags, notice: fields.notice,
+                promptIsLossy: fields.promptIsLossy
             )
         }
         self.init(parentWindowID: peek.parentWindowID, steps: steps, pane: pane)

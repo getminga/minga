@@ -5328,7 +5328,9 @@ extension SwiftRustDifferentialTests {
 // MARK: - Suite 3l: The agent transcript and the subagent peek from the core's committed conversation
 
 extension SwiftRustDifferentialTests {
-    private static let transcriptMessages: Set<String> = ["gui_agent_transcript", "gui_subagent_peek", "gui_subagent_peek_transcript"]
+    private static let transcriptMessages: Set<String> = [
+        "gui_agent_transcript", "gui_agent_transcript_details", "gui_subagent_peek", "gui_subagent_peek_transcript",
+    ]
 
     /// The BEAM's golden fixtures for the transcript and peek commands, with the values the BEAM gave its encoder.
     private static func loadTranscriptGoldens() throws -> [OverlayGolden] {
@@ -5568,8 +5570,9 @@ extension SwiftRustDifferentialTests {
         #expect(peek.steps.count == steps.count)
         for (step, want) in zip(peek.steps, steps) {
             #expect(UInt64(step.entryID) == Self.number(want["EntryID"]), "step entry id")
-            for (text, key) in [(step.token, "Token"), (step.label, "Label"), (step.report, "Report")] {
-                Self.expectText(text, want[key], "step \(key)")
+            Self.expectText(step.token, want["Token"], "step token")
+            for (text, key) in [(step.label, "Label"), (step.report, "Report")] {
+                Self.expectDisplayText(text, want[key], "step \(key)")
             }
         }
         let wantPane = try #require(Self.list(open.expected["Panes"]).first)
@@ -5581,15 +5584,20 @@ extension SwiftRustDifferentialTests {
         }
         #expect([UInt64(pane.windowID), UInt64(pane.state), UInt64(pane.index), UInt64(pane.cursorRow), UInt64(pane.cursorColumn), UInt64(pane.flags)]
             == ["WindowID", "State", "Index", "CursorRow", "CursorColumn", "Flags"].map { Self.number(wantPane[$0]) }, "pane scalars")
-        for (text, key) in [(pane.token, "Token"), (pane.parent, "Parent"), (pane.title, "Title"), (pane.elapsed, "Elapsed"),
+        // The token is an identity and reads as empty when it is not UTF-8; the rest is display text, shown with U+FFFD.
+        Self.expectText(pane.token, wantPane["Token"], "pane token")
+        for (text, key) in [(pane.parent, "Parent"), (pane.title, "Title"), (pane.elapsed, "Elapsed"),
                             (pane.brief, "Brief"), (pane.result, "Result"), (pane.prompt, "Prompt"), (pane.notice, "Notice")] {
-            Self.expectText(text, wantPane[key], "pane \(key)")
+            Self.expectDisplayText(text, wantPane[key], "pane \(key)")
         }
+        let promptBytes = (Self.object(wantPane["Prompt"])?["base64"] as? String).flatMap { Data(base64Encoded: $0) }
+            ?? Data(((wantPane["Prompt"] as? String) ?? "").utf8)
+        #expect(pane.promptIsLossy == (String(data: promptBytes, encoding: .utf8) == nil), "pane prompt lossiness")
         let siblings = Self.list(wantPane["Siblings"])
         #expect(pane.siblings.count == siblings.count)
         for (sibling, want) in zip(pane.siblings, siblings) {
             Self.expectText(sibling.token, want["Token"], "sibling token")
-            Self.expectText(sibling.title, want["Title"], "sibling title")
+            Self.expectDisplayText(sibling.title, want["Title"], "sibling title")
             #expect(UInt64(sibling.state) == Self.number(want["State"]), "sibling state")
         }
         #expect(rust.conversationSnapshot().peekToken == Array("sa-1".utf8))
@@ -5615,6 +5623,97 @@ extension SwiftRustDifferentialTests {
         #expect(fresh.conversationSnapshot().transcript(.peek) == nil && fresh.conversationSnapshot().peekToken == nil)
         let refused = fresh.feedData(Self.packet4(Self.overlayKeyframe([stepsOnly.payload, full.payload], seq: 2)))
         #expect(refused.framesCommitted == 0 && refused.framesRejected == 1)
+    }
+
+    /// A `gui_agent_transcript_details` (0xB9) of `epoch` with one record per entry, as the BEAM lays it out (`docs/GUI_PROTOCOL.md`).
+    private static func transcriptDetailsCmd(
+        epoch: UInt32, _ entries: [(id: UInt32, hasDiff: UInt8, added: UInt32, removed: UInt32, filename: Data, startedAt: UInt64, stopKey: Data)]
+    ) -> Data {
+        var payload = Data()
+        appendU32(&payload, epoch)
+        appendU32(&payload, UInt32(entries.count))
+        for entry in entries {
+            appendU32(&payload, entry.id)
+            payload.append(entry.hasDiff)
+            appendU32(&payload, entry.added)
+            appendU32(&payload, entry.removed)
+            appendBytes16(&payload, entry.filename)
+            for shift in stride(from: 56, through: 0, by: -8) { payload.append(UInt8(truncatingIfNeeded: entry.startedAt >> UInt64(shift))) }
+            appendBytes16(&payload, entry.stopKey)
+        }
+        var out = Data([OP_GUI_AGENT_TRANSCRIPT_DETAILS])
+        appendU32(&out, UInt32(payload.count))
+        out.append(payload)
+        return out
+    }
+
+    @Test("Suite 3l: transcript details attach to the messages their update emits, as the BEAM encoded them")
+    func transcriptDetailsGoldenParity() throws {
+        let golden = try Self.golden(Self.loadTranscriptGoldens(), "gui_agent_transcript_details.tool_and_approval")
+        let epoch = UInt32(Self.number(golden.expected["Epoch"]))
+        let entries = Self.list(golden.expected["Entries"])
+        let ids = entries.map { UInt32(Self.number($0["ID"])) }
+        var rust = MingaCoreSession()
+        // A plain message between the annotated ones has no details.
+        let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload, Self.transcriptCmd(epoch: epoch, [ids[0], 50] + ids.dropFirst())])))
+        #expect(status.ok && status.framesCommitted == 1)
+        let conversation = rust.conversationSnapshot()
+        #expect(conversation.message(.main, at: 1)?.details == nil)
+        for (index, want) in zip([0, 2, 3], entries) {
+            let details = try #require(conversation.message(.main, at: index)?.details, "\(golden.name) entry \(index)")
+            if Self.number(want["HasDiff"]) == 1 {
+                #expect(details.diffCounts == MingaTranscriptDetails.DiffCounts(
+                    added: UInt32(Self.number(want["LinesAdded"])), removed: UInt32(Self.number(want["LinesRemoved"]))))
+            } else {
+                #expect(details.diffCounts == nil)
+            }
+            let started = Self.number(want["StartedAtUnixMs"])
+            #expect(details.startedAtUnixMs == (started == 0 ? nil : started))
+            Self.expectText(details.editFilename, want["EditFilename"], "\(golden.name) filename")
+            Self.expectText(details.stopKey, want["StopKey"], "\(golden.name) stop key")
+        }
+    }
+
+    @Test("Suite 3l: a details companion that does not describe its update refuses the frame; a dangling one annotates nothing; a filename or Stop key that is not UTF-8 is held as sent")
+    func transcriptDetailsRefusalsAndText() throws {
+        func record(_ id: UInt32, hasDiff: UInt8 = 1, filename: Data = Data(), stopKey: Data = Data())
+            -> (id: UInt32, hasDiff: UInt8, added: UInt32, removed: UInt32, filename: Data, startedAt: UInt64, stopKey: Data) {
+            (id, hasDiff, 4, 1, filename, 0, stopKey)
+        }
+        var rust = MingaCoreSession()
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([Self.transcriptCmd(epoch: 3, [1, 2])]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let seeded = rust.conversationSnapshot()
+        func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+        let update = Self.transcriptCmd(epoch: 3, append: (0, 2), [3, 4])
+        for companion in [
+            Self.transcriptDetailsCmd(epoch: 4, [record(3)]),
+            Self.transcriptDetailsCmd(epoch: 3, [record(5)]),
+            Self.transcriptDetailsCmd(epoch: 3, [record(4), record(3)]),
+        ] {
+            let refused = delta(2, [companion, update])
+            #expect(refused.framesCommitted == 0 && refused.framesRejected == 1)
+            #expect(rust.conversationSnapshot().hasSameTranscript(.main, as: seeded))
+        }
+
+        // A dangling companion annotates nothing.
+        #expect(delta(2, [update, Self.transcriptDetailsCmd(epoch: 3, [record(3)])]).framesCommitted == 1)
+        #expect(rust.conversationSnapshot().message(.main, at: 2)?.details == nil)
+
+        // The filename and Stop key are display text; a has_diff byte other than 1 is no counts, and refuses nothing.
+        let bad = Self.shellInvalid
+        let companion = Self.transcriptDetailsCmd(epoch: 3, [record(4, hasDiff: 2, filename: bad, stopKey: bad)])
+        #expect(delta(3, [companion, Self.transcriptCmd(epoch: 3, append: (0, 3), [4])]).framesCommitted == 1)
+        let details = try #require(rust.conversationSnapshot().message(.main, at: 3)?.details)
+        #expect(details == MingaTranscriptDetails(diffCounts: nil, editFilename: Self.shellInvalidShown, startedAtUnixMs: nil, stopKey: Self.shellInvalidShown))
+        // The kept messages keep what their own update said.
+        #expect(rust.conversationSnapshot().message(.main, at: 2)?.details == nil)
     }
 
     @Test("Suite 3l: Swift steps over every transcript and peek command the BEAM encodes by its framing, landing on the next command")

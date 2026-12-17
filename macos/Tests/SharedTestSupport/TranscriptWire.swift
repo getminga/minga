@@ -103,7 +103,45 @@ enum TranscriptWire {
             appendU32(UInt32(encoded.count), to: &body)
             body.append(encoded)
         }
-        return length32(opcode, body)
+        return details(epoch: epoch, messages) + length32(opcode, body)
+    }
+
+    /// The `gui_agent_transcript_details` (0xB9) companion the BEAM sends before an update whose tool calls or approvals carry line counts, a start time, a Stop key or an edit filename, or nothing when none does.
+    static func details(epoch: UInt32, _ messages: [ChatMessageEntry]) -> Data {
+        var records = Data()
+        var count: UInt32 = 0
+        for message in messages {
+            let diff: Wire.LineDiffCounts?
+            var filename = ""
+            var startedAt: UInt64 = 0
+            var stopKey = ""
+            switch message {
+            case .toolCall(_, _, _, _, _, _, _, _, _, _, _, _, _, let step), .styledToolCall(_, _, _, _, _, _, _, _, _, _, _, _, _, let step):
+                diff = step.diffCounts
+                startedAt = step.startedAtUnixMs ?? 0
+                stopKey = step.stopKey ?? ""
+            case .approvalToolCall(_, _, _, _, _, _, _, _, let offer):
+                diff = offer.diffCounts
+                filename = offer.filename ?? ""
+            default:
+                continue
+            }
+            guard diff != nil || !filename.isEmpty || startedAt != 0 || !stopKey.isEmpty else { continue }
+            count += 1
+            appendU32(UInt32(truncatingIfNeeded: message.id), to: &records)
+            records.append(diff == nil ? 0 : 1)
+            appendU32(diff?.added ?? 0, to: &records)
+            appendU32(diff?.removed ?? 0, to: &records)
+            appendString16(filename, to: &records)
+            withUnsafeBytes(of: startedAt.bigEndian) { records.append(contentsOf: $0) }
+            appendString16(stopKey, to: &records)
+        }
+        guard count > 0 else { return Data() }
+        var payload = Data()
+        appendU32(epoch, to: &payload)
+        appendU32(count, to: &payload)
+        payload.append(records)
+        return length32(OP_GUI_AGENT_TRANSCRIPT_DETAILS, payload)
     }
 
     /// The message body codec's bytes for `entry`.

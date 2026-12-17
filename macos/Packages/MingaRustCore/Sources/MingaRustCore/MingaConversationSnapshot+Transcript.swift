@@ -61,8 +61,11 @@ extension MingaConversationSnapshot {
     /// Message `index`, read whole from the core, or `nil` when there is no such message.
     public func message(_ which: MingaTranscriptSelector, at index: Int) -> MingaTranscriptMessage? {
         guard index >= 0, let message = minga_conversation_snapshot_message(handle, which.rawValue, index) else { return nil }
+        var raw = CMingaMacosCore.MingaTranscriptDetails()
+        let details = minga_conversation_snapshot_message_details(handle, which.rawValue, index, &raw)
+            ? MingaTranscriptDetails(raw) : nil
         // The pointer borrows from this snapshot, which `self` keeps alive for the whole read.
-        return withExtendedLifetime(self) { MingaTranscriptMessage(message) }
+        return withExtendedLifetime(self) { MingaTranscriptMessage(message, details: details) }
     }
 
     /// Whether this snapshot holds the very transcript `which` names that `previous` holds, so no frame between them changed it. `nil` stands for a fresh session's conversation. A false answer may still name equal transcripts; `transcriptOverlap` says what they share. Keep `previous` alive while comparing.
@@ -110,20 +113,23 @@ public struct MingaTranscriptMessage: Sendable, Equatable {
 
     public let id: UInt32
     public let body: Body
+    /// What the `gui_agent_transcript_details` (0xB9) that preceded this message's update said about it, or `nil` when it said nothing.
+    public let details: MingaTranscriptDetails?
 
-    public init(id: UInt32, body: Body) {
+    public init(id: UInt32, body: Body, details: MingaTranscriptDetails? = nil) {
         self.id = id
         self.body = body
+        self.details = details
     }
 
     /// Reads `message`, which must borrow from a snapshot the caller keeps alive.
-    init(_ message: OpaquePointer) {
+    init(_ message: OpaquePointer, details: MingaTranscriptDetails?) {
         var header = CMingaMacosCore.MingaTranscriptMessageHeader()
         guard minga_transcript_message_header(message, &header) else {
-            self.init(id: 0, body: .unknown(kind: 0))
+            self.init(id: 0, body: .unknown(kind: 0), details: details)
             return
         }
-        self.init(id: header.id, body: Self.body(message, header))
+        self.init(id: header.id, body: Self.body(message, header), details: details)
     }
 
     private static func body(_ message: OpaquePointer, _ header: CMingaMacosCore.MingaTranscriptMessageHeader) -> Body {
@@ -356,6 +362,43 @@ public struct MingaApprovalCard: Sendable, Equatable {
     public let keyHintAction: String
 }
 
+/// What a `gui_agent_transcript_details` (0xB9) said about one tool call or approval: its exact line counts, the file an edit approval names, when a running tool started (Unix milliseconds) and the key that stops it. The filename and the Stop key are display text, shown with U+FFFD where the BEAM's bytes are not UTF-8; an empty one is absent.
+public struct MingaTranscriptDetails: Sendable, Equatable {
+    /// A tool call's exact added and removed line counts.
+    public struct DiffCounts: Sendable, Equatable {
+        public let added: UInt32
+        public let removed: UInt32
+
+        public init(added: UInt32, removed: UInt32) {
+            self.added = added
+            self.removed = removed
+        }
+    }
+
+    /// `nil` when the BEAM recorded no counts.
+    public let diffCounts: DiffCounts?
+    public let editFilename: String
+    /// `nil` when the tool has no clock anchor.
+    public let startedAtUnixMs: UInt64?
+    public let stopKey: String
+
+    public init(diffCounts: DiffCounts?, editFilename: String, startedAtUnixMs: UInt64?, stopKey: String) {
+        self.diffCounts = diffCounts
+        self.editFilename = editFilename
+        self.startedAtUnixMs = startedAtUnixMs
+        self.stopKey = stopKey
+    }
+
+    init(_ raw: CMingaMacosCore.MingaTranscriptDetails) {
+        self.init(
+            diffCounts: raw.has_diff ? DiffCounts(added: raw.lines_added, removed: raw.lines_removed) : nil,
+            editFilename: MingaText.display(raw.edit_filename),
+            startedAtUnixMs: raw.started_at_unix_ms == 0 ? nil : raw.started_at_unix_ms,
+            stopKey: MingaText.display(raw.stop_key)
+        )
+    }
+}
+
 /// Text the core guarantees is UTF-8, copied out of a borrowed slice.
 enum MingaUTF8 {
     static func string(_ bytes: CMingaMacosCore.MingaBytes) -> String {
@@ -400,6 +443,8 @@ public struct MingaSubagentPeek: Sendable, Equatable {
         public let cursorColumn: UInt32
         public let flags: UInt8
         public let notice: String
+        /// Whether `prompt` shows U+FFFD for bytes that are not UTF-8, so a byte offset measured in it names no byte of the BEAM's draft.
+        public let promptIsLossy: Bool
     }
 
     public let parentWindowID: UInt16
@@ -415,9 +460,10 @@ extension MingaChromeSnapshot {
         let steps = (0..<raw.step_count).compactMap { index -> MingaSubagentPeek.Step? in
             var step = CMingaMacosCore.MingaSubagentPeekStep()
             guard minga_chrome_snapshot_subagent_peek_step(handle, index, &step) else { return nil }
+            // A token is an identity the shell selects by and sends back, so one that is not UTF-8 reads as empty; the label and report are display text.
             return MingaSubagentPeek.Step(
-                entryID: step.entry_id, token: MingaText.string(step.token), label: MingaText.string(step.label),
-                report: MingaText.string(step.report)
+                entryID: step.entry_id, token: MingaText.string(step.token), label: MingaText.display(step.label),
+                report: MingaText.display(step.report)
             )
         }
         var pane: MingaSubagentPeek.Pane?
@@ -426,16 +472,17 @@ extension MingaChromeSnapshot {
             let siblings = (0..<rawPane.sibling_count).compactMap { index -> MingaSubagentPeek.Sibling? in
                 var sibling = CMingaMacosCore.MingaSubagentPeekSibling()
                 guard minga_chrome_snapshot_subagent_peek_sibling(handle, index, &sibling) else { return nil }
-                return MingaSubagentPeek.Sibling(token: MingaText.string(sibling.token), title: MingaText.string(sibling.title), state: sibling.state)
+                return MingaSubagentPeek.Sibling(token: MingaText.string(sibling.token), title: MingaText.display(sibling.title), state: sibling.state)
             }
             pane = MingaSubagentPeek.Pane(
                 windowID: rawPane.window_id, parentRect: MingaCellRect(rawPane.parent_rect),
                 peekRect: MingaCellRect(rawPane.peek_rect), token: MingaText.string(rawPane.token),
-                parent: MingaText.string(rawPane.parent), title: MingaText.string(rawPane.title), state: rawPane.state,
-                elapsed: MingaText.string(rawPane.elapsed), index: rawPane.index, siblings: siblings,
-                brief: MingaText.string(rawPane.brief), result: MingaText.string(rawPane.result),
-                prompt: MingaText.string(rawPane.prompt), cursorRow: rawPane.cursor_row,
-                cursorColumn: rawPane.cursor_column, flags: rawPane.flags, notice: MingaText.string(rawPane.notice)
+                parent: MingaText.display(rawPane.parent), title: MingaText.display(rawPane.title), state: rawPane.state,
+                elapsed: MingaText.display(rawPane.elapsed), index: rawPane.index, siblings: siblings,
+                brief: MingaText.display(rawPane.brief), result: MingaText.display(rawPane.result),
+                prompt: MingaText.display(rawPane.prompt), cursorRow: rawPane.cursor_row,
+                cursorColumn: rawPane.cursor_column, flags: rawPane.flags, notice: MingaText.display(rawPane.notice),
+                promptIsLossy: MingaText.isLossy(rawPane.prompt)
             )
         }
         return MingaSubagentPeek(parentWindowID: raw.parent_window_id, steps: steps, pane: pane)

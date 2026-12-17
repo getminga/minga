@@ -416,6 +416,69 @@ pub unsafe extern "C" fn minga_conversation_snapshot_transcript(
     .unwrap_or(false)
 }
 
+/// The details a `gui_agent_transcript_details` (0xB9) gave one message: `has_diff` with the exact line counts (the wire flag 1; any other value is no counts), the file an edit approval names, the Unix-millisecond start of a running tool (0 for none) and the Stop key. The filename and the Stop key are held as sent and may not be UTF-8; empty means absent.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MingaTranscriptDetails {
+    pub has_diff: bool,
+    pub lines_added: u32,
+    pub lines_removed: u32,
+    pub edit_filename: MingaBytes,
+    pub started_at_unix_ms: u64,
+    pub stop_key: MingaBytes,
+}
+
+impl Default for MingaTranscriptDetails {
+    fn default() -> Self {
+        Self {
+            has_diff: false,
+            lines_added: 0,
+            lines_removed: 0,
+            edit_filename: NO_BYTES,
+            started_at_unix_ms: 0,
+            stop_key: NO_BYTES,
+        }
+    }
+}
+
+/// Writes the details of message `index` of the transcript `transcript` names. Returns false when there is no such message, it has no details, or `snapshot` or `out` is NULL. A message's details belong to the update that sent it, so a message's identity also names its details: a message a later frame sent again is a new one.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_conversation_snapshot_message_details(
+    snapshot: *const MingaConversationSnapshot,
+    transcript: u8,
+    index: usize,
+    out: *mut MingaTranscriptDetails,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: forwarded from the caller.
+        let Some(details) = (unsafe { held(snapshot, transcript) })
+            .and_then(|held| held.details().get(index))
+            .and_then(Option::as_ref)
+        else {
+            return false;
+        };
+        if out.is_null() {
+            return false;
+        }
+        // SAFETY: `out` was checked non-null and the caller guarantees it is writable.
+        unsafe {
+            out.write(MingaTranscriptDetails {
+                has_diff: details.has_diff == 1,
+                lines_added: details.lines_added,
+                lines_removed: details.lines_removed,
+                edit_filename: bytes(&details.edit_filename),
+                started_at_unix_ms: details.started_at_unix_ms,
+                stop_key: bytes(&details.stop_key),
+            });
+        }
+        true
+    }))
+    .unwrap_or(false)
+}
+
 /// Returns message `index` of the transcript `transcript` names, borrowed from `snapshot` until it is freed, or NULL when there is no such message. The pointer is the message's identity: another snapshot returns the same pointer exactly when it shares the message.
 ///
 /// # Safety

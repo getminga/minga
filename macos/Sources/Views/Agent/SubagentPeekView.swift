@@ -354,6 +354,11 @@ struct SubagentPeekView: View {
             .padding(.trailing, Spacing.hairline)
             .contentShape(Rectangle())
             .onTapGesture { point in
+                // A draft shown with U+FFFD has no byte offset that names a byte of the BEAM's draft, so the click keeps the BEAM's cursor.
+                guard !pane.promptIsLossy else {
+                    send(.compose, row: pane.cursorRow, column: pane.cursorColumn)
+                    return
+                }
                 let character = CTLineGetStringIndexForPosition(layout, point)
                 let byte = Self.byteIndex(atUTF16: character == kCFNotFound ? text.utf16.count : character, in: text)
                 send(.compose, row: UInt32(clamping: row), column: UInt32(clamping: byte))

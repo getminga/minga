@@ -1005,3 +1005,111 @@ fn ffi_subagent_peek_metadata_and_child_transcript_move_together() {
         minga_core_free(session.handle);
     }
 }
+
+/// One details record: `(id, has_diff, filename, started_at, stop_key)`.
+type DetailsRecord<'a> = (u32, u8, &'a [u8], u64, &'a [u8]);
+
+/// A `gui_agent_transcript_details` (0xB9) of `epoch` with one record per entry.
+fn details_cmd(epoch: u32, entries: &[DetailsRecord<'_>]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    write_u32(&mut payload, epoch);
+    write_u32(&mut payload, entries.len() as u32);
+    for (id, has_diff, filename, started_at, stop_key) in entries {
+        write_u32(&mut payload, *id);
+        payload.push(*has_diff);
+        write_u32(&mut payload, 5);
+        write_u32(&mut payload, 2);
+        s16(&mut payload, filename);
+        payload.extend_from_slice(&started_at.to_be_bytes());
+        s16(&mut payload, stop_key);
+    }
+    let mut out = vec![opcodes::GUI_AGENT_TRANSCRIPT_DETAILS];
+    write_u32(&mut out, payload.len() as u32);
+    out.extend(payload);
+    out
+}
+
+#[test]
+fn ffi_transcript_details_read_beside_the_messages_they_annotate() {
+    // SAFETY: every pointer is valid for this test, and borrows are read before their snapshot is freed.
+    unsafe {
+        let session = Session {
+            handle: minga_core_new(),
+        };
+        let opcode = opcodes::GUI_AGENT_TRANSCRIPT;
+        let read = |snapshot: *const MingaConversationSnapshot, which: u8, index: usize| {
+            let mut out = MingaTranscriptDetails::default();
+            minga_conversation_snapshot_message_details(snapshot, which, index, &mut out).then(
+                || {
+                    (
+                        out.has_diff,
+                        out.lines_added,
+                        out.lines_removed,
+                        text(out.edit_filename),
+                        out.started_at_unix_ms,
+                        text(out.stop_key),
+                    )
+                },
+            )
+        };
+        let companion = details_cmd(
+            4,
+            &[
+                (2, 1, b"lib/caf\xC3.ex", 0, b""),
+                (3, 2, b"", 1_800_000_000_000, b"\xE2\x8C\x98\xFF"),
+            ],
+        );
+        let messages = [
+            assistant(1, b"one"),
+            assistant(2, b"two"),
+            assistant(3, b"three"),
+        ];
+        let frame = [companion, transcript_cmd(opcode, 4, None, &messages)].concat();
+        assert_eq!(session.feed(&keyframe_with(1, &frame)), (1, 0));
+        let snapshot = session.conversation();
+        assert_eq!(read(snapshot, MAIN, 0), None);
+        assert_eq!(
+            read(snapshot, MAIN, 1),
+            Some((true, 5, 2, b"lib/caf\xC3.ex".to_vec(), 0, Vec::new()))
+        );
+        assert_eq!(
+            read(snapshot, MAIN, 2),
+            Some((
+                false,
+                5,
+                2,
+                Vec::new(),
+                1_800_000_000_000,
+                b"\xE2\x8C\x98\xFF".to_vec()
+            ))
+        );
+        assert_eq!(read(snapshot, MAIN, 3), None);
+        assert_eq!(read(snapshot, PEEK, 0), None);
+        assert!(!minga_conversation_snapshot_message_details(
+            snapshot,
+            MAIN,
+            1,
+            ptr::null_mut()
+        ));
+        assert!(!minga_conversation_snapshot_message_details(
+            ptr::null(),
+            MAIN,
+            1,
+            &mut MingaTranscriptDetails::default()
+        ));
+        minga_conversation_snapshot_free(snapshot);
+
+        // A companion naming a message the update does not emit refuses the frame, which changes nothing.
+        let unmatched = [
+            details_cmd(4, &[(9, 1, b"", 0, b"")]),
+            transcript_cmd(opcode, 4, Some((0, 3)), &[assistant(4, b"four")]),
+        ]
+        .concat();
+        assert_eq!(session.feed(&delta_with(2, 1, &unmatched)), (0, 1));
+        let snapshot = session.conversation();
+        assert!(read(snapshot, MAIN, 1).is_some());
+        assert_eq!(read(snapshot, MAIN, 3), None);
+        minga_conversation_snapshot_free(snapshot);
+        minga_core_free(session.handle);
+    }
+}

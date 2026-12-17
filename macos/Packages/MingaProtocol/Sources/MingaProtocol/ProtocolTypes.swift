@@ -295,8 +295,10 @@ public enum Wire {
             public let cursorColumn: UInt32
             public let flags: UInt8
             public let notice: String
+            /// Whether `prompt` shows U+FFFD for bytes the BEAM sent that are not UTF-8, so a byte offset measured in it does not name a byte of the BEAM's draft.
+            public let promptIsLossy: Bool
 
-            public init(windowID: UInt16, parentRect: Rect, peekRect: Rect, token: String, parent: String, title: String, state: UInt8, elapsed: String, index: UInt16, siblings: [Sibling], brief: String, result: String, prompt: String, cursorRow: UInt32, cursorColumn: UInt32, flags: UInt8, notice: String) {
+            public init(windowID: UInt16, parentRect: Rect, peekRect: Rect, token: String, parent: String, title: String, state: UInt8, elapsed: String, index: UInt16, siblings: [Sibling], brief: String, result: String, prompt: String, cursorRow: UInt32, cursorColumn: UInt32, flags: UInt8, notice: String, promptIsLossy: Bool = false) {
                 self.windowID = windowID
                 self.parentRect = parentRect
                 self.peekRect = peekRect
@@ -314,6 +316,7 @@ public enum Wire {
                 self.cursorColumn = cursorColumn
                 self.flags = flags
                 self.notice = notice
+                self.promptIsLossy = promptIsLossy
             }
 
             public var focused: Bool { flags & 1 != 0 }

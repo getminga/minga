@@ -1957,6 +1957,23 @@ typedef struct MingaTranscriptMarkdownBlock {
     size_t line_count;
 } MingaTranscriptMarkdownBlock;
 
+/** The details a gui_agent_transcript_details (0xB9) gave one message. `has_diff` is the wire flag 1; the filename and Stop key are held as sent and may not be UTF-8; empty or 0 means absent. */
+typedef struct MingaTranscriptDetails {
+    bool has_diff;
+    uint32_t lines_added;
+    uint32_t lines_removed;
+    MingaBytes edit_filename;
+    uint64_t started_at_unix_ms;
+    MingaBytes stop_key;
+} MingaTranscriptDetails;
+
+/** Writes the details of message `index` of a transcript; false when it has none. */
+bool minga_conversation_snapshot_message_details(
+    const MingaConversationSnapshot *snapshot,
+    uint8_t transcript,
+    size_t index,
+    MingaTranscriptDetails *out);
+
 /** Writes the transcript `transcript` names; false for the peek's while no peek is open. */
 bool minga_conversation_snapshot_transcript(const MingaConversationSnapshot *snapshot, uint8_t transcript, MingaTranscript *out);
 /** Message `index` of the transcript, borrowed from `snapshot`; NULL when there is none. */
