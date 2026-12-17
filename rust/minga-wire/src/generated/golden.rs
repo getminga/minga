@@ -487,6 +487,21 @@ pub fn golden_tasks_drawer_row(value: &TasksDrawerRow) -> GoldenValue {
     ])
 }
 
+pub fn golden_install_output_hint(value: &InstallOutputHint) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Action", GoldenValue::Int(u64::from(value.action.to_wire()))),
+        ("Key", GoldenValue::Bytes(value.key.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+    ])
+}
+
+pub fn golden_install_output_line(value: &InstallOutputLine) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Int(u64::from(value.id))),
+        ("Text", GoldenValue::Bytes(value.text.clone())),
+    ])
+}
+
 pub fn golden_agent_queue_hint(value: &AgentQueueHint) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Action", GoldenValue::Int(u64::from(value.action.to_wire()))),
@@ -1350,6 +1365,24 @@ pub fn golden_gui_quickfix_drawer(value: &GuiQuickfixDrawer) -> GoldenValue {
     ])
 }
 
+pub fn golden_gui_install_output_drawer(value: &GuiInstallOutputDrawer) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Offer", GoldenValue::Int(value.offer)),
+        ("Focused", GoldenValue::Int(u64::from(value.focused))),
+        ("Name", GoldenValue::Bytes(value.name.clone())),
+        ("Stage", GoldenValue::Int(u64::from(value.stage.to_wire()))),
+        ("StageLabel", GoldenValue::Bytes(value.stage_label.clone())),
+        ("Caption", GoldenValue::Bytes(value.caption.clone())),
+        ("Hints", GoldenValue::List(value.hints.iter().map(golden_install_output_hint).collect())),
+        ("Follow", GoldenValue::Int(u64::from(value.follow))),
+        ("SelectedID", GoldenValue::Int(u64::from(value.selected_id))),
+        ("MarkedID", GoldenValue::Int(u64::from(value.marked_id))),
+        ("ReplaceLines", GoldenValue::Int(u64::from(value.replace_lines))),
+        ("FirstRetainedID", GoldenValue::Int(u64::from(value.first_retained_id))),
+        ("Lines", GoldenValue::List(value.lines.iter().map(golden_install_output_line).collect())),
+    ])
+}
+
 pub fn golden_gui_task_review(value: &GuiTaskReview) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
@@ -1610,6 +1643,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiGutterSepFields" => decode_gui_gutter_sep(&mut cursor).map(|v| golden_gui_gutter_sep(&v)),
         "GuiGutterWindow" => decode_gui_gutter_window(&mut cursor).map(|v| golden_gui_gutter_window(&v)),
         "GuiHoverPopupFields" => decode_gui_hover_popup_prefix(&mut cursor).map(|v| golden_gui_hover_popup_prefix(&v)),
+        "GuiInstallOutputDrawerFields" => decode_gui_install_output_drawer(&mut cursor).map(|v| golden_gui_install_output_drawer(&v)),
         "GuiMinibufferFields" => decode_gui_minibuffer_prefix(&mut cursor).map(|v| golden_gui_minibuffer_prefix(&v)),
         "GuiNotificationsFields" => decode_gui_notifications(&mut cursor).map(|v| golden_gui_notifications(&v)),
         "GuiOutputDrawerFields" => decode_gui_output_drawer(&mut cursor).map(|v| golden_gui_output_drawer(&v)),
@@ -2208,6 +2242,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_hover_popup_prefix(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiInstallOutputDrawerFields" => Some(match decode_gui_install_output_drawer(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_install_output_drawer(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_install_output_drawer(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
