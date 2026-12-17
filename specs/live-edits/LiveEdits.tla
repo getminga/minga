@@ -155,6 +155,9 @@ ReviewBufferFault == "none"
 MemoryOnlyReviewReject == "memory_only"
 MissingReviewFence == "missing_fence"
 FileWideReviewFence == "file_wide"
+TaskWideReviewFence == "task_wide"
+ForgetReviewFenceOnReopen == "forget_on_reopen"
+IgnoreReviewRevision == "ignore_revision"
 RejectUnselectedUnits == "unselected_units"
 
 Files   == {"f1", "f2"}
@@ -294,7 +297,7 @@ LandG(gg, f, kind, nxt, r) ==
                        !.lateYSave[r] = g1.yReleased[r],
                        !.latePress[r] = g1.pressPark[r],
                        !.lateUndo[r] = g1.undoPassed[f],
-                       !.lateReviewBuffer = @ \/ ReqPair(r) \in g1.reviewBufferPassed]
+                       !.lateReviewBuffer = @ \/ ReqPair(r) \in g1.reviewBufferSuccesses]
        ELSE g1
 
 \* Replies to the editor. Under SPC a d (reject_here), a failure or prompt stops the command and clears yPending[f].
@@ -348,13 +351,13 @@ BaseCp(f, b) == IF CommitOnOpen THEN b.memCp ELSE rec[f].committed
 InflightPreCheck(r) ==
     req[r].st = "inflight" /\ buf[ReqFile(r)].ph.st \in {"pend", "fileFirst"}
 
-ReviewBufferFenced(f, r) ==
-    CASE ReviewBufferFault = MissingReviewFence -> FALSE
-      [] ReviewBufferFault = FileWideReviewFence -> \E pair \in g.reviewBufferPassed : pair[2] = f
-      [] OTHER -> ReqPair(r) \in g.reviewBufferPassed
+ReviewBufferFenced(r) ==
+    CASE ReviewBufferFault = FileWideReviewFence -> \E pair \in g.reviewBufferFence : pair[2] = ReqFile(r)
+      [] ReviewBufferFault = TaskWideReviewFence -> \E pair \in g.reviewBufferFence : pair[1] = Owner(Atom(r))
+      [] OTHER -> ReqPair(r) \in g.reviewBufferFence
 
 Cancelled(f, r) ==
-    \/ ReviewBufferFenced(f, r)
+    \/ ReviewBufferFenced(r)
     \/ (task.handled /\ ~StopWaitsForSave)
     \/ (CancelFlags /\ ~StopWaitsForSave /\ ((~CancelOnlyParked /\ task.pressed) \/ req[r].cancel))
     \/ (CancelFlags /\ ~SaveBeforeDrop /\ g.yPending[f])
@@ -423,7 +426,7 @@ TryEdit(f, b, r, fromRetry) ==
        THEN /\ buf' = [buf EXCEPT ![f] = b]
             /\ req' = [req EXCEPT ![r] = RetireReq("dropped")]
             /\ g' = RetireG([gg EXCEPT !.badReviewCancel =
-                                     @ \/ (ReviewBufferFenced(f, r) /\ ReqPair(r) \notin gg.reviewBufferPassed)], {r})
+                                     @ \/ (ReviewBufferFenced(r) /\ ReqPair(r) \notin gg.reviewBufferSuccesses)], {r})
             /\ UNCHANGED <<disk, rec, editor, cnt>>
        ELSE IF RegionText(IF MatchBeforeReload THEN b.au ELSE b2.au, r) = req[r].read
             THEN StartWrite(f, b2, "minga", [b2.au EXCEPT ![Atom(r)] = "minga"], r, "task",
@@ -511,7 +514,8 @@ Init ==
             undoRejectStarted |-> FALSE,
             undoRejected |-> [f \in Files |-> FALSE],
             reviewTarget |-> NoReviewTarget,
-            reviewBufferPassed |-> {},
+            reviewBufferSuccesses |-> {},
+            reviewBufferFence |-> {},
             badDirtyReviewBuffer |-> FALSE,
             cleanReviewHadWaits |-> FALSE,
             badReviewSelection |-> FALSE,
@@ -619,7 +623,9 @@ HKeep(f, b, m, from, ed) ==
 \* If disk_ready reloads an external change, refuse the stale target while keeping the reload.
 RejectFile(f, b, from, ed, units, gg) ==
     LET changed == disk[f] # b.saved
-        b2 == IF changed THEN Reload(f, b, disk[f], IdleEditor) ELSE [b EXCEPT !.rev = 0]
+        \* Exact review keeps the observed history revision visible until the write completes.
+        b2 == IF changed THEN Reload(f, b, disk[f], IdleEditor)
+              ELSE IF ed.mode = "review_buffer" THEN b ELSE [b EXCEPT !.rev = 0]
         nxt == RejectAu(b2.au, units)
     IN IF Dirty(b) \/ changed \/ nxt = b2.au
        THEN /\ buf' = [buf EXCEPT ![f] = IF Dirty(b) THEN [b EXCEPT !.rev = 0] ELSE b2]
@@ -635,7 +641,8 @@ HReject(f, b, m, from, ed) ==
 PendingUnits(b) == {a \in MAtoms : b.au[a] = "minga"}
 
 HReviewBufferReject(f, b) ==
-    IF b.rev # editor.offerRev[f] \/ ~ (editor.units \subseteq PendingUnits(b))
+    IF (b.rev # editor.offerRev[f] /\ ReviewBufferFault # IgnoreReviewRevision)
+       \/ ~ (editor.units \subseteq PendingUnits(b))
     THEN /\ buf' = [buf EXCEPT ![f] = [b EXCEPT !.rev = 0]]
          /\ EdNow("editor", editor, "refused", f, "reject", g)
          /\ UNCHANGED <<disk, rec, req, cnt>>
@@ -680,7 +687,7 @@ HStop(f, b, m, from, ed) ==
 
 \* A Minga edit arrives (decisions 4, 5, 7): it parks behind your unsaved edits, or runs the one buffer call.
 HEdit(f, b, m, from, ed) ==
-    IF ~ReviewBufferFenced(f, m.r) /\ (Dirty(b) \/ b.parked # <<>>)
+    IF ~ReviewBufferFenced(m.r) /\ (Dirty(b) \/ b.parked # <<>>)
     THEN /\ buf' = [buf EXCEPT ![f] = [b EXCEPT !.parked = Append(b.parked, m.r)]]
          \* A request that parks after Cmd-. or after a y on this file is covered by them too.
          /\ req' = [req EXCEPT ![m.r].st = "parked",
@@ -738,7 +745,8 @@ RetryStep(f) ==
 MaybeRetryAfterCommit(kind, b) ==
     IF kind \in {"save", "force"} THEN RetryAll(b) ELSE MaybeRetryOnClean(b)
 
-\* Record successful rejection independently of the fence check, so disabling the fence exposes later disk writes.
+\* The success history is only evidence for the checks. Admission uses the separate active fence,
+\* so losing that fence on reopen does not also erase the evidence of a later violation.
 \* Drop parked calls before a successful reject can release a retry. New and mailbox-queued calls meet the fence at admission.
 FinishWrite(f, b, ph, gg) ==
     LET reviewReject == ph.kind = "reject" /\ ph.from = "editor" /\ editor.mode = "review_buffer"
@@ -746,7 +754,10 @@ FinishWrite(f, b, ph, gg) ==
         dropped == IF reviewReject /\ ReviewBufferFault # MissingReviewFence
                    THEN {r \in TaskParked(b) : ReqPair(r) \in pairs} ELSE {}
         next == IF dropped = {} THEN b ELSE [b EXCEPT !.parked = SelectSeq(@, LAMBDA r : r \notin dropped)]
-        doneG == IF reviewReject THEN [gg EXCEPT !.reviewBufferPassed = @ \cup pairs] ELSE gg
+        doneG == IF reviewReject
+                 THEN [gg EXCEPT !.reviewBufferSuccesses = @ \cup pairs,
+                                 !.reviewBufferFence = IF ReviewBufferFault = MissingReviewFence THEN @ ELSE @ \cup pairs]
+                 ELSE gg
     IN /\ buf' = [buf EXCEPT ![f] = MaybeRetryAfterCommit(ph.kind, next)]
        /\ IF ph.kind = "minga"
           THEN /\ req' = [req EXCEPT ![ph.r] = RetireReq("applied")]
@@ -1312,7 +1323,8 @@ Restart ==
                                            !.cpPending = (f \in failSet)]]
             /\ rec' = [f \in Files |->
                          IF CommitOnOpen /\ f \notin failSet THEN target[f] ELSE rec[f]]
-    /\ UNCHANGED <<cfg, disk, editor, task, req, typed, g>>
+    /\ g' = IF ReviewBufferFault = ForgetReviewFenceOnReopen THEN [g EXCEPT !.reviewBufferFence = {}] ELSE g
+    /\ UNCHANGED <<cfg, disk, editor, task, req, typed>>
 
 Reopen(f) ==
     /\ f \in AtomFiles
@@ -1331,7 +1343,10 @@ Reopen(f) ==
              /\ buf' = [buf EXCEPT ![f] = [ClosedBuf EXCEPT !.open = TRUE, !.au = openAu, !.saved = disk[f],
                                                             !.memCp = Cp(openAu), !.cpPending = TRUE]]
              /\ UNCHANGED rec
-    /\ UNCHANGED <<cfg, disk, editor, task, req, typed, g>>
+    /\ g' = IF ReviewBufferFault = ForgetReviewFenceOnReopen
+            THEN [g EXCEPT !.reviewBufferFence = {pair \in @ : pair[2] # f}]
+            ELSE g
+    /\ UNCHANGED <<cfg, disk, editor, task, req, typed>>
 
 ---------------------------------------------------------------------------
 
@@ -1424,15 +1439,28 @@ NoLandAfterUndoPassed == \A r \in Reqs : ~g.lateUndo[r]
 \* #5869: a dirty exact-target reject visibly refuses without changing buffer text, attribution, or waits.
 ReviewBufferDirtyRefusal == ~g.badDirtyReviewBuffer
 
+\* Even if all selected units are still pending, no stale revision may enter the reject write.
+ReviewBufferRejectsStaleRevision ==
+    editor.mode = "review_buffer" =>
+        LET f == editor.origin IN buf[f].ph.kind = "reject" => buf[f].rev = editor.offerRev[f]
+
 \* #5869: clean reject success settles the parked calls and seals the file against any later write of that task.
 ReviewBufferDropsParked ==
-    /\ \A f \in Files : \A r \in TaskParked(buf[f]) : ReqPair(r) \notin g.reviewBufferPassed
-    /\ \A r \in Reqs : ReqPair(r) \in g.reviewBufferPassed => req[r].st # "parked"
+    /\ \A f \in Files : \A r \in TaskParked(buf[f]) : ReqPair(r) \notin g.reviewBufferSuccesses
+    /\ \A r \in Reqs : ReqPair(r) \in g.reviewBufferSuccesses => req[r].st # "parked"
 
 ReviewBufferCleanAdmissionDrained == ~g.cleanReviewHadWaits
 ReviewBufferKeepsUnselectedUnits == ~g.badReviewSelection
-ReviewBufferKeepsOtherTasks == ~g.badReviewCancel
+ReviewBufferFenceIsScoped == ~g.badReviewCancel
 NoLandAfterReviewBufferReject == ~g.lateReviewBuffer
+
+\* Bug witnesses only: isolate a live write changing the revision, with both units still pending.
+StaleRevisionWitness == \A u \in UAtoms : ~typed[u]
+
+\* Show the other task can write f1 after rejection before the original task is wrongly stopped in f2.
+TaskWideFenceWitness ==
+    /\ req["r3"].st # "idle" => <<"task", "f1">> \in g.reviewBufferSuccesses
+    /\ req["r2"].st # "idle" => req["r3"].st = "applied"
 
 \* Decision 6: SPC a u runs all required saves before any reject, skips files whose save failed, holds origin whenever any file fails, and allows succeeded non-origin files to reject cleanly.
 UndoTaskContract ==
