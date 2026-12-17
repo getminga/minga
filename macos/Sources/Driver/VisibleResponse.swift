@@ -147,6 +147,18 @@ private struct Failure: Error {
     private func run(_ editor: EditorNSView, output: URL) async throws {
         guard let window = editor.window else { throw Failure("No editor window") }
         self.window = window
+        // Replayed events go straight to this window. A queued event instead came from
+        // outside the replay: discard it before it reaches the editor or its capture.
+        guard let monitor = NSEvent.addLocalMonitorForEvents(matching: [
+            .keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel
+        ], handler: { [weak self] _ in
+            self?.lostFocus = true
+            return nil
+        }) else { throw Failure("Cannot guard the foreground replay") }
+        defer { NSEvent.removeMonitor(monitor) }
+        let plan = try Data(contentsOf: output.appending(path: "plan.json"))
+        guard let actions = try JSONSerialization.jsonObject(with: plan) as? [[String: Any]] else { throw Failure("Invalid plan") }
         window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 960, height: 680)), display: true)
         window.center()
         window.makeKeyAndOrderFront(nil)
@@ -165,7 +177,16 @@ private struct Failure: Error {
         let before = CACurrentMediaTime()
         let host = WindowSamples.hostSeconds(mach_absolute_time())
         let after = CACurrentMediaTime()
+        // Exercise just the renderer's Reduce Motion input, never mutate a system preference.
+        let renderer = editor.coreTextRenderer
+        if actions.first?["cursorReduceMotion"] as? Bool == true {
+            renderer.setCursorAnimationReduceMotionDisabled(true)
+        }
         let details: [String: Any] = [
+            "display": window.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 ?? 0,
+            "cursorPreference": renderer.cursorAnimateConfigEnabled,
+            "cursorReduceMotion": renderer.cursorAnimationReduceMotionDisabled,
+            "cursorAnimate": renderer.cursorAnimateEnabled, "cursorDuration": renderer.cursorAnimationDuration,
             "width": Int(size.width), "height": Int(size.height), "scale": window.backingScaleFactor,
             "font": font.family, "fontSize": font.size, "cell": [cw, rh], "origin": [origin.x, size.height - origin.y],
             "rows": Int(rect.height), "cols": Int(rect.width), "totalLines": Int(pane.paneGeometry.viewport.totalLines),
@@ -174,8 +195,6 @@ private struct Failure: Error {
             "hostMinusCASeconds": [host - after, host - before]
         ]
         try JSONSerialization.data(withJSONObject: details).write(to: output.appending(path: "window.json"))
-        let plan = try Data(contentsOf: output.appending(path: "plan.json"))
-        guard let actions = try JSONSerialization.jsonObject(with: plan) as? [[String: Any]] else { throw Failure("Invalid plan") }
         let link = window.displayLink(target: self, selector: #selector(tick))
         link.add(to: .main, forMode: .common)
         defer { link.invalidate() }
