@@ -6299,11 +6299,11 @@ defmodule MingaAgent.Session do
     {:noreply, state}
   end
 
-  def handle_info({:job_started, job_id, _epoch}, state) do
+  def handle_info({:job_started, job_id, epoch}, state) do
     case JobLedger.fetch(state.job_ledger, job_id) do
       # A foreground job ends with its caller, so its caller stays monitored until the job settles.
       {:ok, %JobRecord{status: :running, background?: false}} -> {:noreply, state}
-      _background_or_ended -> {:noreply, release_job_admission(state, job_id)}
+      _background_or_ended -> {:noreply, release_job_admission(state, job_id, epoch)}
     end
   end
 
@@ -6311,7 +6311,7 @@ defmodule MingaAgent.Session do
     # The caller stopped waiting, so its exit no longer cancels the job; the job's end becomes a notice.
     {:noreply,
      %{state | job_ledger: JobLedger.background(state.job_ledger, job_id, epoch)}
-     |> release_job_admission(job_id)
+     |> release_job_admission(job_id, epoch)
      |> schedule_save()
      |> publish_jobs()}
   end
@@ -6340,7 +6340,7 @@ defmodule MingaAgent.Session do
     {:noreply,
      state
      |> Map.put(:job_ledger, ledger)
-     |> release_job_admission(job_id)
+     |> release_job_admission(job_id, epoch)
      |> schedule_save()
      |> publish_jobs()
      |> wake_for_job_notices()}
@@ -10231,15 +10231,19 @@ defmodule MingaAgent.Session do
     :exit, _reason -> {:error, :job_not_found}
   end
 
-  @spec release_job_admission(state(), JobRecord.id()) :: state()
-  defp release_job_admission(state, job_id) do
-    case Enum.find(state.job_admissions, fn {_ref, id} -> id == job_id end) do
-      {ref, _id} ->
-        Process.demonitor(ref, [:flush])
-        %{state | job_admissions: Map.delete(state.job_admissions, ref)}
+  @spec release_job_admission(state(), JobRecord.id(), JobRecord.epoch()) :: state()
+  defp release_job_admission(state, job_id, epoch) do
+    if JobLedger.current_report?(state.job_ledger, job_id, epoch) do
+      case Enum.find(state.job_admissions, fn {_ref, id} -> id == job_id end) do
+        {ref, _id} ->
+          Process.demonitor(ref, [:flush])
+          %{state | job_admissions: Map.delete(state.job_admissions, ref)}
 
-      nil ->
-        state
+        nil ->
+          state
+      end
+    else
+      state
     end
   end
 
