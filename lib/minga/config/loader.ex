@@ -1235,22 +1235,21 @@ defmodule Minga.Config.Loader do
   end
 
   # The split at startup: an extension that is not installed yet does not hold up the first frame. It is left
-  # declared but not started, and the background install picks it up once the editor is open. A reload also leaves
-  # alone what the background install is still working on, even when its build is already on disk: that install
-  # starts it when it finishes, and installing or starting it here as well would race it.
+  # declared but not started, and the background install picks it up once the editor is open. On a reload, what the
+  # background install owns decides it (`InstallPlan.reload_pending/2`).
   @spec pending_installs_now() :: [atom()]
   defp pending_installs_now do
     if extensions_load?() and Application.get_env(:minga, :background_extension_installs, true),
-      do: Enum.uniq(InstallPlan.missing(ExtRegistry) ++ background_installing()),
+      do: InstallPlan.reload_pending(InstallPlan.missing(ExtRegistry), background_ownership()),
       else: []
   end
 
   # Not running at startup, before the editor opens; nothing is installing in the background then.
-  @spec background_installing() :: [atom()]
-  defp background_installing do
-    BackgroundInstall.installing()
+  @spec background_ownership() :: InstallPlan.ownership()
+  defp background_ownership do
+    BackgroundInstall.ownership()
   catch
-    :exit, _not_running -> []
+    :exit, _not_running -> %{installing: [], installed: []}
   end
 
   @spec start_all_extensions(%{atom() => ContributionCleanup.cleanup_fun()} | nil, [atom()]) ::

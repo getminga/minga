@@ -46,6 +46,18 @@ defmodule Minga.Test.Storyboard.ExtensionFixtures do
     ]
   end
 
+  @doc "minga_knowledge_graph fails to reach Hex, then minga_org fails to resolve, so two failure cards show."
+  @spec two_failed_installs_script() :: [term()]
+  def two_failed_installs_script do
+    failed_install_script() ++
+      [
+        {:output, [:minga_org],
+         "Resolving Hex dependencies...\n** (Mix) Hex dependency resolution failed: no version of minga_org matches ~> 0.5\n"},
+        {:done, :minga_org,
+         {:error, "Mix.install failed: no version of minga_org matches ~> 0.5"}}
+      ]
+  end
+
   defmodule GitExtended do
     @moduledoc false
     @spec name() :: atom()

@@ -68,31 +68,19 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
     assert List.to_string(:code.which(module)) =~ install_dir
   end
 
-  test "with consolidated protocols it builds where an in-VM Mix.install of the same deps looks, and admits no consolidated code",
+  test "a completed install is recorded as admitted where the cache looks for it",
        %{root: root, install_dir: install_dir} do
     suffix = System.unique_integer([:positive])
-    app = :"hex_iso_consolidated_#{suffix}"
-    package = write_package(root, app, "defmodule HexIsoConsolidated#{suffix} do\nend\n")
+    app = :"hex_iso_recorded_#{suffix}"
+    package = write_package(root, app, "defmodule HexIsoRecorded#{suffix} do\nend\n")
     deps = [{app, ">= 0.0.0", path: package}]
 
-    assert {:ok, ebins} =
-             HexIsolatedInstall.install(deps, [app],
-               install_dir: install_dir,
-               consolidate_protocols: true
-             )
-
+    assert {:ok, ebins} = HexIsolatedInstall.install(deps, [app], install_dir: install_dir)
     on_exit(fn -> Enum.each(ebins, &Code.delete_path/1) end)
 
-    # Minga.Extension.Hex.installed?/1 and the next start's in-VM Mix.install/2 both look in this directory.
-    project_dir = Minga.Extension.Hex.install_project_dir(deps, {install_dir, true})
-
-    assert File.dir?(
-             Path.join([project_dir, "_build", "dev", "lib", "mix_install", "consolidated"])
-           )
-
+    project_dir = HexIsolatedInstall.project_dir(install_dir, deps)
     assert Path.join([project_dir, "_build", "dev", "lib", "#{app}", "ebin"]) in ebins
-    refute Enum.any?(ebins, &(Path.basename(&1) == "consolidated"))
-    refute project_dir == Minga.Extension.Hex.install_project_dir(deps, {install_dir, false})
+    assert HexIsolatedInstall.installed?(deps, [app], install_dir: install_dir)
   end
 
   test "refuses a dependency that would shadow a host module and adds no code path",

@@ -3116,6 +3116,23 @@ exits = [
 notes = "*install <name>*, a read-only buffer in a bottom drawer with Mix's own resolve, fetch and compile output. Live while the install runs; after a failure the failing line is tinted and the cursor starts on it. Copying and search work as in any buffer."
 
 [[scenario]]
+id = "settings.extensions.install_output_with_card"
+journey = "settings"
+title = "Show output while another failed install's card is still open"
+surfaces = ["buffer:install_output", "notifications", "modeline"]
+states = ["failed"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Batch12_errors_extension_install_failed.dc.html" }
+reached_by = "two extensions fail to install, and Show output on the newest card"
+exits = [
+  { key = "q", click = "q close in the drawer footer", to = "errors.extension_install_failed" },
+  { key = "SPC ! o", click = "Show output on the card", to = "settings.extensions.install_output", note = "the drawer switches to that extension's output and the card closes" },
+]
+notes = "The error card stands above the open drawer, never over it, so the drawer's footer with r retry and q close stays visible and clickable, and so do the card's own Retry and Show output."
+
+[[scenario]]
 id = "settings.extensions.none"
 journey = "settings"
 title = "No extensions installed"

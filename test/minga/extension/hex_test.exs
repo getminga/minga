@@ -106,15 +106,36 @@ defmodule Minga.Extension.HexTest do
     end
   end
 
-  describe "install_route/2" do
-    test "a release runs Mix.install in this VM only for an install that did not ask for isolation" do
-      assert ExtHex.install_route([], false) == :in_vm
-      assert ExtHex.install_route([isolated: true], false) == :isolated
-    end
+  describe "a partial install" do
+    test "loads the extensions that build under the same list a later install of them asks for",
+         %{registry: r} do
+      ExtRegistry.register_hex(r, :good_ext, "good_ext", [])
+      ExtRegistry.register_hex(r, :bad_ext, "bad_ext", [])
+      test_pid = self()
 
-    test "inside a Mix project every install is isolated" do
-      assert ExtHex.install_route([], true) == :isolated
-      assert ExtHex.install_route([isolated: true], true) == :isolated
+      installer = fn deps, opts ->
+        send(test_pid, {:install, deps, Keyword.get(opts, :stage_only, false)})
+        if Enum.any?(deps, &(elem(&1, 0) == :bad_ext)), do: {:error, "no"}, else: :ok
+      end
+
+      assert {:partial, [%{extension: :bad_ext}]} = ExtHex.install_all(r, installer: installer)
+
+      # The probes only build; the one list that loads is the SDK and the extensions that built.
+      loaded = for {:install, deps, false} <- collect_installs(), do: deps
+      assert [[_sdk, _good, _bad], subset] = loaded
+      assert subset == [ExtHex.sdk_dep(), {:good_ext, ">= 0.0.0", hex: "good_ext"}]
+
+      # A reload that starts only the extension that installed asks for that same list, so its build is a cache hit.
+      assert :ok = ExtHex.install_all(r, only: [:good_ext], installer: installer)
+      assert_received {:install, ^subset, false}
+    end
+  end
+
+  defp collect_installs(acc \\ []) do
+    receive do
+      {:install, _deps, _stage_only} = message -> collect_installs([message | acc])
+    after
+      0 -> Enum.reverse(acc)
     end
   end
 end

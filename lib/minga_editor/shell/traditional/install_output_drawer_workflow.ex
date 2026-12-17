@@ -2,7 +2,7 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
   @moduledoc """
   Show output: one extension's install output in the bottom drawer, and the drawer's keys and clicks.
 
-  The output is `*install <name>*`, the read-only buffer `Minga.Extension.BackgroundInstall` fills while the install runs. The drawer copies its lines when it opens and whenever that buffer changes, so it is live while the install runs. A failure tints the line that says why and puts the cursor on it. `r` retries a failed install: the installer clears the buffer and starts the run over, and the drawer shows the new run as a new offer and follows it. A click is addressed by the offer the frontend was shown, so a click on a run that was replaced since does nothing.
+  The output is `*install <name>*`, the read-only buffer `Minga.Extension.BackgroundInstall` fills while the install runs. The installer keeps that buffer under its output limit and brings it up to date at most every `:flush_ms`, so copying its lines whenever it changes is bounded work, and the drawer is live while the install runs. A failure tints the line that says why and puts the cursor on it. `r` retries a failed install: the installer clears the buffer and starts the run over, and the drawer shows the new run as a new offer and follows it. A click is addressed by the offer the frontend was shown, so a click on a run that was replaced since does nothing.
   """
 
   alias Minga.Extension.BackgroundInstall
@@ -88,7 +88,7 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
   def buffer_changed(%EditorState{} = state, buffer) when is_pid(buffer) do
     case kept(state) do
       %InstallOutputDrawer{buffer: ^buffer} = drawer ->
-        {replace(state, InstallOutputDrawer.refresh(drawer, read(buffer))), true}
+        {replace(state, InstallOutputDrawer.refresh(drawer, read(buffer), next_offer())), true}
 
       _other ->
         {state, false}
@@ -110,7 +110,10 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
   defp follow_job(drawer, %InstallJob{stage: :failed} = job) do
     if InstallOutputDrawer.failed?(drawer),
       do: drawer,
-      else: drawer |> InstallOutputDrawer.refresh(read(drawer.buffer)) |> mark_failure(job)
+      else:
+        drawer
+        |> InstallOutputDrawer.refresh(read(drawer.buffer), next_offer())
+        |> mark_failure(job)
   end
 
   defp follow_job(drawer, %InstallJob{} = job) do

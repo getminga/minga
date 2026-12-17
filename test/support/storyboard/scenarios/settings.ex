@@ -104,6 +104,33 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
           )
         ]
       ),
+      Entry.built("settings.extensions.install_output_with_card",
+        start: [
+          extensions: [minga_knowledge_graph: :hex, minga_org: :hex],
+          extension_installs: [
+            pending: [:minga_knowledge_graph, :minga_org],
+            script: ExtensionFixtures.two_failed_installs_script()
+          ]
+        ],
+        # Show output on the newest card, minga_org's; minga_knowledge_graph's card stays.
+        reach: "1 SPC ! o",
+        recognize: &(install_output_of?(&1, "minga_org") and failure_cards(&1) != []),
+        checks: [
+          Check.new(
+            "the drawer shows minga_org's output while minga_knowledge_graph's card stays open with its own Retry and Show output",
+            fn model ->
+              drawer = model.ui.install_output_drawer
+              assert drawer.title == "minga_org"
+              assert drawer.hints == [{"r", "retry"}, {"q", "close"}]
+
+              assert [card] = failure_cards(model)
+              assert card.title == "minga_knowledge_graph failed to install"
+              assert Enum.map(card.actions, & &1.label) == ["Retry", "Show output"]
+              model
+            end
+          )
+        ]
+      ),
       Entry.built("settings.extensions.none",
         reach: "1 SPC h e l",
         recognize: &Model.empty_picker?(&1, ~r/extensions/i, ~r/^No extensions/),
@@ -157,6 +184,22 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
        do: title == "minga_knowledge_graph"
 
   defp install_output?(%Model{}), do: false
+
+  @spec install_output_of?(Model.t(), String.t()) :: boolean()
+  defp install_output_of?(
+         %Model{ui: %{install_output_drawer: %{offer: offer, title: title}}},
+         name
+       )
+       when offer > 0,
+       do: title == name
+
+  defp install_output_of?(%Model{}, _name), do: false
+
+  @spec failure_cards(Model.t()) :: [map()]
+  defp failure_cards(%Model{ui: %{notifications: %{items: items}}}),
+    do: Enum.filter(items, &String.ends_with?(&1.title, "failed to install"))
+
+  defp failure_cards(%Model{}), do: []
 
   @spec installing_rows?(Model.t()) :: boolean()
   defp installing_rows?(model), do: Enum.any?(extension_rows(model), &(elem(&1, 2) != ""))

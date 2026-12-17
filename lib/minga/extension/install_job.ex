@@ -2,7 +2,7 @@ defmodule Minga.Extension.InstallJob do
   @moduledoc """
   One extension's background install: where it is, how often it was tried, and why it last failed.
 
-  `Minga.Extension.BackgroundInstall` owns these. The stages run in this order: `:waiting` until its turn, `:resolving` while Mix picks versions, `:downloading` while packages or the Git checkout arrive, `:compiling` while it builds and loads, then `:ready` once its commands, keys and panels are registered, or `:failed`. A retry goes back to `:waiting`.
+  `Minga.Extension.BackgroundInstall` owns these. The stages run in this order: `:waiting` until its turn, `:resolving` while Mix picks versions, `:downloading` while packages or the Git checkout arrive, `:compiling` while it builds and loads, then `:ready` once its commands, keys and panels are registered, or `:failed`. A retry goes back to `:waiting` as a new attempt: `attempt` counts the tries, so work started for an earlier try can tell it is no longer current.
   """
 
   @typedoc "Where an install stands."
@@ -19,7 +19,8 @@ defmodule Minga.Extension.InstallJob do
     :started_at_ms,
     :duration_ms,
     stage: :waiting,
-    failures: 0
+    failures: 0,
+    attempt: 1
   ]
 
   @type t :: %__MODULE__{
@@ -27,6 +28,7 @@ defmodule Minga.Extension.InstallJob do
           source: source(),
           stage: stage(),
           failures: non_neg_integer(),
+          attempt: pos_integer(),
           reason: String.t() | nil,
           started_at_ms: integer() | nil,
           duration_ms: non_neg_integer() | nil
@@ -73,10 +75,10 @@ defmodule Minga.Extension.InstallJob do
         duration_ms: elapsed(job, now_ms)
     }
 
-  @doc "A failed install goes back in line for another try."
+  @doc "A failed install goes back in line for another try, as the next attempt."
   @spec retry(t()) :: t()
-  def retry(%__MODULE__{stage: :failed} = job),
-    do: %{job | stage: :waiting, started_at_ms: nil, duration_ms: nil}
+  def retry(%__MODULE__{stage: :failed, attempt: attempt} = job),
+    do: %{job | stage: :waiting, started_at_ms: nil, duration_ms: nil, attempt: attempt + 1}
 
   @spec rank(stage()) :: non_neg_integer()
   defp rank(stage), do: Enum.find_index(@stage_order, &(&1 == stage))

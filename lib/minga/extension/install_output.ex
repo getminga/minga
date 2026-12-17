@@ -2,7 +2,7 @@ defmodule Minga.Extension.InstallOutput do
   @moduledoc """
   An IO device that keeps everything an extension install prints and hands each chunk to a listener as it arrives.
 
-  `Minga.Extension.Hex.install_in_vm/2` points the installing process's group leader at a capture device and tees `:standard_error` into it. With a `StringIO` the output is only readable at the end; this device also calls `on_chunk` with every write, so a background install can show its stages and its output while Mix runs. Reads answer end of file, because nothing should wait for input during an install.
+  The isolated Hex installer (`Minga.Extension.HexIsolatedInstall`) points its group leader and `:standard_error` at this device. With a `StringIO` the output is only readable at the end; this device also calls `on_chunk` with every write, so a background install can show its stages and its output while Mix runs. Reads answer end of file, because nothing should wait for input during an install.
   """
 
   use GenServer

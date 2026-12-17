@@ -1410,7 +1410,7 @@ Omitting both `branch:` and `ref:` defaults to whatever the remote's default bra
 
 ### Hex extensions
 
-Hex extensions are fetched and compiled via `Mix.install/2`, the same mechanism Livebook uses for notebook dependencies. This handles dependency resolution (including transitive deps), downloading, compilation, and code path setup.
+Hex extensions are fetched and compiled via `Mix.install/2`, the same mechanism Livebook uses for notebook dependencies. This handles dependency resolution (including transitive deps), downloading and compilation. Minga never runs `Mix.install/2` inside the editor: it runs it in a separate, short-lived BEAM process, then loads the result through admission checks (see below).
 
 ```elixir
 # Latest stable release, when the config name matches the package and OTP app
@@ -1427,16 +1427,11 @@ extension :tools, hex: "minga_tools", app: :minga_tools, version: "== 0.3.1"
 
 Omitting `version:` fetches the latest stable release. If the extension config name differs from the Hex package and OTP app name, pass `app:` explicitly so Minga can build the Mix dependency and start the correct application without atomizing package strings at runtime.
 
-All hex extensions are installed in a single `Mix.install/2` call. The results are cached (keyed on the dep list hash), so the second boot with the same extensions skips all network and compilation work. The cache lives at `~/.cache/mix/installs/`. Because the cache holds the whole set, adding one Hex extension installs every Hex extension again on that launch; the ones you already had come from the cache, but they start when the install finishes rather than before the first frame.
+All hex extensions are installed in a single `Mix.install/2` call. The build is cached (keyed on the dep list hash), so the second boot with the same extensions skips all network and compilation work and loads the build before the first frame. The cache lives in Minga's data directory, at `$XDG_DATA_HOME/minga/hex_extension_installs/` (or `~/.local/share/minga/hex_extension_installs/`), and Minga keeps it private to your user. A build counts as cached only once it finished and passed the admission checks; a build that failed or was refused is installed again. Because the cache holds the whole set, adding one Hex extension installs every Hex extension again on that launch; the ones you already had come from Hex's package cache, but they start when the install finishes rather than before the first frame.
 
-#### Hex extensions under the development launcher
+Admission applies to every launch, cached or not:
 
-If you work on Minga itself and run it with `bin/minga`, Minga runs inside its own Mix project (`mix minga`), and `Mix.install/2` refuses to run there. Minga handles this for you: it runs the install in a separate, short-lived BEAM process that has no Mix project, then loads the result through the same admission checks a release build uses. You declare the extension exactly as above, and it loads the way it does for users.
-
-A few things differ from a release build:
-
-- The build and install directory lives in Minga's data directory, at `$XDG_DATA_HOME/minga/hex_extension_installs/` (or `~/.local/share/minga/hex_extension_installs/`), and Minga keeps it private to your user. `bin/minga` points that directory at its private development profile, so the build never lands in your Mix project or in `~/.cache/mix/installs/`. The Hex package cache (`HEX_HOME`) and `MIX_HOME`, where the Hex client lives, are still shared with the rest of your machine.
-- The extension compiles against the Minga modules from your checkout, so `minga_sdk` compiles no stubs. A dependency that Minga already ships (for example `jason`) uses Minga's copy.
+- A dependency that Minga already ships (for example `jason`) uses Minga's copy, and the extension compiles against Minga's own modules, so `minga_sdk` compiles no stubs.
 - Minga refuses to load a dependency that would replace a Minga module. The install fails and names the conflicting module.
 - The installer process does not receive Minga's provider keys (`OPENAI_API_KEY` and the other provider variables, `ANTHROPIC_*`, and `MINGA_GATEWAY_TOKEN`), because a package's compile-time code runs there.
 - Loaded extension code stays in memory until Minga exits. If you change an extension's `version:` and reload your config, the reload fails with a message asking you to restart Minga to switch versions.
@@ -1446,6 +1441,8 @@ If the install fails (no network, a compile error, or a module conflict), the fa
 ```elixir
 extension :claude_bridge, path: "~/code/minga-claude-bridge"
 ```
+
+If you work on Minga itself and run it with `bin/minga`, it works the same way; `bin/minga` points the install directory at its private development profile, so the build never lands in your Mix project. The Hex package cache (`HEX_HOME`) and `MIX_HOME`, where the Hex client lives, are shared with the rest of your machine.
 
 ### Installing in the background
 
@@ -1491,7 +1488,7 @@ After you confirm, Minga stages accepted updates in the background by fast-forwa
 
 **Update a single extension:** Press `SPC h e U` (or run `:ExtUpdate`). A picker opens listing all extensions. Select one to check and update just that extension.
 
-**Hex extensions:** Hex packages are cached by `Mix.install/2`. Dependency or version-constraint changes require a fresh Minga process; config reload does not reinstall or replace Hex code in the running VM.
+**Hex extensions:** Hex builds are cached in Minga's data directory (see Hex extensions above). Dependency or version-constraint changes require a fresh Minga process; config reload does not reinstall or replace Hex code in the running VM.
 
 ### Staging failures
 

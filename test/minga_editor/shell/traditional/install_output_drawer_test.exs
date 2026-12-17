@@ -17,8 +17,22 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerTest do
     assert drawer.follow?
     assert drawer.cursor == nil
 
-    drawer = InstallOutputDrawer.refresh(drawer, "Resolving\n==> minga_org\nok\n")
+    drawer = InstallOutputDrawer.refresh(drawer, "Resolving\n==> minga_org\nok\n", 2)
     assert drawer.lines == {"Resolving", "==> minga_org", "ok"}
+    assert drawer.offer == 1
+  end
+
+  test "output the installer trimmed from the top is a new offer, so the frontend gets every line again" do
+    drawer = InstallOutputDrawer.new(:minga_org, self(), 1, "one\ntwo\nthree\n")
+
+    # The installer dropped "one" and "two" to stay under its limit; the count grew anyway.
+    drawer = InstallOutputDrawer.refresh(drawer, "three\nfour\nfive\nsix\n", 2)
+    assert drawer.lines == {"three", "four", "five", "six"}
+    assert drawer.offer == 2
+
+    # Identical lines at the same places still continue what the frontend holds.
+    drawer = InstallOutputDrawer.refresh(drawer, "three\nfour\nfive\nsix\nseven\n", 3)
+    assert drawer.offer == 2
   end
 
   test "a failure tints the line that carries the reason and puts the cursor on it" do

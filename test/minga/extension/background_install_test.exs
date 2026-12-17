@@ -38,18 +38,48 @@ defmodule Minga.Extension.BackgroundInstallTest do
     end
   end
 
-  defp start_install(ctx, pending) do
+  # A runner that takes several scripts and returns only when told to, so a batch can be held part way through.
+  defp paused_runner(test_pid) do
+    fn batch, report ->
+      send(test_pid, {:batch_started, batch, self()})
+      run_scripts(report)
+    end
+  end
+
+  defp run_scripts(report) do
+    receive do
+      {:script, steps} ->
+        Enum.each(steps, fn
+          {:ping, pid} -> send(pid, :pong)
+          step -> report.(step)
+        end)
+
+        run_scripts(report)
+
+      :finish ->
+        :ok
+    end
+  end
+
+  defp start_install(ctx, pending, opts \\ []) do
     start_supervised!(
       {BackgroundInstall,
-       name: :"background_install_#{System.unique_integer([:positive])}",
-       pending: pending,
-       registry: ctx.registry,
-       tasks: ctx.tasks,
-       events_registry: ctx.bus,
-       runner: scripted_runner(self()),
-       clock: fn -> 0 end}
+       Keyword.merge(
+         [
+           name: :"background_install_#{System.unique_integer([:positive])}",
+           pending: pending,
+           registry: ctx.registry,
+           tasks: ctx.tasks,
+           events_registry: ctx.bus,
+           runner: scripted_runner(self()),
+           clock: fn -> 0 end
+         ],
+         opts
+       )}
     )
   end
+
+  defp job(server, name), do: Enum.find(BackgroundInstall.jobs(server), &(&1.name == name))
 
   defp stages(jobs), do: Map.new(jobs, &{&1.name, &1.stage})
 
@@ -155,7 +185,7 @@ defmodule Minga.Extension.BackgroundInstallTest do
                       job: %InstallJob{name: :from_git, stage: :failed, reason: reason}
                     }}
 
-    assert reason =~ "crashed"
+    assert reason == "The install stopped unexpectedly."
   end
 
   test "retries of several Hex extensions that are waiting share one install", ctx do
@@ -174,7 +204,7 @@ defmodule Minga.Extension.BackgroundInstallTest do
     assert_receive {:batch_started, {:git, :from_git}, git_worker}
     assert :ok = BackgroundInstall.retry(server, :minga_org)
     assert :ok = BackgroundInstall.retry(server, :minga_tools)
-    assert BackgroundInstall.installing(server) == [:minga_org, :from_git, :minga_tools]
+    assert BackgroundInstall.ownership(server).installing == [:minga_org, :from_git, :minga_tools]
 
     send(git_worker, {:script, [{:done, :from_git, :ok}]})
     assert_receive {:batch_started, {:hex, [:minga_org, :minga_tools]}, _retry_worker}
@@ -189,18 +219,141 @@ defmodule Minga.Extension.BackgroundInstallTest do
                     %InstallChangedEvent{job: nil, jobs: []}}
   end
 
-  test "installing/1 names the extensions still waiting or running, and not the finished ones",
+  test "ownership/1 names the extensions still installing and the ones it installed and started",
        ctx do
     server = start_install(ctx, [:minga_org, :minga_tools])
     assert_receive {:batch_started, {:hex, _names}, worker}
-    assert BackgroundInstall.installing(server) == [:minga_org, :minga_tools]
+    assert BackgroundInstall.ownership(server).installing == [:minga_org, :minga_tools]
 
     send(worker, {:script, [{:done, :minga_org, :ok}, {:done, :minga_tools, {:error, "boom"}}]})
 
     assert_receive {:minga_event, :extension_install_changed,
                     %InstallChangedEvent{job: %InstallJob{name: :minga_tools, stage: :failed}}}
 
-    assert BackgroundInstall.installing(server) == []
+    assert BackgroundInstall.ownership(server) == %{installing: [], installed: [:minga_org]}
+  end
+
+  test "a batch that finishes after a retry of one of its members leaves the retry alone", ctx do
+    server = start_install(ctx, [:minga_org, :minga_tools], runner: paused_runner(self()))
+    assert_receive {:batch_started, {:hex, [:minga_org, :minga_tools]}, worker}
+
+    send(worker, {:script, [{:done, :minga_org, {:error, "no matching version"}}]})
+
+    assert_receive {:minga_event, :extension_install_changed,
+                    %InstallChangedEvent{job: %InstallJob{name: :minga_org, stage: :failed}}}
+
+    assert :ok = BackgroundInstall.retry(server, :minga_org)
+    assert %InstallJob{stage: :waiting, attempt: 2} = job(server, :minga_org)
+
+    # The old batch still reports for both members, then ends without finishing minga_org's new attempt.
+    send(
+      worker,
+      {:script,
+       [
+         {:stage, [:minga_org, :minga_tools], :compiling},
+         {:output, [:minga_org, :minga_tools], "==> minga_org\n"},
+         {:done, :minga_tools, :ok}
+       ]}
+    )
+
+    send(worker, :finish)
+    assert_receive {:batch_started, {:hex, [:minga_org]}, _retry_worker}
+    assert %InstallJob{stage: :waiting, failures: 1, attempt: 2} = job(server, :minga_org)
+    assert %InstallJob{stage: :ready} = job(server, :minga_tools)
+  end
+
+  test "an install that raises fails with the kind of error, never its message", ctx do
+    secret = "https://deploy:s3cret-token@git.example.com/repo.git"
+
+    raising = fn {:git, :from_git}, _report -> raise "clone of #{secret} failed" end
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        _server = start_install(ctx, [:from_git], runner: raising)
+
+        assert_receive {:minga_event, :extension_install_changed,
+                        %InstallChangedEvent{job: %InstallJob{stage: :failed, reason: reason}}}
+
+        assert reason == "The install crashed (RuntimeError)."
+      end)
+
+    refute log =~ "s3cret-token"
+  end
+
+  test "a failure reason is kept with URL credentials redacted", ctx do
+    _server = start_install(ctx, [:from_git])
+    assert_receive {:batch_started, {:git, :from_git}, worker}
+
+    send(
+      worker,
+      {:script,
+       [
+         {:done, :from_git,
+          {:error, "fatal: unable to access https://u:s3cret-token@example.com/x"}}
+       ]}
+    )
+
+    assert_receive {:minga_event, :extension_install_changed,
+                    %InstallChangedEvent{job: %InstallJob{stage: :failed, reason: reason}}}
+
+    assert reason == "fatal: unable to access https://[REDACTED]@example.com/x"
+  end
+
+  test "output is kept under one limit, and the open buffer holds the same text, caught up in one go",
+       ctx do
+    server =
+      start_install(ctx, [:from_git],
+        runner: paused_runner(self()),
+        max_output_bytes: 100,
+        flush_ms: 50
+      )
+
+    assert_receive {:batch_started, {:git, :from_git}, worker}
+    lines = for i <- 1..40, do: "line #{i}\n"
+    test_pid = self()
+
+    # Nobody shows the output yet, and it is already capped.
+    send(
+      worker,
+      {:script,
+       Enum.map(Enum.take(lines, 20), &{:output, [:from_git], &1}) ++ [{:ping, test_pid}]}
+    )
+
+    assert_receive :pong
+    {:ok, buffer} = BackgroundInstall.output_buffer(server, :from_git)
+    seeded = Minga.Buffer.content(buffer)
+    assert byte_size(seeded) <= 100
+    assert String.ends_with?(seeded, "line 20\n")
+    refute seeded =~ "line 1\n"
+
+    Minga.Events.subscribe(:buffer_changed, registry: ctx.bus)
+    send(worker, {:script, Enum.map(Enum.drop(lines, 20), &{:output, [:from_git], &1})})
+    send(worker, {:script, [{:done, :from_git, :ok}]})
+    send(worker, :finish)
+
+    assert_receive {:minga_event, :extension_install_changed,
+                    %InstallChangedEvent{job: %InstallJob{name: :from_git, stage: :ready}}}
+
+    content = Minga.Buffer.content(buffer)
+    assert byte_size(content) <= 100
+    assert String.ends_with?(content, "line 40\n")
+    assert String.starts_with?(content, "line ")
+
+    # Twenty lines reached the buffer in far fewer changes than twenty.
+    changes = count_buffer_changes(buffer)
+    assert changes >= 1 and changes < 5
+  end
+
+  defp count_buffer_changes(buffer, count \\ 0) do
+    receive do
+      {:minga_event, :buffer_changed, %{buffer: ^buffer}} ->
+        count_buffer_changes(buffer, count + 1)
+
+      {:minga_event, :buffer_changed, _other} ->
+        count_buffer_changes(buffer, count)
+    after
+      100 -> count
+    end
   end
 
   describe "the default runner" do
@@ -224,14 +377,14 @@ defmodule Minga.Extension.BackgroundInstallTest do
       Task.async(fn -> BackgroundInstall.run_batch(batch, report, context) end)
     end
 
-    test "a Hex retry installs the whole Hex list outside this VM and reports only the retried extension",
+    test "a Hex retry installs the whole Hex list and reports only the retried extension",
          ctx do
       {:hex, [:minga_org]}
       |> run(ctx, %{hex_opts: [installer: recording_installer(self())]})
       |> Task.await()
 
       assert_received {:hex_install, [:minga_sdk, :minga_org, :minga_tools], opts}
-      assert opts[:isolated] == true
+      assert is_function(opts[:on_output], 1)
       assert_received {:report, {:done, :minga_org, {:error, "no matching version"}}}
       refute_received {:report, {:done, :minga_tools, _result}}
     end
@@ -264,6 +417,47 @@ defmodule Minga.Extension.BackgroundInstallTest do
                       {:done, :not_declared, {:error, {:extension_not_declared, :not_declared}}}}
 
       Task.await(task)
+    end
+
+    test "Ready is recorded before the reload lock is released", ctx do
+      test_pid = self()
+
+      # Holds the Ready report at the handoff, the moment a reload could otherwise slip in.
+      report = fn
+        {:done, _name, _result} = done ->
+          send(test_pid, {:handing_off, self(), done})
+
+          receive do
+            :recorded -> :ok
+          end
+
+        _other ->
+          :ok
+      end
+
+      context = %{
+        registry: ctx.registry,
+        supervisor: :no_supervisor,
+        hex_opts: [installer: fn _deps, _opts -> :ok end]
+      }
+
+      task =
+        Task.async(fn ->
+          BackgroundInstall.run_batch({:hex, [:not_declared]}, report, context)
+        end)
+
+      assert_receive {:handing_off, reporter, {:done, :not_declared, _result}}
+
+      reload =
+        spawn(fn ->
+          Loader.between_reloads(fn -> send(test_pid, :reload_started) end)
+        end)
+
+      refute_receive :reload_started, 200
+      send(reporter, :recorded)
+      assert_receive :reload_started
+      Task.await(task)
+      _ = reload
     end
 
     test "the Git output and failure never show the credentials in the URL", ctx do

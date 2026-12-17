@@ -36,12 +36,24 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawer do
   def new(name, buffer, offer, text) when is_atom(name) and is_pid(buffer) and is_integer(offer),
     do: %__MODULE__{name: name, buffer: buffer, offer: offer, lines: split(text)}
 
-  @doc "Replaces the shown lines with the buffer's current text. The cursor stays on its line."
-  @spec refresh(t(), String.t()) :: t()
-  def refresh(%__MODULE__{} = drawer, text) do
+  @doc """
+  Replaces the shown lines with the buffer's current text. The cursor stays on its line.
+
+  While output only grows, the drawer keeps its offer, so the frontend gets only the new lines. When the installer dropped older lines to stay under its limit, the shown lines no longer continue the ones the frontend holds, so the drawer takes `offer` and the frontend gets them all again.
+  """
+  @spec refresh(t(), String.t(), offer()) :: t()
+  def refresh(%__MODULE__{} = drawer, text, offer) when is_integer(offer) do
     lines = split(text)
-    %{drawer | lines: lines, cursor: clamp(drawer.cursor, lines)}
+    offer = if continues?(drawer.lines, lines), do: drawer.offer, else: offer
+    %{drawer | lines: lines, offer: offer, cursor: clamp(drawer.cursor, lines)}
   end
+
+  # Every line but the last, which may still be growing, is where it was.
+  @spec continues?(tuple(), tuple()) :: boolean()
+  defp continues?(old, new) when tuple_size(new) < tuple_size(old), do: false
+
+  defp continues?(old, new),
+    do: Enum.all?(0..(tuple_size(old) - 2)//1, &(elem(old, &1) == elem(new, &1)))
 
   @doc "Starts showing a new run: no lines yet, no failing line, following again."
   @spec restart(t(), offer(), String.t()) :: t()
