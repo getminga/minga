@@ -382,6 +382,7 @@ fn chat_section_staged_bytes(section: &AgentChatSection) -> usize {
             .map(|o| o.level.len().saturating_add(o.label.len()))
             .fold(0usize, usize::saturating_add),
         AgentChatSection::ModelPill(p) => p.label.len(),
+        AgentChatSection::StopKeyHint(h) => h.key.len(),
         AgentChatSection::Header(_)
         | AgentChatSection::InputFocused(_)
         | AgentChatSection::DraftAttachments(_)

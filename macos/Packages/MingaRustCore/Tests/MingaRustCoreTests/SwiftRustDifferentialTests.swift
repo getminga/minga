@@ -5120,6 +5120,7 @@ extension SwiftRustDifferentialTests {
         let paneLabel = object(expected["PaneLabel"]).map { number($0["Focused"]) != 0 ? 2 : 1 } ?? 0
         #expect(UInt64(chat.paneLabel) == UInt64(paneLabel), "\(label) pane label")
         expectText(chat.modelPill, object(expected["ModelPill"])?["Label"], "\(label) model pill")
+        expectText(chat.stopKeyHint, object(expected["StopKeyHint"])?["Key"], "\(label) stop key hint")
         if let target = object(expected["PaneTarget"]) {
             #expect(chrome.agentPaneTarget.map { [UInt64($0.windowID), $0.generation] }
                 == [number(target["WindowID"]), number(target["Generation"])], "\(label) pane target")
@@ -5215,5 +5216,65 @@ extension SwiftRustDifferentialTests {
         // Earlier snapshots keep what they held after the session is gone.
         rust = MingaCoreSession()
         #expect(first.chat.model == "first" && resent.chat.visible)
+    }
+
+    @Test("Suite 3k: the core holds chat text that is not UTF-8 as sent and never refuses the frame; display text shows U+FFFD, identities read as empty, and the last stop key hint wins")
+    func agentChatTextThatIsNotUTF8() throws {
+        let bad = Self.shellInvalid
+        let shown = Self.shellInvalidShown
+        func string16(_ bytes: Data) -> Data {
+            var out = Data()
+            Self.appendBytes16(&out, bytes)
+            return out
+        }
+        var prompt = string16(bad)
+        prompt.append(1)
+        Self.appendU16(&prompt, 0)
+        Self.appendU16(&prompt, 0)
+        prompt.append(contentsOf: [0, 1])
+        var completion = Data([1, 0, 0])
+        Self.appendU16(&completion, 0)
+        Self.appendU16(&completion, 0)
+        completion.append(1)
+        for field in [bad, bad, Data([0xFF, 0x69, 0x64]), bad, bad] { completion.append(string16(field)) }
+        completion.append(0)
+        completion.append(string16(bad))
+        let sections: [(UInt8, Data)] = [
+            (0x01, Data([1, 2])),
+            (0x02, string16(bad)),
+            (0x03, prompt),
+            (0x07, completion),
+            (0x08, string16(Data([0xFF, 0x68]))),
+            (0x0C, string16(Data("session-1".utf8)) + string16(Data("request-1".utf8))),
+            (0x12, string16(bad)),
+            (0x13, string16(bad) + string16(bad)),
+            (0x14, string16(bad)),
+            (0x15, Data([1]) + string16(Data([0xFF, 0x6F])) + string16(bad)),
+            (0x17, string16(bad)),
+            (0x1A, string16(Data("Esc".utf8))),
+            (0x1A, string16(bad)),
+        ]
+        var command = Data([OP_GUI_AGENT_CHAT, UInt8(sections.count)])
+        for (id, payload) in sections {
+            command.append(id)
+            Self.appendU16(&command, UInt16(payload.count))
+            command.append(payload)
+        }
+
+        var rust = MingaCoreSession()
+        let status = rust.feedData(Self.packet4(Self.overlayKeyframe([command])))
+        #expect(status.ok && status.framesCommitted == 1 && status.framesRejected == 0, "chat text that is not UTF-8 commits")
+        let chat = rust.conversationSnapshot().chat
+        #expect(chat.visible)
+        #expect([chat.model, chat.prompt, chat.title, chat.pendingModelChange, chat.modelPill, chat.stopKeyHint]
+            == Array(repeating: shown, count: 6), "display text shows U+FFFD")
+        #expect(chat.thinkingLevel == "", "the thinking level is an identity and reads as empty")
+        #expect(chat.contextUsage == MingaAgentChatPair(first: shown, second: shown))
+        #expect(chat.thinkingOptions == [MingaAgentChatPair(first: "", second: shown)], "an option's level reads as empty and its label shows U+FFFD")
+        let candidate = try #require(chat.completion?.candidates.first)
+        #expect([candidate.name, candidate.detail, candidate.tag, candidate.group, chat.completion?.note ?? ""]
+            == Array(repeating: shown, count: 5))
+        #expect(candidate.id == "", "a candidate id is an identity and reads as empty")
+        #expect(chat.stopTarget?.requestID == "request-1")
     }
 }

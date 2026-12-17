@@ -1716,6 +1716,8 @@ typedef struct MingaAgentChat {
     size_t thinking_option_count;
     uint8_t pane_label;
     MingaBytes model_pill;
+    /** The Stop shortcut the keyboard scope advertises, as sent; empty for none. */
+    MingaBytes stop_key_hint;
 } MingaAgentChat;
 
 /** The prompt's completion popup; `kind` is 0 an `@` mention, 1 a slash command. */

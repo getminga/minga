@@ -1504,6 +1504,36 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.agentChatState.messages.map(\.id) == [1])
     }
 
+    @Test("The committed chat's Stop shortcut rides its stop target, and its display text that is not UTF-8 shows U+FFFD")
+    @MainActor func guiAgentChatStopKeyHintAndLossyDisplay() throws {
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        func string16(_ bytes: [UInt8]) -> Data {
+            var data = Data()
+            CoreFrameHarness.appendU16(UInt16(bytes.count), to: &data)
+            data.append(contentsOf: bytes)
+            return data
+        }
+        let stop = string16(Array("session".utf8)) + string16(Array("request".utf8))
+        let shortcut = string16(Array("\u{2318}.".utf8))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            status: .thinking, extraSections: [(0x0C, stop), (0x1A, string16(Array("Esc".utf8))), (0x1A, shortcut), (0x12, string16([0x62, 0x61, 0x64, 0x20, 0xFF]))]
+        ))
+        #expect(gui.agentChatState.stopTarget == AgentStopTarget(sessionID: "session", requestID: "request", keyHint: "\u{2318}."))
+        #expect(gui.agentChatState.title == "bad \u{FFFD}")
+
+        // No hint section: the Stop control has no shortcut.
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            status: .thinking, extraSections: [(0x0C, stop)]
+        ))
+        #expect(gui.agentChatState.stopTarget == AgentStopTarget(sessionID: "session", requestID: "request", keyHint: nil))
+
+        // A hint without a stop target names no Stop control.
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            status: .thinking, extraSections: [(0x1A, shortcut)]
+        ))
+        #expect(gui.agentChatState.stopTarget == nil)
+    }
+
     @Test("guiAgentTranscript populates agentChatState messages")
     @MainActor func guiAgentTranscriptPopulatesMessages() throws {
         let (harness, dispatcher, gui) = makeCoreDispatcher()

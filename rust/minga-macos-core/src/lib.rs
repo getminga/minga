@@ -4180,6 +4180,134 @@ mod ffi_tests {
         frame
     }
 
+    /// Chat display text and the stop key hint that are not UTF-8 commit and are held as sent, so the shell can show U+FFFD; the core refuses no frame for them. The stop key hint is the last 0x1A in the chat.
+    #[test]
+    fn ffi_chat_text_that_is_not_utf8_is_held_as_sent_with_the_stop_key_hint() {
+        // SAFETY: every pointer is valid for this test, and borrows are read before their snapshot is freed.
+        unsafe {
+            let text = |b: MingaBytes| {
+                if b.len == 0 {
+                    Vec::new()
+                } else {
+                    slice::from_raw_parts(b.ptr, b.len).to_vec()
+                }
+            };
+            let bad: &[u8] = b"caf\xC3 \xFF";
+            let cat = |parts: &[&[u8]]| parts.concat();
+            let mut prompt = s16(bad);
+            prompt.push(1);
+            write_u16(&mut prompt, 0);
+            write_u16(&mut prompt, 0);
+            prompt.extend_from_slice(&[0, 1]);
+            let mut completion = vec![1, 0, 0];
+            write_u16(&mut completion, 0);
+            write_u16(&mut completion, 0);
+            completion.push(1);
+            for field in [bad, bad, b"\xFFid", bad, bad] {
+                completion.extend(s16(field));
+            }
+            completion.push(0);
+            completion.extend(s16(bad));
+            let chat = gui_agent_chat_cmd(&[
+                (0x01, vec![1, 2]),
+                (0x02, s16(bad)),
+                (0x03, prompt),
+                (0x07, completion),
+                (0x08, s16(b"\xFFhigh")),
+                (0x0C, cat(&[&s16(b"session-1"), &s16(b"request-1")])),
+                (0x12, s16(bad)),
+                (0x13, cat(&[&s16(bad), &s16(bad)])),
+                (0x14, s16(bad)),
+                (0x15, cat(&[&[1], &s16(b"\xFFoff"), &s16(bad)])),
+                (0x17, s16(bad)),
+                (0x1A, s16(b"Esc")),
+                (0x1A, s16(b"\xE2\x8C\x98\xFF")),
+            ]);
+            let handle = minga_core_new();
+            let mut status = MingaFeedStatus::default();
+            let packet = packet4(&keyframe_with(1, &chat));
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            assert_eq!((status.frames_committed, status.frames_rejected), (1, 0));
+            let snapshot = minga_core_conversation_snapshot(handle);
+            let mut held = MingaAgentChat::default();
+            assert!(minga_conversation_snapshot_chat(snapshot, &mut held));
+            assert!(held.visible);
+            for field in [
+                held.model,
+                held.prompt,
+                held.title,
+                held.pending_model_change,
+                held.model_pill,
+            ] {
+                assert_eq!(text(field), bad.to_vec());
+            }
+            assert_eq!(text(held.thinking_level), b"\xFFhigh".to_vec());
+            assert_eq!(text(held.stop_key_hint), b"\xE2\x8C\x98\xFF".to_vec());
+            let mut candidate = MingaAgentChatCompletionCandidate::default();
+            assert!(minga_conversation_snapshot_chat_completion_candidate(
+                snapshot,
+                0,
+                &mut candidate
+            ));
+            assert_eq!(
+                [
+                    text(candidate.name),
+                    text(candidate.detail),
+                    text(candidate.id),
+                    text(candidate.tag),
+                    text(candidate.group)
+                ],
+                [
+                    bad.to_vec(),
+                    bad.to_vec(),
+                    b"\xFFid".to_vec(),
+                    bad.to_vec(),
+                    bad.to_vec()
+                ]
+            );
+            let mut pair = MingaAgentChatPair::default();
+            assert!(minga_conversation_snapshot_chat_context_usage(
+                snapshot, &mut pair
+            ));
+            assert_eq!(
+                (text(pair.first), text(pair.second)),
+                (bad.to_vec(), bad.to_vec())
+            );
+            assert!(minga_conversation_snapshot_chat_thinking_option(
+                snapshot, 0, &mut pair
+            ));
+            assert_eq!(
+                (text(pair.first), text(pair.second)),
+                (b"\xFFoff".to_vec(), bad.to_vec())
+            );
+            minga_conversation_snapshot_free(snapshot);
+
+            // A chat without 0x1A advertises no Stop shortcut.
+            let packet = packet4(&delta_with(
+                2,
+                1,
+                &gui_agent_chat_cmd(&[(0x01, vec![1, 2])]),
+            ));
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            assert_eq!(status.frames_rejected, 0);
+            let snapshot = minga_core_conversation_snapshot(handle);
+            assert!(minga_conversation_snapshot_chat(snapshot, &mut held));
+            assert_eq!(held.stop_key_hint.len, 0);
+            minga_conversation_snapshot_free(snapshot);
+            minga_core_free(handle);
+        }
+    }
+
     #[test]
     fn ffi_conversation_snapshot_reads_the_committed_chat() {
         // SAFETY: every pointer is valid for this test, and borrows are read before their snapshot is freed.

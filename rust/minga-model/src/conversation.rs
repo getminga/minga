@@ -351,6 +351,7 @@ fn chat_section_values(section: &AgentChatSection) -> (u8, ChatSectionPayload) {
         AgentChatSection::PaneLabel(_) => (0x16, ChatSectionPayload::Other),
         AgentChatSection::ModelPill(_) => (0x17, ChatSectionPayload::Other),
         AgentChatSection::PaneTarget(_) => (0x18, ChatSectionPayload::Other),
+        AgentChatSection::StopKeyHint(_) => (0x1A, ChatSectionPayload::Other),
     }
 }
 

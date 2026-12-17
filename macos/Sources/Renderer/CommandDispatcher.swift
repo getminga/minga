@@ -1822,12 +1822,13 @@ struct AgentChatProjection: Sendable {
             promptMode: EditorMode(rawValue: chat.promptVimMode), promptVisibleRows: chat.promptVisibleRows,
             promptCompletion: chat.completion.map(Wire.PromptCompletion.init),
             draftAttachmentCount: chat.draftAttachmentCount, draftAttachmentOffer: chat.draftAttachmentOffer,
-            question: chat.question.map(AgentQuestionOffer.init), stopTarget: chat.stopTarget.map(AgentStopTarget.init),
+            question: chat.question.map(AgentQuestionOffer.init),
+            stopTarget: chat.stopTarget.map { AgentStopTarget($0, keyHint: chat.stopKeyHint.isEmpty ? nil : chat.stopKeyHint) },
             promptPresentation: chat.promptPresentation,
             queueTarget: chat.queueTarget.map { AgentQueueTarget(turn: AgentStopTarget($0), sequence: $0.sequence) },
             lifecycle: AgentChatLifecycle(chat.lifecycle),
             composerHints: chat.composerHints.map { AgentComposerHint(keys: $0.first, action: $0.second) },
-            continueTarget: chat.continueTarget.map(AgentStopTarget.init), promptFocused: chat.inputFocused,
+            continueTarget: chat.continueTarget.map { AgentStopTarget($0) }, promptFocused: chat.inputFocused,
             title: chat.title,
             contextUsage: chat.contextUsage.map { AgentContextUsage(label: $0.first, detail: $0.second) },
             pendingModelChange: chat.pendingModelChange,
@@ -2818,8 +2819,8 @@ private extension AgentQuestionOffer {
 }
 
 private extension AgentStopTarget {
-    init(_ target: MingaAgentTurnTarget) {
-        self.init(sessionID: target.sessionID, requestID: target.requestID)
+    init(_ target: MingaAgentTurnTarget, keyHint: String? = nil) {
+        self.init(sessionID: target.sessionID, requestID: target.requestID, keyHint: keyHint)
     }
 }
 

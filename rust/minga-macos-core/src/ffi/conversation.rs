@@ -2,7 +2,7 @@
 //!
 //! Cloning a `Conversation` costs the same whatever it holds: it shares the `Arc<Chat>`, the `imbl::Vector` of transcript messages and the peek token with the committed model, so later frames replace the session's conversation and never this one.
 //!
-//! The chat (`gui_agent_chat`, 0x78) has a header accessor that writes its scalars, strings and child counts, accessors for its optional parts (completion, question card, stop, continue and queue targets, lifecycle, context usage) that return false when the chat holds none, indexed child accessors for its lists, and [`minga_conversation_snapshot_same_chat`], which says whether two snapshots hold the very chat one frame sent (pointer identity of the shared `Chat`), so the shell applies each chat once. Every byte pointer borrows from the snapshot and stays valid until `minga_conversation_snapshot_free`. Every chat string the model holds is valid UTF-8 (`minga_model::conversation::Chat`).
+//! The chat (`gui_agent_chat`, 0x78) has a header accessor that writes its scalars, strings and child counts, accessors for its optional parts (completion, question card, stop, continue and queue targets, lifecycle, context usage) that return false when the chat holds none, indexed child accessors for its lists, and [`minga_conversation_snapshot_same_chat`], which says whether two snapshots hold the very chat one frame sent (pointer identity of the shared `Chat`), so the shell applies each chat once. Every byte pointer borrows from the snapshot and stays valid until `minga_conversation_snapshot_free`. The chat's strings are held as sent (`minga_model::conversation::Chat`): the ones macOS requires to be UTF-8 refuse their frame otherwise, and the rest (the model, prompt, thinking level, completion, title, context usage, pending model change, thinking options, model pill and stop key hint) may not be UTF-8, so the shell reads display text with U+FFFD and identities as empty.
 //!
 //! The transcript and the subagent peek's transcript live in the same snapshot; their accessors (indexed messages with an identity token per shared message) belong beside these, read the same way.
 
@@ -42,6 +42,8 @@ pub struct MingaAgentChat {
     pub thinking_option_count: usize,
     pub pane_label: u8,
     pub model_pill: MingaBytes,
+    /// The Stop shortcut the current keyboard scope advertises, as sent; empty for none (section 0x1A).
+    pub stop_key_hint: MingaBytes,
 }
 
 impl Default for MingaAgentChat {
@@ -67,6 +69,7 @@ impl Default for MingaAgentChat {
             thinking_option_count: 0,
             pane_label: 0,
             model_pill: NO_BYTES,
+            stop_key_hint: NO_BYTES,
         }
     }
 }
@@ -288,6 +291,7 @@ pub unsafe extern "C" fn minga_conversation_snapshot_chat(
                     Some(true) => 2,
                 },
                 model_pill: bytes(&chat.model_pill),
+                stop_key_hint: bytes(&chat.stop_key_hint),
             })
         })
     }

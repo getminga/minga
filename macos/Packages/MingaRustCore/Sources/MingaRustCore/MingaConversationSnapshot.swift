@@ -24,17 +24,18 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
         let hints = (0..<raw.composer_hint_count).compactMap { index -> MingaAgentChatPair? in
             var pair = CMingaMacosCore.MingaAgentChatPair()
             guard minga_conversation_snapshot_chat_composer_hint(handle, index, &pair) else { return nil }
-            return MingaAgentChatPair(pair)
+            return MingaAgentChatPair(pair, first: MingaText.string, second: MingaText.string)
         }
         let thinkingOptions = (0..<raw.thinking_option_count).compactMap { index -> MingaAgentChatPair? in
             var pair = CMingaMacosCore.MingaAgentChatPair()
             guard minga_conversation_snapshot_chat_thinking_option(handle, index, &pair) else { return nil }
-            return MingaAgentChatPair(pair)
+            // The level is an identity the shell matches against the chat's thinking level; the label is display text.
+            return MingaAgentChatPair(pair, first: MingaText.string, second: MingaText.display)
         }
         var usage = CMingaMacosCore.MingaAgentChatPair()
         return MingaAgentChat(
-            visible: raw.visible, status: raw.status, model: MingaText.string(raw.model),
-            thinkingLevel: MingaText.string(raw.thinking_level), prompt: MingaText.string(raw.prompt),
+            visible: raw.visible, status: raw.status, model: MingaText.display(raw.model),
+            thinkingLevel: MingaText.string(raw.thinking_level), prompt: MingaText.display(raw.prompt),
             promptLineCount: raw.prompt_line_count, promptCursorLine: raw.prompt_cursor_line,
             promptCursorCol: raw.prompt_cursor_col, promptVimMode: raw.prompt_vim_mode,
             promptVisibleRows: raw.prompt_visible_rows, inputFocused: raw.input_focused,
@@ -45,10 +46,12 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
             queueTarget: turnTarget(minga_conversation_snapshot_chat_queue_target),
             lifecycle: lifecycle, composerHints: hints,
             continueTarget: turnTarget(minga_conversation_snapshot_chat_continue_target),
-            title: MingaText.string(raw.title),
-            contextUsage: minga_conversation_snapshot_chat_context_usage(handle, &usage) ? MingaAgentChatPair(usage) : nil,
-            pendingModelChange: MingaText.string(raw.pending_model_change), thinkingOptions: thinkingOptions,
-            paneLabel: raw.pane_label, modelPill: MingaText.string(raw.model_pill)
+            title: MingaText.display(raw.title),
+            contextUsage: minga_conversation_snapshot_chat_context_usage(handle, &usage)
+                ? MingaAgentChatPair(usage, first: MingaText.display, second: MingaText.display) : nil,
+            pendingModelChange: MingaText.display(raw.pending_model_change), thinkingOptions: thinkingOptions,
+            paneLabel: raw.pane_label, modelPill: MingaText.display(raw.model_pill),
+            stopKeyHint: MingaText.display(raw.stop_key_hint)
         )
     }
 
@@ -64,15 +67,15 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
             var candidate = CMingaMacosCore.MingaAgentChatCompletionCandidate()
             guard minga_conversation_snapshot_chat_completion_candidate(handle, index, &candidate) else { return nil }
             return MingaAgentChatCompletion.Candidate(
-                name: MingaText.string(candidate.name), detail: MingaText.string(candidate.detail),
-                id: MingaText.string(candidate.id), tag: MingaText.string(candidate.tag),
-                group: MingaText.string(candidate.group),
+                name: MingaText.display(candidate.name), detail: MingaText.display(candidate.detail),
+                id: MingaText.string(candidate.id), tag: MingaText.display(candidate.tag),
+                group: MingaText.display(candidate.group),
                 matches: MingaText.positions(candidate.matches, candidate.match_count)
             )
         }
         return MingaAgentChatCompletion(
             kind: raw.kind, selected: raw.selected, anchorLine: raw.anchor_line, anchorCol: raw.anchor_col,
-            candidates: candidates, note: MingaText.string(raw.note)
+            candidates: candidates, note: MingaText.display(raw.note)
         )
     }
 
@@ -153,6 +156,8 @@ public struct MingaAgentChat: Sendable, Equatable {
     public let thinkingOptions: [MingaAgentChatPair]
     public let paneLabel: UInt8
     public let modelPill: String
+    /// The Stop shortcut the keyboard scope advertises, empty for none. It names a shortcut only while `stopTarget` is set.
+    public let stopKeyHint: String
 
     /// The chat a fresh session starts with.
     static let hidden = MingaAgentChat(
@@ -160,7 +165,7 @@ public struct MingaAgentChat: Sendable, Equatable {
         promptCursorCol: 0, promptVimMode: 0, promptVisibleRows: 1, inputFocused: false, completion: nil,
         draftAttachmentCount: 0, draftAttachmentOffer: 0, question: nil, stopTarget: nil, promptPresentation: 0,
         queueTarget: nil, lifecycle: nil, composerHints: [], continueTarget: nil, title: "", contextUsage: nil,
-        pendingModelChange: "", thinkingOptions: [], paneLabel: 0, modelPill: ""
+        pendingModelChange: "", thinkingOptions: [], paneLabel: 0, modelPill: "", stopKeyHint: ""
     )
 }
 
@@ -236,9 +241,13 @@ public struct MingaAgentChatPair: Sendable, Equatable {
     public let first: String
     public let second: String
 
-    init(_ raw: CMingaMacosCore.MingaAgentChatPair) {
-        first = MingaText.string(raw.first)
-        second = MingaText.string(raw.second)
+    init(
+        _ raw: CMingaMacosCore.MingaAgentChatPair,
+        first readFirst: (CMingaMacosCore.MingaBytes) -> String,
+        second readSecond: (CMingaMacosCore.MingaBytes) -> String
+    ) {
+        first = readFirst(raw.first)
+        second = readSecond(raw.second)
     }
 
     public init(first: String, second: String) {
