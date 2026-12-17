@@ -31,6 +31,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.HoverPopup
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.Input.Router
   alias MingaEditor.PickerUI
   alias MingaEditor.PromptUI
@@ -1419,8 +1420,15 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   defp perform(state, _source, {:command, command}, _snapshot)
        when command in [:comment_visual_selection, :reindent_visual_selection] do
+    visual = state.workspace.editing.mode_state
     state = MingaEditor.dispatch_command(state, command)
-    %{state | workspace: SessionState.transition_mode(state.workspace, :normal)}
+
+    # Reindent's parser replies must still see the Visual state that issued them.
+    if Ordered.waiting?(state) do
+      Ordered.on_settle(state, fn state, _outcome -> finish_selection_action(state, visual) end)
+    else
+      finish_selection_action(state, visual)
+    end
   end
 
   defp perform(state, _source, {:command, command}, _snapshot),
@@ -1438,6 +1446,15 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
       _ -> NoticeWorkflow.publish(state, "The clipboard has no text")
     end
   end
+
+  @spec finish_selection_action(State.t(), Minga.Mode.state()) :: State.t()
+  defp finish_selection_action(
+         %{workspace: %{editing: %{mode: :visual, mode_state: visual}} = workspace} = state,
+         visual
+       ),
+       do: %{state | workspace: SessionState.transition_mode(workspace, :normal)}
+
+  defp finish_selection_action(state, _visual), do: state
 
   @spec review_position(
           ActMenu.file_source(),

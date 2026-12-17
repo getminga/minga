@@ -7,6 +7,7 @@ defmodule MingaEditor.Commands.ParserOrderTest do
   alias Minga.LSP.SyncServer
   alias Minga.Parser.StructuralNavResult
   alias Minga.Test.Call
+  alias Minga.Test.HeadlessPort
   alias Minga.Test.ParserQueryFixture
   alias MingaEditor.Editing
   alias MingaEditor.LspActions
@@ -14,7 +15,11 @@ defmodule MingaEditor.Commands.ParserOrderTest do
   alias MingaEditor.State.Registers
   alias MingaEditor.Input.Ordered
   alias MingaEditor.Quickfix
+  alias MingaEditor.Shell.Traditional.ActMenu
+  alias MingaEditor.Shell.Traditional.ActMenuWorkflow
   alias MingaEditor.State
+
+  @misindented "header\n  one\n two\ntail\n"
 
   test "a semantic native structural motion applies before a queued physical edit" do
     ctx = with_parser("old\nnext")
@@ -319,6 +324,71 @@ defmodule MingaEditor.Commands.ParserOrderTest do
     GenServer.reply(second, {:ok, {0, 2, 0, 5}})
     await_input(ctx)
     assert buffer_content(ctx) == "X X"
+    assert editor_mode(ctx) == :normal
+  end
+
+  for {route, action} <- [key: "Act menu key", pointer: "Act menu pointer", equals: "Visual ="] do
+    test "#{action} applies parser indentation to the selection and finishes in Normal" do
+      ctx = with_parser(@misindented)
+
+      reply = hold_last_indent(ctx, unquote(route))
+
+      assert buffer_content(ctx) == @misindented
+
+      GenServer.reply(reply, {:ok, 2})
+      await_input(ctx)
+
+      assert buffer_content(ctx) == "header\none\n    two\ntail\n"
+      assert editor_mode(ctx) == :normal
+    end
+  end
+
+  test "Format selection keeps a later buffer edit and discards the whole indentation plan" do
+    ctx = with_parser(@misindented)
+    buffer = ctx.buffer
+    reply = hold_last_indent(ctx, :key)
+
+    cursor = buffer_cursor(ctx)
+    :ok = Buffer.move_to(buffer, {0, 0})
+    :ok = Buffer.insert_text(buffer, "edited ")
+    :ok = Buffer.move_to(buffer, cursor)
+
+    GenServer.reply(reply, {:ok, 2})
+    await_input(ctx)
+
+    assert buffer_content(ctx) == "edited " <> @misindented
+    assert editor_mode(ctx) == :normal
+  end
+
+  @tag :tmp_dir
+  test "switching buffers during Format selection draws Normal and drops the reply", %{
+    tmp_dir: dir
+  } do
+    ctx = with_parser(@misindented)
+    original = ctx.buffer
+    other = Path.join(dir, "other.txt")
+    File.write!(other, "elsewhere\n")
+    reply = hold_last_indent(ctx, :pointer)
+
+    # Finish handling the previous parser round before capturing the switch frame.
+    assert editor_mode(ctx) == :visual
+    frame = HeadlessPort.prepare_await(ctx.port)
+    :ok = Minga.API.open(other, ctx.editor)
+    destination = active_buffer(ctx)
+    release_opened_buffer_on_exit(destination)
+
+    assert {:ok, %{grid: grid, height: height}} = HeadlessPort.collect_frame(frame)
+    modeline = grid |> Enum.at(height - 2) |> Enum.map_join(& &1.char)
+    assert modeline =~ "other.txt"
+    assert modeline =~ "NORMAL"
+
+    GenServer.reply(reply, {:ok, 2})
+    await_input(ctx)
+
+    assert Buffer.file_path(destination) == other
+    assert active_buffer(ctx) == destination
+    assert Buffer.content(destination) == "elsewhere\n"
+    assert Buffer.content(original) == @misindented
     assert editor_mode(ctx) == :normal
   end
 
@@ -686,6 +756,34 @@ defmodule MingaEditor.Commands.ParserOrderTest do
       start_supervised!(Supervisor.child_spec({ParserQueryFixture, self()}, id: make_ref()))
 
     start_editor(text, [parser_manager: parser, parser_query_timeout: deadline()] ++ opts)
+  end
+
+  defp hold_last_indent(ctx, route) do
+    buffer = ctx.buffer
+    {:ok, :spaces} = Buffer.set_option(buffer, :indent_with, :spaces)
+    {:ok, 2} = Buffer.set_option(buffer, :tab_width, 2)
+    send_keys_sync(ctx, "jVj")
+    reindent_selection(ctx, route)
+
+    assert_receive {:parser_query, first, ^buffer, sequence, {:indent, 1}, _}
+
+    if route != :equals do
+      assert editor_mode(ctx) == :visual
+    end
+
+    GenServer.reply(first, {:ok, 0})
+    assert_receive {:parser_query, last, ^buffer, ^sequence, {:indent, 2}, _}
+    last
+  end
+
+  defp reindent_selection(ctx, :equals), do: send_keys_sync(ctx, "=")
+  defp reindent_selection(ctx, :key), do: send_keys_sync(ctx, "g.f")
+
+  defp reindent_selection(ctx, :pointer) do
+    state = send_keys_sync(ctx, "g.")
+    model = state |> ActMenuWorkflow.current() |> ActMenu.model()
+    assert %{id: action} = Enum.find(model.rows, &(&1.label == "Format selection"))
+    send_gui_action_sync(ctx, {:act_menu_action, model.id, action})
   end
 
   defp smart_selection(ctx),
