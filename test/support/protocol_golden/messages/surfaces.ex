@@ -1502,11 +1502,18 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
            )},
           # Only the header changed: focus moved away, and no line is sent.
           {"unfocused", install_output(:compiling, focused: 0)},
-          # The BEAM stopped retaining lines below 9,991, so the frontend drops them before it appends.
+          # At the retention limit: line 20,001 arrives and the BEAM keeps exactly 10,000 lines, 10,002 to 20,001, so the frontend drops the lines below 10,002 before it appends.
           {"pruned_append",
            install_output(:compiling,
-             first_retained_id: 9_991,
-             lines: [%{id: 10_001, text: "Compiling 43 files (.ex)"}]
+             first_retained_id: 10_002,
+             lines: [%{id: 20_001, text: "Compiling 43 files (.ex)"}]
+           )},
+          # The installer wrote "\e[1;31m** (Mix)\e[0m\tfailed\r to fetch\x07": the BEAM removes the ANSI sequences, the stray \r and the BEL, and the tab after the 8 columns of "** (Mix)" reaches column 16.
+          {"control_characters",
+           install_failed(
+             selected_id: 5,
+             marked_id: 5,
+             lines: [%{id: 5, text: "** (Mix)        failed to fetch"}]
            )},
           {"ready",
            install_output(:ready, lines: [%{id: 6, text: "Generated minga_knowledge_graph app"}])},

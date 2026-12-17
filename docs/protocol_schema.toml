@@ -1869,7 +1869,7 @@ name = "pane_row_fit"
 value = 0x86
 
 # Payload: offer(u64) + kind(u8, install_output_action) + line(u32). Kind 0 closes the drawer, 1 retries the failed install the drawer shows, and 2 selects the line with that id.
-# Only a select carries a nonzero line. The BEAM ignores an action whose offer is not the run on screen, a retry unless that run failed, and a select of a line it no longer retains.
+# Only a select carries a nonzero line; a close or retry with a nonzero line, or a select with line 0, is malformed. A close is honoured for any offer. The BEAM ignores a retry or select whose offer is not the run on screen, a retry unless that run failed, and a select of a line it no longer retains.
 [[gui_actions]]
 name = "install_output_drawer_action"
 value = 0x87
@@ -2769,7 +2769,7 @@ values = [
   { name = "select", value = 2 },
 ]
 
-# One footer hint of the install output drawer: the action a click on it sends, its key and its words.
+# One footer hint of the install output drawer: the action a click on it sends (close or retry, never select), its key and its words.
 [[structures]]
 name = "install_output_hint"
 fields = [
@@ -2778,7 +2778,8 @@ fields = [
   { name = "label", type = "string16" },
 ]
 
-# One line of installer output. Ids start at 1 for each run and count up by one per line, so a line's id never changes.
+# One line of installer output, cleaned by the BEAM: tabs expanded to 8-column stops, ANSI escapes, other C0 controls, stray \r and DEL removed.
+# Ids start at 1 for each run and count up by one per line, so a line's id never changes; a run stops adding lines at id 0xFFFFFFFF.
 [[structures]]
 name = "install_output_line"
 fields = [
