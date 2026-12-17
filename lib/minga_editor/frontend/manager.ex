@@ -331,6 +331,10 @@ defmodule MingaEditor.Frontend.Manager do
     {:noreply, OutputHandler.in_flight_timeout(state, token, generation, frame_seq)}
   end
 
+  def handle_info({:write_due_reset_probe, epoch, generation, frame_seq}, state) do
+    {:noreply, OutputHandler.write_due_reset_probe(state, epoch, generation, frame_seq)}
+  end
+
   def handle_info({port, {:exit_status, 0}}, %{port: port} = state) do
     Minga.Log.info(:port, "Renderer: exited normally")
     maybe_stop_system(0)
