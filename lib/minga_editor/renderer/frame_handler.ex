@@ -199,8 +199,14 @@ defmodule MingaEditor.Renderer.FrameHandler do
         input |> Input.with_frame_seq(seq) |> pipeline.()
       end)
 
-    emit_frame_telemetry(output, seq, pushed_at)
-    {:ok, output}
+    case output do
+      %Input{frame_admission: {:refused, {:encoding_error, error}}} ->
+        {:error, error}
+
+      %Input{} ->
+        emit_frame_telemetry(output, seq, pushed_at)
+        {:ok, output}
+    end
   rescue
     error in [StaleBufferError] -> {:stale, error}
     error in [StaleSearchError] -> {:stale_search, error}
@@ -232,7 +238,7 @@ defmodule MingaEditor.Renderer.FrameHandler do
     lease =
       case output.frame_admission do
         :unwritable -> AckLease.start_unadmitted(attempt, output)
-        _ -> AckLease.start(attempt, output, state.ack_timeout_ms)
+        :accepted -> AckLease.start(attempt, output, state.ack_timeout_ms)
       end
 
     # The lease owns speculative window caches. Keep the acknowledged bases

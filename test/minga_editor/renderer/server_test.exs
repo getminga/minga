@@ -169,13 +169,18 @@ defmodule MingaEditor.Renderer.ServerTest do
             input.windows.map |> Map.fetch!(1) |> Window.put_text_presentation(presentation)
 
           send(parent, {:presentation_pipeline, input.frame_seq})
-          %{input | windows: Windows.set_map(input.windows, %{1 => window})}
+
+          %{
+            input
+            | windows: Windows.set_map(input.windows, %{1 => window}),
+              frame_admission: :accepted
+          }
 
         2 ->
           send(parent, {:renderer_blocked, self()})
 
           receive do
-            :release_renderer -> input
+            :release_renderer -> %{input | frame_admission: :accepted}
           end
       end
     end
@@ -272,17 +277,20 @@ defmodule MingaEditor.Renderer.ServerTest do
          FontRegistry.pending_registrations(input.font_registry)}
       )
 
-      case input.frame_seq do
-        20 ->
-          {_id, registry, true} =
-            FontRegistry.get_or_register(input.font_registry, "First Fallback")
+      input =
+        case input.frame_seq do
+          20 ->
+            {_id, registry, true} =
+              FontRegistry.get_or_register(input.font_registry, "First Fallback")
 
-          {_id, registry, true} = FontRegistry.get_or_register(registry, "Second Fallback")
-          Input.with_font_registry(input, FontRegistry.mark_registered(registry))
+            {_id, registry, true} = FontRegistry.get_or_register(registry, "Second Fallback")
+            Input.with_font_registry(input, FontRegistry.mark_registered(registry))
 
-        _ ->
-          input
-      end
+          _ ->
+            input
+        end
+
+      %{input | frame_admission: :accepted}
     end
 
     renderer = start_ack_renderer(self(), pipeline: pipeline)
@@ -1695,7 +1703,8 @@ defmodule MingaEditor.Renderer.ServerTest do
 
         %{
           input
-          | caches: %{
+          | frame_admission: :accepted,
+            caches: %{
               input.caches
               | last_emitted_frame_seq: input.frame_seq,
                 last_frame_keyframe?:
@@ -2191,6 +2200,7 @@ defmodule MingaEditor.Renderer.ServerTest do
         %{
           input
           | base_frame_seq: base_frame_seq,
+            frame_admission: :accepted,
             caches: %{
               input.caches
               | adapter_gui_caches: gui_caches,
@@ -2224,6 +2234,98 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       assert retry_seq > 41
       assert RendererServer.acknowledgement_state(renderer) == {1, 40}
+    end
+  end
+
+  for render_path <- [:async, :sync] do
+    @tag render_path: render_path
+    test "#{render_path} encoding refusal leaves credit free and keeps the acknowledged delta base",
+         %{
+           render_path: render_path
+         } do
+      {manager, manager_pid, port} = start_readiness_manager(fn _port, _batch, _opts -> true end)
+      caps = <<1, 2, 1, 0, 2, 1, 1, 1, 8192::32, 0::32, 0::32, 2, 0, 0>>
+      send(manager_pid, {port, {:data, ready_packet(80, 24, caps)}})
+      assert Manager.ready?(manager)
+      :ok = Manager.subscribe(manager)
+
+      editor = build_editor_state(:gtk, nil, "\tlast good\n\t\tbody")
+
+      frontend = %{
+        editor.frontend
+        | port_manager: manager,
+          capabilities: Manager.capabilities(manager)
+      }
+
+      editor = %{editor | frontend: frontend}
+      buffer = editor.workspace.buffers.active
+      assert {:ok, false} = Minga.Buffer.set_option(buffer, :wrap, false)
+      assert {:ok, 4} = Minga.Buffer.set_option(buffer, :tab_width, 4)
+
+      parent = self()
+
+      renderer =
+        start_renderer(parent,
+          frontend_manager: manager,
+          require_ack?: true,
+          ack_timeout_ms: 60_000,
+          pipeline: fn input ->
+            output = RenderPipeline.run(input)
+            send(parent, {:encoding_render_finished, input.frame_seq})
+            output
+          end
+        )
+
+      submit = fn -> editor |> Intent.from_editor_state() |> Submission.full() end
+      begin_frame = Minga.Protocol.Opcodes.begin_frame()
+
+      RendererServer.cast_snapshot(renderer, submit.(), 1)
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = good}
+      assert {1, 0, generation} = frame_header(good)
+      assert_receive {:encoding_render_finished, 1}
+
+      send(manager_pid, {port, {:data, <<0x0A, generation::32, 1::32>>}})
+      assert_receive {:minga_input, {:frame_applied, ^generation, 1} = applied}
+      RendererServer.frame_status(renderer, applied)
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 1}}
+      acknowledged_caches = Call.state(renderer).caches
+
+      assert {:ok, 300} = Minga.Buffer.set_option(buffer, :tab_width, 300)
+
+      case render_path do
+        :async ->
+          :ok = RendererServer.cast_snapshot(renderer, submit.(), 2)
+
+        :sync ->
+          assert {:error, %Minga.Frontend.Adapter.GUI.EncodingError{actual: 300}} =
+                   RendererServer.render_sync(renderer, submit.(), 2)
+      end
+
+      assert_receive {:encoding_render_finished, 2}
+      refute RendererServer.rendering?(renderer)
+      assert Call.state(renderer).caches == acknowledged_caches
+      refute_received {:wire_batch, <<^begin_frame, _::binary>>}
+      refute_received {:render_done, %RenderReceipt{frame_seq: 2}}
+
+      assert {:ok, 4} = Minga.Buffer.set_option(buffer, :tab_width, 4)
+      assert :ok = Minga.Buffer.Process.replace_content(buffer, "\tnew state\n\t\tbody")
+      RendererServer.cast_snapshot(renderer, submit.(), 3)
+
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = next}
+      assert {3, 1, ^generation} = frame_header(next)
+      assert next =~ "new state"
+      assert_receive {:encoding_render_finished, 3}
+
+      assert RendererServer.rendering?(renderer)
+      assert RendererServer.acknowledgement_state(renderer) == {generation, 1}
+      refute_received {:render_done, %RenderReceipt{frame_seq: 3}}
+
+      send(manager_pid, {port, {:data, <<0x0A, generation::32, 3::32>>}})
+      assert_receive {:minga_input, {:frame_applied, ^generation, 3} = applied}
+      RendererServer.frame_status(renderer, applied)
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 3}}
+      assert RendererServer.acknowledgement_state(renderer) == {generation, 3}
+      refute RendererServer.rendering?(renderer)
     end
   end
 
@@ -3078,7 +3180,8 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       %{
         output
-        | caches: %{
+        | frame_admission: :accepted,
+          caches: %{
             output.caches
             | last_emitted_frame_seq: input.frame_seq,
               last_frame_keyframe?: keyframe?
@@ -3171,7 +3274,8 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       %{
         input
-        | caches: %{
+        | frame_admission: :accepted,
+          caches: %{
             input.caches
             | last_emitted_frame_seq: input.frame_seq,
               last_frame_keyframe?: keyframe?
@@ -3212,7 +3316,11 @@ defmodule MingaEditor.Renderer.ServerTest do
   end
 
   defp put_emitted_frame_seq(input),
-    do: %{input | caches: %{input.caches | last_emitted_frame_seq: input.frame_seq}}
+    do: %{
+      input
+      | frame_admission: :accepted,
+        caches: %{input.caches | last_emitted_frame_seq: input.frame_seq}
+    }
 
   defp adaptation_probe_pipeline(parent) do
     fn input ->
@@ -3230,7 +3338,8 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       %{
         input
-        | caches: %{
+        | frame_admission: :accepted,
+          caches: %{
             input.caches
             | last_emitted_frame_seq: input.frame_seq,
               last_frame_keyframe?: keyframe?
@@ -3240,7 +3349,7 @@ defmodule MingaEditor.Renderer.ServerTest do
   end
 
   defp lineage_probe_pipeline(parent) do
-    fn input -> update_lineage(input, parent) end
+    fn input -> %{update_lineage(input, parent) | frame_admission: :accepted} end
   end
 
   defp failing_lineage_probe_pipeline(parent, failure_mode) do
@@ -3318,6 +3427,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       %{
         input
         | base_frame_seq: base_frame_seq,
+          frame_admission: :accepted,
           windows: %{input.windows | map: windows},
           caches: %{
             input.caches

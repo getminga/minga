@@ -324,7 +324,7 @@ defmodule MingaEditor.Frontend.EmitTest do
       refute Enum.any?(unchanged, &match?(<<0x80, _::binary>>, &1))
     end
 
-    test "an invalid late window field writes nothing and the next valid frame recovers with a keyframe" do
+    test "an invalid late window field writes nothing and the next valid frame keeps the delta base" do
       frame = window_frame_with_content()
       state = semantic_state()
 
@@ -333,16 +333,15 @@ defmodule MingaEditor.Frontend.EmitTest do
       invalid_frame = frame_with_invalid_indent_level(frame)
       ctx = %{Context.from_editor_state(state) | frame_seq: 22}
 
-      {recovered_caches, _font_registry, nil} = Emit.emit(invalid_frame, ctx, nil, caches)
+      assert {^caches, _font_registry, {:refused, {:encoding_error, _error}}} =
+               Emit.emit(invalid_frame, ctx, nil, caches)
 
-      refute_receive {:frontend_commands, _frontend, [<<@op_begin_frame, _::binary>> | _]}
-      assert recovered_caches.adapter_gui_caches == Minga.Frontend.Adapter.GUI.Caches.new()
-      assert recovered_caches.last_emitted_frame_seq == 0
+      refute_received {:frontend_commands, _frontend, [<<@op_begin_frame, _::binary>> | _]}
 
-      {commands, _caches} = emit_and_capture(frame, state, recovered_caches, frame_seq: 33)
+      {commands, _caches} = emit_and_capture(frame, state, caches, frame_seq: 33)
 
-      assert [<<_, 33::32, 0::32, _generation::32>> | _] = commands
-      assert Enum.any?(commands, &match?(<<0x80, _::binary>>, &1))
+      assert [<<@op_begin_frame, 33::32, 11::32, _generation::32>> | _] = commands
+      refute Enum.any?(commands, &match?(<<0x80, _::binary>>, &1))
     end
 
     test "request_keyframe forces the next frame back to base 0 with full window content" do
@@ -520,10 +519,10 @@ defmodule MingaEditor.Frontend.EmitTest do
 
       ctx = %{Context.from_editor_state(semantic_state()) | font_registry: registry, frame_seq: 9}
 
-      {_caches, returned_registry, nil} = Emit.emit(invalid_frame, ctx, nil, %Caches{})
+      assert {_caches, ^registry, {:refused, {:encoding_error, _error}}} =
+               Emit.emit(invalid_frame, ctx, nil, %Caches{})
 
-      refute_receive {:frontend_commands, _frontend, [<<@op_begin_frame, _::binary>> | _]}
-      assert returned_registry == registry
+      refute_received {:frontend_commands, _frontend, [<<@op_begin_frame, _::binary>> | _]}
     end
   end
 
