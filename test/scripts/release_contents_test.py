@@ -4,6 +4,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import platform
 import plistlib
@@ -20,6 +21,10 @@ from unittest.mock import patch
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/check-release-contents"
 CHECKER = runpy.run_path(str(SCRIPT))
 CHECK = CHECKER["main"]
+NATIVE_HELPERS = (
+    "minga-mcp", "minga-parser", "minga-hook-runner", "minga-shell-output-reader",
+    "minga-lsp-guard", "minga-run", "minga-atomic-save",
+)
 
 
 def header(target):
@@ -79,7 +84,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.put(self.release / "launchers/minga", b"#!/bin/sh\n", True)
         self.put(self.release / "releases/start_erl.data", b"17.1.2 0.1.0\n")
         self.put(self.release / "releases/0.1.0/start.boot")
-        for name in ("minga-renderer-go", "minga-mcp", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"):
+        for name in ("minga-renderer-go", *NATIVE_HELPERS):
             self.put(self.priv / name, header(target), True)
         for name in ("tutor.txt", "tree_sitter/api.h", "tree_sitter/parser.h", "queries/elixir/highlights.scm"):
             self.put(self.priv / name)
@@ -123,6 +128,58 @@ class ReleaseContentsTest(unittest.TestCase):
         self.assertIn("minga-run", rejected.stderr)
         self.run_checker("--source-tree", self.root / "older-source")
 
+    def test_atomic_save_is_required_for_sources_that_declare_it(self):
+        (self.priv / "minga-atomic-save").unlink()
+        old_source = self.root / "older-source"
+        manifest = old_source / "rust/minga-helpers/Cargo.toml"
+        old_bins = b'[[bin]]\nname = "minga-run"\n'
+        self.put(manifest, old_bins)
+        self.run_checker("--source-tree", old_source)
+
+        self.put(manifest, old_bins + b'[[bin]]\nname = "minga-atomic-save"\n')
+        rejected = self.run_checker("--source-tree", old_source, success=False)
+        self.assertIn("minga-atomic-save", rejected.stderr)
+
+    def test_requires_helpers_declared_in_the_selected_commit_not_the_checkout(self):
+        (self.priv / "minga-atomic-save").unlink()
+        source = self.root / "source"
+        subprocess.run(["git", "init", "-q", str(source)], check=True)
+        manifest = source / "rust/minga-helpers/Cargo.toml"
+        old_bins = b'[[bin]]\nname = "minga-run"\n'
+
+        def commit_manifest():
+            return subprocess.check_output(
+                ["git", "commit-tree", subprocess.check_output(
+                    ["git", "write-tree"], cwd=source, text=True
+                ).strip(), "-m", "fixture"],
+                cwd=source, text=True,
+                env={
+                    **os.environ,
+                    "GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.test",
+                    "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "fixture@example.test",
+                },
+            ).strip()
+
+        self.put(manifest, old_bins)
+        subprocess.run(["git", "add", "rust/minga-helpers/Cargo.toml"], cwd=source, check=True)
+        old = commit_manifest()
+        self.put(manifest, old_bins + b'[[bin]]\nname = "minga-atomic-save"\n')
+        subprocess.run(["git", "add", "rust/minga-helpers/Cargo.toml"], cwd=source, check=True)
+        new = commit_manifest()
+        self.put(manifest, old_bins)
+
+        def check(revision):
+            return subprocess.run([
+                sys.executable, str(SCRIPT), str(self.release), "--target", self.target,
+                "--source-revision", revision,
+            ], cwd=source, capture_output=True, text=True, timeout=10)
+
+        older = check(old)
+        self.assertEqual(older.returncode, 0, older.stderr)
+        newer = check(new)
+        self.assertNotEqual(newer.returncode, 0)
+        self.assertIn("minga-atomic-save", newer.stderr)
+
     def test_requires_the_mcp_helper_only_when_selected_source_builds_it(self):
         (self.priv / "minga-mcp").unlink()
         rejected = self.run_checker(success=False)
@@ -153,7 +210,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.target = "macos_aarch64"
         self.fixture(self.target)
         universal = fat_header(("macos_x86_64", "macos_aarch64"))
-        for name in ("minga-renderer-go", "minga-mcp", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"):
+        for name in ("minga-renderer-go", *NATIVE_HELPERS):
             self.put(self.priv / name, universal, True)
         self.run_checker()
 
@@ -176,9 +233,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.target = "macos_aarch64"
         self.fixture(self.target)
         paths = [self.release / "erts-17.1.2/bin/beam.smp",
-                 self.priv / "minga-mcp", self.priv / "minga-parser",
-                 self.priv / "minga-hook-runner", self.priv / "minga-shell-output-reader",
-                 self.priv / "minga-lsp-guard", self.priv / "minga-run",
+                 *(self.priv / name for name in NATIVE_HELPERS),
                  self.release / "lib/crypto-5.8/priv/lib/crypto.so"]
         for path in paths:
             for contents in (header("macos_x86_64"), fat_header(("macos_x86_64",))):
@@ -253,7 +308,9 @@ class ReleaseContentsTest(unittest.TestCase):
                         self.run_checker(success=False)
 
     def test_missing_required_resources_and_executables_fail(self):
-        paths = [self.priv / "minga-parser", self.priv / "minga-mcp", self.priv / "minga-hook-runner", self.priv / "minga-shell-output-reader", self.priv / "minga-lsp-guard", self.priv / "minga-run", self.priv / "tutor.txt", self.priv / "tree_sitter/api.h", self.priv / "queries/elixir/highlights.scm", self.release / "releases/0.1.0/start.boot", self.release / "bin/minga"]
+        paths = [*(self.priv / name for name in NATIVE_HELPERS), self.priv / "tutor.txt",
+                 self.priv / "tree_sitter/api.h", self.priv / "queries/elixir/highlights.scm",
+                 self.release / "releases/0.1.0/start.boot", self.release / "bin/minga"]
         for path in paths:
             with self.subTest(path=path):
                 contents = path.read_bytes()
@@ -264,7 +321,7 @@ class ReleaseContentsTest(unittest.TestCase):
                 path.chmod(mode)
 
     def test_wrong_native_component_is_not_proved_by_filename(self):
-        for path in (self.release / "erts-17.1.2/bin/beam.smp", self.priv / "minga-mcp", self.priv / "minga-parser", self.priv / "minga-hook-runner", self.priv / "minga-shell-output-reader", self.priv / "minga-lsp-guard", self.priv / "minga-run"):
+        for path in (self.release / "erts-17.1.2/bin/beam.smp", *(self.priv / name for name in NATIVE_HELPERS)):
             with self.subTest(path=path):
                 self.put(path, header("linux_aarch64"), True)
                 self.run_checker(success=False)
@@ -417,7 +474,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.assertEqual(compiled.returncode, 0, compiled.stderr)
         sqlite = self.release / "lib/exqlite-0.27/priv/sqlite3_nif.so"
         for path in [self.release / "erts-17.1.2/bin/beam.smp", self.release / "erts-17.1.2/bin/erlexec",
-                     *(self.priv / name for name in ("minga-mcp", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"))]:
+                     *(self.priv / name for name in NATIVE_HELPERS)]:
             shutil.copy2(binary, path)
         if os_name == "linux":
             built = subprocess.run(["cc", "-shared", "-fPIC", str(source), "-o", str(sqlite)],

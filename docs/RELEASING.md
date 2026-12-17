@@ -169,12 +169,13 @@ Stable release approval must name the exact source, candidate handle, run/attemp
 
 Use the verified standalone tarballs as inputs, not a separately rebuilt release. Ubuntu packages install `minga` on `PATH` and keep the bundled runtime together under `/usr/lib/minga`. On macOS, the Homebrew formula installs the same runtime under Homebrew's private package directory and links `minga` into Homebrew's `bin`.
 
-From the source checkout, use the release workflow's pinned Python and set `assets` to the directory containing the verified tarballs. On Ubuntu, install `dpkg-deb` (from `dpkg`) and `rpmbuild` (from `rpm`). Use the candidate's version in each command:
+Check out the commit that produced the candidate. Use the release workflow's pinned Python and set `assets` to the directory containing the verified tarballs. On Ubuntu, install `dpkg-deb` (from `dpkg`) and `rpmbuild` (from `rpm`). Pass the candidate's version and full source commit SHA so package verification checks the files that candidate was built to ship:
 
 ```bash
 assets=/absolute/path/to/verified/assets
-scripts/build-linux-packages "$assets/minga_linux_x86_64.tar.gz" --version 0.1.0 --arch x86_64 --output "$assets"
-scripts/build-linux-packages "$assets/minga_linux_aarch64.tar.gz" --version 0.1.0 --arch aarch64 --output "$assets"
+SOURCE_SHA=$(git rev-parse HEAD)
+scripts/build-linux-packages "$assets/minga_linux_x86_64.tar.gz" --version 0.1.0 --source-revision "$SOURCE_SHA" --arch x86_64 --output "$assets"
+scripts/build-linux-packages "$assets/minga_linux_aarch64.tar.gz" --version 0.1.0 --source-revision "$SOURCE_SHA" --arch aarch64 --output "$assets"
 scripts/render-tui-formula --version 0.1.0 --arm64 "$assets/minga_macos_aarch64.tar.gz" --dmg "$assets/Minga.dmg" --output "$assets"
 ```
 
@@ -201,7 +202,7 @@ The `minga-gtk` companion opens Minga in a native desktop window without changin
 ```bash
 make native.gtk
 scripts/build-linux-packages "$assets/minga_linux_x86_64.tar.gz" \
-  --version 0.1.0 --arch x86_64 --output "$assets" \
+  --version 0.1.0 --source-revision "$SOURCE_SHA" --arch x86_64 --output "$assets" \
   --gtk-renderer "$PWD/priv/minga-renderer-gtk"
 scripts/smoke-linux-gtk-package "$assets" 0.1.0 amd64
 scripts/smoke-fedora-gtk-package "$assets" 0.1.0 x86_64

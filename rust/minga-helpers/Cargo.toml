@@ -22,8 +22,13 @@ path = "src/bin/minga_shell_output_reader.rs"
 name = "minga-lsp-guard"
 path = "src/bin/minga_lsp_guard.rs"
 
+[[bin]]
+name = "minga-atomic-save"
+path = "src/bin/minga_atomic_save.rs"
+
 [dependencies]
 libc = "=0.2.191"
+sha2 = "=0.10.9"
 
 [lints]
 workspace = true

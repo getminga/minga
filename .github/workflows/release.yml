@@ -682,13 +682,14 @@ jobs:
         env:
           DEB_ARCH: ${{ matrix.gtk_debarch }}
           VERSION: ${{ needs.validate.outputs.version }}
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
         run: |
           set -euo pipefail
           test "$(dpkg --print-architecture)" = "$DEB_ARCH"
           make native.gtk
           packaging="$GITHUB_WORKSPACE/trusted/scripts"
           "$packaging/build-linux-packages" "$CANDIDATE_ROOT/out-headless/$PAYLOAD" --version "$VERSION" \
-            --arch "$TARGET_ARCH" --output "$CANDIDATE_ROOT/debs" \
+            --source-revision "$SOURCE_SHA" --arch "$TARGET_ARCH" --output "$CANDIDATE_ROOT/debs" \
             --gtk-renderer "$PWD/priv/minga-renderer-gtk"
           smoke_dir=$(mktemp -d "$RUNNER_TEMP/gtk-smoke.XXXXXX")
           "$packaging/smoke-linux-gtk-package" "$CANDIDATE_ROOT/debs" "$VERSION" "$DEB_ARCH" >"$smoke_dir/deb.log" 2>&1 &
@@ -1010,7 +1011,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends rpm
           for arch in x86_64 aarch64; do
-            scripts/build-linux-packages "bundle/minga_${VERSION}_linux_$arch.tar.gz" --version "$VERSION" --arch "$arch" --output linux-packages &
+            scripts/build-linux-packages "bundle/minga_${VERSION}_linux_$arch.tar.gz" --version "$VERSION" \
+              --source-revision "$SOURCE_SHA" --arch "$arch" --output linux-packages &
           done
           wait_status=0
           for job in $(jobs -p); do

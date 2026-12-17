@@ -1,0 +1,117 @@
+//! One local atomic-save transaction over private packet4 stdio.
+
+#[path = "minga_atomic_save/file.rs"]
+mod file;
+
+use std::ffi::OsString;
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+use minga_helpers::frame::{MAX_PAYLOAD, decode_length, encode_header};
+
+use file::{Error, Policy, Save, SyncMode};
+
+fn main() -> ExitCode {
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    match run(std::env::args_os().skip(1), &mut input, &mut output) {
+        Ok(status) => status,
+        Err(error) => {
+            let _ = reply(&mut output, b'E', error.reason());
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+fn run(
+    mut args: impl Iterator<Item = OsString>,
+    input: &mut impl Read,
+    output: &mut impl Write,
+) -> Result<ExitCode, Error> {
+    let (Some(policy), Some(sync), Some(target), Some(stage), None) = (
+        args.next(),
+        args.next(),
+        args.next(),
+        args.next(),
+        args.next(),
+    ) else {
+        return Err(Error::invalid_input());
+    };
+    let policy = match policy.as_encoded_bytes() {
+        b"replace" => Policy::Replace,
+        b"create" => Policy::Create,
+        _ => return Err(Error::invalid_input()),
+    };
+    let sync = match sync.as_encoded_bytes() {
+        b"full" => SyncMode::Full,
+        b"data" => SyncMode::Data,
+        b"none" => SyncMode::None,
+        _ => return Err(Error::invalid_input()),
+    };
+    let mut save = Save::open(policy, &target, &stage)?;
+    reply(output, b'O', b"")?;
+
+    let mut packet = [0; MAX_PAYLOAD + 1];
+    loop {
+        match read_packet(input, &mut packet)? {
+            Some([1, bytes @ ..]) => save.write(bytes)?,
+            Some([2]) => break,
+            Some([4]) => return reply_aborted(output, save.abort()),
+            None => return Ok(ExitCode::SUCCESS),
+            _ => return Err(Error::invalid_input()),
+        }
+    }
+
+    let prepared = save.prepare(sync)?;
+    reply(output, b'P', b"")?;
+    match read_packet(input, &mut packet)? {
+        Some([3]) => {
+            let status = prepared.install(&mut packet)?;
+            // Once installed, a failed receipt is not a refusal. Do not try
+            // to append an error packet to an already broken reply stream.
+            if reply(output, status, b"").is_err() {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Some([4]) => return reply_aborted(output, prepared.abort()),
+        None => (),
+        _ => return Err(Error::invalid_input()),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn reply_aborted(output: &mut impl Write, result: Result<(), Error>) -> Result<ExitCode, Error> {
+    result?;
+    reply(output, b'A', b"")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn read_packet<'a>(
+    input: &mut impl Read,
+    buf: &'a mut [u8; MAX_PAYLOAD + 1],
+) -> io::Result<Option<&'a [u8]>> {
+    let mut header = [0; 4];
+    if !read_or_eof(input, &mut header)? {
+        return Ok(None);
+    }
+    let len = decode_length(header) as usize;
+    if len == 0 || len > buf.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let bytes = &mut buf[..len];
+    Ok(read_or_eof(input, bytes)?.then_some(bytes))
+}
+
+fn read_or_eof(input: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> {
+    match input.read_exact(buf) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn reply(output: &mut impl Write, tag: u8, payload: &[u8]) -> io::Result<()> {
+    output.write_all(&encode_header(tag, payload.len()))?;
+    output.write_all(payload)?;
+    output.flush()
+}

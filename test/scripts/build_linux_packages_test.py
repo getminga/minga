@@ -13,7 +13,7 @@ import tempfile
 import time
 import unittest
 
-from release_contents_test import header
+from release_contents_test import NATIVE_HELPERS, header
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -50,7 +50,7 @@ class BuildLinuxPackagesTest(unittest.TestCase):
         self.put("releases/start_erl.data", f"17.1.1 {version}\n".encode())
         self.put(f"releases/{version}/start.boot")
         priv = f"lib/minga-{version}/priv/"
-        for name in ("minga-mcp", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"):
+        for name in NATIVE_HELPERS:
             self.put(priv + name, native, mode=0o755)
         for name in ("tutor.txt", "tree_sitter/api.h", "tree_sitter/parser.h", "queries/elixir/highlights.scm"):
             self.put(priv + name)
@@ -61,12 +61,15 @@ class BuildLinuxPackagesTest(unittest.TestCase):
             for member in extra:
                 archive.addfile(member, io.BytesIO(b""))
 
-    def build(self, arch="x86_64", version="0.1.0", failure=None, output=None, extra=()):
+    def build(self, arch="x86_64", version="0.1.0", failure=None, output=None, extra=(),
+              *, repository=REPO, source_revision=None, deb_only=False):
         output = output or self.output
+        if source_revision is None:
+            source_revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
         result = subprocess.run(
-            [sys.executable, SCRIPT, self.archive, "--version", version,
-             "--arch", arch, "--output", output, *extra],
-            capture_output=True, text=True, timeout=120, umask=0o077,
+            [sys.executable, SCRIPT, self.archive, "--version", version, "--source-revision", source_revision,
+             "--arch", arch, "--output", output, *(("--deb-only",) if deb_only else ()), *extra],
+            cwd=repository, capture_output=True, text=True, timeout=120, umask=0o077,
         )
         if failure:
             self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -75,7 +78,9 @@ class BuildLinuxPackagesTest(unittest.TestCase):
             return None
         self.assertEqual(result.returncode, 0, result.stderr)
         deb_arch, rpm_arch, _ = TARGETS[arch]
-        artifacts = (output / f"minga-headless_{version}_{deb_arch}.deb", output / f"minga-headless-{version}.{rpm_arch}.rpm")
+        artifacts = (output / f"minga-headless_{version}_{deb_arch}.deb",)
+        if not deb_only:
+            artifacts += (output / f"minga-headless-{version}.{rpm_arch}.rpm",)
         self.assertEqual(result.stdout.splitlines(), [str(path) for path in artifacts])
         self.assertEqual(sorted(output.iterdir()), sorted(artifacts))
         return artifacts
@@ -242,6 +247,31 @@ class BuildLinuxPackagesTest(unittest.TestCase):
         (self.release / "launchers/minga").chmod(0o644)
         self.pack()
         self.build(failure="Packaged executable is not executable")
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "dpkg-deb is required to repackage the older archive")
+    def test_validates_native_helpers_against_selected_source_revision(self):
+        self.make_fixture("x86_64")
+        (self.release / "lib/minga-0.1.0/priv/minga-atomic-save").unlink()
+        self.pack()
+        repository = self.root / "source history"
+        repository.mkdir()
+        subprocess.run(["git", "init", "--quiet"], cwd=repository, check=True)
+        manifest = repository / "rust/minga-helpers/Cargo.toml"
+        manifest.parent.mkdir(parents=True)
+        old_manifest = '[[bin]]\nname = "minga-run"\n'
+
+        def commit(contents):
+            manifest.write_text(contents)
+            subprocess.run(["git", "add", "rust/minga-helpers/Cargo.toml"], cwd=repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Package Test", "-c", "user.email=package@example.com",
+                            "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                            "commit", "--quiet", "--message=Helper inventory"], cwd=repository, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
+
+        older = commit(old_manifest)
+        current = commit(old_manifest + '[[bin]]\nname = "minga-atomic-save"\n')
+        self.build(repository=repository, source_revision=current, deb_only=True, failure="minga-atomic-save")
+        self.build(repository=repository, source_revision=older, deb_only=True)
 
     def test_rejects_wrong_architecture_gtk_companion(self):
         self.make_fixture("x86_64")

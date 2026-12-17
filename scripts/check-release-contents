@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import time
+import tomllib
 
 
 TARGETS = ("linux_x86_64", "linux_aarch64", "macos_x86_64", "macos_aarch64")
@@ -124,7 +125,30 @@ def single(paths, description):
     return paths[0]
 
 
-def check(release, target, app=None, *, rolling_version=None, source_tree=None):
+class ReleaseSource:
+    def __init__(self, tree=None, revision=None):
+        if revision is not None and not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise ValueError("Source revision must be a full commit SHA")
+        self.tree = tree or Path(__file__).resolve().parents[1]
+        self.commit = f"{revision}^{{commit}}" if revision is not None else None
+
+    def is_file(self, path):
+        if self.commit is None:
+            return (self.tree / path).is_file()
+        entry = subprocess.check_output(
+            ["git", "--no-replace-objects", "ls-tree", "--full-tree", self.commit, "--", path]
+        )
+        return entry.startswith((b"100644 blob ", b"100755 blob "))
+
+    def read_bytes(self, path):
+        if self.commit is None:
+            return (self.tree / path).read_bytes()
+        return subprocess.check_output(
+            ["git", "--no-replace-objects", "cat-file", "blob", f"{self.commit}:{path}"]
+        )
+
+
+def check(release, target, app=None, *, rolling_version=None, source=None):
     release = release.resolve(strict=True)
     if not release.is_dir():
         raise ValueError(f"Not a release directory: {release}")
@@ -147,7 +171,7 @@ def check(release, target, app=None, *, rolling_version=None, source_tree=None):
     require_file(release / "bin" / entry_name, executable=True)
     if app is None:
         require_file(release / "launchers/minga", executable=True)
-        if source_tree is not None and (source_tree / "bin/lib/frontend.sh").is_file():
+        if source is not None and source.is_file("bin/lib/frontend.sh"):
             require_file(release / "launchers/frontend.sh")
     require_file(release / "releases/start_erl.data")
     runtime_version, app_version = (release / "releases/start_erl.data").read_text().split()
@@ -167,11 +191,10 @@ def check(release, target, app=None, *, rolling_version=None, source_tree=None):
     if not list((priv / "queries").rglob("*.scm")):
         raise ValueError("Missing packaged tree-sitter queries")
     extensions = priv / "extensions"
-    source_tree = source_tree or Path(__file__).resolve().parents[1]
-    source_extensions = source_tree / "extensions"
+    source = source or ReleaseSource()
     # The trusted workflow also checks packages built from past source commits.
     expected = {name for name in ("git_porcelain", "knowledge_graph", "adversarial")
-                if (source_extensions / name / "lib" / f"minga_{name}.ex").is_file()}
+                if source.is_file(f"extensions/{name}/lib/minga_{name}.ex")}
     if extensions.is_symlink() or (extensions.exists() and not extensions.is_dir()):
         raise ValueError("Invalid packaged extension directory")
     for extension in sorted(expected):
@@ -181,11 +204,16 @@ def check(release, target, app=None, *, rolling_version=None, source_tree=None):
         raise ValueError("Unexpected source in packaged extensions")
     required_native = [erts / "bin/beam.smp"]
     helpers = ["minga-parser", "minga-hook-runner", "minga-shell-output-reader"]
-    if (source_tree / "rust/minga-mcp/Cargo.toml").is_file():
+    has_mcp = source.is_file("rust/minga-mcp/Cargo.toml")
+    if has_mcp:
         helpers.append("minga-mcp")
-    has_rust_helpers = (source_tree / "rust/minga-helpers/Cargo.toml").is_file()
-    if has_rust_helpers:
+    rust_helpers = "rust/minga-helpers/Cargo.toml"
+    if source.is_file(rust_helpers):
         helpers.extend(["minga-lsp-guard", "minga-run"])
+        # Older releases already shipped this crate without the atomic-save binary.
+        bins = tomllib.loads(source.read_bytes(rust_helpers).decode()).get("bin", [])
+        if any(binary.get("name") == "minga-atomic-save" for binary in bins):
+            helpers.append("minga-atomic-save")
     for name in helpers:
         path = priv / name
         require_file(path, executable=True)
@@ -207,7 +235,7 @@ def check(release, target, app=None, *, rolling_version=None, source_tree=None):
             raise ValueError("GUI package must support the declared macOS 26.0 minimum")
         for name in ("minga", "minga-headless", "minga-ipc"):
             require_file(app / "Contents/Resources/bin" / name, executable=True)
-        if (source_tree / "rust/minga-mcp/Cargo.toml").is_file():
+        if has_mcp:
             mcp_bin = app / "Contents/Resources/bin/minga-mcp"
             require_file(mcp_bin, executable=True)
             required_native.append(mcp_bin)
@@ -393,14 +421,12 @@ def _check_linux_runtime(release, erts, native, arch, receipt, abi, baseline, de
             raise ValueError(f"Packaged ELF dependency inventory differs from source receipt: {name}")
 
 
-def _check_runtime_abi(release, erts, native, target, receipt_path, source_tree=None):
+def _check_runtime_abi(release, erts, native, target, receipt_path, source):
     if receipt_path.stat().st_size > 1024 * 1024:
         raise ValueError("Source-runtime receipt exceeds its size bound")
     receipt = json.loads(receipt_path.read_text())
     os_name, arch = target.split("_", 1)
-    pins_path = (source_tree / "scripts/release_erts_sources.json" if source_tree is not None
-                 else Path(__file__).with_name("release_erts_sources.json"))
-    pins = json.loads(pins_path.read_text())
+    pins = json.loads(source.read_bytes("scripts/release_erts_sources.json"))
     if (not isinstance(receipt, dict) or type(receipt.get("version")) is not int or
             receipt["version"] != pins["version"] or receipt.get("kind") != "local-source-build" or
             receipt.get("os") != os_name or receipt.get("arch") != arch):
@@ -435,15 +461,19 @@ def main():
     parser.add_argument("--target", choices=TARGETS, default=f"{host_os}_{host_arch}")
     parser.add_argument("--app", type=Path)
     parser.add_argument("--rolling-version")
-    parser.add_argument("--source-tree", type=Path)
+    source_options = parser.add_mutually_exclusive_group()
+    source_options.add_argument("--source-tree", type=Path)
+    source_options.add_argument("--source-revision", help="source commit SHA in the current Git repository")
     parser.add_argument("--runtime-receipt", type=Path)
     parser.add_argument("--gtk-renderer", type=Path, help="validate a separate Linux GUI companion renderer")
     args = parser.parse_args()
     try:
         if args.target not in TARGETS:
             raise ValueError("Unsupported native host; pass an explicit supported --target")
+        source = (ReleaseSource(args.source_tree, args.source_revision)
+                  if args.source_tree is not None or args.source_revision is not None else None)
         release, erts, native = check(Path(args.release_dir), args.target, args.app,
-                                      rolling_version=args.rolling_version, source_tree=args.source_tree)
+                                      rolling_version=args.rolling_version, source=source)
         if args.gtk_renderer:
             require_file(release / "launchers/frontend.sh")
             check_gtk_renderer(args.gtk_renderer, args.target)
@@ -451,8 +481,8 @@ def main():
         if args.target.startswith("macos_") and platform.system() == "Darwin" and (args.app or args.runtime_receipt):
             _check_macos_minimum(native, args.target)
         if args.runtime_receipt is not None:
-            _check_runtime_abi(release, erts, native, args.target, args.runtime_receipt, args.source_tree)
-    except (OSError, ValueError) as error:
+            _check_runtime_abi(release, erts, native, args.target, args.runtime_receipt, source or ReleaseSource())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Release contents check failed: {error}", file=sys.stderr)
         return 1
     return 0

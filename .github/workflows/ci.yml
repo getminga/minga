@@ -262,6 +262,8 @@ jobs:
               "scripts/fetch-run-artifact",
               "test/scripts/fetch_run_artifact_test.py",
               "mix/release_erts.ex",
+              "mix/compilers/minga_rust_helpers.ex",
+              "mix/tasks/native_build*.ex",
               "mix/tasks/release.headless.ex",
               "rel/**",
               "bin/lib/**",
@@ -660,6 +662,7 @@ jobs:
             priv/minga-run
             priv/minga-shell-output-reader
             priv/minga-lsp-guard
+            priv/minga-atomic-save
           key: &linux-native-bins-key linux-elixir-native-bins-v3-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'priv/queries/**', 'config/language_aliases.json', 'docs/protocol_schema.toml', 'mix/compilers/minga_*.ex', 'mix/tasks/native_build*.ex', 'mix/tasks/native_build/**', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/.cargo/**', 'rust/minga-helpers/**', 'rust/minga-mcp/**', 'rust/minga-parser/**', 'rust/minga-parser-core/**', 'rust/minga-treesitter-sys/**') }}
       - name: Install the pinned Rust toolchain
         if: steps.linux-native-bins.outputs.cache-hit != 'true'
@@ -682,7 +685,7 @@ jobs:
         run: |
           tar -cf "$RUNNER_TEMP/elixir-test-build.tar" \
             _build/test/lib/minga \
-            priv/minga-{mcp,parser,hook-runner,shell-output-reader,lsp-guard,run}
+            priv/minga-{mcp,parser,hook-runner,shell-output-reader,lsp-guard,run,atomic-save}
       - uses: actions/upload-artifact@v4
         with:
           name: elixir-test-build
