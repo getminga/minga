@@ -2,24 +2,37 @@ defmodule MingaEditor.Extension.PickerTest do
   # Registers the test picker source in the shared extension lease table.
   use ExUnit.Case, async: false
 
+  alias Minga.Buffer
+  alias Minga.Command.Registry, as: CommandRegistry
   alias Minga.Extension.CallbackInvoker
   alias Minga.Extension.CodeLease
+  alias Minga.Keymap.Bindings
   alias Minga.RenderModel.UI.Picker, as: PickerModel
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Request
   alias MingaEditor.EffectScheduler
+  alias MingaEditor.Editing
   alias MingaEditor.Extension.EditorAPI
   alias MingaEditor.Extension.Picker
   alias MingaEditor.Extension.Picker.Item
   alias MingaEditor.Extension.SourceFinalizer
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.Input.Ordered
+  alias MingaEditor.Input.Router
+  alias MingaEditor.MacroRecorder
+  alias MingaEditor.MacroReplay
   alias MingaEditor.PickerUI
   alias MingaEditor.RenderModel.UI.PickerBuilder
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.ActMenuWorkflow
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.Interaction
+  alias MingaEditor.State.ModalOverlay.Conflict
   alias MingaEditor.UI.Picker.FetchEffect
 
   @owner {:extension, :test_public_picker}
@@ -125,8 +138,13 @@ defmodule MingaEditor.Extension.PickerTest do
     end
   end
 
+  defmodule InvalidTitleSource do
+    @spec title() :: nil
+    def title, do: nil
+  end
+
   setup do
-    :ok = CodeLease.activate_source(@owner, [TestSource])
+    :ok = CodeLease.activate_source(@owner, [TestSource, InvalidTitleSource])
 
     on_exit(fn ->
       {:ok, token} = CodeLease.quiesce_source(@owner)
@@ -370,6 +388,66 @@ defmodule MingaEditor.Extension.PickerTest do
     assert [%{label: "First"}] = picker_model(state).items
   end
 
+  test "an extension picker that fails to open retires queued filter keys and shows the failure",
+       %{state: state} do
+    buffer = state.workspace.buffers.active
+    original = Buffer.content(buffer)
+
+    failed = open_with_typeahead(state, ~c"x", &open_invalid_picker/1)
+
+    assert Buffer.content(buffer) == original
+    assert NoticeWorkflow.message(failed) == "Picker source returned invalid title data"
+  end
+
+  test "a macro stops at an extension picker that fails to open", %{state: state} do
+    registry = start_supervised!({CommandRegistry, name: __MODULE__.ReplayCommands})
+
+    :ok =
+      CommandRegistry.register(
+        registry,
+        :open_invalid_picker,
+        "Open picker",
+        &open_invalid_picker/1
+      )
+
+    leader = Bindings.new() |> Bindings.bind([{?p, 0}], :open_invalid_picker, "Open picker")
+    recorder = MacroRecorder.put_macro(Editing.macro_recorder(state), "a", [{?p, 0}, {?x, 0}])
+    buffer = state.workspace.buffers.active
+    original = Buffer.content(buffer)
+
+    failed =
+      %{state | interaction: Interaction.new(command_registry: __MODULE__.ReplayCommands)}
+      |> WhichKeyWorkflow.begin(leader, ["SPC"])
+      |> Editing.set_macro_recorder(recorder)
+      |> MacroReplay.replay("a", 1)
+
+    assert NoticeWorkflow.message(failed) == "Picker source returned invalid title data"
+    assert Buffer.content(buffer) == original
+  end
+
+  test "filter keys for a refused extension picker do not answer the conflict prompt", %{
+    state: state
+  } do
+    conflict = Conflict.new(state.workspace.buffers.active, "changed.ex")
+
+    refused =
+      state
+      |> ModalWorkflow.open({:conflict, conflict})
+      |> open_with_typeahead(~c"k", &open(&1, args(:default)))
+
+    assert {:conflict, ^conflict} = refused.shell_runtime.state.modal
+    assert Router.dispatch(refused, ?k, 0).shell_runtime.state.modal == :none
+  end
+
+  test "queued filter keys reach an extension picker that opens", %{state: state} do
+    filtered =
+      state
+      |> open_with_typeahead(~c"sec", &open(&1, args(:default)))
+      |> apply_result(:picker_fetch)
+
+    assert %PickerModel{query: "sec", items: [%{label: "Second"}]} = picker_model(filtered)
+  end
+
   test "empty candidates and candidate errors are distinct", %{state: state} do
     empty = state |> open(args(:empty)) |> apply_result(:picker_fetch)
     assert %PickerModel{items: [], load_status: :ready} = picker_model(empty)
@@ -430,6 +508,30 @@ defmodule MingaEditor.Extension.PickerTest do
              CallbackInvoker.invoke(@owner, TestSource, :open, [state, args], :command)
 
     state
+  end
+
+  @spec open_invalid_picker(EditorState.t()) :: EditorState.t()
+  defp open_invalid_picker(state),
+    do: PickerUI.open_extension(state, InvalidTitleSource, @owner, nil)
+
+  @spec open_with_typeahead(EditorState.t(), charlist(), Ordered.continuation()) ::
+          EditorState.t()
+  defp open_with_typeahead(state, keys, open_picker) do
+    wait = {:navigation, make_ref()}
+    timeout = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+    waiting =
+      Ordered.admit(state, {:key_press, ?p, 0}, fn _, state ->
+        Ordered.await(state, wait, timeout, fn state, _reason -> state end)
+      end)
+
+    dispatch = fn {:key_press, codepoint, mods}, state ->
+      Router.dispatch(state, codepoint, mods)
+    end
+
+    queued = Enum.reduce(keys, waiting, &Ordered.admit(&2, {:key_press, &1, 0}, dispatch))
+    {:handled, opened} = Ordered.complete(queued, wait, &{:resume, open_picker.(&1)})
+    Ordered.drain(opened, dispatch)
   end
 
   @spec picker_model(EditorState.t()) :: PickerModel.t()

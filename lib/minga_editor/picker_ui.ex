@@ -122,7 +122,7 @@ defmodule MingaEditor.PickerUI do
   def open_extension(state, source, owner, args) do
     case ModalWorkflow.admit_open(state, :picker) do
       :ok -> do_open_extension(state, source, owner, args)
-      {:error, :modal_busy} -> state
+      {:error, :modal_busy} -> MingaEditor.Input.Ordered.picker_failed(state)
     end
   end
 
@@ -144,7 +144,9 @@ defmodule MingaEditor.PickerUI do
         |> schedule_extension_page(picker_state, :start)
 
       {:error, message} ->
-        NoticeWorkflow.publish(state, message)
+        state
+        |> NoticeWorkflow.publish(message)
+        |> MingaEditor.Input.Ordered.picker_failed()
     end
   end
 
