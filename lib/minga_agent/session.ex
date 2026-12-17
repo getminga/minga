@@ -47,7 +47,6 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Hooks.UserPromptSubmitPayload
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.InferenceRouteRegistry.UsageLimits
-  alias MingaAgent.Memory
   alias MingaAgent.ArtifactStores
   alias MingaAgent.ArtifactStore
   alias MingaAgent.ArtifactStorage.FaultInjector
@@ -5426,7 +5425,7 @@ defmodule MingaAgent.Session do
 
     with {:ok, legacy_data} <-
            SessionStore.load_legacy(source_id, state.session_store_dir, notice) do
-      imported = %{legacy_data | id: legacy_import_id(source_id)}
+      imported = Map.delete(%{legacy_data | id: legacy_import_id(source_id)}, :memory)
 
       case SessionStore.save(imported, state.session_store_dir, artifact_store_opts(state)) do
         :ok -> {:ok, imported}
@@ -15622,7 +15621,6 @@ defmodule MingaAgent.Session do
           pinned_ids: Transcript.pinned_ids(state.transcript),
           usage: Transcript.usage(state.transcript),
           branches: Transcript.branches(state.transcript),
-          memory: Memory.read(state.session_store_dir),
           checklist: state.checklist,
           checklist_archive: state.checklist_archive,
           file_changes: state.file_changes,
@@ -16337,15 +16335,7 @@ defmodule MingaAgent.Session do
     with {:ok, staged, reconciled?} <- prepare_loaded_checkpoint_reconciliation(candidate),
          {:ok, staged} <- prepare_reconciliation_warning(staged, reconciled?),
          {:ok, staged} <- restore_loaded_route_provider(staged, state.model_selection, route) do
-      finish_staged_session_restore(
-        state,
-        data,
-        staged,
-        execution,
-        loaded_at,
-        reservation,
-        reconciled?
-      )
+      finish_staged_session_restore(state, staged, execution, loaded_at, reservation, reconciled?)
     end
   end
 
@@ -16608,7 +16598,6 @@ defmodule MingaAgent.Session do
 
   @spec finish_staged_session_restore(
           state(),
-          SessionStore.session_data(),
           state(),
           TurnExecution.t(),
           DateTime.t(),
@@ -16617,7 +16606,6 @@ defmodule MingaAgent.Session do
         ) :: {:ok, state()} | {:error, term(), state()} | {:error, term()}
   defp finish_staged_session_restore(
          state,
-         data,
          staged,
          execution,
          loaded_at,
@@ -16628,65 +16616,28 @@ defmodule MingaAgent.Session do
       rollback_loaded_restore(
         staged,
         state,
-        :unchanged,
         {:checkpoint_reconciliation_failed, :session_persistence_disabled}
       )
     else
-      commit_staged_session_restore(
-        state,
-        data,
-        staged,
-        execution,
-        loaded_at,
-        reservation,
-        reconciled?
-      )
-    end
-  end
+      case begin_session_identity_commit(state, reservation) do
+        {:ok, identity_commit} ->
+          persist_staged_session_restore(
+            state,
+            staged,
+            execution,
+            loaded_at,
+            identity_commit,
+            reconciled?
+          )
 
-  @spec commit_staged_session_restore(
-          state(),
-          SessionStore.session_data(),
-          state(),
-          TurnExecution.t(),
-          DateTime.t(),
-          SessionManager.identity_reservation() | :unchanged | :unmanaged,
-          boolean()
-        ) :: {:ok, state()} | {:error, term(), state()} | {:error, term()}
-  defp commit_staged_session_restore(
-         state,
-         data,
-         staged,
-         execution,
-         loaded_at,
-         reservation,
-         reconciled?
-       ) do
-    case begin_session_identity_commit(state, reservation) do
-      {:ok, identity_commit} ->
-        persist_staged_session_restore(
-          state,
-          data,
-          staged,
-          execution,
-          loaded_at,
-          identity_commit,
-          reconciled?
-        )
-
-      {:error, reason} ->
-        rollback_loaded_restore(
-          staged,
-          state,
-          :unchanged,
-          {:session_identity_commit_failed, reason}
-        )
+        {:error, reason} ->
+          rollback_loaded_restore(staged, state, {:session_identity_commit_failed, reason})
+      end
     end
   end
 
   @spec persist_staged_session_restore(
           state(),
-          SessionStore.session_data(),
           state(),
           TurnExecution.t(),
           DateTime.t(),
@@ -16695,48 +16646,11 @@ defmodule MingaAgent.Session do
         ) :: {:ok, state()} | {:error, term(), state()} | {:error, term()}
   defp persist_staged_session_restore(
          state,
-         data,
          staged,
          execution,
          loaded_at,
          identity_commit,
          reconciled?
-       ) do
-    case restore_loaded_memory(staged, data) do
-      {:ok, memory_mutation} ->
-        persist_loaded_checkpoint_with_memory(
-          state,
-          staged,
-          execution,
-          loaded_at,
-          identity_commit,
-          reconciled?,
-          memory_mutation
-        )
-
-      {:error, {:memory_restore_failed, _reason} = failure} ->
-        :ok = rollback_session_identity_commit(state, identity_commit)
-        rollback_loaded_restore(staged, state, :unchanged, failure)
-    end
-  end
-
-  @spec persist_loaded_checkpoint_with_memory(
-          state(),
-          state(),
-          TurnExecution.t(),
-          DateTime.t(),
-          staged_identity_commit(),
-          boolean(),
-          memory_restore_change()
-        ) :: {:ok, state()} | {:error, term(), state()} | {:error, term()}
-  defp persist_loaded_checkpoint_with_memory(
-         state,
-         staged,
-         execution,
-         loaded_at,
-         identity_commit,
-         reconciled?,
-         memory_mutation
        ) do
     case maybe_commit_loaded_checkpoint_snapshot(staged, reconciled?) do
       {:ok, committed} ->
@@ -16747,7 +16661,6 @@ defmodule MingaAgent.Session do
           execution,
           loaded_at,
           identity_commit,
-          memory_mutation,
           :ok
         )
 
@@ -16759,13 +16672,12 @@ defmodule MingaAgent.Session do
           execution,
           loaded_at,
           identity_commit,
-          memory_mutation,
           {:uncertain, reason}
         )
 
       {:error, failure} ->
         :ok = rollback_session_identity_commit(state, identity_commit)
-        rollback_loaded_restore(staged, state, memory_mutation, failure)
+        rollback_loaded_restore(staged, state, failure)
     end
   end
 
@@ -16778,7 +16690,6 @@ defmodule MingaAgent.Session do
           TurnExecution.t(),
           DateTime.t(),
           staged_identity_commit(),
-          memory_restore_change(),
           loaded_commit_outcome()
         ) :: {:ok, state()} | {:error, term(), state()} | {:error, term()}
   defp finish_loaded_session_commit(
@@ -16788,7 +16699,6 @@ defmodule MingaAgent.Session do
          execution,
          loaded_at,
          identity_commit,
-         memory_mutation,
          outcome
        ) do
     case finish_session_identity_commit(state, identity_commit) do
@@ -16802,7 +16712,7 @@ defmodule MingaAgent.Session do
             {:uncertain, reason} -> {:session_identity_commit_failed, commit_reason, reason}
           end
 
-        rollback_loaded_restore(staged, state, memory_mutation, failure)
+        rollback_loaded_restore(staged, state, failure)
     end
   end
 
@@ -16861,31 +16771,15 @@ defmodule MingaAgent.Session do
     %{state | persistence: persistence}
   end
 
-  @typep memory_restore_change :: Memory.restore_change()
-
-  @spec rollback_loaded_restore(state(), state(), memory_restore_change(), term()) ::
+  @spec rollback_loaded_restore(state(), state(), term()) ::
           {:error, term()} | {:error, term(), state()}
-  defp rollback_loaded_restore(staged, previous, memory_change, primary_error) do
-    memory_result = rollback_loaded_memory(previous, memory_change)
-
-    provider_result =
-      rollback_loaded_provider_model(staged, previous.model_selection, previous.provider)
-
-    case {memory_result, provider_result} do
-      {:ok, :ok} ->
+  defp rollback_loaded_restore(staged, previous, primary_error) do
+    case rollback_loaded_provider_model(staged, previous.model_selection, previous.provider) do
+      :ok ->
         {:error, primary_error}
 
-      {{:error, memory_rollback_error}, :ok} ->
-        {:error, {:restore_rollback_failed, primary_error, memory_rollback_error}}
-
-      {:ok, {:error, provider_rollback_error}} ->
+      {:error, provider_rollback_error} ->
         {:error, {:restore_rollback_failed, primary_error, provider_rollback_error},
-         fence_unrestored_provider_route(previous, provider_rollback_error)}
-
-      {{:error, memory_rollback_error}, {:error, provider_rollback_error}} ->
-        {:error,
-         {:restore_rollback_failed, primary_error,
-          {:memory_and_provider, memory_rollback_error, provider_rollback_error}},
          fence_unrestored_provider_route(previous, provider_rollback_error)}
     end
   end
@@ -16910,24 +16804,6 @@ defmodule MingaAgent.Session do
     |> notify_messages_changed()
     |> broadcast({:error, message})
     |> publish_connection()
-  end
-
-  @spec restore_loaded_memory(state(), SessionStore.session_data()) ::
-          {:ok, memory_restore_change()} | {:error, {:memory_restore_failed, term()}}
-  defp restore_loaded_memory(state, data) do
-    if Map.has_key?(data, :memory) do
-      case Memory.stage_snapshot(state.session_store_dir, Map.get(data, :memory)) do
-        {:ok, _change} = ok -> ok
-        {:error, reason} -> {:error, {:memory_restore_failed, reason}}
-      end
-    else
-      {:ok, :unchanged}
-    end
-  end
-
-  @spec rollback_loaded_memory(state(), memory_restore_change()) :: :ok | {:error, term()}
-  defp rollback_loaded_memory(state, memory_change) do
-    Memory.rollback_snapshot(state.session_store_dir, memory_change)
   end
 
   @spec restore_loaded_provider_model(state(), ModelSelection.t() | nil) ::

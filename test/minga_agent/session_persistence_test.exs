@@ -442,7 +442,12 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert Session.session_id(session) == current
     end
 
-    test "load_session restores messages, model, provider metadata, and branches", %{tmp_dir: dir} do
+    test "load_session restores the conversation without replacing profile memory", %{
+      tmp_dir: dir
+    } do
+      :ok = Memory.append("Current preference", dir)
+      current_memory = Memory.read(dir)
+
       session =
         start_test_session(
           provider: Minga.Test.SessionMockProvider,
@@ -527,7 +532,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert meta.provider_name == "native"
       assert meta.turn_count == 1
       assert DateTime.to_iso8601(meta.last_message_at) == "2026-01-02T00:00:00Z"
-      assert MingaAgent.Memory.read(dir) =~ "Prefer direct answers"
+      assert Memory.read(dir) == current_memory
 
       assert {:ok, branches} = Session.list_branches(session)
       assert branches =~ "branch-1"
@@ -539,6 +544,7 @@ defmodule MingaAgent.SessionPersistenceTest do
              ]
 
       assert {:ok, saved_branch} = SessionStore.load("resumable-session", dir)
+      refute Map.has_key?(saved_branch, :memory)
 
       assert Enum.map(saved_branch.continuation.messages, & &1.role) == [
                :system,
@@ -646,7 +652,8 @@ defmodule MingaAgent.SessionPersistenceTest do
           "model_name" => "test-model",
           "provider_name" => "native",
           "messages" => [%{"type" => "user", "text" => "legacy prompt"}],
-          "usage" => %{}
+          "usage" => %{},
+          "memory" => nil
         })
       )
 
@@ -664,7 +671,8 @@ defmodule MingaAgent.SessionPersistenceTest do
       request = Session.request_copy_legacy_session(session, "legacy-session", origin)
       assert {:reply, {:ok, copied_id}} = :gen_server.wait_response(request, wait_timeout())
       assert copied_id not in [origin, "legacy-session"]
-      assert {:ok, %{title: "Legacy"}} = SessionStore.load(copied_id, dir)
+      assert {:ok, %{title: "Legacy"} = copied} = SessionStore.load(copied_id, dir)
+      refute Map.has_key?(copied, :memory)
       assert Session.session_id(session) == origin
       assert File.read!(Path.join(sessions_dir, "legacy-session.json")) == source
 
@@ -680,6 +688,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert Session.session_id(session) != "legacy-session"
       assert {:ok, imported} = SessionStore.load(Session.session_id(session), dir)
+      refute Map.has_key?(imported, :memory)
 
       assert Enum.any?(imported.messages, fn
                {:system, message, :info} ->
@@ -5080,21 +5089,13 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert persisted_target.continuation.tool_checkpoint != nil
   end
 
-  test "foreign managed record reload rolls back SessionManager identity, memory, and provider on pre-rename refusal",
+  test "foreign managed record reload rolls back identity and provider on pre-rename refusal",
        %{tmp_dir: dir} do
     runtime = start_artifact_runtime(dir)
     manager = start_test_session_manager()
-    assert :ok = MingaAgent.Memory.append("initial memory line", dir)
-    initial_memory = MingaAgent.Memory.read(dir)
 
     {target_id, raw_target, target_record_path} =
-      save_interrupted_target_record(
-        dir,
-        runtime,
-        "pre-rename-reload-target",
-        "target-model",
-        memory: "target memory line\n"
-      )
+      save_interrupted_target_record(dir, runtime, "pre-rename-reload-target", "target-model")
 
     fault_injector = nth_rename_fault_injector(:before_session_snapshot_rename, 2, :disk_full)
 
@@ -5115,7 +5116,6 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert {:ok, ^loader} = MingaAgent.SessionManager.get_session(manager, initial_id)
     assert {:error, :not_found} = MingaAgent.SessionManager.get_session(manager, target_id)
     assert Call.state(loader).provider.model_name == "loader-initial-model"
-    assert MingaAgent.Memory.read(dir) == initial_memory
   end
 
   test "managed reload keeps source registered and target reserved while disk write is held",
@@ -5306,100 +5306,17 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert Call.state(refused_rekey_session).provider.model_name == "loader-initial-model"
   end
 
-  test "reload only rolls back memory it mutated and surfaces memory rollback errors", %{
+  test "a refused reload cannot clear profile memory or undo an append during the write", %{
     tmp_dir: dir
   } do
     runtime = start_artifact_runtime(dir)
     manager = start_test_session_manager()
-    assert :ok = Memory.append("unrecorded initial memory", dir)
-    memory_path = Memory.path(dir)
-    memory_dir = Path.dirname(memory_path)
-    initial_memory = File.read!(memory_path)
-
-    {no_memory_id, _raw_no_mem, no_memory_path} =
-      save_interrupted_target_record(dir, runtime, "reload-no-memory", "target-model")
-
-    no_mem_json = no_memory_path |> File.read!() |> JSON.decode!()
-    updated_no_mem = Map.delete(no_mem_json, "memory")
-    File.write!(no_memory_path, JSON.encode!(updated_no_mem))
-
-    File.chmod!(memory_dir, 0o500)
-    on_exit(fn -> File.chmod(memory_dir, 0o755) end)
-
-    {:ok, initial_id, loader} =
-      start_managed_loader_session(
-        manager,
-        dir,
-        runtime,
-        [test_pid: self(), model: "loader-initial-model"],
-        session_store_fault_injector:
-          nth_rename_fault_injector(:before_session_snapshot_rename, 2, :disk_full)
-      )
-
-    # Because target record has no memory snapshot, neither reload nor rollback touches MEMORY.md.
-    assert {:error, {:checkpoint_reconciliation_failed, :disk_full}} =
-             Session.load_session(loader, no_memory_id)
-
-    assert File.read!(memory_path) == initial_memory
-    assert Session.session_id(loader) == initial_id
-    File.chmod!(memory_dir, 0o755)
-
-    # When reload DOES mutate MEMORY.md and checkpoint commit then fails, memory rollback errors surface.
-    {with_mem_id, _raw_with_mem, _with_mem_path} =
-      save_interrupted_target_record(
-        dir,
-        runtime,
-        "reload-memory-rollback-fail",
-        "target-model",
-        memory: "target overwritten memory\n"
-      )
-
-    fault_calls = :atomics.new(1, [])
-
-    memory_rollback_injector = fn
-      :before_session_snapshot_rename ->
-        if :atomics.add_get(fault_calls, 1, 1) == 2 do
-          File.chmod!(memory_dir, 0o500)
-          {:error, :disk_full}
-        else
-          :ok
-        end
-
-      _other ->
-        :ok
-    end
-
-    {:ok, mem_initial_id, mem_loader} =
-      start_managed_loader_session(
-        manager,
-        dir,
-        runtime,
-        [test_pid: self(), model: "loader-initial-model"],
-        session_store_fault_injector: memory_rollback_injector
-      )
-
-    assert {:error,
-            {:restore_rollback_failed, {:checkpoint_reconciliation_failed, :disk_full}, :eacces}} =
-             Session.load_session(mem_loader, with_mem_id)
-
-    File.chmod!(memory_dir, 0o755)
-    assert Memory.read(dir) == "target overwritten memory\n"
-    assert Session.session_id(mem_loader) == mem_initial_id
-  end
-
-  test "failed reload preserves newer MEMORY.md append while disk write is held", %{tmp_dir: dir} do
-    runtime = start_artifact_runtime(dir)
-    manager = start_test_session_manager()
     assert :ok = Memory.append("initial saved memory", dir)
-    memory_path = Memory.path(dir)
+    initial_memory = Memory.read(dir)
 
     {target_id, _raw_target, _target_path} =
-      save_interrupted_target_record(
-        dir,
-        runtime,
-        "reload-memory-append-conflict",
-        "target-model",
-        memory: "target overwritten memory\n"
+      save_interrupted_target_record(dir, runtime, "reload-with-null-memory", "target-model",
+        memory: nil
       )
 
     {held_injector, _calls} = held_reload_write_injector(self(), 2)
@@ -5416,60 +5333,20 @@ defmodule MingaAgent.SessionPersistenceTest do
     load_task = Task.async(fn -> Session.load_session(loader, target_id) end)
     assert_receive {:reload_write_paused, writer_pid}
 
-    assert Memory.read(dir) == "target overwritten memory\n"
+    assert Memory.read(dir) == initial_memory
 
     assert {:ok, "Saved to memory: concurrent append during reload"} =
              MingaAgent.Tools.MemoryWrite.execute("concurrent append during reload", dir)
 
-    expected_after_append = File.read!(memory_path)
-    assert expected_after_append =~ "concurrent append during reload"
-
     send(writer_pid, {:release_reload_write, {:error, :disk_full}})
 
-    assert {:error,
-            {:restore_rollback_failed, {:checkpoint_reconciliation_failed, :disk_full},
-             :memory_rollback_conflict}} = Task.await(load_task, wait_timeout())
+    assert {:error, {:checkpoint_reconciliation_failed, :disk_full}} =
+             Task.await(load_task, wait_timeout())
 
-    assert File.read!(memory_path) == expected_after_append
+    memory = Memory.read(dir)
+    assert String.starts_with?(memory, initial_memory)
+    assert memory =~ "concurrent append during reload"
     assert Session.session_id(loader) == initial_id
-
-    # Clearing MEMORY.md during Reload (memory: nil) also refuses to clobber a concurrent append.
-    {clear_target_id, _raw_clear_target, _clear_path} =
-      save_interrupted_target_record(
-        dir,
-        runtime,
-        "reload-memory-clear-conflict",
-        "target-model",
-        memory: nil
-      )
-
-    {clear_held_injector, _clear_calls} = held_reload_write_injector(self(), 2)
-
-    {:ok, clear_initial_id, clear_loader} =
-      start_managed_loader_session(
-        manager,
-        dir,
-        runtime,
-        [test_pid: self(), model: "loader-initial-model"],
-        session_store_fault_injector: clear_held_injector
-      )
-
-    clear_load_task = Task.async(fn -> Session.load_session(clear_loader, clear_target_id) end)
-    assert_receive {:reload_write_paused, clear_writer_pid}
-    refute File.exists?(memory_path)
-
-    assert :ok = Memory.append("appended while clear was in flight", dir)
-    expected_after_clear_append = File.read!(memory_path)
-    assert expected_after_clear_append =~ "appended while clear was in flight"
-
-    send(clear_writer_pid, {:release_reload_write, {:error, :disk_full}})
-
-    assert {:error,
-            {:restore_rollback_failed, {:checkpoint_reconciliation_failed, :disk_full},
-             :memory_rollback_conflict}} = Task.await(clear_load_task, wait_timeout())
-
-    assert File.read!(memory_path) == expected_after_clear_append
-    assert Session.session_id(clear_loader) == clear_initial_id
   end
 
   test "reload provider rollback failure fences prompts until a new route or valid load recovers",

@@ -2496,11 +2496,11 @@ defmodule MingaAgent.SessionStore do
       "pinned_ids" => serialize_pinned_ids(Map.get(data, :pinned_ids)),
       "usage" => serialize_usage(data.usage),
       "branches" => Enum.map(Map.get(data, :branches, []), &serialize_branch/1),
-      "memory" => Map.get(data, :memory),
       "continuation" => ContinuationCodec.encode(data.continuation),
       "tool_worktree" => MingaAgent.WorktreeScope.stored(Map.get(data, :tool_worktree))
     }
     |> carry_custom_title(%{"custom_title" => Map.get(data, :custom_title)})
+    |> put_memory_snapshot(Map.fetch(data, :memory))
     |> put_checklist(Map.get(data, :checklist))
     |> put_checklist_archive(Map.get(data, :checklist_archive))
     |> put_file_changes(Map.get(data, :file_changes, []))
@@ -2510,6 +2510,11 @@ defmodule MingaAgent.SessionStore do
     |> put_provider_id(Map.get(data, :provider_id))
     |> put_provider_thinking_level(Map.get(data, :provider_thinking_level))
   end
+
+  # Don't write null for an omitted legacy field: older readers treat null as a request to clear memory.
+  @spec put_memory_snapshot(map(), {:ok, String.t() | nil} | :error) :: map()
+  defp put_memory_snapshot(data, {:ok, memory}), do: Map.put(data, "memory", memory)
+  defp put_memory_snapshot(data, :error), do: data
 
   @spec put_provider_id(map(), String.t() | nil) :: map()
   defp put_provider_id(data, provider_id) when is_binary(provider_id) and provider_id != "",
