@@ -3,7 +3,7 @@ import Foundation
 
 // The extension chrome of a chrome snapshot: extension overlays (0x9C) and extension panels (0x9D).
 //
-// Each command replaces every overlay or every panel, so each accessor copies the whole list out. Both are `nil` when no frame since the last keyframe sent them. Panels are held visible or not, as the BEAM sent them. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again; `nil` for `previous` stands for the empty chrome before any frame. Strings that are not UTF-8 read as empty. Extension runtime messages (0xA3) are not chrome: each is a `MingaCoreEffect.extensionRuntime` of the frame that carried it.
+// Each command replaces every overlay or every panel, so each accessor copies the whole list out. Both are `nil` when no frame since the last keyframe sent them. Panels are held visible or not, as the BEAM sent them. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again; `nil` for `previous` stands for the empty chrome before any frame. Extensions choose every string here, so the core holds each as sent and never refuses a frame for one that is not UTF-8. Identities (an extension's name, an overlay id, a panel id) read through `MingaText.string`, so one that is not UTF-8 reads as empty, as Swift's retired decoder read it. Display text reads through `MingaText.display`, which shows each invalid byte as U+FFFD. Extension runtime messages (0xA3) are not chrome: each is a `MingaCoreEffect.extensionRuntime` of the frame that carried it.
 
 extension MingaChromeSnapshot {
     // MARK: Overlays
@@ -18,7 +18,7 @@ extension MingaChromeSnapshot {
             return MingaExtensionOverlayEntry(
                 extensionName: MingaText.string(entry.extension), overlayID: MingaText.string(entry.overlay_id),
                 windowID: entry.window_id, row: entry.row, col: entry.col, shape: entry.shape,
-                fg: entry.fg, opacity: entry.opacity, content: MingaText.string(entry.content)
+                fg: entry.fg, opacity: entry.opacity, content: MingaText.display(entry.content)
             )
         }
     }
@@ -44,7 +44,7 @@ extension MingaChromeSnapshot {
             }
             return MingaExtensionPanel(
                 extensionName: MingaText.string(panel.extension), panelID: MingaText.string(panel.panel_id),
-                title: MingaText.string(panel.title), position: panel.position, sizeType: panel.size_type,
+                title: MingaText.display(panel.title), position: panel.position, sizeType: panel.size_type,
                 sizeValue: panel.size_value, visible: panel.visible != 0, blocks: blocks
             )
         }
@@ -59,25 +59,25 @@ extension MingaChromeSnapshot {
     private func extensionPanelBlock(_ header: CMingaMacosCore.MingaExtensionPanelBlock, panel: Int, block: Int) -> MingaExtensionPanelBlock {
         switch header.kind {
         case 0:
-            return .text(MingaText.string(header.text))
+            return .text(MingaText.display(header.text))
         case 1:
             return .styledText((0..<header.item_count).compactMap { run in
                 var raw = CMingaMacosCore.MingaExtensionStyledRun()
                 guard minga_chrome_snapshot_extension_panel_styled_run(handle, panel, block, run, &raw) else { return nil }
-                return MingaExtensionStyledRun(text: MingaText.string(raw.text), fg: raw.fg, bold: raw.bold != 0, italic: raw.italic != 0)
+                return MingaExtensionStyledRun(text: MingaText.display(raw.text), fg: raw.fg, bold: raw.bold != 0, italic: raw.italic != 0)
             })
         case 2:
             let columnCount = header.item_count
             let columns: [String] = (0..<columnCount).map { column in
                 var cell = CMingaMacosCore.MingaBytes()
                 guard minga_chrome_snapshot_extension_panel_table_column(handle, panel, block, column, &cell) else { return "" }
-                return MingaText.string(cell)
+                return MingaText.display(cell)
             }
             let rows: [[String]] = (0..<Int(header.row_count)).map { row in
                 (0..<columnCount).map { column in
                     var cell = CMingaMacosCore.MingaBytes()
                     guard minga_chrome_snapshot_extension_panel_table_cell(handle, panel, block, row * columnCount + column, &cell) else { return "" }
-                    return MingaText.string(cell)
+                    return MingaText.display(cell)
                 }
             }
             return .table(columns: columns, rows: rows, selected: header.selected)
@@ -85,12 +85,12 @@ extension MingaChromeSnapshot {
             return .keyValue((0..<header.item_count).compactMap { pair in
                 var raw = CMingaMacosCore.MingaExtensionKeyValue()
                 guard minga_chrome_snapshot_extension_panel_key_value(handle, panel, block, pair, &raw) else { return nil }
-                return MingaExtensionKeyValue(key: MingaText.string(raw.key), value: MingaText.string(raw.value))
+                return MingaExtensionKeyValue(key: MingaText.display(raw.key), value: MingaText.display(raw.value))
             })
         case 4:
             return .separator
         case 5:
-            return .progress(label: MingaText.string(header.text), percent: header.percent)
+            return .progress(label: MingaText.display(header.text), percent: header.percent)
         case 6:
             return .tree(nodeCount: header.item_count)
         default:

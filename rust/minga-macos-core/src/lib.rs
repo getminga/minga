@@ -3144,6 +3144,117 @@ mod ffi_tests {
         assert!(delivered(&mut core).is_empty());
     }
 
+    /// Extensions choose their names, ids, channels and text, so the core holds every one of them as sent, UTF-8 or not, and never refuses the frame for it: a refused frame is answered with a keyframe carrying the same bytes.
+    #[test]
+    fn extension_text_that_is_not_utf8_is_held_as_sent_and_never_refuses_the_frame() {
+        use crate::MingaCore;
+        use minga_frontend_core::Effect;
+        use minga_wire::codec::{write_string8, write_string16, write_u16, write_u32};
+        use minga_wire::hand::gui_extension_panel::Block;
+
+        const BAD: &[u8] = b"bad \xFF\xFE text \xC0";
+        let s8 = |out: &mut Vec<u8>| write_string8(out, BAD).unwrap();
+        let s16 = |out: &mut Vec<u8>| write_string16(out, BAD).unwrap();
+
+        // gui_extension_overlay: one entry whose extension, overlay id and content are BAD.
+        let mut overlay = vec![1];
+        s8(&mut overlay);
+        s8(&mut overlay);
+        write_u16(&mut overlay, 1);
+        write_u16(&mut overlay, 0);
+        write_u16(&mut overlay, 0);
+        overlay.extend_from_slice(&[2, 0xAA, 0xBB, 0xCC, 0xFF]);
+        s16(&mut overlay);
+        // gui_extension_panel: one panel whose extension, id and title are BAD, with every text-bearing block kind holding BAD.
+        let mut panel = vec![1];
+        s8(&mut panel);
+        s8(&mut panel);
+        s8(&mut panel);
+        panel.extend_from_slice(&[0, 0, 30, 1, 5]);
+        panel.push(0);
+        s16(&mut panel);
+        panel.extend_from_slice(&[1, 1]);
+        s16(&mut panel);
+        panel.extend_from_slice(&[1, 2, 3, 0, 1]);
+        panel.extend_from_slice(&[2, 1]);
+        write_u16(&mut panel, 1);
+        write_u16(&mut panel, 0);
+        s16(&mut panel);
+        s16(&mut panel);
+        panel.extend_from_slice(&[3, 1]);
+        s16(&mut panel);
+        s16(&mut panel);
+        panel.push(5);
+        s16(&mut panel);
+        write_u16(&mut panel, 50);
+        // gui_extension_runtime: extension id and channel are BAD.
+        let mut runtime = Vec::new();
+        s16(&mut runtime);
+        s16(&mut runtime);
+        runtime.extend_from_slice(&[0, 0xFF]);
+
+        let mut commands = vec![opcodes::GUI_EXTENSION_OVERLAY];
+        write_u16(&mut commands, overlay.len() as u16);
+        commands.extend(overlay);
+        commands.push(opcodes::GUI_EXTENSION_PANEL);
+        write_u16(&mut commands, panel.len() as u16);
+        commands.extend(panel);
+        commands.push(opcodes::GUI_EXTENSION_RUNTIME);
+        write_u32(&mut commands, runtime.len() as u32);
+        commands.extend(runtime);
+        let keyframe = build_valid_keyframe();
+        let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
+        frame.extend(commands);
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+
+        let mut core = MingaCore::new();
+        let summary = core.feed_bytes(&packet4(&frame));
+        assert_eq!((summary.frames_committed, summary.frames_rejected), (1, 0));
+
+        let mut delivered = Vec::new();
+        while let Some(effect) = core.take_effect() {
+            if let Effect::ExtensionRuntime(message) = effect {
+                delivered.push(message);
+            }
+        }
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(
+            (&delivered[0].extension_id[..], &delivered[0].channel[..]),
+            (BAD, BAD)
+        );
+        assert_eq!(delivered[0].payload, vec![0, 0xFF]);
+
+        let chrome = core.chrome();
+        let entry = &chrome.extension_overlay().unwrap().entries[0];
+        for text in [&entry.extension, &entry.overlay_id, &entry.content] {
+            assert_eq!(&text[..], BAD);
+        }
+        let held = &chrome.extension_panel().unwrap().panels[0];
+        for text in [&held.extension, &held.panel_id, &held.title] {
+            assert_eq!(&text[..], BAD);
+        }
+        let mut texts: Vec<&[u8]> = Vec::new();
+        for block in &held.blocks {
+            match block {
+                Block::Text(text) => texts.push(text),
+                Block::StyledText(runs) => texts.extend(runs.iter().map(|run| &run.text[..])),
+                Block::Table(table) => {
+                    texts.extend(table.columns.iter().map(|c| &c[..]));
+                    texts.extend(table.cells.iter().map(|c| &c[..]));
+                }
+                Block::KeyValue(pairs) => {
+                    for pair in pairs {
+                        texts.push(&pair.key);
+                        texts.push(&pair.value);
+                    }
+                }
+                Block::Progress { label, .. } => texts.push(label),
+                other => panic!("unexpected block {other:?}"),
+            }
+        }
+        assert_eq!(texts, vec![BAD; 7]);
+    }
+
     #[test]
     fn ffi_sidebar_accessors_borrow_from_the_snapshot() {
         use minga_wire::codec::write_string8;

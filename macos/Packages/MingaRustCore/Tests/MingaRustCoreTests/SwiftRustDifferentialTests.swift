@@ -4672,44 +4672,45 @@ extension SwiftRustDifferentialTests {
         for (entry, item) in zip(entries, want) {
             #expect([UInt64(entry.windowID), UInt64(entry.row), UInt64(entry.col), UInt64(entry.shape), UInt64(entry.fg), UInt64(entry.opacity)]
                 == ["WindowID", "Row", "Col", "Shape", "FG", "Opacity"].map { number(item[$0]) }, "\(label) scalars")
-            for (actual, key) in [(entry.extensionName, "Extension"), (entry.overlayID, "OverlayID"), (entry.content, "Content")] { expectText(actual, item[key], "\(label) \(key)") }
+            for (actual, key) in [(entry.extensionName, "Extension"), (entry.overlayID, "OverlayID")] { expectText(actual, item[key], "\(label) \(key)") }
+            expectDisplayText(entry.content, item["Content"], "\(label) Content")
         }
     }
 
     private static func expectExtensionBlock(_ block: MingaExtensionPanelBlock, _ want: [String: Any], _ label: String) {
         switch (block, number(want["Kind"])) {
         case (.text(let text), 0):
-            expectText(text, want["Text"], "\(label) text")
+            expectDisplayText(text, want["Text"], "\(label) text")
         case (.styledText(let runs), 1):
             let wantRuns = list(want["Runs"])
             #expect(runs.count == wantRuns.count, "\(label) run count")
             for (run, wantRun) in zip(runs, wantRuns) {
                 #expect([UInt64(run.fg), run.bold ? 1 : 0, run.italic ? 1 : 0] == ["FG", "Bold", "Italic"].map { number(wantRun[$0]) }, "\(label) run style")
-                expectText(run.text, wantRun["Text"], "\(label) run text")
+                expectDisplayText(run.text, wantRun["Text"], "\(label) run text")
             }
         case (.table(let columns, let rows, let selected), 2):
             #expect(UInt64(selected) == number(want["Selected"]), "\(label) selected")
             let wantColumns = want["Columns"] as? [Any] ?? []
             #expect(columns.count == wantColumns.count, "\(label) column count")
-            for (column, wantColumn) in zip(columns, wantColumns) { expectText(column, wantColumn, "\(label) column") }
+            for (column, wantColumn) in zip(columns, wantColumns) { expectDisplayText(column, wantColumn, "\(label) column") }
             let wantRows = want["Rows"] as? [[Any]] ?? []
             #expect(rows.count == wantRows.count, "\(label) row count")
             for (row, wantRow) in zip(rows, wantRows) {
                 #expect(row.count == wantRow.count, "\(label) cells in a row")
-                for (cell, wantCell) in zip(row, wantRow) { expectText(cell, wantCell, "\(label) cell") }
+                for (cell, wantCell) in zip(row, wantRow) { expectDisplayText(cell, wantCell, "\(label) cell") }
             }
         case (.keyValue(let pairs), 3):
             let wantPairs = list(want["Pairs"])
             #expect(pairs.count == wantPairs.count, "\(label) pair count")
             for (pair, wantPair) in zip(pairs, wantPairs) {
-                expectText(pair.key, wantPair["Key"], "\(label) key")
-                expectText(pair.value, wantPair["Value"], "\(label) value")
+                expectDisplayText(pair.key, wantPair["Key"], "\(label) key")
+                expectDisplayText(pair.value, wantPair["Value"], "\(label) value")
             }
         case (.separator, 4):
             break
         case (.progress(let label2, let percent), 5):
             #expect(UInt64(percent) == number(want["Percent"]), "\(label) percent")
-            expectText(label2, want["Label"], "\(label) progress label")
+            expectDisplayText(label2, want["Label"], "\(label) progress label")
         case (.tree(let nodeCount), 6):
             #expect(nodeCount == treeNodeCount(list(want["Nodes"])), "\(label) tree nodes")
         case (.unknown, 255):
@@ -4726,7 +4727,8 @@ extension SwiftRustDifferentialTests {
         for (panel, item) in zip(panels, want) {
             #expect([UInt64(panel.position), UInt64(panel.sizeType), UInt64(panel.sizeValue), panel.visible ? 1 : 0]
                 == ["Position", "SizeType", "SizeValue", "Visible"].map { number(item[$0]) }, "\(label) scalars")
-            for (actual, key) in [(panel.extensionName, "Extension"), (panel.panelID, "PanelID"), (panel.title, "Title")] { expectText(actual, item[key], "\(label) \(key)") }
+            for (actual, key) in [(panel.extensionName, "Extension"), (panel.panelID, "PanelID")] { expectText(actual, item[key], "\(label) \(key)") }
+            expectDisplayText(panel.title, item["Title"], "\(label) Title")
             let blocks = list(item["Blocks"])
             #expect(panel.blocks.count == blocks.count, "\(label) block count")
             for (index, (block, wantBlock)) in zip(panel.blocks, blocks).enumerated() {
@@ -4880,5 +4882,82 @@ extension SwiftRustDifferentialTests {
         rust = MingaCoreSession()
         #expect(first.extensionOverlay?.first?.extensionName == "extA" && retained.extensionPanels?.first?.panelID == "p1")
     }
-}
 
+    @Test("Suite 3j: the core holds extension text that is not UTF-8 as sent and never refuses the frame; identities read as empty and display text shows U+FFFD")
+    func extensionTextThatIsNotUTF8() throws {
+        let bad = Self.shellInvalid
+        let shown = Self.shellInvalidShown
+        var overlay = Data([1])
+        Self.appendBytes8(&overlay, bad)
+        Self.appendBytes8(&overlay, bad)
+        for value: UInt16 in [1, 0, 0] { Self.appendU16(&overlay, value) }
+        overlay.append(contentsOf: [2, 0xAA, 0xBB, 0xCC, 0xFF])
+        Self.appendBytes16(&overlay, bad)
+        // One panel whose extension, id and title are not UTF-8, with every block kind that carries text holding text that is not UTF-8.
+        var panel = Data([1])
+        for _ in 0..<3 { Self.appendBytes8(&panel, bad) }
+        panel.append(contentsOf: [0, 0, 30, 1, 5])
+        panel.append(0)
+        Self.appendBytes16(&panel, bad)
+        panel.append(contentsOf: [1, 1])
+        Self.appendBytes16(&panel, bad)
+        panel.append(contentsOf: [1, 2, 3, 0, 1])
+        panel.append(contentsOf: [2, 1])
+        Self.appendU16(&panel, 1)
+        Self.appendU16(&panel, 0)
+        Self.appendBytes16(&panel, bad)
+        Self.appendBytes16(&panel, bad)
+        panel.append(contentsOf: [3, 1])
+        Self.appendBytes16(&panel, bad)
+        Self.appendBytes16(&panel, bad)
+        panel.append(5)
+        Self.appendBytes16(&panel, bad)
+        Self.appendU16(&panel, 50)
+        var runtime = Data()
+        Self.appendBytes16(&runtime, bad)
+        Self.appendBytes16(&runtime, bad)
+        runtime.append(contentsOf: [0, 0xFF])
+        var runtimeCommand = Data([OP_GUI_EXTENSION_RUNTIME])
+        Self.appendU32(&runtimeCommand, UInt32(runtime.count))
+        runtimeCommand.append(runtime)
+
+        var rust = MingaCoreSession()
+        let status = rust.feedData(Self.packet4(Self.overlayKeyframe([
+            Self.len16Command(OP_GUI_EXTENSION_OVERLAY, overlay),
+            Self.len16Command(OP_GUI_EXTENSION_PANEL, panel),
+            runtimeCommand,
+        ])))
+        #expect(status.ok && status.framesCommitted == 1 && status.framesRejected == 0, "extension text that is not UTF-8 commits")
+
+        let snapshot = rust.chromeSnapshot()
+        let entry = try #require(snapshot.extensionOverlay?.first)
+        #expect(entry.extensionName == "" && entry.overlayID == "", "overlay identities read as empty")
+        #expect(entry.content == shown)
+        let held = try #require(snapshot.extensionPanels?.first)
+        #expect(held.extensionName == "" && held.panelID == "", "panel identities read as empty")
+        #expect(held.title == shown)
+        #expect(held.blocks.count == 5)
+        var texts: [String] = []
+        for block in held.blocks {
+            switch block {
+            case .text(let text): texts.append(text)
+            case .styledText(let runs): texts += runs.map(\.text)
+            case .table(let columns, let rows, _): texts += columns + rows.flatMap { $0 }
+            case .keyValue(let pairs): texts += pairs.flatMap { [$0.key, $0.value] }
+            case .progress(let label, let percent):
+                texts.append(label)
+                #expect(percent == 50)
+            default: Issue.record("unexpected block \(block)")
+            }
+        }
+        #expect(texts == Array(repeating: shown, count: 7), "every block's display text shows U+FFFD")
+
+        // The runtime message is delivered; its extension id and channel read as empty, so no registered runtime is addressed by them, and its payload is the BEAM's bytes.
+        let delivered = rust.drainEffects().compactMap { effect -> (String, String, Data)? in
+            guard case .extensionRuntime(let extensionID, let channel, let payload) = effect else { return nil }
+            return (extensionID, channel, payload)
+        }
+        #expect(delivered.count == 1)
+        #expect(delivered.first?.0 == "" && delivered.first?.1 == "" && delivered.first?.2 == Data([0, 0xFF]))
+    }
+}
