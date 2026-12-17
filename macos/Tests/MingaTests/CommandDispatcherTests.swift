@@ -898,9 +898,12 @@ struct CommandDispatcherRoutingTests {
         gui.gitStatusState.updateDraft("local draft", for: 41)
         gui.gitStatusState.toggleSection(.staged)
 
-        // A panel without a commit target is refused, as Swift's retired decoder refused it.
-        feed.sendRefused(chrome: CoreFrameHarness.gitStatus(syncing: true, ahead: 9, branchName: "rejected", entryBasePath: "/other",
-                                                            lastCommitMessage: "rejected subject", stashCount: 4, panelID: 42, commitTargetID: 0))
+        // A branch name that is not UTF-8 is refused (docs/PROTOCOL.md: every text field is UTF-8).
+        var refused = CoreFrameHarness.gitStatus(syncing: true, ahead: 9, branchName: "rejected", entryBasePath: "/other",
+                                                 lastCommitMessage: "rejected subject", stashCount: 4, panelID: 42, commitTargetID: 43)
+        let branch = try #require(refused.firstRange(of: Data("rejected".utf8)))
+        refused[branch.lowerBound] = 0xFF
+        feed.sendRefused(chrome: refused)
 
         #expect(gui.gitStatusState.snapshot.branchName == "last-good")
         #expect(gui.gitStatusState.snapshot.panelID == 41)

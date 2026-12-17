@@ -3859,17 +3859,8 @@ mod sidebar {
         let kept = stage(&mut model, &shown, &delta(3, vec![])).unwrap().chrome;
         assert!(kept.same_git_status_command(&shown));
 
-        // What Swift's retired decoder refused: a syncing or toast byte above 1, a panel without a commit target or the reverse, and text that is not UTF-8.
+        // Text that is not UTF-8 is refused (`docs/PROTOCOL.md`).
         let mut refused = Vec::new();
-        let mut syncing = git_status(4, &[]);
-        syncing.syncing = 2;
-        refused.push(syncing);
-        let mut present = git_status(4, &[]);
-        present.toast.present = 2;
-        refused.push(present);
-        let mut unpaired = git_status(4, &[]);
-        unpaired.commit_target_id = 0;
-        refused.push(unpaired);
         let mut branch = git_status(4, &[]);
         branch.branch = vec![0xFF];
         refused.push(branch);
@@ -3888,7 +3879,28 @@ mod sidebar {
             );
         }
 
-        let cleared = stage(&mut model, &kept, &keyframe(4, vec![resident_window(1)]))
+        // Values only Swift's retired decoder refused are accepted: a syncing byte above 1, a toast present byte above 1 (which carries no toast), and a panel without a commit target or the reverse.
+        let mut syncing = git_status(4, &[]);
+        syncing.syncing = 2;
+        let mut present = git_status(4, &[]);
+        present.toast.present = 2;
+        let mut unpaired = git_status(4, &[]);
+        unpaired.commit_target_id = 0;
+        let mut target_only = git_status(0, &[]);
+        target_only.commit_target_id = 9;
+        let mut held = kept;
+        for (seq, status) in (4..).zip([syncing, present, unpaired, target_only]) {
+            held = stage(
+                &mut model,
+                &held,
+                &delta(seq, vec![Command::GuiGitStatus(status.clone())]),
+            )
+            .unwrap()
+            .chrome;
+            assert_eq!(held.git_status().unwrap().status, status);
+        }
+
+        let cleared = stage(&mut model, &held, &keyframe(8, vec![resident_window(1)]))
             .unwrap()
             .chrome;
         assert!(cleared.git_status().is_none());

@@ -147,17 +147,13 @@ pub(super) fn check_file_tree(tree: &GuiFileTree) -> Result<(), FrameRejectionRe
     }
 }
 
-/// Refuses a git status the protocol does not name (`docs/GUI_PROTOCOL.md`, 0x85): `syncing` or the toast's `present` other than 0 or 1, a panel id without a commit target or the reverse, and text that is not UTF-8. An entry's section and status, and the toast's level and action, are not refused here.
+/// Refuses a git status whose text is not UTF-8 (`docs/PROTOCOL.md`: every text field is UTF-8). Every other value is accepted: a `syncing` byte above 1 reads as syncing, a toast `present` byte other than 1 carries no toast (the schema reads the toast's fields only when it is 1), and a panel id without a commit target, or the reverse, is shown as sent; the BEAM validates the ids an action echoes. An entry's section and status, and the toast's level and action, are not refused here.
 pub(super) fn check_git_status(status: &GuiGitStatus) -> Result<(), FrameRejectionReason> {
     let utf8 = |text: &[u8]| std::str::from_utf8(text).is_ok();
-    let toast_text = status.toast.present == 0 || utf8(&status.toast.message);
-    let named = status.syncing <= 1
-        && status.toast.present <= 1
-        && (status.panel_id == 0) == (status.commit_target_id == 0)
-        && utf8(&status.branch)
+    let named = utf8(&status.branch)
         && utf8(&status.entry_base_path)
         && utf8(&status.last_commit_message)
-        && toast_text
+        && utf8(&status.toast.message)
         && status.entries.iter().all(|entry| utf8(&entry.path));
     if named {
         Ok(())

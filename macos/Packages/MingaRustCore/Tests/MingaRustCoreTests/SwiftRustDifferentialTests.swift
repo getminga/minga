@@ -3648,11 +3648,9 @@ extension SwiftRustDifferentialTests {
         let hidden = try #require(rust.chromeSnapshot().gitStatus)
         #expect(hidden.panelID == 0 && hidden.syncing && hidden.toast?.message == "Pushed")
 
-        // Frames Swift's retired decoders refused: the core refuses each and changes nothing.
+        // Frames the protocol does not allow: the core refuses each and changes nothing.
         let before = rust.chromeSnapshot()
         for (label, bad) in [
-            ("syncing 2", Self.gitStatusCmd(syncing: 2, panelID: 4, commitTargetID: 5)),
-            ("panel without a commit target", Self.gitStatusCmd(panelID: 4, commitTargetID: 0)),
             ("an empty list on a ready tree", Self.fileTreeCmd(generation: 8, ids: ["a"], emptyTitle: "Nothing")),
             ("an Observatory count the nodes do not match", Self.observatoryCmd(count: 2, pids: ["<0.1.0>"])),
         ] {
@@ -3662,8 +3660,14 @@ extension SwiftRustDifferentialTests {
         }
         #expect(delta(10, [Self.observatoryCmd(count: 1, pids: ["<0.1.0>"])]).framesCommitted == 1, "a matching count is accepted")
 
+        // Values only Swift's retired decoder refused are accepted: a syncing byte above 1 reads as syncing, and a panel without a commit target shows the panel.
+        #expect(delta(11, [Self.gitStatusCmd(syncing: 2, panelID: 4, commitTargetID: 5)]).framesCommitted == 1)
+        #expect(rust.chromeSnapshot().gitStatus?.syncing == true)
+        #expect(delta(12, [Self.gitStatusCmd(panelID: 4, commitTargetID: 0)]).framesCommitted == 1)
+        #expect(rust.chromeSnapshot().gitStatus.map { $0.panelID == 4 && $0.commitTargetID == 0 } == true)
+
         // A keyframe that sends none leaves none; earlier snapshots keep what they held.
-        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 11))).framesCommitted == 1)
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 13))).framesCommitted == 1)
         let cleared = rust.chromeSnapshot()
         #expect(cleared.fileTree == nil && cleared.fileTreeSelection == nil && cleared.gitStatus == nil && cleared.sidebars == nil && cleared.observatory == nil)
         rust = MingaCoreSession()
