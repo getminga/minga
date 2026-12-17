@@ -23,7 +23,7 @@ defmodule MingaEditor.Agent.SubagentPeekSessionTest do
          fn ->
            receive do
              {:"$gen_call", from, {:editor_transcript, :snapshot}} ->
-               GenServer.reply(from, {:replace, :changed, snapshot, nil})
+               GenServer.reply(from, {nil, {:replace, :changed, snapshot, nil}})
            end
          end}
       )
@@ -32,7 +32,7 @@ defmodule MingaEditor.Agent.SubagentPeekSessionTest do
     parent_transcript = state.workspace.agent_ui.panel.transcript
     state = PeekSession.refresh(state, responder)
 
-    assert_receive {_, {:replace, :changed, ^snapshot, nil}} = response
+    assert_receive {_, {nil, {:replace, :changed, ^snapshot, nil}}} = response
     assert {:handled, state} = PeekSession.response(state, response)
     projection = state.agent_connection.peek_session.transcript
 
@@ -69,13 +69,13 @@ defmodule MingaEditor.Agent.SubagentPeekSessionTest do
          fn ->
            receive do
              {:"$gen_call", from, {:editor_transcript, :snapshot}} ->
-               GenServer.reply(from, {:replace, :changed, snapshot, nil})
+               GenServer.reply(from, {nil, {:replace, :changed, snapshot, nil}})
            end
          end}
       )
 
     state = responder |> live() |> PeekSession.refresh(responder)
-    assert_receive {_, {:replace, :changed, ^snapshot, nil}} = response
+    assert_receive {_, {nil, {:replace, :changed, ^snapshot, nil}}} = response
     assert {:handled, state} = PeekSession.response(state, response)
 
     # Simulate a local-node disconnect check with node_disconnected(state, Node.self())

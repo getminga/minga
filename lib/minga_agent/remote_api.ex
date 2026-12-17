@@ -515,7 +515,7 @@ defmodule MingaAgent.RemoteAPI do
 
   @doc "Reads incremental editor transcript changes since `cursor` for an authorized exact session."
   @spec editor_transcript(String.t(), String.t(), pid(), :snapshot | Transcript.Cursor.t()) ::
-          {:ok, term()} | {:error, term()}
+          {:ok, Session.editor_arrival_transcript()} | {:error, term()}
   def editor_transcript(session_id, token, expected_pid, cursor)
       when is_binary(session_id) and is_binary(token) and is_pid(expected_pid) do
     with_authorized_exact_session(session_id, token, expected_pid, fn pid ->

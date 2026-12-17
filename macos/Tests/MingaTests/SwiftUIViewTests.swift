@@ -1841,7 +1841,6 @@ struct AgentChatViewTests {
             state: railState,
             isActivePhase: false,
             followedByProse: true,
-            animateIncremental: false,
             sendAction: nil
         )
         let summaryHeader = AgentActivityRailSummary.compute(
@@ -2168,7 +2167,12 @@ struct AgentChatViewTests {
         )
         entries.append(.assistant(id: 300, text: "Updated `file_7.ex`."))
 
-        let doneState = chatState(messages: entries)
+        let completedReads = ChatMessageEntry.toolCall(
+            id: 201, name: "minga_tool_group", summary: "Read 4 files", status: 1, isError: false,
+            collapsed: true, autoApprovedScope: 0, durationMs: 480, result: "Read file_1.ex", previewKind: 0, previewLines: [],
+            step: .init(text: "Read 4 files", state: 6)
+        )
+        let doneState = chatState(messages: [entries[0], completedReads] + Array(entries.suffix(7)))
         doneState.status = .idle
         let doneBody = try AgentChatView(state: doneState, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
@@ -2332,6 +2336,43 @@ struct AgentChatViewTests {
         #expect(texts.filter { $0 == "stop" }.count == (hasStopKey ? 1 : 0))
     }
 
+    @Test("A waiting tool row replaces the Working footer in both rail layouts",
+          arguments: [false, true])
+    @MainActor func waitingRailDoesNotShowWorkingFooter(showAll: Bool) throws {
+        let done = ChatMessageEntry.toolCall(
+            id: 1, name: "read_file", summary: "a.ex", status: 1, isError: false,
+            collapsed: true, autoApprovedScope: 1, durationMs: 120, result: "ok", previewKind: 0, previewLines: [],
+            step: .init(text: "Read a.ex", state: 6)
+        )
+        let waiting = ChatMessageEntry.toolCall(
+            id: 2, name: "read_file", summary: "b.ex", status: 0, isError: false,
+            collapsed: true, autoApprovedScope: 0, durationMs: 0, result: "", previewKind: 0, previewLines: [],
+            step: .init(text: "Waiting to read b.ex", state: 3)
+        )
+
+        func strings(_ entries: [ChatMessageEntry]) throws -> [String] {
+            let state = AgentChatState()
+            state.setRailShowsAllSteps(showAll, firstMessageID: done.id, isWorking: true)
+            return try AgentActivityRailView(
+                entries: entries, state: state, isActivePhase: true, followedByProse: false,
+                sendAction: nil
+            )
+            .environment(\.themeColors, ThemeColors())
+            .inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        }
+
+        let gap = try strings([done])
+        #expect(gap.filter { $0 == "Working…" }.count == 2) // Header and footer.
+
+        let steps = try strings([done, waiting])
+        #expect(steps.filter { $0 == "Working…" }.count == 1) // Header only.
+        #expect(steps.firstIndex(of: "Read a.ex") != nil)
+        #expect(steps.firstIndex(of: "Waiting to read b.ex") != nil)
+        if let first = steps.firstIndex(of: "Read a.ex"), let second = steps.firstIndex(of: "Waiting to read b.ex") {
+            #expect(first < second)
+        }
+    }
+
     @Test("Failed rails stay open by default with failure counts, details, and failure marks visible")
     @MainActor func failedRailStaysOpen() throws {
         let state = chatState(messages: [
@@ -2451,36 +2492,6 @@ struct AgentChatViewTests {
         #expect(AgentToolCallCard.resolvedState(step: Wire.ToolStep(text: "", state: 0), status: 0, isError: true) == .failed)
         #expect(AgentToolCallCard.resolvedState(step: Wire.ToolStep(text: "", state: 0), status: 0, isError: false) == .working)
         #expect(AgentToolCallCard.resolvedState(step: Wire.ToolStep(text: "", state: 4), status: 1, isError: false) == .stopped)
-    }
-
-    @Test("Incremental transcript tracking activates only for 1 to 3 row appends, never full replace")
-    @MainActor func incrementalTranscriptTracking() {
-        let state = AgentChatState()
-        #expect(!state.lastTranscriptWasIncremental)
-
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: 1, content: .user(text: "hi"))
-        ])
-        #expect(!state.lastTranscriptWasIncremental)
-
-        state.applyTranscript(mode: 1, epoch: 1, baseCount: 1, messages: [
-            Wire.ChatMessage(beamId: 2, content: .toolCall(name: "read_file", summary: "a.ex", status: 0, isError: false, collapsed: true, autoApprovedScope: 0, durationMs: 0, result: "", previewKind: 0, previewLines: []))
-        ])
-        #expect(state.lastTranscriptWasIncremental)
-
-        // Bulk append (> 3 rows) does not animate.
-        state.applyTranscript(mode: 1, epoch: 1, baseCount: 2, messages: [
-            Wire.ChatMessage(beamId: 3, content: .assistant(text: "1")),
-            Wire.ChatMessage(beamId: 4, content: .assistant(text: "2")),
-            Wire.ChatMessage(beamId: 5, content: .assistant(text: "3")),
-            Wire.ChatMessage(beamId: 6, content: .assistant(text: "4"))
-        ])
-        #expect(!state.lastTranscriptWasIncremental)
-
-        state.applyTranscript(mode: 0, epoch: 2, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: 7, content: .user(text: "fresh"))
-        ])
-        #expect(!state.lastTranscriptWasIncremental)
     }
 }
 

@@ -55,7 +55,8 @@ defmodule MingaAgent.Session.Transcript do
           usage_revision: non_neg_integer(),
           timestamp_revision: non_neg_integer(),
           last_changed_at: DateTime.t(),
-          active_thinking: {pos_integer(), integer()} | nil
+          active_thinking: {pos_integer(), integer()} | nil,
+          request_start: {non_neg_integer(), pos_integer()} | nil
         }
 
   @enforce_keys [
@@ -72,7 +73,8 @@ defmodule MingaAgent.Session.Transcript do
     :usage_revision,
     :timestamp_revision,
     :last_changed_at,
-    :active_thinking
+    :active_thinking,
+    :request_start
   ]
   defstruct @enforce_keys
 
@@ -104,7 +106,8 @@ defmodule MingaAgent.Session.Transcript do
       usage_revision: 0,
       timestamp_revision: 0,
       last_changed_at: changed_at,
-      active_thinking: nil
+      active_thinking: nil,
+      request_start: nil
     }
   end
 
@@ -326,6 +329,17 @@ defmodule MingaAgent.Session.Transcript do
   @doc "Returns pinned active entry IDs."
   @spec pinned_ids(t()) :: MapSet.t(pos_integer())
   def pinned_ids(%__MODULE__{} = transcript), do: transcript.pinned_ids
+
+  @doc "Records where live rows start for a new turn or an explicit Continue."
+  @spec begin_request(t()) :: t()
+  def begin_request(%__MODULE__{} = transcript) do
+    %{transcript | request_start: {Active.size(transcript.active), transcript.next_id}}
+  end
+
+  @doc "Returns the first source ordinal that can belong to the live turn."
+  @spec request_start(t()) :: non_neg_integer() | nil
+  def request_start(%__MODULE__{request_start: {ordinal, _first_new_id}}), do: ordinal
+  def request_start(%__MODULE__{request_start: nil}), do: nil
 
   @doc "Returns the transcript mutation revision."
   @spec revision(t()) :: non_neg_integer()
@@ -816,7 +830,17 @@ defmodule MingaAgent.Session.Transcript do
     if Enum.count(entries) == Active.size(transcript.active) do
       transcript
     else
-      reset_active(transcript, entries)
+      next = reset_active(transcript, entries)
+
+      case transcript.request_start do
+        nil ->
+          next
+
+        # IDs minted before admission are all lower than the next ID at admission.
+        {_ordinal, first_new_id} ->
+          start = Enum.count(entries, &(&1.id < first_new_id))
+          %{next | request_start: {start, first_new_id}}
+      end
     end
   end
 
@@ -879,7 +903,8 @@ defmodule MingaAgent.Session.Transcript do
         revision: revision,
         pin_changes: :gb_trees.empty(),
         pin_revisions: %{},
-        active_thinking: nil
+        active_thinking: nil,
+        request_start: nil
     }
   end
 

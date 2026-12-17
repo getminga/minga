@@ -7,6 +7,7 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
 
   alias MingaEditor.Agent.Activity
   alias MingaEditor.Agent.UIState
+  alias MingaEditor.AgentLifecycle
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Traditional.Workflow, as: TraditionalWorkflow
@@ -56,14 +57,23 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
   @spec stop_target_changed(EditorState.t(), pid(), {String.t(), String.t()} | nil) ::
           EditorState.t()
   def stop_target_changed(%EditorState{} = state, session, target) do
-    with ^session <- MingaEditor.State.Conversations.session(state),
-         agent = TraditionalState.agent(state.shell_runtime.state),
-         updated when updated != agent <- AgentState.project_stop_target(agent, session, target) do
-      state
-      |> TraditionalWorkflow.install_agent_state(updated)
-      |> MingaEditor.schedule_render(16)
+    if session == Conversations.session(state) do
+      agent = TraditionalState.agent(state.shell_runtime.state)
+      updated = AgentState.project_stop_target(agent, session, target)
+
+      state =
+        if updated == agent do
+          state
+        else
+          state
+          |> TraditionalWorkflow.install_agent_state(updated)
+          |> MingaEditor.schedule_render(16)
+        end
+
+      # The target is for input routing, not a fence for transcript content. Ask the Session for its atomic view.
+      if target == nil, do: AgentLifecycle.sync_transcript(state), else: state
     else
-      _stale_or_unchanged -> state
+      state
     end
   end
 

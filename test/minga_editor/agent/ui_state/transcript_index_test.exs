@@ -119,7 +119,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptIndexTest do
     end)
   end
 
-  test "adjacent reads fold into one row as they arrive, and a pin or a running call splits the run" do
+  test "adjacent reads in finished history group, and a pin or a running call splits the run" do
     read = fn id ->
       {:tool_call, ToolCall.new(id, "read_file", %{"path" => id}) |> ToolCall.complete("ok")}
     end
@@ -164,6 +164,98 @@ defmodule MingaEditor.Agent.UIState.TranscriptIndexTest do
     running = {:tool_call, ToolCall.new("d", "read_file", %{"path" => "d"})}
     {_source, index, _cursor} = step.({source, index, cursor}, &Source.append(&1, running))
     assert shown.(index) == [1, 2, 5]
+  end
+
+  test "only the finished turn is grouped as parallel reads complete out of order" do
+    read = fn id -> {:tool_call, ToolCall.new(id, "read_file", %{"path" => id})} end
+    complete = fn {:tool_call, call} -> {:tool_call, ToolCall.complete(call, "ok")} end
+
+    source =
+      Source.new(
+        [{:user, "earlier"}, complete.(read.("a")), complete.(read.("b")), {:user, "now"}],
+        ~U[2026-01-01 00:00:00Z],
+        make_ref()
+      )
+
+    {:snapshot, seed} = Source.since(source, :snapshot)
+    index = Index.new(seed.entries, seed.pinned_ids, 0)
+    style = fn _message, _id, _syntax -> nil end
+    waiting = Source.append_many(source, [read.("c"), read.("d"), read.("e")])
+    {:changes, starts} = Source.since(waiting, seed.cursor)
+    {active, :follow} = Index.apply_changes(index, starts, :follow, %{}, style, 4)
+
+    assert displayed_tools(active) == [
+             {2, ToolGroup.name()},
+             {5, "read_file"},
+             {6, "read_file"},
+             {7, "read_file"}
+           ]
+
+    {completed, active, _cursor} =
+      Enum.reduce([5, 6, 4], {waiting, active, starts.cursor}, fn ordinal,
+                                                                  {source, previous, cursor} ->
+        revised = Source.update_at(source, ordinal, complete)
+        {:changes, changes} = Source.since(revised, cursor)
+        {active, :follow} = Index.apply_changes(previous, changes, :follow, %{}, style, 4)
+        assert [{:put, {3, ^ordinal}, _}] = Index.presentation_changes(previous, active)
+        {revised, active, changes.cursor}
+      end)
+
+    {:snapshot, snapshot} = Source.since(completed, :snapshot)
+    reopened = Index.new(snapshot.entries, snapshot.pinned_ids, 0, 4)
+    assert displayed_tools(reopened) == displayed_tools(active)
+    assert displayed_tools(Index.set_cut(reopened, 5)) == [{6, "read_file"}, {7, "read_file"}]
+
+    {settled, :follow} = Index.set_live_from(active, :follow, nil, %{}, style)
+    assert displayed_tools(settled) == [{2, ToolGroup.name()}, {5, ToolGroup.name()}]
+
+    assert [
+             {:put, {3, 4}, {5, {:tool_call, %{args: %{"sentence" => "Read 3 files"}}}, _}},
+             {:delete, {3, 5}},
+             {:delete, {3, 6}}
+           ] = Index.presentation_changes(active, settled)
+  end
+
+  test "one arrival can settle a previous turn and preserve the new turn's distinct reads" do
+    read = fn id ->
+      {:tool_call, ToolCall.new(id, "read_file", %{"path" => id}) |> ToolCall.complete("ok")}
+    end
+
+    source =
+      Source.new(
+        [{:user, "earlier"}, read.("a"), read.("b")],
+        ~U[2026-01-01 00:00:00Z],
+        make_ref()
+      )
+
+    {:snapshot, seed} = Source.since(source, :snapshot)
+    index = Index.new(seed.entries, seed.pinned_ids, 0, 1)
+
+    next =
+      Source.append_many(source, [
+        {:user, "a note", [], :sent_now},
+        read.("c"),
+        {:user, "next turn"},
+        read.("d"),
+        read.("e")
+      ])
+
+    {:changes, changes} = Source.since(next, seed.cursor)
+    reading = Index.start_line(index, 1)
+
+    {updated, ^reading} =
+      Index.apply_changes(index, changes, reading, %{}, fn _, _, _ -> nil end, 6)
+
+    assert displayed_tools(updated) == [
+             {2, ToolGroup.name()},
+             {5, "read_file"},
+             {7, "read_file"},
+             {8, "read_file"}
+           ]
+  end
+
+  defp displayed_tools(index) do
+    for {id, {:tool_call, call}, _style} <- Index.presentation(index), do: {id, call.name}
   end
 
   defp generated_message(step) do

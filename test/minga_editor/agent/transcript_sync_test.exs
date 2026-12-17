@@ -13,6 +13,7 @@ defmodule MingaEditor.Agent.TranscriptSyncTest do
   alias MingaAgent.Session
   alias MingaAgent.Session.Transcript.Cursor
   alias MingaEditor.Agent.Arrival
+  alias MingaEditor.Agent.StatusEventWorkflow
   alias MingaEditor.Agent.StreamEventWorkflow
   alias MingaEditor.Agent.TranscriptSync
   alias MingaEditor.Agent.UIState
@@ -167,6 +168,87 @@ defmodule MingaEditor.Agent.TranscriptSyncTest do
 
     assert TranscriptFixture.messages(projection(state)) == Session.messages(session)
     refute {:user, "Old question"} in TranscriptFixture.messages(projection(state))
+  end
+
+  test "a live reply keeps reads separate even before the Editor hears the turn started" do
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()]
+      )
+
+    state = event_state(session) |> stream() |> TranscriptSyncDriver.settle()
+    assert :ok = Session.send_prompt(session, "Read both files")
+    send_provider_event(session, %Event.AgentStart{})
+    complete_read(session, "a.ex")
+    complete_read(session, "b.ex")
+
+    # The Editor has only received a transcript reply, not the queued Stop target event.
+    state = state |> stream() |> TranscriptSyncDriver.settle()
+
+    assert [{_, %{name: "read_file", id: "a.ex"}}, {_, %{name: "read_file", id: "b.ex"}}] =
+             tool_rows(state)
+  end
+
+  test "Continue appends new reads without reopening the group the stopped request left behind" do
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()]
+      )
+
+    assert :ok = Session.send_prompt(session, "Read the files")
+    send_provider_event(session, %Event.AgentStart{})
+    complete_read(session, "a.ex")
+    complete_read(session, "b.ex")
+    state = event_state(session) |> stream() |> TranscriptSyncDriver.settle()
+    assert [{first_id, %{id: "a.ex"}}, {_, %{id: "b.ex"}}] = tool_rows(state)
+
+    assert :ok = Session.stop_turn(session, Session.editor_snapshot(session).stop_target)
+
+    stopped =
+      state
+      |> StatusEventWorkflow.stop_target_changed(session, nil)
+      |> TranscriptSyncDriver.settle()
+
+    assert [
+             {^first_id,
+              %{name: "minga_tool_group", args: %{"sentence" => "Read 2 files"}} = group}
+           ] =
+             tool_rows(stopped)
+
+    assert :ok = Session.continue(session)
+    send_provider_event(session, %Event.AgentStart{})
+    complete_read(session, "c.ex")
+    complete_read(session, "d.ex")
+
+    resumed = stopped |> stream() |> TranscriptSyncDriver.settle()
+
+    assert [
+             {^first_id, ^group},
+             {_, %{name: "read_file", id: "c.ex"}},
+             {_, %{name: "read_file", id: "d.ex"}}
+           ] = tool_rows(resumed)
+  end
+
+  defp complete_read(session, path) do
+    send_provider_event(session, %Event.ToolStart{
+      tool_call_id: path,
+      name: "read_file",
+      args: %{"path" => path}
+    })
+
+    send_provider_event(session, %Event.ToolEnd{
+      tool_call_id: path,
+      name: "read_file",
+      outcome: :complete,
+      result: "contents"
+    })
+  end
+
+  defp tool_rows(state) do
+    for {id, {:tool_call, call}, _style} <- TranscriptProjection.presentation(projection(state)),
+        do: {id, call}
   end
 
   @spec stream(EditorState.t()) :: EditorState.t()

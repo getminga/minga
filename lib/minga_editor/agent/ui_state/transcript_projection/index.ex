@@ -26,29 +26,42 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
   @type display_change :: {:put, display_key(), item()} | {:delete, display_key()}
   @typep update_context :: {t(), reading()}
 
-  @enforce_keys [:tree, :ordinals, :cut, :cut_weights]
+  # Term order places :all after every ordinal, so it defines an unbounded grouping range.
+  @typep group_before :: non_neg_integer() | :all
+  @typep grouping :: {non_neg_integer(), group_before()}
+
+  @enforce_keys [:tree, :ordinals, :cut, :cut_weights, :group_before]
   defstruct @enforce_keys
 
   @opaque t :: %__MODULE__{
             tree: Tree.t(),
             ordinals: %{optional(pos_integer()) => non_neg_integer()},
             cut: non_neg_integer(),
-            cut_weights: {non_neg_integer(), non_neg_integer()}
+            cut_weights: {non_neg_integer(), non_neg_integer()},
+            group_before: group_before()
           }
 
   @doc "Builds one generation from an ordered, atomic snapshot."
-  @spec new([Entry.t()], MapSet.t(pos_integer()), non_neg_integer()) :: t()
-  def new(entries, pinned, cut) do
+  @spec new([Entry.t()], MapSet.t(pos_integer()), non_neg_integer(), non_neg_integer() | nil) ::
+          t()
+  def new(entries, pinned, cut, live_from \\ nil) do
     {rows, ordinals} =
       Enum.map_reduce(entries, %{}, fn %Entry{id: id, ordinal: ordinal} = entry, ordinals ->
         {Row.new(entry, MapSet.member?(pinned, id)), Map.put(ordinals, id, ordinal)}
       end)
 
     cut = min(cut, length(rows))
-    tree = rows |> group_rows(cut) |> Tree.new()
+    group_before = live_from || :all
+    tree = rows |> group_rows({cut, group_before}) |> Tree.new()
 
     set_cut(
-      %__MODULE__{tree: tree, ordinals: ordinals, cut: cut, cut_weights: {0, 0}},
+      %__MODULE__{
+        tree: tree,
+        ordinals: ordinals,
+        cut: cut,
+        cut_weights: {0, 0},
+        group_before: group_before
+      },
       cut,
       :weigh
     )
@@ -80,7 +93,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
     # left unstyled; the projection restyles after a cut change.
     tree =
       [old_cut - 1, old_cut, cut - 1, cut]
-      |> Enum.reduce(tree, &regroup_tree(&2, &1, cut))
+      |> Enum.reduce(tree, &regroup_tree(&2, &1, {cut, index.group_before}))
 
     set_cut(%{index | tree: tree, cut: cut}, cut, :weigh)
   end
@@ -90,10 +103,54 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
   end
 
   @doc "Updates the source facts and moves an unpinned reading offset with its row."
-  @spec apply_changes(t(), Changes.t(), reading(), map(), styler()) :: update_context()
-  def apply_changes(%__MODULE__{} = index, %Changes{} = changes, reading, syntax, style) do
-    next = Enum.reduce(changes.entries, {index, reading}, &revise_entry(&2, &1, syntax, style))
-    Enum.reduce(changes.pin_changes, next, &update_pin(&2, &1, syntax, style))
+  @spec apply_changes(t(), Changes.t(), reading(), map(), styler(), non_neg_integer() | nil) ::
+          update_context()
+  def apply_changes(
+        %__MODULE__{} = index,
+        %Changes{} = changes,
+        reading,
+        syntax,
+        style,
+        live_from \\ nil
+      ) do
+    group_before = live_from || :all
+
+    # Keep the affected turn ungrouped until the reply's final source revisions are installed. A coalesced arrival can
+    # both finish one turn and start the next.
+    unchanged_groups = min(index.group_before, group_before)
+    current = set_group_before({index, reading}, unchanged_groups, syntax, style)
+    next = Enum.reduce(changes.entries, current, &revise_entry(&2, &1, syntax, style))
+    next = Enum.reduce(changes.pin_changes, next, &update_pin(&2, &1, syntax, style))
+    set_group_before(next, group_before, syntax, style)
+  end
+
+  @doc "Applies the live boundary even when the session sends no further transcript entries."
+  @spec set_live_from(t(), reading(), non_neg_integer() | nil, map(), styler()) ::
+          update_context()
+  def set_live_from(%__MODULE__{} = index, reading, live_from, syntax, style),
+    do: set_group_before({index, reading}, live_from || :all, syntax, style)
+
+  defp set_group_before({%__MODULE__{group_before: before}, _reading} = context, before, _, _),
+    do: context
+
+  defp set_group_before({index, reading}, next, syntax, style) do
+    count = Tree.count(index.tree)
+    first = min(min(index.group_before, next), count)
+    last = min(max(index.group_before, next), count)
+
+    # A request can resume without a new prompt, so the first changed row may join or split a run to its left.
+    first = if first < last, do: run_edge(index.tree, first, :all, -1), else: first
+
+    rows =
+      Tree.reduce_range(index.tree, first, last, :all, [], fn %Row{entry: entry} = row, acc ->
+        [{entry.ordinal, row} | acc]
+      end)
+
+    rows
+    |> Enum.reverse()
+    |> runs({index.cut, next})
+    |> Enum.flat_map(&place_run/1)
+    |> apply_groups({%{index | group_before: next}, reading}, syntax, style)
   end
 
   @doc "Prepares the displayed rows after a theme or display cut change."
@@ -331,21 +388,33 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
   @spec regroup(update_context(), non_neg_integer(), map(), styler()) :: update_context()
   defp regroup({index, reading}, ordinal, syntax, style) do
     index.tree
-    |> placements(ordinal, index.cut)
-    |> Enum.reduce({index, reading}, fn {at, group}, {index, reading} ->
-      {tree, before, after_row, lines, pin_lines} =
-        Tree.update(index.tree, at, fn row ->
-          row |> Row.set_group(group) |> prepare_row(index.cut, syntax, style)
-        end)
-
-      update_layout({%{index | tree: tree}, reading}, before, after_row, lines, pin_lines)
-    end)
+    |> placements(ordinal, {index.cut, index.group_before})
+    |> apply_groups({index, reading}, syntax, style)
   end
 
-  @spec regroup_tree(Tree.t(), integer(), non_neg_integer()) :: Tree.t()
-  defp regroup_tree(tree, ordinal, cut) do
+  defp apply_groups(groups, context, syntax, style),
+    do: Enum.reduce(groups, context, &apply_group(&1, &2, syntax, style))
+
+  defp apply_group({at, group}, {index, reading} = context, syntax, style) do
+    case Tree.fetch(index.tree, at) do
+      %Row{group: ^group} ->
+        context
+
+      %Row{} ->
+        {tree, before, after_row, lines, pin_lines} =
+          Tree.update(index.tree, at, fn row ->
+            row |> Row.set_group(group) |> prepare_row(index.cut, syntax, style)
+          end)
+
+        update_layout({%{index | tree: tree}, reading}, before, after_row, lines, pin_lines)
+    end
+  end
+
+  @spec regroup_tree(Tree.t(), integer(), grouping()) :: Tree.t()
+  defp regroup_tree(tree, ordinal, grouping) do
     tree
-    |> placements(ordinal, cut)
+    |> placements(ordinal, grouping)
+    |> Enum.reject(fn {at, group} -> Tree.fetch(tree, at).group == group end)
     |> Enum.reduce(tree, fn {at, group}, tree ->
       {tree, _before, _after, _lines, _pin_lines} =
         Tree.update(tree, at, &Row.set_group(&1, group))
@@ -354,43 +423,37 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
     end)
   end
 
-  # The rows around `ordinal` whose place in a run differs from the place they hold.
-  @spec placements(Tree.t(), integer(), non_neg_integer()) :: [{non_neg_integer(), Row.group()}]
-  defp placements(tree, ordinal, cut) do
-    count = Tree.count(tree)
-
-    if ordinal < 0 or ordinal >= count do
+  # The rows around `ordinal` that could join or split a run. Live rows are always solo.
+  @spec placements(Tree.t(), integer(), grouping()) :: [{non_neg_integer(), Row.group()}]
+  defp placements(tree, ordinal, {_, before} = grouping) do
+    if ordinal < 0 or ordinal >= before or ordinal >= Tree.count(tree) do
       []
     else
-      first = run_edge(tree, ordinal, cut, -1)
-      last = run_edge(tree, ordinal, cut, 1)
+      first = run_edge(tree, ordinal, before, -1)
+      last = run_edge(tree, ordinal, before, 1)
 
       first..last//1
       |> Enum.map(&{&1, Tree.fetch(tree, &1)})
-      |> runs(cut)
+      |> runs(grouping)
       |> Enum.flat_map(&place_run/1)
-      |> Enum.reject(fn {at, group} -> Tree.fetch(tree, at).group == group end)
     end
   end
 
-  # The far end of the groupable rows beside `ordinal` in `step`'s direction. The changed row is always included, even
-  # when it is not groupable, so a run it used to join is placed again; `runs/2` splits the range at the cut.
-  defp run_edge(tree, ordinal, cut, step) do
-    case Tree.fetch(tree, ordinal + step) do
-      %Row{} = row ->
-        if groupable?(row), do: run_edge(tree, ordinal + step, cut, step), else: ordinal
+  # Include the changed row even if it no longer joins a group. The rows on either side may have been in its run.
+  defp run_edge(tree, ordinal, before, step) do
+    next = ordinal + step
 
-      nil ->
-        ordinal
-    end
+    if next < before and groupable?(Tree.fetch(tree, next)),
+      do: run_edge(tree, next, before, step),
+      else: ordinal
   end
 
-  @spec group_rows([Row.t()], non_neg_integer()) :: [Row.t()]
-  defp group_rows(rows, cut) do
+  @spec group_rows([Row.t()], grouping()) :: [Row.t()]
+  defp group_rows(rows, grouping) do
     placed =
       rows
       |> Enum.with_index(fn row, ordinal -> {ordinal, row} end)
-      |> runs(cut)
+      |> runs(grouping)
       |> Enum.flat_map(&place_run/1)
       |> Map.new()
 
@@ -399,21 +462,21 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
     |> Enum.map(fn {row, ordinal} -> Row.set_group(row, Map.fetch!(placed, ordinal)) end)
   end
 
-  # Splits ordered rows into runs: a run is two or more adjacent groupable rows on one side of the cut, and every
-  # other row is a run of its own.
-  defp runs(rows, cut) do
-    Enum.chunk_while(rows, [], &extend_run(&1, &2, cut), fn
+  # Only adjacent groupable rows from finished turns on one side of the display cut can share a run.
+  defp runs(rows, grouping) do
+    Enum.chunk_while(rows, [], &extend_run(&1, &2, grouping), fn
       [] -> {:cont, []}
       acc -> {:cont, Enum.reverse(acc), []}
     end)
   end
 
-  defp extend_run(item, [], _cut), do: {:cont, [item]}
+  defp extend_run(item, [], _grouping), do: {:cont, [item]}
 
-  defp extend_run({ordinal, row} = item, [{previous, last} | _] = acc, cut) do
-    if groupable?(row) and groupable?(last) and same_side?(previous, ordinal, cut),
-      do: {:cont, [item | acc]},
-      else: {:cont, Enum.reverse(acc), [item]}
+  defp extend_run({ordinal, row} = item, [{previous, last} | _] = acc, {cut, before}) do
+    if ordinal < before and groupable?(row) and groupable?(last) and
+         same_side?(previous, ordinal, cut),
+       do: {:cont, [item | acc]},
+       else: {:cont, Enum.reverse(acc), [item]}
   end
 
   defp place_run([{ordinal, _row}]), do: [{ordinal, :solo}]

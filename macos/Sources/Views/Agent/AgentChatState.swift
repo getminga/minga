@@ -782,9 +782,6 @@ public final class AgentChatState {
     public var visible: Bool = false
     public private(set) var title = ""
 
-    /// True only when the most recent transcript mutation was an incremental append of 1 to 3 items.
-    public private(set) var lastTranscriptWasIncremental: Bool = false
-
     public func setTitle(_ title: String) {
         if self.title != title { self.title = title }
     }
@@ -901,7 +898,6 @@ public final class AgentChatState {
     /// mutation goes through `applyTranscript`; this bypasses the epoch
     /// bookkeeping on purpose and must not be called on a live transcript.
     public func seed(messages: [ChatMessageEntry]) {
-        lastTranscriptWasIncremental = false
         do {
             transcriptSnapshotStorage = try AgentTranscriptSnapshot.seeded(
                 messages: messages,
@@ -1075,7 +1071,6 @@ public final class AgentChatState {
 
     @discardableResult
     public func applyTranscript(mode: UInt8, epoch: UInt32, truncated: Bool = false, trimFront: Int = 0, baseCount: Int, messages transcriptMessages: [Wire.ChatMessage]) -> TranscriptApplyOutcome {
-        let previousCount = messages.count
         switch Self.prepareTranscript(
             from: transcriptSnapshot,
             mode: mode,
@@ -1086,8 +1081,6 @@ public final class AgentChatState {
             messages: transcriptMessages
         ) {
         case .success(let prepared):
-            let added = prepared.messages.count - previousCount
-            lastTranscriptWasIncremental = (mode == 1 && trimFront == 0 && previousCount > 0 && added >= 1 && added <= 3)
             publishTranscript(prepared)
             return mode == 0 ? .appliedFullReplace : .appliedAppend
         case .failure(.beforeSeed):
@@ -1206,7 +1199,6 @@ public final class AgentChatState {
     public func hide() {
         visible = false
         railChoicesByID.removeAll()
-        lastTranscriptWasIncremental = false
         setTitle("")
         setContextUsage(nil)
         setPendingModelChange("")

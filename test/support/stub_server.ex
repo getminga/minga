@@ -41,7 +41,7 @@ defmodule Minga.Test.StubServer do
 
   def handle_call({:editor_transcript, cursor}, _from, state) do
     {transcript, state} = fixture_transcript(state)
-    {:reply, arrival_transcript(transcript, cursor), state}
+    {:reply, {Map.get(state, :live_from), arrival_transcript(transcript, cursor)}, state}
   end
 
   def handle_call({:editor_arrival, cursor, subscriber, token}, from, state) do
@@ -141,7 +141,7 @@ defmodule Minga.Test.StubServer do
 
   defp forward_arrival(state, cursor, subscriber, token) do
     {transcript, state} = fixture_transcript(state)
-    capture = arrival_transcript(transcript, cursor)
+    capture = {Map.get(state, :live_from), arrival_transcript(transcript, cursor)}
 
     send(
       subscriber,
