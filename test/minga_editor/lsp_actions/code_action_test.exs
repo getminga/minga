@@ -7,6 +7,7 @@ defmodule MingaEditor.LspActions.CodeActionTest do
   alias Minga.Mode.VisualState
   alias Minga.Test.ParserQueryFixture
   alias Minga.Test.WorkspaceLsp
+  alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Handlers.LspEventHandler
   alias MingaEditor.Input.Ordered
   alias MingaEditor.Input.ParserQuery
@@ -108,6 +109,25 @@ defmodule MingaEditor.LspActions.CodeActionTest do
       {state, _effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, [action()]}})
 
       assert {:picker, _} = Runtime.state(state.shell_runtime).modal
+
+      assert [%{label: "Fix source"}] =
+               CodeActionSource.candidates(Context.from_editor_state(state))
+    end
+
+    test "requests and offers a code action for a selection left by :normal", ctx do
+      state = BufferManagement.execute_ex_command(ctx.state, {:normal, :cursor, "V"}, nil)
+      state = LspActions.code_action(state)
+
+      assert_receive {:workspace_lsp_request, "textDocument/codeAction",
+                      %{
+                        "range" => %{
+                          "start" => %{"line" => 0, "character" => 0},
+                          "end" => %{"line" => 1, "character" => 0}
+                        }
+                      }, ref}
+
+      state = receive_admission(state, ref)
+      {state, _effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, [action()]}})
 
       assert [%{label: "Fix source"}] =
                CodeActionSource.candidates(Context.from_editor_state(state))
