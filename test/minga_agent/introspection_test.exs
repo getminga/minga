@@ -100,5 +100,20 @@ defmodule MingaAgent.IntrospectionTest do
 
       assert created_at == DateTime.to_iso8601(now)
     end
+
+    test "describes a conversation without a recorded creation time" do
+      metadata = %SessionMetadata{
+        id: "old-conversation",
+        model_name: "real-model",
+        created_at: nil,
+        last_message_at: ~U[2026-01-03 00:00:00Z]
+      }
+
+      session = start_supervised!({Minga.Test.SessionListingSession, {metadata, self()}})
+      manager = start_supervised!({Minga.Test.SessionListingManager, [{metadata.id, session}]})
+
+      assert [%{session_id: "old-conversation", model_name: "real-model", created_at: nil}] =
+               Introspection.describe_sessions(manager)
+    end
   end
 end

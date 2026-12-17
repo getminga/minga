@@ -69,33 +69,32 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     end
   end
 
-  # The conversation's pane shows the split header whenever the layout labels its pane.
-  @spec pane_header_identity(Context.t()) :: {AgentChat.pane_label(), AgentChat.pane_target()}
-  defp pane_header_identity(%Context{windows: windows, layout: layout}) do
+  # The Talk footer needs the same exact pane identity as the header, even when there is no header.
+  @spec pane_identity(Context.t()) :: {AgentChat.pane_label(), AgentChat.pane_target()}
+  defp pane_identity(%Context{windows: windows, layout: layout}) do
     Enum.find_value(windows.map, fn {id, window} ->
-      labelled_chat_pane(window, Map.get(layout.window_layouts, id), id == windows.active)
+      displayed_chat_pane(window, Map.get(layout.window_layouts, id), id == windows.active)
     end) || {nil, nil}
   end
 
-  defp labelled_chat_pane(
+  defp displayed_chat_pane(
          %{id: id, content: {:agent_chat, _}, accessibility_generation: gen},
          win_layout,
          active?
        )
        when is_map(win_layout) do
-    if Layout.pane_header_visible?(win_layout) do
-      label = if active?, do: :focused, else: :unfocused
-      {label, {id, gen}}
-    end
+    label = if active?, do: :focused, else: :unfocused
+    label = if Layout.pane_header_visible?(win_layout), do: label
+    {label, {id, gen}}
   end
 
-  defp labelled_chat_pane(_window, _layout, _active?), do: nil
+  defp displayed_chat_pane(_window, _layout, _active?), do: nil
 
   @spec build_visible(Context.t(), UIState.chat_lifecycle(), {:chat, String.t() | nil} | nil) ::
           AgentChat.t()
   defp build_visible(%Context{prompt: nil} = ctx, _lifecycle, _conversation) do
     {messages, truncated?, epoch} = resident_transcript(ctx)
-    {pane_label, pane_target} = pane_header_identity(ctx)
+    {pane_label, pane_target} = pane_identity(ctx)
 
     %AgentChat{
       visible?: true,
@@ -140,13 +139,15 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     continue_target = bound_turn(shell_agent.continue_target, session)
     status = chat_status(ctx.intent.frame.shell_state, agent_ui, presentation, conversation)
 
-    {pane_label, pane_target} = pane_header_identity(ctx)
+    {pane_label, pane_target} = pane_identity(ctx)
 
     %AgentChat{
       visible?: true,
       title: ctx.intent.frame.conversation_title,
       pane_label: pane_label,
       pane_target: pane_target,
+      session_started_at_unix_ms: session_start(pane_label, agent_ui.connection, session),
+      reply_review_key: reply_review_key(ctx, session),
       context_usage: context_usage(panel),
       lifecycle: presentation,
       lifecycle_headline: lifecycle_headline(lifecycle),
@@ -185,6 +186,24 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       resident_truncated?: resident_truncated?,
       transcript_epoch: transcript_epoch
     }
+  end
+
+  @spec session_start(AgentChat.pane_label(), term(), pid() | nil) :: non_neg_integer() | nil
+  defp session_start(label, %{target: %{session: session}, created_at: %DateTime{} = at}, session)
+       when label != nil and is_pid(session),
+       do: DateTime.to_unix(at, :millisecond)
+
+  defp session_start(_pane_label, _connection, _session), do: nil
+
+  @spec reply_review_key(Context.t(), pid() | nil) :: String.t() | nil
+  defp reply_review_key(_ctx, nil), do: nil
+
+  defp reply_review_key(%Context{intent: %{frame: frame}}, _session) do
+    AgentScope.reply_review_key_hint(
+      Minga.Keymap.leader_trie(frame.keymap_server),
+      frame.editing_model,
+      Minga.Config.get(:space_leader)
+    )
   end
 
   # How full the context is: the short label the chat shows and the detail that separates the
@@ -284,7 +303,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       approval: nil,
       footer: [],
       max_bytes: Minga.Config.get(:agent_transcript_resident_max_bytes),
-      derive: fn item, _decoration -> item |> maybe_style_message(nil) |> to_core_message(nil) end,
+      derive: fn item, _decoration -> derive_message(item, nil, nil) end,
       measure: &measure_entry/1,
       tool_id: &item_tool_id/1,
       decoratable?: &running_tool?/1
@@ -317,9 +336,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       footer: resident_footer(identity, session),
       max_bytes: Minga.Config.get(:agent_transcript_resident_max_bytes),
       derive: fn item, decoration ->
-        item
-        |> maybe_style_message(decoration)
-        |> to_core_message({scope, source_scope, recovery_hint})
+        derive_message(item, decoration, {scope, source_scope, recovery_hint})
       end,
       measure: &measure_entry/1,
       tool_id: &item_tool_id/1,
@@ -332,11 +349,14 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   # and renderer bases stay aligned and no other presentation is shown.
   @spec measure_entry(AgentChat.message()) ::
           {:ok, pos_integer()} | {:fallback, AgentChat.message(), pos_integer(), atom()}
-  defp measure_entry({id, _body} = message) do
+  defp measure_entry(message) do
     {:ok, AgentChatMessageCodec.resident_entry_size(message)}
   rescue
     error in [EncodingError, Minga.Protocol.EncodingError] ->
-      fallback = {id, {:system, "Message too large to display", :error}}
+      fallback =
+        {AgentChatMessageCodec.message_id(message),
+         {:system, "Message too large to display", :error}}
+
       {:fallback, fallback, AgentChatMessageCodec.resident_entry_size(fallback), error.field}
   end
 
@@ -401,11 +421,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp resident_footer(_identity, _session),
     do: SemanticUIRegistry.transcript_enrichments(SemanticUIRegistry.default_table())
 
-  @spec item_tool_id(TranscriptProjection.Index.item()) :: String.t() | nil
+  @spec item_tool_id(TranscriptProjection.Index.display_item()) :: String.t() | nil
+  defp item_tool_id({:annotated, item, _details}), do: item_tool_id(item)
   defp item_tool_id({_id, {:tool_call, %ToolCall{id: id}}, _style}), do: id
   defp item_tool_id(_item), do: nil
 
-  @spec running_tool?(TranscriptProjection.Index.item()) :: boolean()
+  @spec running_tool?(TranscriptProjection.Index.display_item()) :: boolean()
+  defp running_tool?({:annotated, item, _details}), do: running_tool?(item)
   defp running_tool?({_id, {:tool_call, %ToolCall{status: :running}}, _style}), do: true
   defp running_tool?(_item), do: false
 
@@ -850,6 +872,56 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @typep action_context ::
            {RetainedOutputTarget.scope() | nil, TranscriptSourceTarget.scope() | nil, String.t()}
            | nil
+  @spec derive_message(
+          TranscriptProjection.Index.display_item(),
+          approval_card() | nil,
+          action_context()
+        ) :: AgentChat.message()
+  defp derive_message({:annotated, item, details}, decoration, context) do
+    item
+    |> maybe_style_message(decoration)
+    |> to_core_message(context)
+    |> present_turn(details.occurred_at, details.reply_summary)
+  end
+
+  defp derive_message(item, decoration, context) do
+    item
+    |> maybe_style_message(decoration)
+    |> to_core_message(context)
+    |> present_turn(nil, nil)
+  end
+
+  @spec present_turn({pos_integer(), AgentChat.message_body()}, DateTime.t() | nil, map() | nil) ::
+          AgentChat.message()
+  defp present_turn({id, body} = message, at, summary) do
+    timestamp = if at, do: Minga.Log.LocalTime.format(at, "%-I:%M %p")
+    footer = reply_footer(body, summary)
+
+    if timestamp || footer,
+      do: {id, body, %{timestamp: timestamp, footer: footer}},
+      else: message
+  end
+
+  @spec reply_footer(AgentChat.message_body(), map() | nil) :: AgentChat.reply_footer() | nil
+  defp reply_footer({:approval_tool_call, %ApprovalView{}}, _summary),
+    do: {:waiting, "Waiting for you"}
+
+  defp reply_footer(_body, %{files_changed: count, duration_ms: elapsed}) do
+    label = if count == 1, do: "1 file changed", else: "#{count} files changed"
+    seconds = max(div(elapsed + 500, 1_000), 1)
+
+    duration =
+      case {div(seconds, 60), rem(seconds, 60)} do
+        {0, seconds} -> "#{seconds} s"
+        {minutes, 0} -> "#{minutes} min"
+        {minutes, seconds} -> "#{minutes} min #{seconds} s"
+      end
+
+    {:changed, label, duration}
+  end
+
+  defp reply_footer(_body, nil), do: nil
+
   @spec to_core_message({pos_integer(), term()}, action_context()) :: {pos_integer(), term()}
   defp to_core_message({id, {:tool_call, %ToolCall{} = tc}}, scope),
     do: {id, {:tool_call, tool_call_view(tc, scope, id)}}

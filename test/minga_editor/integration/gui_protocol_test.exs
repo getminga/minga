@@ -74,6 +74,42 @@ defmodule Minga.Integration.GUIProtocolTest do
              Enum.map(model.entries, & &1.entry_id)
   end
 
+  test "local timestamps and a completed reply footer reach the exact Swift rows", %{
+    harness: harness
+  } do
+    alias Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder
+    alias Minga.RenderModel.UI.AgentChat
+
+    model = %AgentChat{
+      visible?: true,
+      transcript_epoch: 37,
+      resident_messages: [
+        {5, {:user, "Change the retry"}, %{timestamp: "8:55 PM", footer: nil}},
+        {9, {:assistant, "Updated it"},
+         %{timestamp: "8:56 PM", footer: {:changed, "1 file changed", "12 s"}}},
+        {10, {:system, "Notice", :info}}
+      ]
+    }
+
+    {encoded, _cache} = AgentTranscriptEncoder.encode(model, Caches.new())
+
+    assert %{
+             "message_ids" => [5, 9, 10],
+             "presentation" => [
+               %{"beam_id" => 5, "timestamp" => "8:55 PM"},
+               %{
+                 "beam_id" => 9,
+                 "timestamp" => "8:56 PM",
+                 "footer" => %{
+                   "kind" => "changed",
+                   "label" => "1 file changed",
+                   "duration" => "12 s"
+                 }
+               }
+             ]
+           } = round_trip(harness, encoded, "gui_agent_transcript")
+  end
+
   test "resident approval round-trips its immutable UTF-8 target through the Swift decoder", %{
     harness: harness
   } do
@@ -392,6 +428,8 @@ defmodule Minga.Integration.GUIProtocolTest do
             thinking_level: Map.get(d, :thinking_level, ""),
             pending_model_change: Map.get(d, :pending_model_change),
             pane_label: Map.get(d, :pane_label),
+            session_started_at_unix_ms: Map.get(d, :session_started_at_unix_ms),
+            reply_review_key: Map.get(d, :reply_review_key),
             prompt: Map.get(d, :prompt, ""),
             input_focused: Map.get(d, :input_focused, false),
             draft_attachment_count: Map.get(d, :draft_attachment_count, 0),
@@ -478,6 +516,25 @@ defmodule Minga.Integration.GUIProtocolTest do
 
       assert %{"title" => ""} =
                round_trip(harness, encode_gui_agent_chat(%{chat | title: nil}), "gui_agent_chat")
+    end
+
+    test "agent chat retains the exact clock anchor and actively bound review key", %{
+      harness: harness
+    } do
+      chat = %{
+        visible: true,
+        pane_label: :focused,
+        session_started_at_unix_ms: 1_800_000_000_000,
+        reply_review_key: "SPC c r"
+      }
+
+      assert %{"session_started_at_unix_ms" => 1_800_000_000_000, "reply_review_key" => "SPC c r"} =
+               round_trip(harness, encode_gui_agent_chat(chat), "gui_agent_chat")
+
+      whole_window = Map.drop(chat, [:pane_label, :session_started_at_unix_ms])
+
+      assert %{"session_started_at_unix_ms" => 0, "reply_review_key" => "SPC c r"} =
+               round_trip(harness, encode_gui_agent_chat(whole_window), "gui_agent_chat")
     end
 
     test "agent chat keeps the model in use beside the change waiting for the next request",
@@ -625,9 +682,13 @@ defmodule Minga.Integration.GUIProtocolTest do
       assert %{"stop_request_id" => "", "continue_request_id" => ""} =
                round_trip(harness, encode_gui_agent_chat(draft), "gui_agent_chat")
 
-      with_shortcut = Map.put(working, :stop_key_hint, "⌘.")
+      with_shortcut = Map.merge(working, %{stop_key_hint: "⌘.", reply_review_key: "SPC a r"})
 
-      assert %{"stop_request_id" => "turn-b", "stop_key_hint" => "⌘."} =
+      assert %{
+               "stop_request_id" => "turn-b",
+               "stop_key_hint" => "⌘.",
+               "reply_review_key" => "SPC a r"
+             } =
                round_trip(harness, encode_gui_agent_chat(with_shortcut), "gui_agent_chat")
 
       assert %{"stop_request_id" => "turn-b", "stop_key_hint" => ""} =

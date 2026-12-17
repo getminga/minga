@@ -78,15 +78,32 @@ defmodule MingaAgent.Session.Transcript.Active do
   defp replace(active, %Entry{message: message}, message, _revision), do: active
 
   defp replace(active, entry, message, revision) do
-    updated = Entry.revise(entry, message, revision)
+    tools = replace_tool_index(active.tools, entry.message, message, entry.ordinal)
+    active = %{active | tools: tools}
+    revise_entry(active, entry, Entry.revise(entry, message, revision))
+  end
 
-    changes = :gb_trees.delete({entry.change_revision, entry.ordinal}, active.changes)
+  @doc "Attaches a reply summary to an exact, still-present stable entry."
+  @spec summarize_reply(t(), pos_integer(), TranscriptEntry.reply_summary(), non_neg_integer()) ::
+          t()
+  def summarize_reply(%__MODULE__{} = active, id, summary, revision) do
+    case id_ordinals(active, id) do
+      [ordinal] ->
+        entry = at(active, ordinal)
+        revise_entry(active, entry, Entry.summarize_reply(entry, summary, revision))
+
+      _unavailable ->
+        active
+    end
+  end
+
+  defp revise_entry(active, previous, updated) do
+    changes = :gb_trees.delete({previous.change_revision, previous.ordinal}, active.changes)
 
     %{
       active
-      | entries: :array.set(entry.ordinal, updated, active.entries),
-        tools: replace_tool_index(active.tools, entry.message, message, entry.ordinal),
-        changes: :gb_trees.insert({revision, entry.ordinal}, nil, changes)
+      | entries: :array.set(updated.ordinal, updated, active.entries),
+        changes: :gb_trees.insert({updated.change_revision, updated.ordinal}, nil, changes)
     }
   end
 
@@ -158,12 +175,20 @@ defmodule MingaAgent.Session.Transcript.Active do
     :array.foldr(fn _ordinal, entry, acc -> [entry.message | acc] end, [], entries)
   end
 
-  @doc "Materializes ordered messages and their aligned stable IDs in one traversal."
-  @spec messages_and_ids(t()) :: {[message()], [pos_integer()]}
-  def messages_and_ids(%__MODULE__{entries: entries}) do
+  @doc "Materializes messages, stable IDs, and sparse presentation facts for saving."
+  @spec persistence_rows(t()) :: {[message()], [pos_integer()], TranscriptEntry.facts_by_id()}
+  def persistence_rows(%__MODULE__{entries: entries}) do
     :array.foldr(
-      fn _ordinal, entry, {messages, ids} -> {[entry.message | messages], [entry.id | ids]} end,
-      {[], []},
+      fn _ordinal, entry, {messages, ids, facts} ->
+        facts =
+          case entry do
+            %Entry{occurred_at: nil, reply_summary: nil} -> facts
+            %Entry{id: id} -> Map.put(facts, id, Entry.facts(entry))
+          end
+
+        {[entry.message | messages], [entry.id | ids], facts}
+      end,
+      {[], [], %{}},
       entries
     )
   end

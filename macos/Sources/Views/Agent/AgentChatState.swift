@@ -113,6 +113,7 @@ public struct AgentTranscriptAccountingCounters: Sendable, Equatable {
 
 nonisolated private struct WeightedChatMessageEntry {
     let message: ChatMessageEntry
+    let presentation: Wire.AgentTurnPresentation?
     let resourceWeight: FrameResourceWeight
     /// The message identity, stored so that identity reads do not copy the message payload.
     let id: Int
@@ -222,6 +223,11 @@ public struct AgentTranscriptMessages: BidirectionalCollection {
 
         public mutating func next() -> ChatMessageEntry? {
             cursor.next()?.message
+        }
+
+        mutating func nextWithPresentation() -> (ChatMessageEntry, Wire.AgentTurnPresentation?)? {
+            guard let entry = cursor.next() else { return nil }
+            return (entry.message, entry.presentation)
         }
     }
 
@@ -397,25 +403,27 @@ private struct AgentTranscriptStore {
 
     var resourceWeight: FrameResourceWeight { root?.resourceWeight ?? FrameResourceWeight() }
 
-    static func replacingAll(
-        _ messages: [ChatMessageEntry],
-        counters: inout AgentTranscriptAccountingCounters
+    static func replacingAll<Message>(
+        _ messages: [Message],
+        counters: inout AgentTranscriptAccountingCounters,
+        map: (Message) -> (ChatMessageEntry, Wire.AgentTurnPresentation?)
     ) throws -> AgentTranscriptStore {
-        let entries = try measuredEntries(messages, counters: &counters)
+        let entries = try measuredEntries(messages, counters: &counters, map: map)
         _ = try weight(of: entries)
         return AgentTranscriptStore(root: build(entries, counters: &counters))
     }
 
     /// Retains the `baseCount` entries after the first `trimFront`, then appends `messages`. Untouched subtrees are shared; only boundary leaves and the paths above them are rebuilt.
-    func replacingResidentRange(
+    func replacingResidentRange<Message>(
         trimFront: Int,
         baseCount: Int,
-        with messages: [ChatMessageEntry],
-        counters: inout AgentTranscriptAccountingCounters
+        with messages: [Message],
+        counters: inout AgentTranscriptAccountingCounters,
+        map: (Message) -> (ChatMessageEntry, Wire.AgentTurnPresentation?)
     ) throws -> AgentTranscriptStore {
         precondition(trimFront >= 0 && baseCount >= 0 && trimFront + baseCount <= count, "transcript range out of bounds")
         var sequenceCounters = counters
-        let entries = try Self.measuredEntries(messages, counters: &sequenceCounters)
+        let entries = try Self.measuredEntries(messages, counters: &sequenceCounters, map: map)
         let appendedWeight = try Self.weight(of: entries)
         let afterTrim = Self.dropFirst(root, trimFront, counters: &sequenceCounters)
         let kept = Self.takeFirst(afterTrim, baseCount, counters: &sequenceCounters)
@@ -426,17 +434,20 @@ private struct AgentTranscriptStore {
         return AgentTranscriptStore(root: nextRoot)
     }
 
-    private static func measuredEntries(
-        _ messages: [ChatMessageEntry],
-        counters: inout AgentTranscriptAccountingCounters
+    private static func measuredEntries<Message>(
+        _ messages: [Message],
+        counters: inout AgentTranscriptAccountingCounters,
+        map: (Message) -> (ChatMessageEntry, Wire.AgentTurnPresentation?)
     ) throws -> [WeightedChatMessageEntry] {
         var entries: [WeightedChatMessageEntry] = []
         entries.reserveCapacity(messages.count)
-        for message in messages {
+        for value in messages {
+            let (message, presentation) = map(value)
+            let weight = try message.resourceWeight().adding(
+                FrameResourceWeight(ownedUTF8Bytes: presentation?.textByteCount ?? 0)
+            )
             entries.append(WeightedChatMessageEntry(
-                message: message,
-                resourceWeight: try message.resourceWeight(),
-                id: message.id
+                message: message, presentation: presentation, resourceWeight: weight, id: message.id
             ))
             counters.changedEntriesMeasured += 1
         }
@@ -736,7 +747,7 @@ public struct AgentTranscriptSnapshot {
         revision: UInt64
     ) throws -> AgentTranscriptSnapshot {
         var counters = AgentTranscriptAccountingCounters()
-        let store = try AgentTranscriptStore.replacingAll(messages, counters: &counters)
+        let store = try AgentTranscriptStore.replacingAll(messages, counters: &counters) { ($0, nil) }
         return AgentTranscriptSnapshot(
             store: store,
             epoch: epoch,
@@ -824,6 +835,14 @@ public final class AgentChatState {
 
     public func setPaneTarget(_ target: AgentPaneTarget?) {
         if paneTarget != target { paneTarget = target }
+    }
+
+    public private(set) var sessionStartedAtUnixMs: UInt64?
+    public private(set) var replyReviewKey: String?
+
+    public func setReplyChrome(_ chrome: AgentChatReplyChrome?) {
+        if sessionStartedAtUnixMs != chrome?.sessionStartedAtUnixMs { sessionStartedAtUnixMs = chrome?.sessionStartedAtUnixMs }
+        if replyReviewKey != chrome?.reviewKey { replyReviewKey = chrome?.reviewKey }
     }
 
     /// The model pill's label, "Sonnet 5 · Low", as the BEAM authors it; empty when the chat names no model yet.
@@ -1074,8 +1093,9 @@ public final class AgentChatState {
         var counters = AgentTranscriptAccountingCounters()
         if mode == 0 {
             do {
-                let mapped = transcriptMessages.map(Self.mapMessage)
-                let store = try AgentTranscriptStore.replacingAll(mapped, counters: &counters)
+                let store = try AgentTranscriptStore.replacingAll(transcriptMessages, counters: &counters) {
+                    (Self.mapMessage($0), $0.presentation)
+                }
                 return .success(AgentTranscriptSnapshot(
                     store: store,
                     epoch: epoch,
@@ -1096,13 +1116,12 @@ public final class AgentChatState {
             return .failure(.desynced)
         }
         do {
-            let mapped = transcriptMessages.map(Self.mapMessage)
             let store = try current.store.replacingResidentRange(
                 trimFront: trimFront,
                 baseCount: baseCount,
-                with: mapped,
+                with: transcriptMessages,
                 counters: &counters
-            )
+            ) { (Self.mapMessage($0), $0.presentation) }
             return .success(AgentTranscriptSnapshot(
                 store: store,
                 epoch: current.epoch,
@@ -1160,6 +1179,7 @@ public final class AgentChatState {
         setThinkingOptions([])
         setPaneLabel(.none)
         setPaneTarget(nil)
+        setReplyChrome(nil)
         placeConversation(nil)
         promptFocused = false
         lifecycle = .conversation

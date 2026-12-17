@@ -403,6 +403,7 @@ defmodule MingaEditor.Renderer.TranscriptAdmissionTest do
   defp normalize({:admitted, keys}), do: {:admitted, keys}
   defp normalize(other), do: other
 
+  defp message_summary({id, body, _details}), do: message_summary({id, body})
   defp message_summary({id, {:approval_tool_call, _view}}), do: {id, :approval}
   defp message_summary({id, {:tool_call, view}}), do: {id, {:tool_call, view.status}}
   defp message_summary({id, {kind, _}}), do: {id, kind}

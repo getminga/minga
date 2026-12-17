@@ -126,6 +126,17 @@ public struct AgentPaneTarget: Sendable, Equatable {
     }
 }
 
+/// Session clock anchor and active Review shortcut (gui_agent_chat section 0x19).
+public struct AgentChatReplyChrome: Sendable, Equatable {
+    public let sessionStartedAtUnixMs: UInt64?
+    public let reviewKey: String?
+
+    public init(sessionStartedAtUnixMs: UInt64?, reviewKey: String?) {
+        self.sessionStartedAtUnixMs = sessionStartedAtUnixMs
+        self.reviewKey = reviewKey
+    }
+}
+
 /// How full the conversation's context is, as the BEAM authors it (gui_agent_chat section 0x13):
 /// the short label the header shows and the detail that separates reported tokens from estimated ones.
 public struct AgentContextUsage: Sendable, Equatable {
@@ -2296,6 +2307,31 @@ public enum Wire {
         }
     }
 
+    /// The footer projected on the last visible row of a reply.
+    public enum AgentReplyFooter: Sendable, Equatable {
+        case waiting(label: String)
+        case changed(label: String, duration: String)
+    }
+
+    public struct AgentTurnPresentation: Sendable, Equatable {
+        public let timestamp: String?
+        public let footer: AgentReplyFooter?
+
+        public init(timestamp: String?, footer: AgentReplyFooter?) {
+            self.timestamp = timestamp
+            self.footer = footer
+        }
+
+        public var textByteCount: Int {
+            let timestampBytes = timestamp?.utf8.count ?? 0
+            switch footer {
+            case .waiting(let label): return timestampBytes + label.utf8.count
+            case .changed(let label, let duration): return timestampBytes + label.utf8.count + duration.utf8.count
+            case nil: return timestampBytes
+            }
+        }
+    }
+
     /// A chat message from gui_agent_transcript, with a stable BEAM-assigned ID.
     public struct ChatMessage: Sendable {
         /// Stable uint32 ID assigned by the BEAM. Persists across streaming updates.
@@ -2303,12 +2339,17 @@ public enum Wire {
         public let content: ChatMessageContent
         public let retainedOutputOffer: RetainedOutputOffer?
         public let sourceOffer: TranscriptSourceOffer?
+        public let presentation: AgentTurnPresentation?
 
-        public init(beamId: UInt32, content: ChatMessageContent, retainedOutputOffer: RetainedOutputOffer? = nil, sourceOffer: TranscriptSourceOffer? = nil) {
+        public init(
+            beamId: UInt32, content: ChatMessageContent, retainedOutputOffer: RetainedOutputOffer? = nil,
+            sourceOffer: TranscriptSourceOffer? = nil, presentation: AgentTurnPresentation? = nil
+        ) {
             self.beamId = beamId
             self.content = content
             self.retainedOutputOffer = retainedOutputOffer
             self.sourceOffer = sourceOffer
+            self.presentation = presentation
         }
     }
 

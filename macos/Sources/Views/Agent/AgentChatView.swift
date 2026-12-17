@@ -40,6 +40,7 @@ public struct AgentChatView: View {
         case subagentPeek(Wire.SubagentPeek.Action, windowID: UInt16, displayed: String, target: String, row: UInt32, column: UInt32)
         case question(AgentQuestionRequest)
         case stopTurn(AgentStopTarget)
+        case reviewChanges(AgentPaneTarget)
         case continueTurn(AgentStopTarget)
         /// Runs the remedy a failed start offers, as sent by the BEAM.
         case startRemedy(AgentStartRemedy.Kind)
@@ -268,9 +269,10 @@ struct AgentConversationList: View {
 
     var body: some View {
         let _ = evaluationProbe?.record()
+        let messages = state.messages
         let showWorkingTail = state.hasActiveTurn && state.status.isWorking && state.question == nil
         let segmentation = AgentTranscriptSegmentation.build(
-            state.messages,
+            messages,
             peekState: peekState,
             showWorkingTail: showWorkingTail
         )
@@ -287,7 +289,7 @@ struct AgentConversationList: View {
                     ForEach(segmentation.segments) { segment in
                         segmentRow(
                             segment,
-                            messages: state.messages,
+                            messages: messages,
                             activeUserID: segmentation.activeUserID,
                             animateIncremental: animateIncremental
                         )
@@ -429,7 +431,7 @@ struct AgentConversationList: View {
             )
             let baseRow = VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
                 if placement.opens {
-                    turnSpeaker(placement.speaker)
+                    turnSpeaker(placement.speaker, timestamp: segment.timestamp)
                 }
                 switch segment.kind {
                 case .message(let offset):
@@ -454,6 +456,10 @@ struct AgentConversationList: View {
                         animateIncremental: animateIncremental,
                         sendAction: nil
                     )
+                }
+                if let footer = segment.footer {
+                    AgentReplyFooterView(footer: footer, state: state, sendAction: sendAction)
+                        .padding(.top, Spacing.xs)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -578,11 +584,22 @@ struct AgentConversationList: View {
     static let youFill = 0.08
     static let mingaFill = 0.035
 
-    private func turnSpeaker(_ speaker: AgentTurnPlacement.Speaker) -> some View {
-        Text(speaker == .you ? "You" : "Minga")
-            .font(Typography.font(.emphasis, weight: .semibold))
-            .foregroundStyle(theme.roleColor(speaker == .you ? .you : .minga))
-            .accessibilityAddTraits(.isHeader)
+    private func turnSpeaker(_ speaker: AgentTurnPlacement.Speaker, timestamp: String?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.xl) {
+            Text(speaker == .you ? "You" : "Minga")
+                .font(Typography.font(.emphasis, weight: .semibold))
+                .foregroundStyle(theme.roleColor(speaker == .you ? .you : .minga))
+                .accessibilityAddTraits(.isHeader)
+
+            if let timestamp {
+                Spacer(minLength: 0)
+                Text(timestamp)
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .fixedSize()
+                    .anatomyPart("conversation.turnTimestamp", text: timestamp, font: .small)
+            }
+        }
     }
 
     @ViewBuilder
@@ -1025,6 +1042,87 @@ struct AgentConversationList: View {
     }
 }
 
+private struct AgentReplyFooterView: View {
+    let footer: Wire.AgentReplyFooter
+    let state: AgentChatState
+    let sendAction: ViewActionHandler<AgentChatView.Action>?
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        Group {
+            switch footer {
+            case .waiting(let label):
+                HStack(spacing: Spacing.sm) {
+                    StateMark(state: .needsYou)
+                        .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
+                        .accessibilityHidden(true)
+                    Text(label)
+                        .foregroundStyle(theme.stateColor(.needsYou))
+                }
+                .padding(.vertical, Spacing.sm)
+
+            case let .changed(label, duration):
+                // Capture the target with this button, not from state when the click arrives.
+                changedSummary(label: label, duration: duration,
+                               reviewKey: state.replyReviewKey, target: state.paneTarget)
+            }
+        }
+        .font(Typography.font(.small))
+        .foregroundStyle(theme.roleColor(.textMuted))
+        .padding(.horizontal, Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.roleColor(.surfaceBar).opacity(0.55), in: RoundedRectangle(cornerRadius: Radius.sm))
+        .anatomyPart("conversation.replyFooter")
+    }
+
+    private func changedSummary(label: String, duration: String, reviewKey: String?, target: AgentPaneTarget?) -> some View {
+        let elapsed = Text(duration).fixedSize()
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+                Text(label).fixedSize()
+                Text("·").accessibilityHidden(true)
+                reviewButton(key: reviewKey, target: target).fixedSize()
+                Spacer(minLength: Spacing.md)
+                elapsed
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
+                    Text(label)
+                    Spacer(minLength: 0)
+                    elapsed
+                }
+                reviewButton(key: reviewKey, target: target)
+            }
+            .padding(.top, Spacing.xs)
+        }
+    }
+
+    private func reviewButton(key: String?, target: AgentPaneTarget?) -> some View {
+        Button {
+            if let target {
+                sendAction?(.reviewChanges(target))
+            }
+        } label: {
+            HStack(spacing: Spacing.xs) {
+                if let key {
+                    Text(key)
+                        .font(Typography.monospacedSmall)
+                        .foregroundStyle(theme.roleColor(.minga))
+                }
+                Text("review")
+            }
+            .lineLimit(1)
+            .padding(.vertical, Spacing.sm)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(sendAction == nil || target == nil)
+        .pointingHandCursor()
+        .accessibilityLabel("Review changes")
+        .accessibilityHint(key ?? "")
+    }
+}
+
 // MARK: - Previews
 
 private func agentChatPreviewState() -> AgentChatState {
@@ -1158,6 +1256,9 @@ struct AgentTranscriptSegment: Identifiable {
     let id: ID
     let kind: Kind
     let placement: AgentTurnPlacement
+
+    let timestamp: String?
+    let footer: Wire.AgentReplyFooter?
 }
 
 /// Groups contiguous non-prose activity (`Thought` and `Tool` steps) between narrative replies into
@@ -1172,7 +1273,9 @@ enum AgentTranscriptSegmentation {
     private struct RawSegment {
         let id: AgentTranscriptSegment.ID
         let speaker: AgentTurnPlacement.Speaker
-        var kind: AgentTranscriptSegment.Kind
+        let kind: AgentTranscriptSegment.Kind
+        var timestamp: String? = nil
+        var footer: Wire.AgentReplyFooter? = nil
     }
 
     @MainActor
@@ -1187,6 +1290,8 @@ enum AgentTranscriptSegmentation {
 
         var railStartOffset: Int?
         var railFirstID: Int?
+        var railTimestamp: String?
+        var railFooter: Wire.AgentReplyFooter?
         var milestoneFirstID: Int?
         var milestoneLabels: [String] = []
         var lastMessage: ChatMessageEntry?
@@ -1196,10 +1301,14 @@ enum AgentTranscriptSegmentation {
             raw.append(RawSegment(
                 id: .rail(firstID),
                 speaker: .minga,
-                kind: .rail(range: start..<endOffset, isActivePhase: isActivePhase, followedByProse: followedByProse)
+                kind: .rail(range: start..<endOffset, isActivePhase: isActivePhase, followedByProse: followedByProse),
+                timestamp: railTimestamp,
+                footer: railFooter
             ))
             railStartOffset = nil
             railFirstID = nil
+            railTimestamp = nil
+            railFooter = nil
         }
 
         func flushMilestones() {
@@ -1214,7 +1323,8 @@ enum AgentTranscriptSegmentation {
         }
 
         var offset = 0
-        for msg in messages {
+        var rows = messages.makeIterator()
+        while let (msg, presentation) = rows.nextWithPresentation() {
             lastMessage = msg
             if case .user(let id, let text) = msg {
                 activeUserID = id
@@ -1238,7 +1348,9 @@ enum AgentTranscriptSegmentation {
                 if railStartOffset == nil {
                     railStartOffset = offset
                     railFirstID = msg.id
+                    railTimestamp = presentation?.timestamp
                 }
+                if let footer = presentation?.footer { railFooter = footer }
             } else {
                 let isProse = isNarrativeProse(msg)
                 flushRail(endingAt: offset, followedByProse: isProse, isActivePhase: false)
@@ -1264,7 +1376,9 @@ enum AgentTranscriptSegmentation {
                     raw.append(RawSegment(
                         id: .message(msg.id),
                         speaker: speaker,
-                        kind: .message(offset: offset)
+                        kind: .message(offset: offset),
+                        timestamp: presentation?.timestamp,
+                        footer: presentation?.footer
                     ))
                 }
             }
@@ -1287,6 +1401,7 @@ enum AgentTranscriptSegmentation {
         var segments: [AgentTranscriptSegment] = []
         segments.reserveCapacity(raw.count)
         var hasSpokenMingaSinceLastYou = false
+        var replyFooter: Wire.AgentReplyFooter?
 
         for index in raw.indices {
             let item = raw[index]
@@ -1324,7 +1439,15 @@ enum AgentTranscriptSegmentation {
                 )
             }
 
-            segments.append(AgentTranscriptSegment(id: item.id, kind: item.kind, placement: placement))
+            if let footer = item.footer { replyFooter = footer }
+            segments.append(AgentTranscriptSegment(
+                id: item.id,
+                kind: item.kind,
+                placement: placement,
+                timestamp: placement.opens ? item.timestamp : nil,
+                footer: item.speaker == .minga && placement.closes ? replyFooter : nil
+            ))
+            if placement.closes { replyFooter = nil }
         }
 
         return Result(segments: segments, activeUserID: activeUserID, activeUserText: activeUserText)

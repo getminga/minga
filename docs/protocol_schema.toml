@@ -158,7 +158,8 @@ version = "2.0.0"
 # protocol_version 114 (#5494) appends u32 duration_ms to gui_agent_transcript thinking entries (0x03) so folded thoughts report how long Minga thought.
 # protocol_version 115 adds reset_probe (0x63) and epoch-tagged ready rehandshake so connected-mode BEAM Manager restarts re-synchronize surviving frontend pipes deterministically.
 # protocol_version 116 (#5553) adds gui_agent_transcript_details (0xB9) before the resident transcript delta and gui_agent_chat section 0x1A for the active Stop hint.
-protocol_version = 116
+# protocol_version 117 (#5552) adds the local timestamp and reply footer to gui_agent_transcript_details, and gui_agent_chat section 0x19 with the conversation clock anchor and active Review shortcut.
+protocol_version = 117
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -2783,6 +2784,10 @@ fields = [
   { name = "edit_filename", type = "string16" },
   { name = "started_at_unix_ms", type = "u64" },
   { name = "stop_key", type = "string16" },
+  { name = "timestamp", type = "string16" },
+  { name = "footer_kind", type = "u8" },
+  { name = "footer_label", type = "string16" },
+  { name = "footer_duration", type = "string16" },
 ]
 
 [[structures]]
@@ -3815,6 +3820,15 @@ fields = [
 ]
 
 # Identifies the conversation's split window and presentation generation so clicking its header can focus the pane.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x19
+name = "reply_chrome"
+fields = [
+  { name = "session_started_at_unix_ms", type = "u64" },
+  { name = "review_key", type = "string16" },
+]
+
 [[sections]]
 opcode = "gui_agent_chat"
 id = 0x18
