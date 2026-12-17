@@ -84,9 +84,11 @@ defmodule Minga.Buffer.CancellationGate do
   def task_halt_reserved?(task_id),
     do: Enum.any?(Registry.lookup(@task_registry, task_id), &excludes_task?/1)
 
+  # Registry retires dead owners. Checking liveness after a lookup could discard
+  # the old lease from a snapshot taken before its writer registered.
   @spec excludes_task?({pid(), term()}) :: boolean()
-  defp excludes_task?({owner, {:halt, _ref}}), do: Process.alive?(owner)
-  defp excludes_task?({owner, {:reject_writer, _, _}}), do: Process.alive?(owner)
+  defp excludes_task?({_owner, {:halt, _ref}}), do: true
+  defp excludes_task?({_owner, {:reject_writer, _, _}}), do: true
   defp excludes_task?(_entry), do: false
 
   @doc "Identifies the durable task covered by this reservation."

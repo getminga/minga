@@ -66,6 +66,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
           continuation: MingaEditor.VimState.PendingKeep.continuation()
         }
 
+  @typep failed_save :: {TaskReject.offer(), term()}
+
   @typedoc "A confirmed `SPC a u`: the task, the buffer it was pressed in with the exact target the prompt named, and the files to save first."
   @type task_context :: %{
           task: Minga.Buffer.UndoHistory.task(),
@@ -77,7 +79,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
           count: pos_integer(),
           unsaved: [TaskReject.offer()],
           saved: %{optional(pid()) => TaskReject.offer()},
-          not_saved: [{pid(), term()}],
+          not_saved: [failed_save()],
           halt: CancellationGate.task_halt() | nil
         }
 
@@ -401,7 +403,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
       save_next(state, %{
         context
         | unsaved: rest,
-          not_saved: [{offer.buffer, reason} | context.not_saved]
+          not_saved: [{offer, reason} | context.not_saved]
       })
 
   @spec save_next(EditorState.t(), task_context()) :: EditorState.t()
@@ -429,7 +431,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
 
   @spec reject_everywhere(EditorState.t(), task_context()) :: EditorState.t()
   defp reject_everywhere(state, %{offer: origin, not_saved: not_saved} = context) do
-    skipped = Enum.map(not_saved, &elem(&1, 0))
+    skipped = for {%{buffer: buffer}, _reason} <- not_saved, do: buffer
     options = Keyword.put(context.options, :skip, skipped)
 
     entries =
@@ -495,21 +497,20 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
     )
   end
 
-  @spec report(EditorState.t(), task_context(), [TaskReject.result()], [{pid(), term()}]) ::
+  @spec report(EditorState.t(), task_context(), [TaskReject.result()], [failed_save()]) ::
           EditorState.t()
   defp report(state, context, results, not_saved) do
     rejected = for {_path, {:rejected, _steps}} <- results, do: :ok
-    failed = Enum.reject(results, &match?({_path, {:rejected, _steps}}, &1))
-
-    failures =
-      Enum.map(failed, fn {path, outcome} -> "#{display(state, path)} (#{why(outcome)})" end) ++
-        Enum.map(not_saved, fn {buffer, reason} ->
-          "#{file_name(state, buffer)} (#{not_saved_reason(reason)})"
-        end)
-
+    failures = known_failures(state, results, not_saved)
+    unconfirmed = unconfirmed_writes(state, results, not_saved)
     task_name = RejectTask.task_label(context.task)
 
     cond do
+      unconfirmed != [] ->
+        state
+        |> log_refusals(task_name, failures)
+        |> report_unconfirmed(unconfirmed)
+
       failures == [] and match?([{_path, {:rejected, _steps}}], results) ->
         NoticeWorkflow.publish(
           state,
@@ -525,10 +526,57 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
         NoticeWorkflow.publish(state, single_refusal(outcome))
 
       true ->
-        line = "Did not reject #{task_name} in " <> Enum.join(failures, ", ") <> "."
-        state = MessageLog.append_to_store(state, line, :warning)
+        state = log_refusals(state, task_name, failures)
         NoticeWorkflow.publish(state, summary(task_name, rejected, failures))
     end
+  end
+
+  @spec log_refusals(EditorState.t(), String.t(), [String.t()]) :: EditorState.t()
+  defp log_refusals(state, _task_name, []), do: state
+
+  defp log_refusals(state, task_name, failures) do
+    line = "Did not reject #{task_name} in " <> Enum.join(failures, ", ") <> "."
+    MessageLog.append_to_store(state, line, :warning)
+  end
+
+  @spec known_failures(EditorState.t(), [TaskReject.result()], [failed_save()]) :: [String.t()]
+  defp known_failures(state, results, not_saved) do
+    rejects =
+      for {path, outcome} <- results,
+          not match?({:rejected, _}, outcome),
+          outcome != {:error, :write_outcome_unconfirmed},
+          do: "#{display(state, path)} (#{why(outcome)})"
+
+    saves =
+      for {%{path: path}, reason} <- not_saved,
+          reason != :write_outcome_unconfirmed,
+          do: "#{display(state, path)} (#{not_saved_reason(reason)})"
+
+    rejects ++ saves
+  end
+
+  @spec unconfirmed_writes(EditorState.t(), [TaskReject.result()], [failed_save()]) :: [
+          String.t()
+        ]
+  defp unconfirmed_writes(state, results, not_saved) do
+    rejects =
+      for {path, {:error, :write_outcome_unconfirmed}} <- results,
+          do: "reject in #{display(state, path)}"
+
+    saves =
+      for {%{path: path}, :write_outcome_unconfirmed} <- not_saved,
+          do: "save in #{display(state, path)}"
+
+    rejects ++ saves
+  end
+
+  @spec report_unconfirmed(EditorState.t(), [String.t()]) :: EditorState.t()
+  defp report_unconfirmed(state, writes) do
+    message = "Could not confirm: #{Enum.join(writes, ", ")}. Inspect the files before retrying."
+
+    state
+    |> MessageLog.append_to_store(message, :warning)
+    |> NoticeWorkflow.publish(message)
   end
 
   # Only the file you pressed it in was involved; the buffer already wrote its own line to *Messages*.
@@ -557,7 +605,6 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   defp why({:blocked, :you}), do: "your edit holds it"
   defp why({:error, :stale_review}), do: "the changes moved; run SPC a u again"
   defp why({:error, :unsaved_edits}), do: "it has unsaved edits"
-  defp why({:error, :write_outcome_unconfirmed}), do: "the write could not be confirmed"
 
   defp why({:error, :remote_reject_unfenced}),
     do: "confirmed rejection is unavailable for remote files"
@@ -570,7 +617,6 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   defp not_saved_reason(:formatter_failed), do: "was not saved: the formatter failed"
   defp not_saved_reason(:changed_during_format), do: "was not saved: it changed during formatting"
   defp not_saved_reason(:buffer_closed), do: "was not saved: the buffer closed"
-  defp not_saved_reason(:write_outcome_unconfirmed), do: "the save could not be confirmed"
   defp not_saved_reason(reason), do: "was not saved: #{inspect(reason)}"
 
   @spec index_files(Path.t() | nil) :: [String.t()]

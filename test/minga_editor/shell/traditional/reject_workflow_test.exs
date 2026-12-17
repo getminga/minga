@@ -760,39 +760,46 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       end
     end
 
-    test "losing the Buffer receipt waits for its real destination writer and retains the origin",
-         ctx do
-      {session, task} = current_task(ctx)
-      {pending_path, pending} = paused_reject_file(ctx, "lost-buffer.txt", task)
-      {origin_path, origin} = file_buffer(ctx, "kept-origin.txt", "a\n")
-      minga_edit(origin, origin_path, {:edit, [{"a", "A"}]}, task)
-      state = state_with([origin, pending]) |> open_offer() |> activate_task()
-      assert_receive {:local_save_before_commit, writer, _, ^pending_path}
+    for {phase, expected} <- [save: "local P\n", reject: "p\n"] do
+      test "reports the lost #{phase} receipt by file after only its Buffer dies", ctx do
+        {session, task} = current_task(ctx)
+        {pending_path, pending} = paused_reject_file(ctx, "lost-buffer.txt", task)
+        {origin_path, origin} = file_buffer(ctx, "kept-origin.txt", "a\n")
+        minga_edit(origin, origin_path, {:edit, [{"a", "A"}]}, task)
+        if unquote(phase) == :save, do: user_edit(pending, {0, 0}, "local ")
+        state = state_with([origin, pending]) |> open_offer() |> activate_task()
+        assert_receive {:local_save_before_commit, writer, _, ^pending_path}
 
-      try do
-        monitor = Process.monitor(pending)
-        Process.exit(pending, :kill)
-        assert_receive {:DOWN, ^monitor, :process, ^pending, :killed}
-        scheduler = state.effect_scheduler
+        try do
+          monitor = Process.monitor(pending)
+          Process.exit(pending, :kill)
+          assert_receive {:DOWN, ^monitor, :process, ^pending, :killed}
+          scheduler = state.effect_scheduler
 
-        refute_receive {:effect_result, ^scheduler,
-                        %Outcome{request: %{handler: TaskRejectWrite}}},
-                       25
+          refute_receive {:effect_result, ^scheduler,
+                          %Outcome{request: %{handler: TaskRejectWrite}}},
+                         25
 
-        assert {:error, "Not sent: the editor is rejecting this task's changes."} =
-                 AgentSession.send_prompt(session, "The backend still owns the write")
+          assert {:error, "Not sent: the editor is rejecting this task's changes."} =
+                   AgentSession.send_prompt(session, "The backend still owns the write")
 
-        assert File.read!(pending_path) == "P\n"
-      after
-        send(writer, :continue_local_save_commit)
+          assert File.read!(pending_path) == "P\n"
+        after
+          send(writer, :continue_local_save_commit)
+        end
+
+        settled = settle_effects(state, TaskRejectWrite)
+
+        notice =
+          "Could not confirm: #{unquote(phase)} in lost-buffer.txt. Inspect the files before retrying."
+
+        assert NoticeWorkflow.message(settled) == notice
+        assert messages(settled) =~ notice
+        assert File.read!(pending_path) == unquote(expected)
+        assert File.read!(origin_path) == "A\n"
+        await_halt_cleanup(task)
+        assert :ok = AgentSession.send_prompt(session, "The unknown result has settled")
       end
-
-      settled = settle_effects(state, TaskRejectWrite)
-      assert NoticeWorkflow.message(settled) == "Nothing rejected. See *Messages*."
-      assert messages(settled) =~ "lost-buffer.txt (the write could not be confirmed)"
-      assert File.read!(pending_path) == "p\n"
-      assert File.read!(origin_path) == "A\n"
-      assert :ok = AgentSession.send_prompt(session, "The unknown result has settled")
     end
 
     for {phase, expected} <- [save: "local P\n", reject: "p\n"] do
@@ -836,6 +843,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
 
         assert_receive {:DOWN, ^write_monitor, :process, ^writer, :normal}
         assert File.read!(path) == unquote(expected)
+        await_halt_cleanup(task)
         assert :ok = AgentSession.send_prompt(session, "Start after the last write")
       end
     end
@@ -878,6 +886,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
                AgentSession.send_prompt(session, "Wait for the editor")
 
       assert nil == Task.shutdown(owner, :brutal_kill)
+      await_halt_cleanup(task_id)
       assert :ok = AgentSession.send_prompt(session, "Work after the editor exits")
       assert File.read!(path) == "A\nkeep\n"
       assert Buffer.content(buffer) == "A\nlocal keep\n"
@@ -957,6 +966,14 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert {:error, :stopped} = mutate(buffer, path, {:edit, [{"a", "LATE"}]}, task_id)
       assert File.read!(path) == "a\n"
     end
+  end
+
+  defp await_halt_cleanup(task) do
+    # A process DOWN does not order the Registry's removal of its registrations.
+    key = make_ref()
+    {:ok, partition} = Registry.register(CancellationGate.Registry, key, nil)
+    Registry.unregister(CancellationGate.Registry, key)
+    HandledObserver.await(partition, fn _ -> not CancellationGate.task_halt_reserved?(task) end)
   end
 
   defp current_task(ctx) do
