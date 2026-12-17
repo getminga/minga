@@ -2409,7 +2409,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
   describe "frontend readiness" do
     test "an in-place reset does not resend a rejected frame but sends a material successor from base zero" do
-      {_manager, manager_pid, port, _epoch, renderer, editor, rejection} =
+      {manager, manager_pid, port, _epoch, renderer, editor, rejection} =
         terminal_readiness_editor()
 
       %{
@@ -2421,12 +2421,17 @@ defmodule MingaEditor.Renderer.ServerTest do
         rejection
 
       # Lose the result for a different intent, leaving the Editor on the rejected material.
-      other = %{intent | frame: %{intent.frame | line_spacing: intent.frame.line_spacing + 0.5}}
+      other = put_in(intent.frame.theme.editor.bg, 0x123456)
+      background = Protocol.encode_set_window_bg(0x123456)
       RendererServer.cast_snapshot(renderer, Submission.full(other), rejected_seq + 1)
       begin_frame = Minga.Protocol.Opcodes.begin_frame()
       assert_receive {:wire_batch, <<^begin_frame, _::binary>> = lost}
       assert {lost_seq, ^base, ^generation} = frame_header(lost)
-      send(renderer, {:frame_ack_timeout, generation, lost_seq})
+      assert_receive {:wire_batch, ^background}
+      assert RendererServer.rendering?(renderer)
+
+      # Manager can probe without a renderer retry racing the Editor's Ready handling.
+      Manager.report_frame_timeout(manager, generation, lost_seq)
       assert_receive {:wire_reset_probe, reset_epoch}
 
       send(manager_pid, {port, {:data, ready_packet(80, 24, reset_epoch)}})
