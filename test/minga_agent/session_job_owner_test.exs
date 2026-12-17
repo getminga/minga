@@ -149,17 +149,42 @@ defmodule MingaAgent.SessionJobOwnerTest do
       assert {:system, notice, :info} in Session.messages(session)
       refute Enum.any?(Session.messages(session), &match?({:user, _}, &1))
     end
+  end
 
-    test "a report from another epoch is ignored" do
-      session = start_session()
-      {:ok, %Record{id: id, epoch: epoch}, _owner} = Session.admit_job(session, spec("x"))
-      output = %{reference: nil, preview: nil}
+  describe "job admission reports after a new conversation" do
+    for {event, background?, expected_background?, expected_status} <- [
+          {:job_started, true, true, :running},
+          {:job_backgrounded, false, true, :running},
+          {:job_settled, false, false, {:terminal, :completed, 0}}
+        ] do
+      test "#{event} releases the caller monitor only for the matching epoch" do
+        session = start_session()
+        event = unquote(event)
+        job_spec = spec("x", unquote(background?))
+        {:ok, %Record{id: id, epoch: old_epoch}, _owner} = Session.admit_job(session, job_spec)
 
-      send(session, {:job_settled, id, epoch + 1, :completed, 0, output})
-      assert {:ok, %Record{status: :running}} = Session.job(session, id)
+        assert :ok = Session.new_session(session)
 
-      send(session, {:job_settled, id, epoch, :completed, 0, output})
-      assert {:ok, %Record{status: {:terminal, :completed, 0}}} = Session.job(session, id)
+        {:ok, %Record{id: ^id, epoch: epoch} = replacement, _owner} =
+          Session.admit_job(session, job_spec)
+
+        assert epoch > old_epoch
+        assert session in elem(Process.info(self(), :monitored_by), 1)
+
+        send(session, job_report(event, id, old_epoch))
+        assert {:ok, ^replacement} = Session.job(session, id)
+        assert session in elem(Process.info(self(), :monitored_by), 1)
+
+        send(session, job_report(event, id, epoch))
+
+        assert {:ok,
+                %Record{
+                  status: unquote(Macro.escape(expected_status)),
+                  background?: unquote(expected_background?)
+                }} = Session.job(session, id)
+
+        refute session in elem(Process.info(self(), :monitored_by), 1)
+      end
     end
   end
 
@@ -305,6 +330,11 @@ defmodule MingaAgent.SessionJobOwnerTest do
       assert_receive {:DOWN, ^ref, :process, ^session, :normal}
     end
   end
+
+  defp job_report(:job_settled, id, epoch),
+    do: {:job_settled, id, epoch, :completed, 0, %{reference: nil, preview: nil}}
+
+  defp job_report(event, id, epoch), do: {event, id, epoch}
 
   # Waits on the Session's handled messages until its public view of job `id` matches, including after a runtime-sent
   # DOWN.
