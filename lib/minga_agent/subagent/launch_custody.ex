@@ -346,8 +346,14 @@ defmodule MingaAgent.Subagent.LaunchCustody do
   @impl GenServer
   def handle_info({task, {:launch_custody_effect, key, effect, result}}, state)
       when is_reference(task) do
-    Process.demonitor(task, [:flush])
-    {:noreply, effect_finished(state, key, {effect, task}, result)}
+    case Map.get(state.launches, key) do
+      %{effect: {^effect, ^task}} = launch ->
+        Process.demonitor(task, [:flush])
+        {:noreply, finish_effect(state, key, %{launch | effect: nil}, effect, result)}
+
+      _stale ->
+        {:noreply, state}
+    end
   end
 
   def handle_info({:DOWN, ref, :process, pid, reason}, state) do
@@ -418,8 +424,8 @@ defmodule MingaAgent.Subagent.LaunchCustody do
            launch.child == {pid, monitor} or Map.get(launch.writers, pid) == monitor or
              match?({_, ^monitor}, launch.effect)
          end) do
-      {key, %{effect: {effect, ^monitor}}} ->
-        effect_finished(state, key, {effect, monitor}, {:error, reason})
+      {key, %{effect: {effect, ^monitor}} = launch} ->
+        finish_effect(state, key, %{launch | effect: nil}, effect, {:error, reason})
 
       {key, %{child: {^pid, ^monitor}} = launch} ->
         if launch.published?, do: SessionStoppedEvent.broadcast(launch.session_id, pid, reason)
@@ -481,17 +487,6 @@ defmodule MingaAgent.Subagent.LaunchCustody do
     store(state, key, %{launch | effect: {effect, task.ref}})
   catch
     :exit, reason -> finish_effect(state, key, launch, effect, {:error, reason})
-  end
-
-  @spec effect_finished(state(), launch_key(), {effect(), Task.ref()}, term()) :: state()
-  defp effect_finished(state, key, {kind, _task} = identity, result) do
-    case Map.get(state.launches, key) do
-      %{effect: ^identity} = launch ->
-        finish_effect(state, key, %{launch | effect: nil}, kind, result)
-
-      _stale ->
-        state
-    end
   end
 
   @spec finish_effect(state(), launch_key(), launch(), effect(), term()) :: state()
