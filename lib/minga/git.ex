@@ -125,7 +125,7 @@ defmodule Minga.Git do
   end
 
   @doc "Removes a Git worktree at `worktree_path` registered under `git_root`."
-  @spec remove_worktree(String.t(), String.t(), keyword()) :: :ok | {:error, String.t()}
+  @spec remove_worktree(String.t(), String.t(), keyword()) :: Minga.Git.Backend.worktree_removal()
   def remove_worktree(git_root, worktree_path, opts \\ [])
       when is_binary(git_root) and is_binary(worktree_path) and is_list(opts) do
     backend = impl()

@@ -5,10 +5,13 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
   alias Minga.Test.HandledObserver
   alias MingaAgent.Event
   alias MingaAgent.EventLog
+  alias MingaAgent.Provider.{Status, StatusChangedEvent}
   alias MingaAgent.RemoteAPI
   alias MingaAgent.Session
   alias MingaAgent.SessionManager
-  alias MingaAgent.Subagent.{Handle, Launch}
+  alias MingaAgent.Session.{ProviderLifecycle, SubscriberLifecycle}
+  alias MingaAgent.SessionStore
+  alias MingaAgent.Subagent.{Handle, Launch, LaunchCustody}
 
   @moduletag :tmp_dir
 
@@ -324,7 +327,7 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     git!(repo, ["branch", "provisional-child"])
     tip = git_oid(repo, "HEAD")
 
-    assert {:error, "worktree is not on the owned branch"} =
+    assert {:preserved, :not_owned} =
              GitSystem.remove_worktree(repo, path, owned_branch: {"provisional-child", tip, true})
 
     assert File.read!(Path.join(path, "local-edit")) == "keep"
@@ -476,6 +479,299 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
            )
   end
 
+  test "broker drain preserves dirty and ignored files in provisional checkouts", %{tmp_dir: dir} do
+    repo = init_repo(dir)
+    owner = self()
+    {_receipt, info} = prepare_real_child(repo, dir)
+    edited = Path.join(info.worktree_path, "dirty-local-edit")
+    File.write!(edited, "recover me")
+    excludes = Path.join(dir, "worktree-excludes")
+    File.write!(excludes, "quiet-cache\n")
+    git!(repo, ["config", "core.excludesFile", excludes])
+    {_receipt, other} = prepare_real_child(repo, dir)
+    ignored = Path.join(other.worktree_path, "quiet-cache")
+    File.write!(ignored, "ignored but valuable")
+    assert git!(other.worktree_path, ["status", "--porcelain"]) == ""
+
+    assert {:ok, %{draining?: true}} =
+             SessionManager.drain(stop_fun: fn -> send(owner, :drained_dirty_worktree) end)
+
+    assert_receive :drained_dirty_worktree
+    assert File.read!(edited) == "recover me"
+    assert File.read!(ignored) == "ignored but valuable"
+    assert git_oid(repo, info.branch) == git_oid(repo, "HEAD")
+    assert git_oid(repo, other.branch) == git_oid(repo, "HEAD")
+  end
+
+  test "a private child neither starts an idle reclaim nor persists an unregister notification",
+       %{tmp_dir: dir} do
+    launch = Launch.new(self(), "agent-1", 1)
+
+    assert {:ok, receipt, info} =
+             RemoteAPI.prepare_remote_subagent(launch,
+               task: "private without history",
+               worktree?: false,
+               session_opts:
+                 Keyword.merge(child_opts(dir), idle_gc_timeout_ms: 60_000, persist?: true)
+             )
+
+    child_state = :sys.get_state(info.pid)
+    assert is_nil(SubscriberLifecycle.reclaim_timer(child_state.subscriber_lifecycle))
+
+    event = %StatusChangedEvent{
+      provider_id: child_state.provider.id,
+      display_name: "Private provider",
+      status: %Status{availability: {:unavailable, :unregistered, "Choose a provider"}}
+    }
+
+    send(info.pid, {:minga_event, :agent_provider_status_changed, event})
+    after_unregister = :sys.get_state(info.pid)
+    assert after_unregister.transcript == child_state.transcript
+    assert after_unregister.connection == child_state.connection
+
+    {_, _tag, authority} = ready(receipt, info, "private without history")
+    child = info.pid
+    ref = Process.monitor(child)
+    assert :ok = SessionManager.retire_runner_child(receipt, authority)
+    assert_receive {:DOWN, ^ref, :process, ^child, _reason}
+
+    refute File.exists?(Path.join(SessionStore.sessions_dir(dir), "#{info.session_id}.json"))
+  end
+
+  test "custody and the in-flight checkout worker survive a Project cascade", %{
+    tmp_dir: dir
+  } do
+    owner = self()
+    broker = Process.whereis(SessionManager)
+    custody = Process.whereis(LaunchCustody)
+    tasks = Process.whereis(Minga.Eval.TaskSupervisor)
+    sessions = Process.whereis(MingaAgent.Supervisor)
+    runners = Process.whereis(MingaAgent.Subagent.RunnerSupervisor)
+    project = Process.whereis(Minga.Project)
+    launch = Launch.new(owner, "agent-1", 1)
+    {opts, allocate} = gated_checkout(dir)
+
+    prepare =
+      Task.async(fn ->
+        prepare_from_broker(launch, Keyword.put(opts, :session_manager, broker))
+      end)
+
+    assert_receive {^allocate, worker, path, branch}
+    old_broker = Process.monitor(broker)
+    Process.exit(project, :kill)
+    assert_receive {:DOWN, ^old_broker, :process, ^broker, _reason}
+    replacement = await_replacement_broker(broker)
+
+    assert Process.whereis(LaunchCustody) == custody
+    assert Process.whereis(Minga.Eval.TaskSupervisor) == tasks
+    assert Process.whereis(MingaAgent.Supervisor) == sessions
+    assert Process.whereis(MingaAgent.Subagent.RunnerSupervisor) == runners
+    assert Process.alive?(worker)
+    assert {:error, :broker_exited} = Task.await(prepare, wait_timeout())
+
+    assert {:ok, %{draining?: true}} =
+             SessionManager.drain(replacement,
+               stop_fun: fn -> send(owner, {:old_prepare_drained, File.exists?(path)}) end
+             )
+
+    refute_received {:old_prepare_drained, _}
+    send(worker, allocate)
+    assert_receive {:discarded_checkout, ^path, ^branch}
+    assert_receive {:old_prepare_drained, false}
+  end
+
+  test "custody retires a child created before its failed broker receives the handle", %{
+    tmp_dir: dir
+  } do
+    owner = self()
+    real_sessions = start_supervised!(DynamicSupervisor)
+    proxy = spawn_link(fn -> hold_session_start(real_sessions, owner) end)
+
+    broker =
+      start_supervised!(
+        {SessionManager, name: :private_creation_broker, session_supervisor: proxy},
+        restart: :temporary
+      )
+
+    launch = Launch.new(owner, "agent-1", 1)
+    {opts, allocate} = gated_checkout(dir)
+
+    prepare =
+      Task.async(fn ->
+        prepare_from_broker(launch, Keyword.put(opts, :session_manager, broker))
+      end)
+
+    assert_receive {^allocate, worker, path, branch}
+    send(worker, allocate)
+    assert_receive {:custody_child_created, child}
+    child_ref = Process.monitor(child)
+
+    try do
+      ref = Process.monitor(broker)
+      Process.exit(broker, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^broker, :killed}
+      assert {:error, :broker_exited} = Task.await(prepare, wait_timeout())
+      assert {:error, :child_not_active} = Session.send_prompt(child, "not published")
+    after
+      send(proxy, :return_child)
+    end
+
+    assert_receive {:DOWN, ^child_ref, :process, ^child, _reason}
+    assert_receive {:discarded_checkout, ^path, ^branch}
+    refute File.exists?(path)
+  end
+
+  test "a replacement broker waits for an old published writer and retains the checkout", %{
+    tmp_dir: dir
+  } do
+    repo = init_repo(dir)
+    owner = self()
+    broker = Process.whereis(SessionManager)
+    {_receipt, info} = published_real_child(repo, dir)
+    child = info.pid
+    child_ref = Process.monitor(child)
+    provider = ProviderLifecycle.pid(:sys.get_state(child).provider)
+
+    writer =
+      spawn_link(fn ->
+        receive do
+          :finish_old_write ->
+            File.write!(Path.join(info.worktree_path, "last-edit"), "old writer completed")
+        end
+      end)
+
+    assert {:error, :provider_mismatch} =
+             SessionManager.register_effect_workers(broker, child, provider, [writer])
+
+    assert {:error, :invalid_effect_workers} = register_provider_writers(child, [make_ref()])
+    assert :ok = register_provider_writers(child, [writer])
+    replacement = restart_broker(broker)
+    assert_receive {:DOWN, ^child_ref, :process, ^child, _reason}
+    assert {:error, :not_found} = SessionManager.get_session(replacement, info.session_id)
+
+    assert {:ok, %{draining?: true}} =
+             SessionManager.drain(replacement,
+               stop_fun: fn -> send(owner, :old_writer_drained) end
+             )
+
+    refute_received :old_writer_drained
+    send(writer, :finish_old_write)
+    assert_receive :old_writer_drained
+    assert File.read!(Path.join(info.worktree_path, "last-edit")) == "old writer completed"
+  end
+
+  for terminal <- [:settles, :dies] do
+    @tag terminal: terminal
+    test "drain waits for a held writer when an already published child #{terminal}", %{
+      tmp_dir: dir,
+      terminal: terminal
+    } do
+      owner = self()
+      repo = init_repo(dir)
+      {_receipt, info} = published_real_child(repo, dir)
+      child = info.pid
+      monitor = Process.monitor(child)
+      writer = spawn_link(fn -> receive do: (:finish -> :ok) end)
+      assert :ok = register_provider_writers(child, [writer])
+
+      :ok = :sys.suspend(child)
+
+      try do
+        assert {:ok, %{draining?: true}} =
+                 SessionManager.drain(stop_fun: fn -> send(owner, :published_child_drained) end)
+
+        assert {:ok, ^child} = SessionManager.get_session(info.session_id)
+        refute_received {:DOWN, ^monitor, :process, ^child, _reason}
+      after
+        case terminal do
+          :settles -> :sys.resume(child)
+          :dies -> Process.exit(child, :kill)
+        end
+      end
+
+      assert_receive {:DOWN, ^monitor, :process, ^child, _reason}
+      refute_received :published_child_drained
+      send(writer, :finish)
+      assert_receive :published_child_drained
+      assert File.dir?(info.worktree_path)
+    end
+  end
+
+  test "an old cleanup cannot discharge a replacement's reused launch ref", %{tmp_dir: dir} do
+    owner = self()
+    broker = Process.whereis(SessionManager)
+    launch = Launch.new(owner, "agent-1", 1)
+    {old_opts, allocate_old} = gated_checkout(Path.join(dir, "old"))
+
+    old_prepare =
+      Task.async(fn ->
+        prepare_from_broker(launch, Keyword.put(old_opts, :session_manager, broker))
+      end)
+
+    assert_receive {^allocate_old, old_worker, old_path, old_branch}
+    replacement = restart_broker(broker)
+    assert {:error, :broker_exited} = Task.await(old_prepare, wait_timeout())
+
+    {new_opts, allocate_new} = gated_checkout(Path.join(dir, "new"))
+
+    new_prepare =
+      Task.async(fn ->
+        prepare_from_broker(launch, Keyword.put(new_opts, :session_manager, replacement))
+      end)
+
+    assert_receive {^allocate_new, new_worker, new_path, new_branch}
+
+    assert {:ok, %{draining?: true}} =
+             SessionManager.drain(replacement,
+               stop_fun: fn -> send(owner, :both_generations_drained) end
+             )
+
+    assert {:error, :retired_child} = Task.await(new_prepare, wait_timeout())
+    send(old_worker, allocate_old)
+    assert_receive {:discarded_checkout, ^old_path, ^old_branch}
+
+    assert HandledObserver.await(replacement, fn state ->
+             not MapSet.member?(state.drain.pending, {broker, launch.ref}) and
+               MapSet.member?(state.drain.pending, {replacement, launch.ref}) and
+               Map.has_key?(state.runner_launches, launch.ref)
+           end)
+
+    refute_received :both_generations_drained
+    send(new_worker, allocate_new)
+    assert_receive {:discarded_checkout, ^new_path, ^new_branch}
+    assert_receive :both_generations_drained
+  end
+
+  test "custody checks its own absolute deadline before granting publication", %{tmp_dir: dir} do
+    repo = init_repo(dir)
+    {receipt, info} = prepare_real_child(repo, dir)
+    {handle, tag, authority} = ready(receipt, info, "fell out of time")
+    child = info.pid
+    monitor = Process.monitor(child)
+    key = {receipt.manager, receipt.ref}
+
+    :sys.replace_state(LaunchCustody, fn state ->
+      put_in(state.launches[key].publication_deadline, System.monotonic_time(:millisecond))
+    end)
+
+    assert :ok = SessionManager.finalize_runner_child(receipt, handle, authority, tag)
+    assert_receive {:runner_child_finalized, ^receipt, ^authority, ^tag, {:error, :retired_child}}
+    assert_receive {:DOWN, ^monitor, :process, ^child, _reason}
+    assert {:error, :not_found} = SessionManager.get_session(info.session_id)
+
+    assert HandledObserver.await(
+             receipt.manager,
+             &(not Map.has_key?(&1.runner_launches, receipt.ref))
+           )
+
+    refute File.exists?(info.worktree_path)
+  end
+
+  test "custody binding is one-shot for the live owner" do
+    assert {:ok, _table, _token} = LaunchCustody.bind(:binding_test_group)
+    assert {:error, :already_bound} = LaunchCustody.bind(:binding_test_group)
+  end
+
   test "broker drain waits for a private checkout still being provisioned", %{tmp_dir: dir} do
     owner = self()
     launch = Launch.new(owner, "agent-1", 1)
@@ -608,6 +904,76 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
 
     assert File.ls!(worktree_base) == []
     assert String.trim(git!(repo, ["branch", "--list", "minga/subagent/*"])) == ""
+  end
+
+  defp published_real_child(repo, dir) do
+    {receipt, info} = prepare_real_child(repo, dir)
+    activate(receipt, info, "published child")
+    {receipt, info}
+  end
+
+  defp prepare_from_broker(launch, opts) do
+    RemoteAPI.prepare_remote_subagent(launch, opts)
+  catch
+    :exit, _reason -> {:error, :broker_exited}
+  end
+
+  defp register_provider_writers(child, workers) do
+    state = :sys.get_state(child)
+    provider = ProviderLifecycle.pid(state.provider)
+    owner = self()
+    ref = make_ref()
+
+    :sys.replace_state(provider, fn provider_state ->
+      result =
+        LaunchCustody.register_effect_workers(
+          state.runner_child_admission,
+          state.runner_provider_effect_key,
+          workers
+        )
+
+      send(owner, {ref, result})
+      provider_state
+    end)
+
+    assert_receive {^ref, result}
+    result
+  end
+
+  defp restart_broker(broker) do
+    ref = Process.monitor(broker)
+    Process.exit(broker, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^broker, :killed}
+    await_replacement_broker(broker)
+  end
+
+  defp await_replacement_broker(broker) do
+    HandledObserver.await(Minga.Services.Supervisor, fn _state ->
+      case Process.whereis(SessionManager) do
+        pid when is_pid(pid) and pid != broker -> pid
+        _restarting -> nil
+      end
+    end)
+  end
+
+  defp hold_session_start(supervisor, owner) do
+    receive do
+      {:"$gen_call", from, {:start_child, _} = request} ->
+        {:ok, child} = GenServer.call(supervisor, request)
+        send(owner, {:custody_child_created, child})
+
+        receive do
+          :return_child -> GenServer.reply(from, {:ok, child})
+        after
+          wait_timeout() -> raise "custody child start not released"
+        end
+
+        hold_session_start(supervisor, owner)
+
+      {:"$gen_call", from, request} ->
+        GenServer.reply(from, GenServer.call(supervisor, request))
+        hold_session_start(supervisor, owner)
+    end
   end
 
   defp activate(receipt, info, task) do

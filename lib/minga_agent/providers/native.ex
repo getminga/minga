@@ -78,6 +78,7 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Session.Prefix
   alias MingaAgent.Session.PrefixStore
   alias MingaAgent.Session.PortableHistory
+  alias MingaAgent.Subagent.LaunchCustody
   alias MingaAgent.Credentials
   alias MingaAgent.Skills
   alias MingaAgent.UsageLimit
@@ -133,6 +134,7 @@ defmodule MingaAgent.Providers.Native do
           config: AgentConfig.t(),
           selection: ModelSelection.t(),
           session_manager: pid() | nil,
+          runner_effect_authority: {LaunchCustody.admission(), reference()} | nil,
           tool_deadline_clock: {pid(), reference(), non_neg_integer()} | nil,
           execution: ExecutionState.t(),
           tools: [term()],
@@ -436,6 +438,7 @@ defmodule MingaAgent.Providers.Native do
       mcp_errors: %{},
       mcp_registry: mcp_registry,
       session_manager: Keyword.get(opts, :session_manager),
+      runner_effect_authority: Keyword.get(opts, :runner_effect_authority),
       tool_deadline_clock: Keyword.get(opts, :tool_deadline_clock),
       read_only?: read_only?,
       tool_allowlist: tool_allowlist,
@@ -2654,6 +2657,12 @@ defmodule MingaAgent.Providers.Native do
   end
 
   @spec register_session_effect_workers(state(), [pid()]) :: :ok | {:error, term()}
+  defp register_session_effect_workers(%{runner_effect_authority: {admission, key}}, worker_pids) do
+    LaunchCustody.register_effect_workers(admission, key, worker_pids)
+  catch
+    :exit, reason -> {:error, {:launch_custody_unavailable, reason}}
+  end
+
   defp register_session_effect_workers(%{session_manager: nil}, _worker_pids), do: :ok
 
   defp register_session_effect_workers(state, worker_pids) do
@@ -3779,7 +3788,7 @@ defmodule MingaAgent.Providers.Native do
       {:error, "Skill '#{name}' is already active"}
     else
       case Skills.find(name, state.project_root) do
-        {:ok, skill} -> {:ok, state.active_skills ++ [skill], {:ok, skill}}
+        {:ok, skill} -> {:ok, List.insert_at(state.active_skills, -1, skill), {:ok, skill}}
         :not_found -> {:error, "Skill '#{name}' not found"}
       end
     end

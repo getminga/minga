@@ -470,18 +470,15 @@ defmodule MingaEditor.Agent.Tasks do
     end
   end
 
-  @doc "The session of the parent task that started the child the peek names, while it still has that child."
-  @spec parent_session(t(), Subagent.identity()) :: pid() | nil
-  def parent_session(%__MODULE__{entries: entries} = tasks, {parent_task, _child} = identity) do
-    case subagent(tasks, identity) do
-      %Subagent{} ->
-        Enum.find_value(entries, fn
-          {pid, %Entry{task_id: ^parent_task}} -> pid
-          _other -> nil
-        end)
-
-      nil ->
-        nil
+  @doc "Captures the parent route and the exact published child the peek is displaying."
+  @spec child_action(t(), Subagent.identity()) ::
+          {pid(), MingaAgent.Session.child_action_target()} | nil
+  def child_action(%__MODULE__{entries: entries} = tasks, identity) do
+    with %Subagent{id: id, pid: pid} <- subagent(tasks, identity),
+         %Entry{parent: parent, spawn: %{session_id: session_id}} <- Map.get(entries, pid) do
+      {parent, {id, session_id}}
+    else
+      _unavailable -> nil
     end
   end
 

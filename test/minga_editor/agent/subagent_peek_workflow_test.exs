@@ -510,7 +510,11 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
 
     assert Peek.click(editing, :submit, window, first_token, "", {0, 0}) == editing
     submitted = press(editing, 13)
-    assert_receive {:"$gen_call", parent, {:message_child, "batch:second", "second message"}}
+
+    assert_receive {:"$gen_call", parent,
+                    {:message_child_at, {"batch:second", "session-batch:second"},
+                     "second message"}}
+
     GenServer.reply(parent, :ok)
     assert_receive {:subagent_peek_sent, ^second, receipt, :ok}
     sent = Composer.sent(submitted, second, receipt, :ok)
@@ -522,7 +526,47 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
              Composer.presentation(sent.agent_connection.peek_composer, first)
 
     assert Minga.Buffer.content(prompt) == "parent draft"
-    refute_received {:"$gen_call", _, {:message_child, "batch:first", _}}
+    refute_received {:"$gen_call", _, {:message_child_at, {"batch:first", _}, _}}
+  end
+
+  test "a saved draft still names its original child after the visible ID is reused" do
+    parent = self()
+    identity = {"parent", "batch:child"}
+    state = Peek.open_latest(with_conversation(["batch:child"]), 2)
+    window = state.workspace.windows.active
+    editing = state |> press(?i) |> Composer.edit({window, identity}, {:insert, "old draft"})
+    %Subagent{pid: old_child} = Tasks.subagent(editing.agent_connection.tasks, identity)
+    current_child = spawn_link(fn -> receive do: (:stop -> :ok) end)
+
+    replacement =
+      Handle.new(
+        session_id: "replacement-child-session",
+        pid: current_child,
+        parent_pid: parent,
+        task: "replacement",
+        call: call("batch"),
+        child_id: "batch:child"
+      )
+
+    editing =
+      editing |> State.forget_agent_task(old_child) |> TaskWorkflow.follow_subagent(replacement)
+
+    assert %Subagent{pid: ^current_child} =
+             Tasks.subagent(editing.agent_connection.tasks, identity)
+
+    submitted = Composer.submit(editing, {window, identity})
+
+    assert_receive {:"$gen_call", from,
+                    {:message_child_at, {"batch:child", "session-batch:child"}, "old draft"}}
+
+    GenServer.reply(from, {:error, :stale_child})
+    assert_receive {:subagent_peek_sent, ^identity, receipt, {:error, :stale_child}}
+
+    updated = Composer.sent(submitted, identity, receipt, {:error, :stale_child})
+
+    assert {"old draft", _, false,
+            "That subagent belonged to a previous conversation. Draft kept."} =
+             Composer.presentation(updated.agent_connection.peek_composer, identity)
   end
 
   test "SubagentPeekBuilder shows host attribution in elapsed only for remote and mixed-host subagents" do

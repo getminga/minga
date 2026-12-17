@@ -102,6 +102,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.SessionStore
   alias MingaAgent.Subagent.Handle, as: SubagentHandle
   alias MingaAgent.Subagent.Launch, as: ChildLaunch
+  alias MingaAgent.Subagent.LaunchCustody
   alias MingaAgent.SubagentContext
   alias MingaAgent.ProjectRules
   alias MingaAgent.ShellRules
@@ -252,7 +253,9 @@ defmodule MingaAgent.Session do
           sandbox_fallback_announced?: boolean(),
           # The last shell command the sandbox blocked and what it was denied, so the card for its rerun says so.
           sandbox_denial: {String.t(), SandboxDenial.kind()} | nil,
-          runner_child_admission: {:ets.tid(), reference()} | nil,
+          runner_child_admission: LaunchCustody.admission() | nil,
+          runner_custody_writer: reference() | nil,
+          runner_provider_effect_key: reference() | nil,
           lifecycle_started?: boolean(),
           start_job_owner?: boolean(),
           child_replacement:
@@ -1178,18 +1181,25 @@ defmodule MingaAgent.Session do
     GenServer.call(session, {:await_children, ids, timeout_ms}, :infinity)
   end
 
-  @doc "Sends a child agent a message: within its current request while it works, or as a new request once it ended."
-  @spec message_child(GenServer.server(), ChildRecord.id(), String.t()) ::
+  @typedoc "The exact published child a user gesture selected, independent of reused ledger IDs."
+  @type child_action_target :: {ChildRecord.id(), String.t()}
+
+  @doc "Messages the exact published child: steer a working request or follow up once it ends."
+  @spec message_child(GenServer.server(), child_action_target(), String.t()) ::
           :ok
-          | {:error, :child_not_found | :child_starting | :child_busy | :child_session_gone}
-  def message_child(session, id, text) when is_binary(id) and is_binary(text) do
-    GenServer.call(session, {:message_child, id, text})
+          | {:error,
+             :stale_child | :child_not_found | :child_starting | :child_busy | :child_session_gone}
+  def message_child(session, {id, child_session_id} = target, text)
+      when is_binary(id) and is_binary(child_session_id) and is_binary(text) do
+    GenServer.call(session, {:message_child_at, target, text})
   end
 
-  @doc "Stops a child agent's current request. Its session stays, so it can be sent a follow-up."
-  @spec stop_child(GenServer.server(), ChildRecord.id()) ::
-          :ok | {:error, :child_not_found | :already_ended}
-  def stop_child(session, id) when is_binary(id), do: GenServer.call(session, {:stop_child, id})
+  @doc "Stops the current request of the exact published child selected by the caller."
+  @spec stop_child(GenServer.server(), child_action_target()) ::
+          :ok | {:error, :stale_child | :child_not_found | :already_ended}
+  def stop_child(session, {id, child_session_id} = target)
+      when is_binary(id) and is_binary(child_session_id),
+      do: GenServer.call(session, {:stop_child_at, target})
 
   @doc """
   Loads a previously saved session, replacing the current conversation history.
@@ -2261,6 +2271,8 @@ defmodule MingaAgent.Session do
       session_store_fault_injector: Keyword.get(opts, :session_store_fault_injector),
       session_manager: Keyword.get(opts, :session_manager),
       runner_child_admission: Keyword.get(opts, :runner_child_admission),
+      runner_custody_writer: Keyword.get(opts, :runner_custody_writer),
+      runner_provider_effect_key: nil,
       lifecycle_started?: is_nil(Keyword.get(opts, :runner_child_admission)),
       start_job_owner?: Keyword.get(opts, :start_job_owner?, true),
       child_replacement: nil,
@@ -2397,6 +2409,10 @@ defmodule MingaAgent.Session do
           {:noreply, state()} | {:stop, term(), state()}
   defp resume_replacement_call(state, request, from) do
     case dispatch_admitted_call(request, from, state) do
+      {:reply, {:error, _reason} = error, state} ->
+        GenServer.reply(from, error)
+        {:noreply, state |> resume_deferred_child_readiness() |> wake_for_job_notices()}
+
       {:reply, reply, state} ->
         GenServer.reply(from, reply)
         {:noreply, resume_deferred_child_readiness(state)}
@@ -2415,7 +2431,15 @@ defmodule MingaAgent.Session do
 
   defp fail_child_replacement(%{child_replacement: %{from: from}} = state) do
     GenServer.reply(from, {:error, :child_replacement_unavailable})
-    state |> cancel_child_replacement() |> resume_deferred_child_readiness()
+    resume_retained_child_conversation(state)
+  end
+
+  @spec resume_retained_child_conversation(state()) :: state()
+  defp resume_retained_child_conversation(state) do
+    state
+    |> cancel_child_replacement()
+    |> resume_deferred_child_readiness()
+    |> wake_for_job_notices()
   end
 
   @spec resume_deferred_child_readiness(state()) :: state()
@@ -2426,9 +2450,9 @@ defmodule MingaAgent.Session do
     end)
   end
 
-  @spec private_child?({:ets.tid(), reference()} | nil) :: boolean()
+  @spec private_child?(LaunchCustody.admission() | nil) :: boolean()
   defp private_child?(nil), do: false
-  defp private_child?(admission), do: not SessionManager.runner_child_active?(admission, self())
+  defp private_child?(admission), do: not LaunchCustody.active?(admission, self())
 
   @spec start_published_runner_child(state()) :: state()
   defp start_published_runner_child(%{lifecycle_started?: true} = state), do: state
@@ -2437,12 +2461,15 @@ defmodule MingaAgent.Session do
     state = maybe_start_job_owner(%{state | lifecycle_started?: true}, state.start_job_owner?)
     record_session_started(state)
 
-    if state.credentials_configured do
-      {state, _result} = maybe_start_provider_result(state)
-      state
-    else
-      state
-    end
+    state =
+      if state.credentials_configured do
+        {state, _result} = maybe_start_provider_result(state)
+        state
+      else
+        state
+      end
+
+    maybe_schedule_idle_gc(state)
   end
 
   @spec record_session_started(state()) :: EventLog.admission_result()
@@ -3022,7 +3049,7 @@ defmodule MingaAgent.Session do
        ) do
     with :ok <- live_admitted_invocation(state, invocation, worker),
          {:ok, request} <- child_tool_request(invocation, operation) do
-      session_call(request, from, state)
+      dispatch_child_tool_request(request, from, state)
     else
       {:error, :stale_invocation} = error -> {:reply, error, state}
     end
@@ -3071,18 +3098,16 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp session_call({:message_child, id, text}, _from, state) do
-    case Children.message(state.children, id, text, DateTime.utc_now()) do
-      {:ok, children} -> {:reply, :ok, %{state | children: children}}
-      {:error, _reason} = error -> {:reply, error, state}
-    end
+  defp session_call({:message_child_at, {id, _session_id} = target, text}, _from, state) do
+    if current_child_action?(state, target),
+      do: message_child_in_ledger(state, id, text),
+      else: {:reply, {:error, :stale_child}, state}
   end
 
-  defp session_call({:stop_child, id}, _from, state) do
-    case Children.stop(state.children, id, DateTime.utc_now()) do
-      {:ok, children} -> {:reply, :ok, wake_for_job_notices(%{state | children: children})}
-      {:error, _reason} = error -> {:reply, error, state}
-    end
+  defp session_call({:stop_child_at, {id, _session_id} = target}, _from, state) do
+    if current_child_action?(state, target),
+      do: stop_child_in_ledger(state, id),
+      else: {:reply, {:error, :stale_child}, state}
   end
 
   defp session_call({:cancel_job, job_id}, _from, state) do
@@ -6632,7 +6657,8 @@ defmodule MingaAgent.Session do
 
   def handle_info(
         {:runner_child_published, launch, manager, boot},
-        %{runner_child_admission: {_, launch} = admission, session_manager: manager} = state
+        %{runner_child_admission: {_, manager, launch} = admission, session_manager: manager} =
+          state
       )
       when is_pid(manager) and is_reference(boot) do
     if private_child?(admission) do
@@ -6866,7 +6892,7 @@ defmodule MingaAgent.Session do
         {:DOWN, monitor, :process, pid, _reason},
         %{child_replacement: %{monitor: monitor, from: {pid, _}}} = state
       ),
-      do: {:noreply, state |> cancel_child_replacement() |> resume_deferred_child_readiness()}
+      do: {:noreply, resume_retained_child_conversation(state)}
 
   def handle_info({:child_wait_timeout, key}, state) do
     {:noreply, %{state | children: Children.wait_timed_out(state.children, key)}}
@@ -6903,7 +6929,9 @@ defmodule MingaAgent.Session do
   end
 
   def handle_info({:timeout, timer_ref, :idle_gc}, state) do
-    handle_reclaim_timeout(state, timer_ref)
+    if private_child?(state.runner_child_admission),
+      do: {:noreply, state},
+      else: handle_reclaim_timeout(state, timer_ref)
   end
 
   def handle_info({:session_drain, mode, reply_to}, state)
@@ -6979,7 +7007,9 @@ defmodule MingaAgent.Session do
          }},
         %{provider: %ProviderLifecycle{id: id}} = state
       ) do
-    {:noreply, handle_external_provider_unloaded(state)}
+    if private_child?(state.runner_child_admission),
+      do: {:noreply, state},
+      else: {:noreply, handle_external_provider_unloaded(state)}
   end
 
   def handle_info(
@@ -6987,7 +7017,9 @@ defmodule MingaAgent.Session do
          %ProviderStatusChangedEvent{provider_id: id}},
         %{provider: %ProviderLifecycle{id: id}} = state
       ) do
-    {:noreply, refresh_external_model(state)}
+    if private_child?(state.runner_child_admission),
+      do: {:noreply, state},
+      else: {:noreply, refresh_external_model(state)}
   end
 
   def handle_info({:minga_event, :agent_provider_status_changed, _event}, state) do
@@ -10891,6 +10923,7 @@ defmodule MingaAgent.Session do
   defp start_job_owner(state) do
     epoch = state.job_epoch + 1
     {:ok, pid} = JobOwner.start_link(session: self(), epoch: epoch)
+    :ok = track_runner_writer(state, pid, :peer)
     ref = Process.monitor(pid)
     %{state | job_owner: pid, job_owner_ref: ref, job_epoch: epoch}
   end
@@ -11037,6 +11070,8 @@ defmodule MingaAgent.Session do
   # turn, an approval, a question or a failure is outstanding; an active turn receives them at
   # its next checkpoint dispatch instead.
   @spec wake_for_job_notices(state()) :: state()
+  defp wake_for_job_notices(%{child_replacement: %{}} = state), do: state
+
   defp wake_for_job_notices(state) do
     case pending_notices(state) do
       [] ->
@@ -11084,6 +11119,41 @@ defmodule MingaAgent.Session do
     Children.new(
       Keyword.get(opts, :child_runner_supervisor, MingaAgent.Subagent.RunnerSupervisor),
       Keyword.get(opts, :session_manager) || SessionManager
+    )
+  end
+
+  @spec dispatch_child_tool_request(term(), GenServer.from(), state()) ::
+          {:noreply, state()} | {:reply, term(), state()} | {:stop, term(), term(), state()}
+  defp dispatch_child_tool_request({:message_child, id, text}, _from, state),
+    do: message_child_in_ledger(state, id, text)
+
+  defp dispatch_child_tool_request({:stop_child, id}, _from, state),
+    do: stop_child_in_ledger(state, id)
+
+  defp dispatch_child_tool_request(request, from, state), do: session_call(request, from, state)
+
+  @spec message_child_in_ledger(state(), ChildRecord.id(), String.t()) ::
+          {:reply, term(), state()}
+  defp message_child_in_ledger(state, id, text) do
+    case Children.message(state.children, id, text, DateTime.utc_now()) do
+      {:ok, children} -> {:reply, :ok, %{state | children: children}}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  @spec stop_child_in_ledger(state(), ChildRecord.id()) :: {:reply, term(), state()}
+  defp stop_child_in_ledger(state, id) do
+    case Children.stop(state.children, id, DateTime.utc_now()) do
+      {:ok, children} -> {:reply, :ok, wake_for_job_notices(%{state | children: children})}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  @spec current_child_action?(state(), child_action_target()) :: boolean()
+  defp current_child_action?(state, {id, session_id}) do
+    match?(
+      {:ok, %ChildRecord{session_id: ^session_id, runner: runner}} when is_pid(runner),
+      Children.fetch(state.children, id)
     )
   end
 
@@ -11219,9 +11289,9 @@ defmodule MingaAgent.Session do
         children = Children.finish_runner_exit(children, receipt.runner, runner_exit)
         state = %{state | children: children}
 
-        if not is_nil(runner_exit) and is_nil(state.child_replacement),
-          do: wake_for_job_notices(state),
-          else: state
+        if is_nil(runner_exit),
+          do: state,
+          else: wake_for_job_notices(state)
 
       :stale ->
         state
@@ -11595,6 +11665,8 @@ defmodule MingaAgent.Session do
     do: maybe_schedule_idle_gc(state, state.turn_execution)
 
   @spec maybe_schedule_idle_gc(state(), TurnExecution.t()) :: state()
+  defp maybe_schedule_idle_gc(%{lifecycle_started?: false} = state, _execution), do: state
+
   defp maybe_schedule_idle_gc(state, execution) do
     enabled? = state.idle_gc_timeout_ms > 0
 
@@ -14046,6 +14118,8 @@ defmodule MingaAgent.Session do
 
   @spec start_provider_process(state()) :: {:ok, pid(), state()} | {:error, term(), state()}
   defp start_provider_process(state) do
+    state = rotate_runner_provider_effect_key(state)
+
     provider_opts =
       case {state.provider.module, state.session_manager} do
         {MingaAgent.Providers.Native, manager} ->
@@ -14054,6 +14128,7 @@ defmodule MingaAgent.Session do
           |> Keyword.put(:session_jobs?, true)
           |> Keyword.put(:session_worktree?, true)
           |> maybe_put_session_manager(manager)
+          |> maybe_put_runner_effect_authority(state)
 
         _provider ->
           external_start_opts(state)
@@ -14077,6 +14152,23 @@ defmodule MingaAgent.Session do
       {:stop, :launch_folder_changed} -> {:error, :launch_folder_changed, state}
       {:error, reason} -> {:error, reason, state}
     end
+  end
+
+  @spec rotate_runner_provider_effect_key(state()) :: state()
+  defp rotate_runner_provider_effect_key(%{runner_child_admission: nil} = state), do: state
+
+  defp rotate_runner_provider_effect_key(state),
+    do: %{state | runner_provider_effect_key: make_ref()}
+
+  @spec maybe_put_runner_effect_authority(keyword(), state()) :: keyword()
+  defp maybe_put_runner_effect_authority(opts, %{runner_child_admission: nil}), do: opts
+
+  defp maybe_put_runner_effect_authority(opts, state) do
+    Keyword.put(
+      opts,
+      :runner_effect_authority,
+      {state.runner_child_admission, state.runner_provider_effect_key}
+    )
   end
 
   # Read at every start, because `/new` and session loads change the id.
@@ -14937,6 +15029,9 @@ defmodule MingaAgent.Session do
   end
 
   @spec notify_provider_attachment(state(), pid()) :: :ok
+  defp notify_provider_attachment(%{runner_child_admission: {_, _, _}} = state, pid),
+    do: track_runner_writer(state, pid, {:provider, state.runner_provider_effect_key})
+
   defp notify_provider_attachment(state, pid) do
     if is_pid(state.session_manager) do
       send(state.session_manager, {:session_provider_attached, state.session_id, self(), pid})
@@ -14944,6 +15039,18 @@ defmodule MingaAgent.Session do
 
     :ok
   end
+
+  @spec track_runner_writer(state(), pid(), :peer | {:provider, reference()}) :: :ok
+  defp track_runner_writer(%{runner_child_admission: nil}, _writer, _kind), do: :ok
+
+  defp track_runner_writer(state, writer, kind),
+    do:
+      LaunchCustody.writer(
+        state.runner_child_admission,
+        state.runner_custody_writer,
+        writer,
+        kind
+      )
 
   @spec clear_provider_start_error(state()) :: state()
   defp clear_provider_start_error(state) do
@@ -17885,9 +17992,7 @@ defmodule MingaAgent.Session do
 
     case start_session_hook(state, payload) do
       {:ok, pid} ->
-        if is_pid(state.session_manager),
-          do: send(state.session_manager, {:session_start_hook, self(), pid})
-
+        :ok = track_runner_writer(state, pid, :peer)
         send(pid, :run_session_start_hook)
 
         :ok
@@ -18803,11 +18908,23 @@ defmodule MingaAgent.Session do
   defp maybe_notify_drain_settled(%{drain_mode: mode, drain_reply_to: reply_to} = state)
        when mode != nil and is_pid(reply_to) do
     state = flush_persistence_for_drain(state)
-    send(reply_to, {:session_drain_state, state.session_id, false})
+    notify_drain_settled(state, reply_to)
     state
   end
 
   defp maybe_notify_drain_settled(state), do: state
+
+  @spec notify_drain_settled(state(), pid()) :: :ok
+  defp notify_drain_settled(
+         %{runner_child_admission: {_, broker, _} = admission} = state,
+         broker
+       ),
+       do: LaunchCustody.session_drained(admission, state.runner_custody_writer)
+
+  defp notify_drain_settled(state, reply_to) do
+    send(reply_to, {:session_drain_state, state.session_id, false})
+    :ok
+  end
 
   @spec flush_persistence_for_drain(state()) :: state()
   defp flush_persistence_for_drain(state) do

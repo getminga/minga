@@ -19,6 +19,7 @@ defmodule MingaAgent.SessionManager do
   alias MingaAgent.SessionStore
   alias MingaAgent.Subagent.Handle
   alias MingaAgent.Subagent.Launch
+  alias MingaAgent.Subagent.LaunchCustody
 
   @task_conversation_limit 160
 
@@ -34,7 +35,7 @@ defmodule MingaAgent.SessionManager do
   @typedoc "Internal drain state when shutting down for an upgrade."
   @type drain_state :: %{
           strategy: drain_mode(),
-          pending: MapSet.t(String.t() | reference()),
+          pending: MapSet.t(String.t() | LaunchCustody.launch_key()),
           stop_fun: (-> term()),
           stopped?: boolean()
         }
@@ -52,6 +53,7 @@ defmodule MingaAgent.SessionManager do
           runner_launches: %{reference() => runner_launch()},
           runner_publications: %{reference() => runner_publication()},
           runner_admission: :ets.tid(),
+          custody_token: reference(),
           next_id: pos_integer(),
           session_supervisor: GenServer.server(),
           artifact_runtime: ArtifactRuntime.t() | nil,
@@ -79,11 +81,7 @@ defmodule MingaAgent.SessionManager do
          }
 
   @typedoc "The exact provisional checkout to discard after its child is quiescent."
-  @type runner_worktree_cleanup :: %{
-          path: String.t(),
-          branch: String.t(),
-          remove: (-> :ok | {:error, term()})
-        }
+  @type runner_worktree_cleanup :: LaunchCustody.checkout()
 
   @typep runner_launch :: %{
            receipt: Launch.t(),
@@ -98,10 +96,6 @@ defmodule MingaAgent.SessionManager do
            authority: reference(),
            ready_tag: reference() | nil,
            phase: :preparing | :prepared | :ready | :active | :retiring,
-           published?: boolean(),
-           effect: {:prepare | :stop | :discard, reference()} | nil,
-           discard: runner_worktree_cleanup() | nil,
-           discard_error: term(),
            handle: Handle.t() | nil
          }
 
@@ -161,6 +155,18 @@ defmodule MingaAgent.SessionManager do
             pid: pid(),
             reason: term()
           }
+
+    @doc "Announces the exact registered Session that stopped."
+    @spec broadcast(String.t(), pid(), term()) :: :ok
+    def broadcast(session_id, pid, reason) do
+      Minga.Buffer.clear_minga_cursors(session_id)
+
+      Minga.Events.broadcast(:agent_session_stopped, %__MODULE__{
+        session_id: session_id,
+        pid: pid,
+        reason: reason
+      })
+    end
   end
 
   defmodule SessionRestartedEvent do
@@ -182,7 +188,6 @@ defmodule MingaAgent.SessionManager do
   @restart_default_window_ms 60_000
   @metadata_listing_timeout_ms 4_500
   @runner_prepare_timeout_ms 30_000
-  @runner_cleanup_retry_ms 1_000
 
   # ── Public API ─────────────────────────────────────────────────────────────
 
@@ -387,14 +392,6 @@ defmodule MingaAgent.SessionManager do
     :ok
   end
 
-  @doc "Checks the hosting manager's local admission grant for an exact child PID."
-  @spec runner_child_active?({:ets.tid(), reference()}, pid()) :: boolean()
-  def runner_child_active?({table, ref}, pid) do
-    :ets.lookup(table, ref) == [{ref, pid}]
-  rescue
-    ArgumentError -> false
-  end
-
   @doc "Lists background sub-agents for a parent session pid, or all background sub-agents when parent is nil."
   @spec list_background_subagents(pid() | nil) :: [Handle.t()]
   def list_background_subagents(parent_session_pid \\ nil) do
@@ -577,6 +574,8 @@ defmodule MingaAgent.SessionManager do
   @spec init(keyword()) :: {:ok, state()}
   def init(opts) do
     :ok = :net_kernel.monitor_nodes(true)
+    session_supervisor = Keyword.get(opts, :session_supervisor, MingaAgent.Supervisor)
+    {:ok, runner_admission, custody_token} = LaunchCustody.bind(session_supervisor)
 
     {:ok,
      %{
@@ -590,9 +589,10 @@ defmodule MingaAgent.SessionManager do
        pending_stops: %{},
        runner_launches: %{},
        runner_publications: %{},
-       runner_admission: :ets.new(:runner_child_admission, [:protected, read_concurrency: true]),
+       runner_admission: runner_admission,
+       custody_token: custody_token,
        next_id: 1,
-       session_supervisor: Keyword.get(opts, :session_supervisor, MingaAgent.Supervisor),
+       session_supervisor: session_supervisor,
        artifact_runtime: Keyword.get(opts, :artifact_runtime),
        startup_task_supervisor:
          Keyword.get(opts, :startup_task_supervisor, Minga.Eval.TaskSupervisor),
@@ -641,6 +641,9 @@ defmodule MingaAgent.SessionManager do
       )
       when is_list(worker_pids) do
     case find_session_by_owner_pid(state.sessions, session_pid) do
+      {_session_id, %{runner_launch: ref}} when is_reference(ref) ->
+        {:reply, {:error, :provider_mismatch}, state}
+
       {session_id, entry} ->
         case register_effect_workers(entry, provider_pid, worker_pids) do
           {:ok, entry} ->
@@ -720,6 +723,7 @@ defmodule MingaAgent.SessionManager do
       state.background_subagents
       |> Map.values()
       |> filter_background_subagents(parent_session_pid)
+      |> Enum.filter(&discoverable_background_subagent?(state, &1))
       |> Enum.sort_by(& &1.started_at, {:asc, DateTime})
 
     {:reply, handles, state}
@@ -862,17 +866,24 @@ defmodule MingaAgent.SessionManager do
     end
   end
 
-  def handle_info({task_ref, {:runner_child_effect, ref, effect, result}}, state) do
-    Process.demonitor(task_ref, [:flush])
-    {:noreply, finish_runner_effect(state, ref, {effect, task_ref}, result)}
-  end
+  def handle_info(
+        {:launch_custody, token, {:prepared, {broker, ref}, result}},
+        %{custody_token: token} = state
+      )
+      when broker == self(),
+      do: {:noreply, runner_prepare_result(state, ref, result)}
 
-  def handle_info({:retry_runner_cleanup, ref}, state),
-    do: {:noreply, settle_runner_retirement(state, ref)}
+  def handle_info(
+        {:launch_custody, token, {:closed, {broker, ref} = key}},
+        %{custody_token: token} = state
+      ) do
+    state = if broker == self(), do: forget_runner_launch(state, ref), else: state
+    {:noreply, drop_drain_pending(state, key)}
+  end
 
   def handle_info({:session_provider_attached, _session_id, session_pid, provider_pid}, state) do
     case find_session_by_owner_pid(state.sessions, session_pid) do
-      {session_id, entry} ->
+      {session_id, %{runner_launch: nil} = entry} ->
         if is_reference(entry.provider_monitor_ref) do
           Process.demonitor(entry.provider_monitor_ref, [:flush])
         end
@@ -961,7 +972,7 @@ defmodule MingaAgent.SessionManager do
   defp handle_process_down(state, ref, pid, reason) do
     state = runner_publication_parent_down(state, ref, pid, reason)
 
-    case runner_launch_down(state, ref, pid, reason) do
+    case runner_launch_down(state, ref, pid) do
       {:ok, state} -> {:noreply, state}
       :unrelated -> handle_regular_process_down(state, ref, pid, reason)
     end
@@ -1036,10 +1047,7 @@ defmodule MingaAgent.SessionManager do
         reply_stopped_to_waiters(waiters)
 
         if entry.stop_pending? or waiters != [] do
-          broadcast_managed_stop(state, entry, session_id, pid, reason)
-          entry = reset_startup_delivery_after_down(entry, ref)
-          entry = %{entry | pid: nil, monitor_ref: nil, restart_state: nil, stop_pending?: true}
-          {:noreply, finish_pending_stop(state, session_id, entry)}
+          complete_requested_session_stop(state, session_id, entry, ref, pid, reason)
         else
           handle_session_process_down(state, session_id, entry, ref, pid, reason)
         end
@@ -1047,6 +1055,22 @@ defmodule MingaAgent.SessionManager do
       nil ->
         handle_provider_or_effect_worker_down(state, ref, pid)
     end
+  end
+
+  @spec complete_requested_session_stop(
+          state(),
+          String.t(),
+          session_entry(),
+          reference(),
+          pid(),
+          term()
+        ) ::
+          {:noreply, state()}
+  defp complete_requested_session_stop(state, id, entry, ref, pid, reason) do
+    if is_nil(entry.runner_launch), do: broadcast_session_stopped(id, pid, reason)
+    entry = reset_startup_delivery_after_down(entry, ref)
+    entry = %{entry | pid: nil, monitor_ref: nil, restart_state: nil, stop_pending?: true}
+    {:noreply, finish_pending_stop(state, id, entry)}
   end
 
   @spec handle_session_process_down(
@@ -1062,11 +1086,10 @@ defmodule MingaAgent.SessionManager do
          session_id,
          %{runner_launch: launch} = entry,
          _ref,
-         pid,
-         reason
+         _pid,
+         _reason
        )
        when is_reference(launch) do
-    broadcast_managed_stop(state, entry, session_id, pid, reason)
     entry = %{entry | pid: nil, monitor_ref: nil, stop_pending?: true}
     state = put_session_entry(state, session_id, entry)
     state = retire_runner_launch(state, launch)
@@ -1098,17 +1121,11 @@ defmodule MingaAgent.SessionManager do
     end
   end
 
-  @spec broadcast_managed_stop(state(), session_entry(), String.t(), pid(), term()) :: :ok
-  defp broadcast_managed_stop(state, entry, id, pid, reason) do
-    if published_session?(state, entry), do: broadcast_session_stopped(id, pid, reason)
-    :ok
-  end
-
   @spec published_session?(state(), session_entry()) :: boolean()
   defp published_session?(_state, %{runner_launch: nil}), do: true
 
-  defp published_session?(state, %{runner_launch: ref}),
-    do: match?(%{published?: true}, Map.get(state.runner_launches, ref))
+  defp published_session?(state, %{runner_launch: ref, pid: child}),
+    do: LaunchCustody.active?({state.runner_admission, self(), ref}, child)
 
   @spec handle_provider_or_effect_worker_down(state(), reference(), pid()) :: {:noreply, state()}
   defp handle_provider_or_effect_worker_down(state, ref, pid) do
@@ -1270,15 +1287,26 @@ defmodule MingaAgent.SessionManager do
         authority: make_ref(),
         ready_tag: nil,
         phase: :preparing,
-        published?: false,
-        effect: nil,
-        discard: discard,
-        discard_error: nil,
         handle: nil
       }
 
-      state = put_runner_launch(state, ref, launch)
-      {:noreply, start_runner_effect(state, ref, launch, :prepare, prepare)}
+      case LaunchCustody.prepare(
+             state.custody_token,
+             ref,
+             launch.deadline,
+             state.startup_task_supervisor,
+             prepare,
+             discard
+           ) do
+        :ok ->
+          {:noreply, put_runner_launch(state, ref, launch)}
+
+        {:error, _reason} = error ->
+          Process.cancel_timer(launch.timer)
+          Process.demonitor(launch.owner_ref, [:flush])
+          Process.demonitor(launch.parent_ref, [:flush])
+          {:reply, error, state}
+      end
     end
   end
 
@@ -1286,99 +1314,49 @@ defmodule MingaAgent.SessionManager do
   defp put_runner_launch(state, ref, launch),
     do: %{state | runner_launches: Map.put(state.runner_launches, ref, launch)}
 
-  @spec start_runner_effect(
-          state(),
-          reference(),
-          runner_launch(),
-          :prepare | :stop | :discard,
-          (-> term())
-        ) :: state()
-  defp start_runner_effect(state, ref, launch, effect, fun) do
-    task =
-      Task.Supervisor.async_nolink(state.startup_task_supervisor, fn ->
-        {:runner_child_effect, ref, effect, fun.()}
-      end)
+  @spec forget_runner_launch(state(), reference()) :: state()
+  defp forget_runner_launch(state, ref) do
+    case Map.pop(state.runner_launches, ref) do
+      {nil, _launches} ->
+        state
 
-    put_runner_launch(state, ref, %{launch | effect: {effect, task.ref}})
-  catch
-    :exit, reason ->
-      runner_effect_failure(state, ref, launch, effect, reason)
+      {launch, launches} ->
+        Process.cancel_timer(launch.timer)
+        Process.demonitor(launch.owner_ref, [:flush])
+        Process.demonitor(launch.parent_ref, [:flush])
+        %{state | runner_launches: launches}
+    end
   end
 
-  @spec runner_launch_down(state(), reference(), pid(), term()) :: {:ok, state()} | :unrelated
-  defp runner_launch_down(state, monitor, pid, reason) do
+  @spec runner_launch_down(state(), reference(), pid()) :: {:ok, state()} | :unrelated
+  defp runner_launch_down(state, monitor, pid) do
     case Enum.find(state.runner_launches, fn {_ref, launch} ->
            (launch.owner_ref == monitor and launch.receipt.runner == pid) or
-             (launch.parent_ref == monitor and launch.receipt.parent == pid) or
-             match?({_, ^monitor}, launch.effect)
+             (launch.parent_ref == monitor and launch.receipt.parent == pid)
          end) do
-      {ref, %{effect: {effect, ^monitor}} = launch} ->
-        {:ok, runner_effect_failure(state, ref, launch, effect, reason)}
-
-      {ref, _owner_or_parent} ->
-        {:ok, retire_runner_launch(state, ref)}
-
-      nil ->
-        :unrelated
+      {ref, _launch} -> {:ok, retire_runner_launch(state, ref)}
+      nil -> :unrelated
     end
   end
 
-  @spec finish_runner_effect(state(), reference(), {atom(), reference()}, term()) :: state()
-  defp finish_runner_effect(state, ref, {effect, _} = identity, result) do
+  @spec runner_prepare_result(state(), reference(), term()) :: state()
+  defp runner_prepare_result(state, ref, result) do
     case Map.get(state.runner_launches, ref) do
-      %{effect: ^identity} = launch ->
-        complete_runner_effect(state, ref, %{launch | effect: nil}, effect, result)
-
-      _stale ->
-        state
+      %{phase: :preparing} = launch -> finish_runner_prepare(state, ref, launch, result)
+      _closed -> state
     end
   end
 
-  @spec complete_runner_effect(state(), reference(), runner_launch(), atom(), term()) :: state()
-  defp complete_runner_effect(state, ref, %{phase: :preparing} = launch, :prepare, {:ok, opts}) do
-    if runner_prepare_live?(state, launch) do
-      start_runner_session(state, ref, launch, opts)
-    else
-      state |> put_runner_launch(ref, launch) |> retire_runner_launch(ref)
-    end
+  @spec finish_runner_prepare(state(), reference(), runner_launch(), term()) :: state()
+  defp finish_runner_prepare(state, ref, launch, {:ok, opts}) do
+    if runner_prepare_live?(state, launch),
+      do: start_runner_session(state, ref, launch, opts),
+      else: retire_runner_launch(state, ref)
   end
 
-  defp complete_runner_effect(state, ref, %{phase: :retiring} = launch, :prepare, _result),
-    do: state |> put_runner_launch(ref, launch) |> settle_runner_retirement(ref)
-
-  defp complete_runner_effect(state, ref, launch, :stop, result)
-       when result in [:ok, {:error, :not_found}] do
-    state = put_runner_launch(state, ref, launch)
-    if is_nil(launch.handle), do: settle_runner_retirement(state, ref), else: state
-  end
-
-  defp complete_runner_effect(state, ref, launch, :discard, :ok) do
-    Process.demonitor(launch.owner_ref, [:flush])
-    Process.demonitor(launch.parent_ref, [:flush])
-
-    %{state | runner_launches: Map.delete(state.runner_launches, ref)}
-    |> drop_drain_pending(ref)
-  end
-
-  defp complete_runner_effect(state, ref, launch, effect, {:error, reason}),
-    do: runner_effect_failure(state, ref, launch, effect, reason)
-
-  @spec runner_effect_failure(state(), reference(), runner_launch(), atom(), term()) :: state()
-  defp runner_effect_failure(state, ref, launch, :prepare, reason) do
+  defp finish_runner_prepare(state, ref, launch, {:error, reason}) do
     if launch.from, do: GenServer.reply(launch.from, {:error, reason})
-
-    state
-    |> put_runner_launch(ref, %{launch | from: nil, effect: nil})
-    |> retire_runner_launch(ref)
-  end
-
-  defp runner_effect_failure(state, ref, launch, _cleanup_effect, reason) do
-    if is_nil(launch.discard_error) do
-      Minga.Log.warning(:agent, "[SessionManager] Runner child cleanup must retry")
-    end
-
-    Process.send_after(self(), {:retry_runner_cleanup, ref}, @runner_cleanup_retry_ms)
-    put_runner_launch(state, ref, %{launch | effect: nil, discard_error: reason})
+    state |> put_runner_launch(ref, %{launch | from: nil}) |> retire_runner_launch(ref)
   end
 
   @spec runner_prepare_live?(state(), runner_launch()) :: boolean()
@@ -1389,7 +1367,7 @@ defmodule MingaAgent.SessionManager do
   defp start_runner_session(state, ref, launch, opts) do
     opts =
       opts
-      |> Keyword.put(:runner_child_admission, {state.runner_admission, ref})
+      |> Keyword.put(:runner_child_admission, {state.runner_admission, self(), ref})
       |> background_session_opts(state.background_provider_opts)
 
     case start_managed_session(state, opts) do
@@ -1419,10 +1397,10 @@ defmodule MingaAgent.SessionManager do
         })
 
       {:existing, _id, _pid, state} ->
-        runner_effect_failure(state, ref, launch, :prepare, :session_already_exists)
+        finish_runner_prepare(state, ref, launch, {:error, :session_already_exists})
 
       {:error, reason} ->
-        runner_effect_failure(state, ref, launch, :prepare, reason)
+        finish_runner_prepare(state, ref, launch, {:error, reason})
     end
   end
 
@@ -1468,9 +1446,9 @@ defmodule MingaAgent.SessionManager do
        ) do
     case exact_prepared_launch(state, receipt, handle) do
       %{phase: :ready, authority: ^authority, ready_tag: ^tag} = launch ->
-        if runner_prepare_live?(state, launch) do
+        if runner_prepare_live?(state, launch) and
+             LaunchCustody.publish(state.custody_token, ref, child) == :ok do
           Process.cancel_timer(launch.timer)
-          :ets.insert(state.runner_admission, {ref, child})
           boot = make_ref()
           send(child, {:runner_child_published, ref, self(), boot})
 
@@ -1483,7 +1461,7 @@ defmodule MingaAgent.SessionManager do
           }
 
           state
-          |> put_runner_launch(ref, %{launch | phase: :active, published?: true, discard: nil})
+          |> put_runner_launch(ref, %{launch | phase: :active})
           |> put_runner_publication(ref, publication)
           |> register_background_subagent(handle)
         else
@@ -1548,7 +1526,8 @@ defmodule MingaAgent.SessionManager do
           state()
   defp refuse_uncommitted_runner_publication(state, %Launch{ref: ref} = receipt, authority, tag) do
     case Map.get(state.runner_launches, ref) do
-      %{receipt: ^receipt, authority: ^authority, ready_tag: ^tag, published?: false} ->
+      %{receipt: ^receipt, authority: ^authority, ready_tag: ^tag, phase: phase}
+      when phase in [:ready, :retiring] ->
         reply_runner_finalization(receipt, authority, tag, {:error, :retired_child})
         retire_runner_launch(state, ref)
 
@@ -1602,7 +1581,7 @@ defmodule MingaAgent.SessionManager do
 
       {:ok, launch} ->
         Process.cancel_timer(launch.timer)
-        :ets.delete(state.runner_admission, ref)
+        :ok = LaunchCustody.revoke(state.custody_token, ref)
         if launch.from, do: GenServer.reply(launch.from, {:error, :retired_child})
 
         state = finish_runner_publication(state, ref)
@@ -1633,32 +1612,26 @@ defmodule MingaAgent.SessionManager do
   @spec settle_runner_retirement(state(), reference()) :: state()
   defp settle_runner_retirement(state, ref) do
     case Map.get(state.runner_launches, ref) do
-      %{phase: :retiring, effect: nil, handle: nil, discard: %{remove: remove}} = launch ->
-        start_runner_effect(state, ref, launch, :discard, remove)
+      %{phase: :retiring, receipt: %{child: child}} ->
+        if is_pid(child) and owner_has_staged_identity_commit?(state, child),
+          do: state,
+          else: request_custody_retirement(state, ref, child)
 
-      %{phase: :retiring, effect: nil, handle: nil} = launch ->
-        complete_runner_effect(state, ref, launch, :discard, :ok)
-
-      %{phase: :retiring, effect: nil, receipt: %{child: child}} = launch ->
-        stop_runner_session(state, ref, launch, child)
-
-      _waiting ->
+      _closed ->
         state
     end
   end
 
-  @spec stop_runner_session(state(), reference(), runner_launch(), pid()) :: state()
-  defp stop_runner_session(state, ref, launch, child) do
-    with false <- owner_has_staged_identity_commit?(state, child),
-         {id, %{runner_launch: ^ref} = entry} <- find_session_by_pid(state.sessions, child) do
-      supervisor = state.session_supervisor
-      state = put_session_entry(state, id, %{entry | stop_pending?: true})
+  @spec request_custody_retirement(state(), reference(), pid() | nil) :: state()
+  defp request_custody_retirement(state, ref, child) do
+    :ok = LaunchCustody.retire(state.custody_token, ref)
 
-      start_runner_effect(state, ref, launch, :stop, fn ->
-        MingaAgent.Supervisor.stop_session(supervisor, child)
-      end)
-    else
-      _waiting -> state
+    case find_session_by_pid(state.sessions, child) do
+      {id, %{runner_launch: ^ref} = entry} ->
+        put_session_entry(state, id, %{entry | stop_pending?: true})
+
+      _gone ->
+        state
     end
   end
 
@@ -1670,23 +1643,10 @@ defmodule MingaAgent.SessionManager do
     end
   end
 
-  @spec finish_runner_session_stop(state(), reference() | nil) :: state()
-  defp finish_runner_session_stop(state, nil), do: state
-
-  defp finish_runner_session_stop(state, ref) do
-    case Map.fetch(state.runner_launches, ref) do
-      {:ok, launch} ->
-        state |> put_runner_launch(ref, %{launch | handle: nil}) |> settle_runner_retirement(ref)
-
-      :error ->
-        state
-    end
-  end
-
   @spec runner_launch_ref(keyword()) :: reference() | nil
   defp runner_launch_ref(opts) do
     case Keyword.get(opts, :runner_child_admission) do
-      {_table, ref} -> ref
+      {_table, _broker, ref} -> ref
       nil -> nil
     end
   end
@@ -1695,9 +1655,18 @@ defmodule MingaAgent.SessionManager do
   defp discoverable_session?(state, %{runner_launch: ref, pid: pid} = entry)
        when is_reference(ref),
        do:
-         active_session_entry?(entry) and runner_child_active?({state.runner_admission, ref}, pid)
+         active_session_entry?(entry) and
+           LaunchCustody.active?({state.runner_admission, self(), ref}, pid)
 
   defp discoverable_session?(_state, entry), do: active_session_entry?(entry)
+
+  @spec discoverable_background_subagent?(state(), Handle.t()) :: boolean()
+  defp discoverable_background_subagent?(state, %Handle{session_id: id, pid: pid}) do
+    case Map.get(state.sessions, id) do
+      %{pid: ^pid} = entry -> discoverable_session?(state, entry)
+      _gone -> false
+    end
+  end
 
   @spec discoverable_session_value(state(), String.t(), :pid | :token) ::
           {:ok, pid() | String.t()} | {:error, :not_found}
@@ -1784,8 +1753,7 @@ defmodule MingaAgent.SessionManager do
     with :ok <- check_task_conversation_capacity(state, session_opts),
          {:ok, token} <-
            session_token_for_start(session_id, supplied_token, session_opts),
-         {:ok, pid} <-
-           MingaAgent.Supervisor.start_session(state.session_supervisor, session_opts) do
+         {:ok, pid} <- start_session_process(state, session_opts) do
       ref = Process.monitor(pid)
 
       entry = %{
@@ -1813,6 +1781,14 @@ defmodule MingaAgent.SessionManager do
       end
 
       {:ok, session_id, pid, new_state}
+    end
+  end
+
+  @spec start_session_process(state(), keyword()) :: {:ok, pid()} | {:error, term()}
+  defp start_session_process(state, opts) do
+    case runner_launch_ref(opts) do
+      nil -> MingaAgent.Supervisor.start_session(state.session_supervisor, opts)
+      ref -> LaunchCustody.start_session(state.custody_token, ref, opts)
     end
   end
 
@@ -2101,6 +2077,9 @@ defmodule MingaAgent.SessionManager do
       }
 
       sessions = state.sessions |> Map.delete(source_id) |> Map.put(target_id, rekeyed_entry)
+
+      if entry.runner_launch,
+        do: LaunchCustody.rekey(state.custody_token, entry.runner_launch, target_id)
 
       new_state = %{
         state
@@ -2483,8 +2462,7 @@ defmodule MingaAgent.SessionManager do
   defp finish_pending_stop(state, session_id, entry) do
     case {entry.pid, entry.provider_pid, map_size(entry.effect_worker_refs)} do
       {nil, nil, 0} ->
-        state = remove_session(state, session_id)
-        finish_runner_session_stop(state, entry.runner_launch)
+        remove_session(state, session_id)
 
       _generation_still_running ->
         put_session_entry(state, session_id, entry)
@@ -3261,12 +3239,7 @@ defmodule MingaAgent.SessionManager do
 
   @spec broadcast_session_stopped(String.t(), pid(), term()) :: :ok
   defp broadcast_session_stopped(session_id, pid, reason) do
-    Minga.Buffer.clear_minga_cursors(session_id)
-
-    Minga.Events.broadcast(
-      :agent_session_stopped,
-      %SessionStoppedEvent{session_id: session_id, pid: pid, reason: reason}
-    )
+    SessionStoppedEvent.broadcast(session_id, pid, reason)
   end
 
   @spec broadcast_session_restarted(String.t(), pid(), pid(), term()) :: :ok
@@ -3344,13 +3317,13 @@ defmodule MingaAgent.SessionManager do
     live_sessions =
       state.sessions
       |> Enum.filter(fn {_id, entry} ->
-        active_session_entry?(entry) and is_pid(entry.pid) and not entry.stop_pending?
+        discoverable_session?(state, entry) and is_pid(entry.pid) and not entry.stop_pending?
       end)
 
     provisional =
       for {ref, launch} <- state.runner_launches, launch.phase != :active, do: ref
 
-    pending = MapSet.new(provisional)
+    pending = MapSet.new(LaunchCustody.drain(state.custody_token))
     pending = Enum.reduce(live_sessions, pending, fn {id, _entry}, acc -> MapSet.put(acc, id) end)
 
     drain = %{
@@ -3375,7 +3348,7 @@ defmodule MingaAgent.SessionManager do
     end)
   end
 
-  @spec drop_drain_pending(state(), String.t() | reference()) :: state()
+  @spec drop_drain_pending(state(), String.t() | LaunchCustody.launch_key()) :: state()
   defp drop_drain_pending(%{drain: nil} = state, _session_id), do: state
 
   defp drop_drain_pending(%{drain: %{} = drain} = state, session_id) do

@@ -22,6 +22,7 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
           | {:move, :left | :right | :up | :down}
   @typep draft :: %{
            text: Document.t(),
+           action: {pid(), Session.child_action_target()} | nil,
            submission: {reference(), String.t()} | nil,
            notice: String.t() | nil
          }
@@ -139,8 +140,17 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
   @spec draft(State.t(), Subagent.identity()) :: draft()
   defp draft(state, identity) do
     case Map.fetch(state.agent_connection.peek_composer.drafts, identity) do
-      {:ok, draft} -> draft
-      :error -> %{text: Document.new(), submission: nil, notice: nil}
+      {:ok, %{text: text, submission: nil} = draft} ->
+        if Document.content(text) == "",
+          do: %{draft | action: Tasks.child_action(state.agent_connection.tasks, identity)},
+          else: draft
+
+      {:ok, draft} ->
+        draft
+
+      :error ->
+        action = Tasks.child_action(state.agent_connection.tasks, identity)
+        %{text: Document.new(), action: action, submission: nil, notice: nil}
     end
   end
 
@@ -170,10 +180,10 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
     else
       token = make_ref()
       editor = self()
-      parent = Tasks.parent_session(state.agent_connection.tasks, identity)
+      action = draft.action
 
       work = fn ->
-        send(editor, {:subagent_peek_sent, identity, token, deliver(parent, identity, text)})
+        send(editor, {:subagent_peek_sent, identity, token, deliver(action, text)})
       end
 
       case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
@@ -186,11 +196,11 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
     end
   end
 
-  @spec deliver(pid() | nil, Subagent.identity(), String.t()) :: term()
-  defp deliver(nil, _identity, _content), do: {:error, :subagent_unavailable}
+  @spec deliver({pid(), Session.child_action_target()} | nil, String.t()) :: term()
+  defp deliver(nil, _content), do: {:error, :subagent_unavailable}
 
-  defp deliver(parent, {_parent_task, child_id}, content) do
-    Session.message_child(parent, child_id, content)
+  defp deliver({parent, target}, content) do
+    Session.message_child(parent, target, content)
   catch
     :exit, _reason -> {:error, :subagent_unavailable}
   end
@@ -212,6 +222,9 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
     do: %{draft | submission: nil, notice: refusal(reason)}
 
   @spec refusal(term()) :: String.t()
+  defp refusal(:stale_child),
+    do: "That subagent belonged to a previous conversation. Draft kept."
+
   defp refusal(:child_starting),
     do: "The subagent is still starting. Draft kept."
 

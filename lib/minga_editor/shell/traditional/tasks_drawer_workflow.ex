@@ -1008,7 +1008,9 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
       %Entry{parent: parent, spawn: %{child_id: child_id}}
       when is_pid(parent) and node(parent) == node() and is_binary(child_id) ->
-        case Session.stop_child(parent, child_id) do
+        {child_session_id, _request_id} = target
+
+        case Session.stop_child(parent, {child_id, child_session_id}) do
           :ok -> NoticeWorkflow.publish(state, "Stopping #{child_id}...")
           {:error, _other} -> NoticeWorkflow.publish(state, "That agent is no longer running")
         end

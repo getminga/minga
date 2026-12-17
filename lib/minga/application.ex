@@ -178,6 +178,7 @@ defmodule Minga.Application do
           []
         else
           [
+            MingaAgent.Subagent.LaunchCustody,
             {Minga.Services.Supervisor, startup_directory: startup_workspace_directory()},
             MingaAgent.Tools.SandboxPlaceholders,
             MingaAgent.Supervisor,

@@ -79,7 +79,7 @@ defmodule Minga.Git.System do
   end
 
   @impl true
-  @spec remove_worktree(String.t(), String.t(), keyword()) :: :ok | {:error, String.t()}
+  @spec remove_worktree(String.t(), String.t(), keyword()) :: Minga.Git.Backend.worktree_removal()
   def remove_worktree(git_root, worktree_path, opts \\ []) do
     case Keyword.fetch(opts, :owned_branch) do
       {:ok, {branch, oid, created?}} ->
@@ -109,7 +109,7 @@ defmodule Minga.Git.System do
   end
 
   @spec remove_owned_worktree(String.t(), String.t(), String.t(), String.t(), boolean()) ::
-          :ok | {:error, String.t()}
+          Minga.Git.Backend.worktree_removal()
   defp remove_owned_worktree(root, path, ref, oid, created?) do
     with {:ok, records} <- read_worktree_records(root) do
       case registered_worktree_branch(records, Path.expand(path)) do
@@ -120,17 +120,74 @@ defmodule Minga.Git.System do
           discard_without_checkout(root, path, records, ref, oid, created?)
 
         _other_branch ->
-          {:error, "worktree is not on the owned branch"}
+          {:preserved, :not_owned}
       end
     end
   end
 
   @spec remove_registered_checkout(String.t(), String.t(), String.t(), String.t()) ::
-          :ok | {:error, String.t()}
+          Minga.Git.Backend.worktree_removal()
   defp remove_registered_checkout(root, path, ref, oid) do
-    with :ok <- run_worktree_remove(root, ["worktree", "remove", "--", path]),
+    with :ok <- remove_clean_checkout(root, path, ref),
          {:ok, remaining} <- read_worktree_records(root) do
       discard_owned_ref(root, remaining, ref, oid)
+    end
+  end
+
+  @spec remove_clean_checkout(String.t(), String.t(), String.t()) ::
+          Minga.Git.Backend.worktree_removal()
+  defp remove_clean_checkout(root, path, "refs/heads/" <> branch) do
+    with :ok <- check_checkout_contents(path, branch) do
+      case run_worktree_remove(root, ["worktree", "remove", "--", path]) do
+        :ok ->
+          :ok
+
+        {:error, _reason} = error ->
+          classify_remove_failure(path, branch, error)
+      end
+    end
+  end
+
+  @spec classify_remove_failure(String.t(), String.t(), {:error, String.t()}) ::
+          Minga.Git.Backend.worktree_removal()
+  defp classify_remove_failure(path, branch, error) do
+    case check_checkout_contents(path, branch) do
+      :ok -> error
+      {:preserved, _reason} = preserved -> preserved
+    end
+  end
+
+  @spec check_checkout_contents(String.t(), String.t()) ::
+          :ok | {:preserved, Minga.Git.Backend.worktree_preservation()}
+  defp check_checkout_contents(path, branch) do
+    args = [
+      "--no-optional-locks",
+      "status",
+      "--porcelain=v2",
+      "--branch",
+      "-z",
+      "--untracked-files=all",
+      "--ignored=matching",
+      "--ignore-submodules=none"
+    ]
+
+    with {:ok, %{type: :directory}} <- File.lstat(path),
+         {output, 0} <- git_cmd(args, cd: path, stderr_to_stdout: true) do
+      classify_worktree_contents(output, "# branch.head " <> branch)
+    else
+      _unverified -> {:preserved, :uncertain}
+    end
+  end
+
+  @spec classify_worktree_contents(binary(), binary()) ::
+          :ok | {:preserved, Minga.Git.Backend.worktree_preservation()}
+  defp classify_worktree_contents(output, expected_head) do
+    entries = :binary.split(output, <<0>>, [:global, :trim_all])
+
+    cond do
+      expected_head not in entries -> {:preserved, :not_owned}
+      Enum.any?(entries, &(not String.starts_with?(&1, "# branch."))) -> {:preserved, :modified}
+      true -> :ok
     end
   end
 
@@ -142,13 +199,14 @@ defmodule Minga.Git.System do
           String.t(),
           boolean()
         ) ::
-          :ok | {:error, String.t()}
+          Minga.Git.Backend.worktree_removal()
   defp discard_without_checkout(root, path, records, ref, oid, created?) do
     # Without proof that the branch was created, it could be the cause of a failed -b.
     case File.lstat(path) do
       {:error, :enoent} when created? -> discard_owned_ref(root, records, ref, oid)
       {:error, :enoent} -> :ok
-      _unowned_path -> {:error, "worktree path exists without the owned Git checkout"}
+      {:ok, _unowned_path} -> {:preserved, :not_owned}
+      {:error, reason} -> {:error, "worktree path unavailable: #{:file.format_error(reason)}"}
     end
   end
 

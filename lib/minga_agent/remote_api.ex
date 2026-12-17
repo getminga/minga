@@ -292,7 +292,8 @@ defmodule MingaAgent.RemoteAPI do
 
   defp runner_worktree_cleanup(_shared_workdir, _opts), do: nil
 
-  @spec discard_owned_checkout(map(), keyword()) :: :ok | {:error, term()}
+  @spec discard_owned_checkout(map(), keyword()) ::
+          MingaAgent.Subagent.LaunchCustody.checkout_outcome()
   defp discard_owned_checkout(plan, opts) do
     with {:ok, ownership} <- read_checkout_ownership(plan),
          :ok <- remove_provisional_worktree(plan, opts, ownership),
@@ -304,6 +305,7 @@ defmodule MingaAgent.RemoteAPI do
       end
     else
       :unreserved -> :ok
+      {:preserved, _reason} = preserved -> preserved
       {:error, _reason} = error -> error
     end
   end
@@ -336,7 +338,7 @@ defmodule MingaAgent.RemoteAPI do
   defp checkout_creation(_foreign_marker, _nonce), do: :unreserved
 
   @spec remove_provisional_worktree(map(), keyword(), {String.t(), boolean()}) ::
-          :ok | {:error, term()}
+          MingaAgent.Subagent.LaunchCustody.checkout_outcome()
   defp remove_provisional_worktree(plan, opts, {oid, created?}) do
     remove = Keyword.get(opts, :remove_worktree_fun, &Git.remove_worktree/3)
 
