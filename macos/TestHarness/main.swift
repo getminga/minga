@@ -152,16 +152,6 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         if let empty { result["empty"] = emptyListJSON(empty) }
         return result
 
-    case .guiCompletion(let visible, let anchorRow, let anchorCol, let selectedIndex, let selectedItemID, let items, _, let totalCount, let matchedCount, let incomplete, let generation):
-        let itemArray = items.map { i -> [String: Any] in
-            ["id": i.id, "source": i.source, "label": i.label, "detail": i.detail, "kind": Int(i.kind.rawValue), "match_ranges": i.matchRanges.map { ["start": Int($0.start), "length": Int($0.length)] }]
-        }
-        return ["type": "gui_completion", "visible": visible, "anchor_row": Int(anchorRow), "anchor_col": Int(anchorCol), "selected_index": Int(selectedIndex), "selected_item_id": selectedItemID, "items": itemArray, "total_count": Int(totalCount), "matched_count": Int(matchedCount), "incomplete": incomplete, "generation": Int(generation)]
-
-    case .guiCompletionSelection(let generation, let selectedItemID, let documentation):
-        let lines = documentation.map { line in line.segments.map { $0.text }.joined() }
-        return ["type": "gui_completion_selection", "generation": Int(generation), "selected_item_id": selectedItemID, "documentation": lines]
-
     case .guiMenuBar(let items):
         let decoded = items.map { item -> [String: Any] in
             ["path": item.path, "label": item.label, "section": item.section, "kind": Int(item.kind),

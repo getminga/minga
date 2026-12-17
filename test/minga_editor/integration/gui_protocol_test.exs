@@ -12,12 +12,10 @@ defmodule Minga.Integration.GUIProtocolTest do
 
   alias Minga.Frontend.Adapter.GUI
   alias Minga.Frontend.Adapter.GUI.Caches
-  alias Minga.Frontend.Adapter.GUI.CompletionEncoder
   alias Minga.Frontend.Adapter.GUI.FileTreeEncoder
   alias Minga.Frontend.Adapter.GUI.ThemeEncoder
   alias Minga.Frontend.Adapter.GUI.WindowEncoder
   alias Minga.Protocol.Opcodes
-  alias Minga.RenderModel.UI.Completion
   alias Minga.RenderModel.UI.FileTree
   alias Minga.RenderModel.UI.FileTree.Editing
   alias Minga.RenderModel.UI.FileTree.Flags
@@ -682,7 +680,6 @@ defmodule Minga.Integration.GUIProtocolTest do
 
       cases = [
         {"gui_agent_chat", encode_gui_agent_chat(%{visible: false})},
-        {"gui_completion", CompletionEncoder.encode_command(%Completion{})},
         {"gui_output_drawer", output_cmd}
       ]
 
@@ -844,116 +841,6 @@ defmodule Minga.Integration.GUIProtocolTest do
       assert decoded["line_count"] == 7_000
       assert decoded["retain_overrides"] == false
       assert Enum.map(decoded["entries"], & &1["buf_line"]) == Enum.to_list(0..6_999)
-    end
-  end
-
-  describe "gui_completion visible" do
-    test "round-trips visible completion with items", %{harness: harness} do
-      comp = %Minga.Editing.Completion{
-        items: [],
-        filtered: [
-          %{
-            label: "def",
-            kind: :keyword,
-            insert_text: "def",
-            filter_text: "def",
-            detail: "keyword",
-            documentation: "",
-            sort_text: "def",
-            text_edit: nil,
-            additional_text_edits: [],
-            deprecated: false,
-            preselect: false,
-            data: nil,
-            commit_characters: []
-          },
-          %{
-            label: "defmodule",
-            kind: :keyword,
-            insert_text: "defmodule",
-            filter_text: "defmodule",
-            detail: "keyword",
-            documentation: "",
-            sort_text: "defmodule",
-            text_edit: nil,
-            additional_text_edits: [],
-            deprecated: false,
-            preselect: false,
-            data: nil,
-            commit_characters: []
-          }
-        ],
-        selected: 0,
-        trigger_position: {5, 0},
-        max_visible: 10
-      }
-
-      {visible_items, selected_offset} = Minga.Editing.Completion.visible_items(comp)
-
-      model = %Completion{
-        visible?: true,
-        generation: 42,
-        cursor_row: 5,
-        cursor_col: 0,
-        selected_offset: selected_offset,
-        selected_item_id: "def-id",
-        documentation: [
-          %Minga.RenderModel.UI.HoverPopup.Line{
-            line_type: :text,
-            segments: [
-              %Minga.RenderModel.UI.HoverPopup.Segment{text: "Defines a function.", style: :plain}
-            ]
-          },
-          %Minga.RenderModel.UI.HoverPopup.Line{
-            line_type: :code,
-            segments: [
-              %Minga.RenderModel.UI.HoverPopup.Segment{text: "def name, do: :ok", style: :code}
-            ]
-          }
-        ],
-        total_count: 12,
-        matched_count: 2,
-        incomplete?: true,
-        items:
-          Enum.with_index(visible_items, fn item, index ->
-            %Completion.Item{
-              id: if(index == 0, do: "def-id", else: "defmodule-id"),
-              source: "elixir-ls",
-              kind: item.kind,
-              label: item.label,
-              detail: item.detail || "",
-              match_ranges: [%{start: 0, length: 3}]
-            }
-          end)
-      }
-
-      cmd = CompletionEncoder.encode_command(model)
-      decoded = round_trip(harness, cmd, "gui_completion")
-
-      assert decoded["type"] == "gui_completion"
-      assert decoded["visible"] == true
-      assert decoded["anchor_row"] == 5
-      assert decoded["anchor_col"] == 0
-      assert decoded["selected_index"] == 0
-      assert decoded["selected_item_id"] == "def-id"
-      assert Enum.count(decoded["items"]) == 2
-      first = hd(decoded["items"])
-      assert first["label"] == "def"
-      assert first["id"] == "def-id"
-      assert first["source"] == "elixir-ls"
-      assert first["match_ranges"] == [%{"start" => 0, "length" => 3}]
-      assert decoded["total_count"] == 12
-      assert decoded["matched_count"] == 2
-      assert decoded["incomplete"] == true
-      assert decoded["generation"] == 42
-
-      selection = CompletionEncoder.encode_selection_command(model)
-
-      assert %{
-               "generation" => 42,
-               "selected_item_id" => "def-id",
-               "documentation" => ["Defines a function.", "def name, do: :ok"]
-             } = round_trip(harness, selection, "gui_completion_selection")
     end
   end
 

@@ -30,11 +30,10 @@ package extension GUIFrameImpact {
         case .guiSubagentPeek, .guiSubagentPeekTranscript:
             return .editor
 
-        case .guiCompletion, .guiCompletionSelection, .guiHoverPopup, .guiHoverAction,
-             .guiSignatureHelp, .guiExtensionOverlay:
+        case .guiExtensionOverlay:
             return .editorOverlay
 
-        case .guiFloatPopup, .guiNotifications, .guiExtensionRuntime, .protocolError:
+        case .guiNotifications, .guiExtensionRuntime, .protocolError:
             return .windowOverlay
 
         case .guiFileTree, .guiFileTreeSelection, .guiObservatory,
@@ -215,55 +214,7 @@ struct PreparedSubagentPeekUpdate {
     let transcript: AgentTranscriptSnapshot?
 }
 
-struct PreparedHoverPopupPayload: Sendable {
-    let visible: Bool
-    let anchorRow: UInt16
-    let anchorCol: UInt16
-    let focused: Bool
-    let scrollOffset: UInt16
-    let lines: [Wire.HoverLine]
-}
-
-/// One transaction-local hover presentation update. Popup and action commands
-/// are paired here so protocol arrival order cannot create owner state.
-struct PreparedHoverPopupUpdate: Sendable {
-    let payload: PreparedHoverPopupPayload?
-    let action: Wire.HoverOffer?
-}
-
-struct PreparedOverlayUpdates: Sendable {
-    let commands: [RenderCommand]
-    let hoverPopup: PreparedHoverPopupUpdate?
-
-    init(commands: [RenderCommand]) {
-        var ordinaryCommands: [RenderCommand] = []
-        var hoverPayload: PreparedHoverPopupPayload?
-        var hoverAction: Wire.HoverOffer?
-
-        for command in commands {
-            switch command {
-            case .guiHoverPopup(let visible, let anchorRow, let anchorCol, let focused, let scrollOffset, let lines):
-                hoverPayload = PreparedHoverPopupPayload(
-                    visible: visible,
-                    anchorRow: anchorRow,
-                    anchorCol: anchorCol,
-                    focused: focused,
-                    scrollOffset: scrollOffset,
-                    lines: lines
-                )
-            case .guiHoverAction(let offer):
-                hoverAction = offer
-            default:
-                ordinaryCommands.append(command)
-            }
-        }
-
-        self.commands = ordinaryCommands
-        self.hoverPopup = hoverPayload == nil && hoverAction == nil
-            ? nil
-            : PreparedHoverPopupUpdate(payload: hoverPayload, action: hoverAction)
-    }
-}
+struct PreparedOverlayUpdates: Sendable { let commands: [RenderCommand] }
 struct PreparedResourceUpdates: Sendable { let commands: [RenderCommand] }
 struct PreparedFocusUpdates: Sendable { let commands: [RenderCommand] }
 struct PreparedMetadataUpdates: Sendable { let commands: [RenderCommand] }
@@ -611,9 +562,7 @@ struct PreparedFrameTransactionBuilder {
                 weight: resourceWeight, domain: .focus
             )
 
-        case .guiCompletion, .guiCompletionSelection,
-             .guiAgentChat, .guiHoverPopup, .guiHoverAction,
-             .guiSignatureHelp, .guiFloatPopup, .guiExtensionOverlay,
+        case .guiAgentChat, .guiExtensionOverlay,
              .guiEmptyState, .protocolError:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
@@ -1150,7 +1099,6 @@ private extension RenderCommand {
         case .guiFileTree: 13
         case .guiFileTreeSelection: 14
         case .guiObservatory: 15
-        case .guiCompletion: 16
         case .guiAgentChat: 22
         case .guiAgentTranscript: 23
         case .guiGutterSeparator: 24
@@ -1162,10 +1110,6 @@ private extension RenderCommand {
         case .guiWindowViewportDelta: 30
         case .guiWindowRowsDelta: 31
         case .guiResidentSemantics: 63
-        case .guiHoverPopup: 34
-        case .guiHoverAction: 35
-        case .guiSignatureHelp: 36
-        case .guiFloatPopup: 37
         case .clipboardWrite: 38
         case .guiIndentGuides: 39
         case .guiLineSpacing: 40
@@ -1184,7 +1128,6 @@ private extension RenderCommand {
         case .presentationTarget: 57
         case .presentationOperation: 58
         case .guiRequest: 59
-        case .guiCompletionSelection: 60
         case .guiTextPresentation: 62
         case .agentDesktopNotification: 66
         case .guiMenuBar: 68

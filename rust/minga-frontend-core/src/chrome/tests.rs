@@ -15,15 +15,16 @@ use minga_wire::generated::enums::{
     FrameRejectionDisposition, FrameRejectionReason, TaskReviewFieldRole, TaskReviewNodeKind,
 };
 use minga_wire::generated::messages::{
-    ActMenuRow, GuiActMenu, GuiAgentChatHeader, GuiAgentChatPaneTarget, GuiAgentQueue,
-    GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterDiagnosticOverview, GuiGutterResident,
-    GuiGutterWindow, GuiOutputDrawer, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiSearchState,
-    GuiStatusBarReview, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
-    GuiWhichKeyPanel, GuiWindowContentAccessibility, GuiWindowContentFileIcon,
-    GuiWindowContentFileIdentity, GuiWindowContentReviewSource, GuiWindowRowsDeltaHeader,
-    GutterDiagnosticMark, GutterEntry, GutterReviewMark, OutputDrawerRow, PaneFileIcon,
-    PaneFileIdentity, PaneReviewSource, PickerItem, Rect, SubagentPeekPane, SurfacePlacement,
-    TaskReviewField, TaskReviewFold, TaskReviewNode, WhichKeyPanelEntry,
+    ActMenuRow, CompletionItem, GuiActMenu, GuiAgentChatHeader, GuiAgentChatPaneTarget,
+    GuiAgentQueue, GuiCompletion, GuiFocusOwner, GuiGutter, GuiGutterAuthorship,
+    GuiGutterDiagnosticOverview, GuiGutterResident, GuiGutterWindow, GuiOutputDrawer, GuiPicker,
+    GuiPickerHeader, GuiPickerQuery, GuiSearchState, GuiStatusBarReview, GuiSubagentPeek,
+    GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel,
+    GuiWindowContentAccessibility, GuiWindowContentFileIcon, GuiWindowContentFileIdentity,
+    GuiWindowContentReviewSource, GuiWindowRowsDeltaHeader, GutterDiagnosticMark, GutterEntry,
+    GutterReviewMark, OutputDrawerRow, PaneFileIcon, PaneFileIdentity, PaneReviewSource,
+    PickerItem, Rect, SubagentPeekPane, SurfacePlacement, TaskReviewField, TaskReviewFold,
+    TaskReviewNode, WhichKeyPanelEntry,
 };
 use minga_wire::hand::agent_conversation::{
     MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
@@ -31,10 +32,15 @@ use minga_wire::hand::agent_conversation::{
 use minga_wire::hand::agent_desktop_notification::{AgentDesktopNotification, NotificationKind};
 use minga_wire::hand::gui_agent_chat::{AgentChatSection, GuiAgentChat};
 use minga_wire::hand::gui_agent_help::{GuiAgentHelp, HelpBinding, HelpGroup};
+use minga_wire::hand::gui_completion_selection::GuiCompletionSelection;
+use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
+use minga_wire::hand::gui_hover_action::{GuiHoverAction, HoverOffer};
+use minga_wire::hand::gui_hover_popup::{GuiHoverPopup, HoverPopup};
 use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferMode, MinibufferPanel};
 use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine, PreviewSegment};
 use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
+use minga_wire::hand::gui_signature_help::{GuiSignatureHelp, Signature, SignatureHelp};
 use minga_wire::hand::gui_split_separators::{
     GuiSplitSeparators, HorizontalSeparator, VerticalSeparator,
 };
@@ -44,6 +50,7 @@ use minga_wire::hand::gui_status_bar::{
 use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
 use minga_wire::hand::gui_window_rows_delta::GuiWindowRowsDelta;
+use minga_wire::hand::rich_lines;
 use minga_wire::hand::set_title::SetTitle;
 use minga_wire::hand::window_rows::{RowBuffer, RowSplices, WindowSections};
 use minga_wire::{Command, decode_command, encode_command};
@@ -3092,65 +3099,12 @@ fn agent_surfaces_are_one_command_until_the_next_and_a_queue_the_protocol_does_n
             }),
         ),
         (
-            "a preview that is not UTF-8",
-            queue(
-                AgentQueueRow {
-                    preview: b"bad \xff text".to_vec(),
-                    ..row.clone()
-                },
-                AgentQueueAction::Close,
-                1,
-            ),
-        ),
-        (
-            "an attachment label that is not UTF-8",
-            queue(
-                AgentQueueRow {
-                    attachments: vec![AgentQueueAttachment {
-                        label: b"\xc0".to_vec(),
-                    }],
-                    ..row.clone()
-                },
-                AgentQueueAction::Close,
-                1,
-            ),
-        ),
-        (
-            "a hint label that is not UTF-8",
+            "a record id that is not UTF-8",
             Command::GuiAgentQueue(GuiAgentQueue {
                 visible: 1,
-                hints: vec![AgentQueueHint {
-                    action: AgentQueueAction::Close,
-                    key: b"q".to_vec(),
-                    label: b"\xfe".to_vec(),
-                }],
+                record_id: b"conv\xff".to_vec(),
                 ..GuiAgentQueue::default()
             }),
-        ),
-        (
-            "a title that is not UTF-8",
-            Command::GuiAgentQueue(GuiAgentQueue {
-                visible: 1,
-                title: b"\xff".to_vec(),
-                ..GuiAgentQueue::default()
-            }),
-        ),
-        (
-            "a help description that is not UTF-8",
-            Command::GuiAgentHelp(GuiAgentHelp::Visible(vec![HelpGroup {
-                title: b"Chat".to_vec(),
-                bindings: vec![HelpBinding {
-                    key: b"q".to_vec(),
-                    description: b"\xff".to_vec(),
-                }],
-            }])),
-        ),
-        (
-            "a help title that is not UTF-8",
-            Command::GuiAgentHelp(GuiAgentHelp::Visible(vec![HelpGroup {
-                title: b"\xc0".to_vec(),
-                bindings: vec![],
-            }])),
         ),
     ] {
         assert_eq!(
@@ -3201,8 +3155,56 @@ fn agent_surfaces_are_one_command_until_the_next_and_a_queue_the_protocol_does_n
     );
     let hidden = lenient_empty;
 
+    // Display text that is not UTF-8 is held as sent: the queue's header, hints and rows, and agent help. Only the record id, which queue actions echo to the BEAM, must be UTF-8.
+    let display_queue = Command::GuiAgentQueue(GuiAgentQueue {
+        visible: 1,
+        record_id: b"conversation".to_vec(),
+        title: b"\xff".to_vec(),
+        summary: b"\xfe".to_vec(),
+        removed_note: b"\xc0".to_vec(),
+        hints: vec![AgentQueueHint {
+            action: AgentQueueAction::Close,
+            key: b"\xff".to_vec(),
+            label: b"\xfe".to_vec(),
+        }],
+        pending: vec![AgentQueueRow {
+            label: b"\xc0".to_vec(),
+            preview: b"bad \xff\xfe text \xc0".to_vec(),
+            attachments: vec![AgentQueueAttachment {
+                label: b"\xc0".to_vec(),
+            }],
+            ..row.clone()
+        }],
+        ..GuiAgentQueue::default()
+    });
+    let display_help = GuiAgentHelp::Visible(vec![HelpGroup {
+        title: b"\xc0".to_vec(),
+        bindings: vec![HelpBinding {
+            key: b"\xfe".to_vec(),
+            description: b"\xff".to_vec(),
+        }],
+    }]);
+    let shown = stage(
+        &mut model,
+        &hidden,
+        &delta(
+            6,
+            vec![
+                display_queue.clone(),
+                Command::GuiAgentHelp(display_help.clone()),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    let Command::GuiAgentQueue(sent_queue) = &display_queue else {
+        unreachable!()
+    };
+    assert_eq!(shown.agent_queue(), Some(sent_queue));
+    assert_eq!(shown.agent_help(), Some(&display_help));
+
     // A keyframe that sends none leaves none.
-    let cleared = stage(&mut model, &hidden, &keyframe(6, vec![resident_window(1)]))
+    let cleared = stage(&mut model, &shown, &keyframe(7, vec![resident_window(1)]))
         .unwrap()
         .chrome;
     assert!(
@@ -3211,4 +3213,379 @@ fn agent_surfaces_are_one_command_until_the_next_and_a_queue_the_protocol_does_n
             && cleared.agent_help().is_none()
     );
     assert!(cleared.same_surface_layout_command(&Chrome::default()));
+}
+
+fn completion(generation: u32, ids: &[&[u8]]) -> Command {
+    Command::GuiCompletion(GuiCompletion {
+        visible: 1,
+        cursor_row: 3,
+        cursor_col: 4,
+        items: ids
+            .iter()
+            .map(|id| CompletionItem {
+                id: id.to_vec(),
+                label: id.to_vec(),
+                ..CompletionItem::default()
+            })
+            .collect(),
+        selected_item_id: ids.first().map_or_else(Vec::new, |id| id.to_vec()),
+        generation,
+        ..GuiCompletion::default()
+    })
+}
+
+/// `documentation` as `RichLineEncoder` writes one plain line of `text`.
+fn rich_line(style: u8, link_id: Option<u16>, text: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0, 1, 0, 0, 1, style];
+    if let Some(id) = link_id {
+        bytes.extend_from_slice(&id.to_be_bytes());
+    }
+    bytes.extend_from_slice(&(text.len() as u16).to_be_bytes());
+    bytes.extend_from_slice(text);
+    bytes
+}
+
+fn completion_selection(generation: u32, id: &[u8], documentation: Vec<u8>) -> Command {
+    Command::GuiCompletionSelection(GuiCompletionSelection {
+        generation,
+        selected_item_id: id.to_vec(),
+        documentation,
+    })
+}
+
+#[test]
+fn completion_selection_lands_only_on_the_completion_of_its_generation_that_holds_its_item() {
+    let mut model = Model::new();
+    let first = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), completion(7, &[b"a", b"b"])]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(first.is_open(SurfaceKind::Completion));
+    assert!(!first.same_completion_command(&Chrome::default()));
+    assert!(first.same_completion_selection_command(&Chrome::default()));
+    let held = first.completion().unwrap();
+    assert_eq!(held.completion.selected_item_id, b"a");
+    assert!(held.documentation.is_empty());
+
+    // A selection of the same generation for an item the list holds merges into the completion and keeps its command.
+    let selected = stage(
+        &mut model,
+        &first,
+        &delta(
+            2,
+            vec![completion_selection(7, b"b", rich_line(0, None, b"docs"))],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert!(selected.same_completion_command(&first));
+    assert!(!selected.same_completion_selection_command(&first));
+    let merged = selected.completion().unwrap();
+    assert_eq!(merged.completion.selected_item_id, b"b");
+    assert_eq!(merged.documentation.len(), 1);
+    assert_eq!(merged.documentation[0].segments[0].text, b"docs");
+    assert_eq!(
+        selected.completion_selection().unwrap().selected_item_id,
+        b"b"
+    );
+
+    // Another generation, or an item the list does not hold, is still sent but changes nothing it shows.
+    for (seq, generation, id) in [(3, 8, &b"a"[..]), (4, 7, &b"z"[..])] {
+        let stale = stage(
+            &mut model,
+            &selected,
+            &delta(seq, vec![completion_selection(generation, id, Vec::new())]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!stale.same_completion_selection_command(&selected));
+        assert_eq!(stale.completion(), selected.completion());
+        assert_eq!(
+            stale.completion_selection().unwrap().selected_item_id,
+            id.to_vec()
+        );
+        // The model moves with the frame either way, so later frames base on it.
+        if seq == 4 {
+            // A new completion command is a new command and drops the selection.
+            let resent = stage(
+                &mut model,
+                &stale,
+                &delta(5, vec![completion(7, &[b"a", b"b"])]),
+            )
+            .unwrap()
+            .chrome;
+            assert!(!resent.same_completion_command(&stale));
+            assert!(resent.completion_selection().is_none());
+            assert_eq!(
+                resent.completion().unwrap().completion.selected_item_id,
+                b"a"
+            );
+
+            // A hidden completion holds nothing; a selection after it is held but lands nowhere.
+            let hidden = stage(
+                &mut model,
+                &resent,
+                &delta(
+                    6,
+                    vec![
+                        Command::GuiCompletion(GuiCompletion::default()),
+                        completion_selection(7, b"a", Vec::new()),
+                    ],
+                ),
+            )
+            .unwrap()
+            .chrome;
+            assert!(!hidden.is_open(SurfaceKind::Completion));
+            assert!(hidden.completion().is_none());
+            assert!(!hidden.same_completion_command(&resent));
+            assert!(hidden.completion_selection().is_some());
+
+            // Documentation that does not decode, or links a footer action, refuses the frame.
+            for documentation in [vec![0, 1, 0], rich_line(14, Some(1), b"x")] {
+                assert_eq!(
+                    stage(
+                        &mut model,
+                        &hidden,
+                        &delta(7, vec![completion_selection(7, b"a", documentation)]),
+                    )
+                    .unwrap_err(),
+                    FrameRejectionReason::DecodeFailure
+                );
+            }
+
+            // A selected item id that is not UTF-8 refuses the frame.
+            assert_eq!(
+                stage(
+                    &mut model,
+                    &hidden,
+                    &delta(7, vec![completion_selection(7, &[0xFF], Vec::new())]),
+                )
+                .unwrap_err(),
+                FrameRejectionReason::DecodeFailure
+            );
+
+            // A keyframe that sends no completion clears it.
+            let cleared = stage(&mut model, &resent, &keyframe(7, vec![resident_window(1)]))
+                .unwrap()
+                .chrome;
+            assert!(cleared.completion().is_none() && cleared.completion_selection().is_none());
+        }
+    }
+}
+
+fn hover_popup(text: &[u8]) -> Command {
+    Command::GuiHoverPopup(GuiHoverPopup::Visible(HoverPopup {
+        anchor_row: 2,
+        anchor_col: 5,
+        lines: rich_lines::decode_lines(&rich_line(0, None, text)).unwrap(),
+        ..HoverPopup::default()
+    }))
+}
+
+fn hover_offer(offer_id: u64) -> Command {
+    Command::GuiHoverAction(GuiHoverAction::Offer(HoverOffer {
+        offer_id,
+        flags: 0x01,
+        open_label: b"Open".to_vec(),
+        ..HoverOffer::default()
+    }))
+}
+
+#[test]
+fn hover_action_merges_into_the_open_popup_whatever_its_place_in_the_frame() {
+    let mut model = Model::new();
+    let empty = Chrome::default();
+    let offer_of = |chrome: &Chrome| {
+        chrome
+            .hover()
+            .and_then(|h| h.offer.as_ref().map(|o| o.offer_id))
+    };
+
+    // An action with no popup open is ignored.
+    let alone = stage(
+        &mut model,
+        &empty,
+        &keyframe(1, vec![resident_window(1), hover_offer(5)]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(alone.hover().is_none() && alone.same_hover_command(&empty));
+
+    // An action before its popup in one frame still lands on it.
+    let shown = stage(
+        &mut model,
+        &alone,
+        &delta(2, vec![hover_offer(9), hover_popup(b"one")]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(shown.is_open(SurfaceKind::Hover));
+    assert_eq!(offer_of(&shown), Some(9));
+    assert_eq!(
+        shown.hover().unwrap().popup.lines[0].segments[0].text,
+        b"one"
+    );
+
+    // A popup command without an action keeps the earlier offer.
+    let moved = stage(&mut model, &shown, &delta(3, vec![hover_popup(b"two")]))
+        .unwrap()
+        .chrome;
+    assert!(!moved.same_hover_command(&shown));
+    assert_eq!(offer_of(&moved), Some(9));
+
+    // An action alone replaces the offer on the open popup; no offer clears it.
+    let replaced = stage(&mut model, &moved, &delta(4, vec![hover_offer(11)]))
+        .unwrap()
+        .chrome;
+    assert_eq!(offer_of(&replaced), Some(11));
+    assert_eq!(
+        replaced.hover().unwrap().popup,
+        moved.hover().unwrap().popup
+    );
+    let cleared = stage(
+        &mut model,
+        &replaced,
+        &delta(5, vec![Command::GuiHoverAction(GuiHoverAction::NoOffer)]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(cleared.hover().is_some() && offer_of(&cleared).is_none());
+
+    // A frame with no hover command keeps the very hover.
+    let kept = stage(&mut model, &cleared, &delta(6, vec![]))
+        .unwrap()
+        .chrome;
+    assert!(kept.same_hover_command(&cleared));
+
+    // A hidden popup hides it, its offer with it, and a later popup starts without one.
+    let hidden = stage(
+        &mut model,
+        &kept,
+        &delta(
+            7,
+            vec![
+                hover_offer(12),
+                Command::GuiHoverPopup(GuiHoverPopup::Hidden),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert!(hidden.hover().is_none() && !hidden.is_open(SurfaceKind::Hover));
+    let reopened = stage(&mut model, &hidden, &delta(8, vec![hover_popup(b"three")]))
+        .unwrap()
+        .chrome;
+    assert!(offer_of(&reopened).is_none());
+
+    // A link to a footer action refuses the frame: link ids start at 2, and 0 and 1 name Open and Actions.
+    let footer_link = Command::GuiHoverPopup(GuiHoverPopup::Visible(HoverPopup {
+        lines: rich_lines::decode_lines(&rich_line(15, Some(0), b"x")).unwrap(),
+        ..HoverPopup::default()
+    }));
+    assert_eq!(
+        stage(&mut model, &reopened, &delta(9, vec![footer_link])).unwrap_err(),
+        FrameRejectionReason::DecodeFailure
+    );
+
+    // Offer 0 and an unknown flag are accepted and held as sent: only Swift's retired decoder refused them.
+    let unknown_flag = Command::GuiHoverAction(GuiHoverAction::Offer(HoverOffer {
+        offer_id: 3,
+        flags: 0x20,
+        ..HoverOffer::default()
+    }));
+    let zero = stage(&mut model, &reopened, &delta(9, vec![hover_offer(0)]))
+        .unwrap()
+        .chrome;
+    assert_eq!(offer_of(&zero), Some(0));
+    let flagged = stage(&mut model, &zero, &delta(10, vec![unknown_flag]))
+        .unwrap()
+        .chrome;
+    assert_eq!(
+        flagged
+            .hover()
+            .and_then(|h| h.offer.as_ref())
+            .map(|o| o.flags),
+        Some(0x20)
+    );
+
+    // A keyframe that sends no hover clears it.
+    let after = stage(
+        &mut model,
+        &flagged,
+        &keyframe(11, vec![resident_window(1)]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(after.hover().is_none());
+}
+
+#[test]
+fn signature_help_and_float_popup_replace_per_command_and_clear_on_keyframe() {
+    let mut model = Model::new();
+    let help = || {
+        Command::GuiSignatureHelp(GuiSignatureHelp::Visible(SignatureHelp {
+            anchor_row: 1,
+            active_parameter: 1,
+            signatures: vec![Signature {
+                label: b"f(a, b)".to_vec(),
+                ..Signature::default()
+            }],
+            ..SignatureHelp::default()
+        }))
+    };
+    let popup = || {
+        Command::GuiFloatPopup(GuiFloatPopup::Visible(FloatPopup {
+            width: 40,
+            height: 10,
+            title: b"*Help*".to_vec(),
+            lines: vec![b"line".to_vec()],
+        }))
+    };
+    let first = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), help(), popup()]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(first.is_open(SurfaceKind::SignatureHelp) && first.is_open(SurfaceKind::FloatPopup));
+    assert_eq!(
+        first.signature_help().unwrap().signatures[0].label,
+        b"f(a, b)"
+    );
+    assert_eq!(first.float_popup().unwrap().title, b"*Help*");
+
+    let kept = stage(&mut model, &first, &delta(2, vec![])).unwrap().chrome;
+    assert!(kept.same_signature_help_command(&first) && kept.same_float_popup_command(&first));
+
+    let resent = stage(&mut model, &kept, &delta(3, vec![help(), popup()]))
+        .unwrap()
+        .chrome;
+    assert!(!resent.same_signature_help_command(&kept) && !resent.same_float_popup_command(&kept));
+
+    let hidden = stage(
+        &mut model,
+        &resent,
+        &delta(
+            4,
+            vec![
+                Command::GuiSignatureHelp(GuiSignatureHelp::Hidden),
+                Command::GuiFloatPopup(GuiFloatPopup::Hidden),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert!(hidden.signature_help().is_none() && hidden.float_popup().is_none());
+    assert!(
+        !hidden.is_open(SurfaceKind::SignatureHelp) && !hidden.is_open(SurfaceKind::FloatPopup)
+    );
+
+    let cleared = stage(&mut model, &resent, &keyframe(5, vec![resident_window(1)]))
+        .unwrap()
+        .chrome;
+    assert!(cleared.signature_help().is_none() && cleared.float_popup().is_none());
 }

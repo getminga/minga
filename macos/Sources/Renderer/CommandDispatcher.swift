@@ -934,10 +934,10 @@ package final class CommandDispatcher {
         }
         if let overlays = transaction.overlays {
             for command in overlays.commands { apply(command, effects: &effects) }
-            if let hoverPopup = overlays.hoverPopup { apply(hoverPopup) }
         }
         if let chrome { applyKeyboardOverlays(from: chrome, impact: &finalImpact) }
         if let chrome { applyAgentSurfaces(from: chrome, impact: &finalImpact) }
+        if let chrome { applyEditorPopups(from: chrome, impact: &finalImpact) }
         if let chrome, !chrome.hasSameSearchState(as: committedChrome), let search = chrome.searchState {
             guiState.searchState.update(
                 active: search.active, matchCount: search.matchCount, currentIndex: search.currentIndex,
@@ -1003,23 +1003,6 @@ package final class CommandDispatcher {
         guard edited != lastDocumentEdited else { return }
         lastDocumentEdited = edited
         effects.append(.application(.documentEditedChanged(edited)))
-    }
-
-    /// Applies the one hover update prepared from all hover commands in a frame.
-    private func apply(_ update: PreparedHoverPopupUpdate) {
-        if let payload = update.payload {
-            guiState.hoverPopupState.update(
-                visible: payload.visible,
-                anchorRow: payload.anchorRow,
-                anchorCol: payload.anchorCol,
-                focused: payload.focused,
-                scrollOffset: payload.scrollOffset,
-                rawLines: payload.lines,
-                openAction: update.action
-            )
-        } else if let action = update.action {
-            guiState.hoverPopupState.updateOpenAction(action)
-        }
     }
 
     /// Projects the committed snapshot's window content into the resident-window
@@ -1375,12 +1358,6 @@ package final class CommandDispatcher {
         case .guiFileTreeSelection(let generation, let selectedId, let focused):
             guiState.fileTreeState.updateSelection(generation: generation, selectedId: selectedId, focused: focused)
 
-        case .guiCompletion(let visible, let anchorRow, let anchorCol, let selectedIndex, let selectedItemID, let items, let documentation, let totalCount, let matchedCount, let incomplete, let generation):
-            guiState.completionState.update(visible: visible, anchorRow: anchorRow, anchorCol: anchorCol, selectedIndex: selectedIndex, selectedItemID: selectedItemID, rawItems: items, documentation: documentation, totalCount: totalCount, matchedCount: matchedCount, incomplete: incomplete, generation: generation)
-
-        case .guiCompletionSelection(let generation, let selectedItemID, let documentation):
-            guiState.completionState.updateSelection(generation: generation, selectedItemID: selectedItemID, documentation: documentation)
-
         case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptMode, let promptVisibleRows, let promptCompletion, _, _, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, let queueTarget, let lifecycle, let composerHints, let continueTarget, let promptFocused, let title, let contextUsage, let pendingModelChange, let thinkingOptions, let paneLabel, let modelPill, let paneTarget):
             let wasVisible = guiState.agentChatState.visible
             if visible {
@@ -1451,35 +1428,11 @@ package final class CommandDispatcher {
                 effects.append(.application(.scrollPresentationReset(windowID: delta.windowId)))
             }
 
-        case .guiHoverPopup(let visible, let anchorRow, let anchorCol,
-                             let focused, let scrollOffset, let lines):
-            guiState.hoverPopupState.update(
-                visible: visible, anchorRow: anchorRow, anchorCol: anchorCol,
-                focused: focused, scrollOffset: scrollOffset, rawLines: lines
-            )
-
-        case .guiHoverAction(let offer):
-            guiState.hoverPopupState.updateOpenAction(offer)
-
-        case .guiSignatureHelp(let visible, let anchorRow, let anchorCol,
-                                let activeSignature, let activeParameter, let signatures):
-            guiState.signatureHelpState.update(
-                visible: visible, anchorRow: anchorRow, anchorCol: anchorCol,
-                activeSignature: activeSignature, activeParameter: activeParameter,
-                rawSignatures: signatures
-            )
-
         case .guiSplitSeparators:
             // Split separator geometry is frozen into the committed snapshot's
             // metadata during freeze; publication does not mirror it back into
             // FrameState (#2999 AC6).
             break
-
-        case .guiFloatPopup(let visible, let width, let height, let title, let lines):
-            guiState.floatPopupState.update(
-                visible: visible, width: width, height: height,
-                title: title, lines: lines
-            )
 
         case .guiGitStatus(let repoState, let syncing, let ahead, let behind, let branchName, let rawEntries, let rawToast, let entryBasePath, let lastCommitMessage, let stashCount, let toastID, let panelID, let commitTargetID, let empty):
             let parsedRepoState = GitRepoState(rawValue: repoState) ?? .notARepo
@@ -2028,6 +1981,212 @@ private extension Wire.AgentQueue {
             title: queue.title, summary: queue.summary, removedNote: queue.removedNote,
             selectedID: queue.selectedID == 0 ? nil : queue.selectedID, hints: hints, pending: pending,
             removed: removed, empty: queue.empty.title.isEmpty ? nil : Wire.EmptyList(queue.empty)
+        )
+    }
+}
+
+// MARK: - Editor popups from the chrome snapshot
+
+extension CommandDispatcher {
+    /// Shows completion, the hover popup with its offer, signature help and the float popup a published snapshot holds, each when a frame sent it, and hides a popup the snapshot no longer holds. A completion selection is reconciled once per selection command, whether or not it landed, so a stale one discards the local navigation preview as the Swift-decoded selection did. Each value comes from a nonisolated projection of the snapshot, so this only assigns it.
+    private func applyEditorPopups(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact) {
+        if !chrome.hasSameCompletion(as: committedChrome) {
+            if let completion = CompletionPopupProjection.projected(from: chrome) {
+                guiState.completionState.update(
+                    visible: true, anchorRow: completion.anchorRow, anchorCol: completion.anchorCol,
+                    selectedIndex: completion.selectedIndex, selectedItemID: completion.selectedItemID,
+                    rawItems: completion.items, documentation: completion.documentation,
+                    totalCount: completion.totalCount, matchedCount: completion.matchedCount,
+                    incomplete: completion.incomplete, generation: completion.generation
+                )
+            } else {
+                guiState.completionState.hide()
+            }
+            impact.formUnion(.editorOverlay)
+        }
+        if !chrome.hasSameCompletionSelection(as: committedChrome), let selection = CompletionSelectionProjection.projected(from: chrome) {
+            guiState.completionState.updateSelection(
+                generation: selection.generation, selectedItemID: selection.selectedItemID,
+                documentation: selection.documentation
+            )
+            impact.formUnion(.editorOverlay)
+        }
+        if !chrome.hasSameHover(as: committedChrome) {
+            if let hover = HoverPopupProjection.projected(from: chrome) {
+                guiState.hoverPopupState.update(
+                    visible: true, anchorRow: hover.anchorRow, anchorCol: hover.anchorCol,
+                    focused: hover.focused, scrollOffset: hover.scrollOffset,
+                    rawLines: hover.lines, openAction: hover.offer
+                )
+            } else {
+                guiState.hoverPopupState.hide()
+            }
+            impact.formUnion(.editorOverlay)
+        }
+        if !chrome.hasSameSignatureHelp(as: committedChrome) {
+            if let help = SignatureHelpProjection.projected(from: chrome) {
+                guiState.signatureHelpState.update(
+                    visible: true, anchorRow: help.anchorRow, anchorCol: help.anchorCol,
+                    activeSignature: help.activeSignature, activeParameter: help.activeParameter,
+                    rawSignatures: help.signatures
+                )
+            } else {
+                guiState.signatureHelpState.hide()
+            }
+            impact.formUnion(.editorOverlay)
+        }
+        if !chrome.hasSameFloatPopup(as: committedChrome) {
+            if let popup = FloatPopupProjection.projected(from: chrome) {
+                guiState.floatPopupState.update(
+                    visible: true, width: popup.width, height: popup.height, title: popup.title, lines: popup.lines
+                )
+            } else {
+                guiState.floatPopupState.hide()
+            }
+            impact.formUnion(.windowOverlay)
+        }
+    }
+}
+
+/// The open completion a chrome snapshot holds, with the selection merged into it, as `CompletionState` takes it.
+struct CompletionPopupProjection: Sendable {
+    let anchorRow: UInt16
+    let anchorCol: UInt16
+    let selectedIndex: UInt16
+    let selectedItemID: String
+    let items: [Wire.CompletionItem]
+    let documentation: [Wire.HoverLine]
+    let totalCount: UInt32
+    let matchedCount: UInt32
+    let incomplete: Bool
+    let generation: UInt32
+
+    /// The completion `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> CompletionPopupProjection? {
+        chrome.completion.map { completion in
+            CompletionPopupProjection(
+                anchorRow: completion.anchorRow, anchorCol: completion.anchorCol,
+                selectedIndex: completion.selectedOffset, selectedItemID: completion.selectedItemID,
+                items: completion.items.map(Wire.CompletionItem.init),
+                documentation: completion.documentation.map(Wire.HoverLine.init),
+                totalCount: completion.totalCount, matchedCount: completion.matchedCount,
+                incomplete: completion.incomplete, generation: completion.generation
+            )
+        }
+    }
+}
+
+/// The completion selection a chrome snapshot holds as it was sent, landed or not.
+struct CompletionSelectionProjection: Sendable {
+    let generation: UInt32
+    let selectedItemID: String
+    let documentation: [Wire.HoverLine]
+
+    /// The selection sent since `chrome`'s completion command, or nil when none was.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> CompletionSelectionProjection? {
+        chrome.completionSelection.map { selection in
+            CompletionSelectionProjection(
+                generation: selection.generation, selectedItemID: selection.selectedItemID,
+                documentation: selection.documentation.map(Wire.HoverLine.init)
+            )
+        }
+    }
+}
+
+/// The visible hover popup a chrome snapshot holds, with the offer the core paired with it.
+struct HoverPopupProjection: Sendable {
+    let anchorRow: UInt16
+    let anchorCol: UInt16
+    let focused: Bool
+    let scrollOffset: UInt16
+    let lines: [Wire.HoverLine]
+    /// The paired offer, or `.hidden` when the core paired none, so an absent offer clears the footer.
+    let offer: Wire.HoverOffer
+
+    /// The hover popup `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> HoverPopupProjection? {
+        chrome.hover.map { hover in
+            HoverPopupProjection(
+                anchorRow: hover.anchorRow, anchorCol: hover.anchorCol, focused: hover.focused,
+                scrollOffset: hover.scrollOffset, lines: hover.lines.map(Wire.HoverLine.init),
+                offer: hover.offer.map(Wire.HoverOffer.init) ?? .hidden
+            )
+        }
+    }
+}
+
+/// The visible signature help a chrome snapshot holds.
+struct SignatureHelpProjection: Sendable {
+    let anchorRow: UInt16
+    let anchorCol: UInt16
+    let activeSignature: UInt8
+    let activeParameter: UInt8
+    let signatures: [Wire.Signature]
+
+    /// The signature help `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> SignatureHelpProjection? {
+        chrome.signatureHelp.map { help in
+            SignatureHelpProjection(
+                anchorRow: help.anchorRow, anchorCol: help.anchorCol,
+                activeSignature: help.activeSignature, activeParameter: help.activeParameter,
+                signatures: help.signatures.map { signature in
+                    Wire.Signature(
+                        label: signature.label, documentation: signature.documentation,
+                        parameters: signature.parameters.map { Wire.SignatureParameter(label: $0.label, documentation: $0.documentation) }
+                    )
+                }
+            )
+        }
+    }
+}
+
+/// The visible float popup a chrome snapshot holds.
+struct FloatPopupProjection: Sendable {
+    let width: UInt16
+    let height: UInt16
+    let title: String
+    let lines: [String]
+
+    /// The float popup `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> FloatPopupProjection? {
+        chrome.floatPopup.map { FloatPopupProjection(width: $0.width, height: $0.height, title: $0.title, lines: $0.lines) }
+    }
+}
+
+private extension Wire.CompletionItem {
+    init(_ item: MingaCompletionItem) {
+        self.init(
+            kind: item.kind, label: item.label, detail: item.detail, id: item.id, source: item.source,
+            matchRanges: item.matchRanges.map { Wire.CompletionMatchRange(start: $0.start, length: $0.length) }
+        )
+    }
+}
+
+private extension Wire.HoverLine {
+    /// The line as Swift's retired rich-line decoder handed it over: a line type or style a newer core adds reads as text or plain, a syntax run carries its colour and flags, a link its id.
+    init(_ line: MingaRichLine) {
+        self.init(
+            lineType: Wire.HoverLineType(rawValue: line.lineType) ?? .text,
+            segments: line.segments.map { segment in
+                let style = Wire.HoverStyle(rawValue: segment.style) ?? .plain
+                let syntax = style == .syntaxHighlighted
+                let link = style == .link || style == .selectedLink
+                return Wire.HoverSegment(
+                    style: style, fgColor: syntax ? segment.rgb : nil, flags: syntax ? segment.flags : 0,
+                    text: segment.text, linkID: link ? segment.linkID : nil
+                )
+            }
+        )
+    }
+}
+
+private extension Wire.HoverOffer {
+    init(_ offer: MingaHoverOffer) {
+        self.init(
+            id: offer.id, showsActions: offer.flags & 0x01 != 0, canFocusDocument: offer.flags & 0x02 != 0,
+            canCopyDocument: offer.flags & 0x04 != 0, canCloseDocument: offer.flags & 0x08 != 0,
+            hasDocumentLinks: offer.flags & 0x10 != 0,
+            openLabel: offer.openLabel, openKey: offer.openKey, actionsKey: offer.actionsKey
         )
     }
 }

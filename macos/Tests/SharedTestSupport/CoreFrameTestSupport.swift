@@ -5,7 +5,7 @@ import MingaRustCore
 import MingaUI
 
 /// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. Only the commands the core reads for identity, theme and shell effects are encoded; Swift-only content (menus, windows) reaches Swift alone, which the core accepts because it does not judge that content.
-/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout and task review) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
+/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help and the float popup) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
 @MainActor
 final class CoreFrameHarness {
     let core: EditorCoreSession
@@ -844,6 +844,142 @@ final class CoreFrameHarness {
         for hint in hints {
             appendString16(hint.keys, to: &data)
             appendString16(hint.word, to: &data)
+        }
+    }
+
+    // MARK: - Editor popups
+
+    /// A `gui_completion` (0x73) command. `selectedItemID` defaults to the item at `selectedIndex`.
+    static func completion(
+        visible: Bool = true, anchorRow: UInt16 = 0, anchorCol: UInt16 = 0, selectedIndex: UInt16 = 0,
+        selectedItemID: String? = nil, items: [Wire.CompletionItem] = [], totalCount: UInt32? = nil,
+        matchedCount: UInt32? = nil, incomplete: Bool = false, generation: UInt32 = 0
+    ) -> Data {
+        var data = Data([OP_GUI_COMPLETION, visible ? 1 : 0])
+        guard visible else { return data }
+        appendU16(anchorRow, to: &data)
+        appendU16(anchorCol, to: &data)
+        appendU16(selectedIndex, to: &data)
+        appendU16(UInt16(items.count), to: &data)
+        for item in items {
+            data.append(item.kind.rawValue)
+            appendString16(item.label, to: &data)
+            appendString16(item.detail, to: &data)
+            appendString8(item.id, to: &data)
+            appendString16(item.source, to: &data)
+            data.append(UInt8(item.matchRanges.count))
+            for range in item.matchRanges {
+                appendU16(range.start, to: &data)
+                appendU16(range.length, to: &data)
+            }
+        }
+        let fallbackID = items.indices.contains(Int(selectedIndex)) ? items[Int(selectedIndex)].id : ""
+        appendString8(selectedItemID ?? fallbackID, to: &data)
+        appendU32(totalCount ?? UInt32(items.count), to: &data)
+        appendU32(matchedCount ?? UInt32(items.count), to: &data)
+        data.append(incomplete ? 1 : 0)
+        appendU32(generation, to: &data)
+        return data
+    }
+
+    /// A `gui_completion_selection` (0xA6) command carrying `documentation` as styled lines.
+    static func completionSelection(generation: UInt32 = 0, selectedItemID: String, documentation: [Wire.HoverLine] = []) -> Data {
+        var body = Data()
+        appendU32(generation, to: &body)
+        appendString8(selectedItemID, to: &body)
+        var lines = Data()
+        if !documentation.isEmpty { appendRichLines(documentation, to: &lines) }
+        appendU16(UInt16(lines.count), to: &body)
+        body.append(lines)
+        return length16(OP_GUI_COMPLETION_SELECTION, body)
+    }
+
+    /// A `gui_hover_popup` (0x81) command.
+    static func hoverPopup(
+        visible: Bool = true, anchorRow: UInt16 = 0, anchorCol: UInt16 = 0, focused: Bool = false,
+        scrollOffset: UInt16 = 0, lines: [Wire.HoverLine] = []
+    ) -> Data {
+        var data = Data([OP_GUI_HOVER_POPUP, visible ? 1 : 0])
+        guard visible else { return data }
+        appendU16(anchorRow, to: &data)
+        appendU16(anchorCol, to: &data)
+        data.append(focused ? 1 : 0)
+        appendU16(scrollOffset, to: &data)
+        appendRichLines(lines, to: &data)
+        return data
+    }
+
+    /// A `gui_hover_action` (0x96) command; an offer with id 0 clears the footer.
+    static func hoverAction(_ offer: Wire.HoverOffer) -> Data {
+        guard offer.id != 0 else { return length16(OP_GUI_HOVER_ACTION, Data([0])) }
+        var body = Data([1])
+        appendU64(offer.id, to: &body)
+        var flags: UInt8 = 0
+        if offer.showsActions { flags |= 0x01 }
+        if offer.canFocusDocument { flags |= 0x02 }
+        if offer.canCopyDocument { flags |= 0x04 }
+        if offer.canCloseDocument { flags |= 0x08 }
+        if offer.hasDocumentLinks { flags |= 0x10 }
+        body.append(flags)
+        appendString16(offer.openLabel, to: &body)
+        appendString16(offer.openKey, to: &body)
+        appendString16(offer.actionsKey, to: &body)
+        return length16(OP_GUI_HOVER_ACTION, body)
+    }
+
+    /// A `gui_signature_help` (0x82) command.
+    static func signatureHelp(
+        visible: Bool = true, anchorRow: UInt16 = 0, anchorCol: UInt16 = 0, activeSignature: UInt8 = 0,
+        activeParameter: UInt8 = 0, signatures: [Wire.Signature] = []
+    ) -> Data {
+        var data = Data([OP_GUI_SIGNATURE_HELP, visible ? 1 : 0])
+        guard visible else { return data }
+        appendU16(anchorRow, to: &data)
+        appendU16(anchorCol, to: &data)
+        data.append(contentsOf: [activeSignature, activeParameter, UInt8(signatures.count)])
+        for signature in signatures {
+            appendString16(signature.label, to: &data)
+            appendString16(signature.documentation, to: &data)
+            data.append(UInt8(signature.parameters.count))
+            for parameter in signature.parameters {
+                appendString16(parameter.label, to: &data)
+                appendString16(parameter.documentation, to: &data)
+            }
+        }
+        return data
+    }
+
+    /// A `gui_float_popup` (0x83) command.
+    static func floatPopup(visible: Bool = true, width: UInt16 = 0, height: UInt16 = 0, title: String = "", lines: [String] = []) -> Data {
+        var data = Data([OP_GUI_FLOAT_POPUP, visible ? 1 : 0])
+        guard visible else { return data }
+        appendU16(width, to: &data)
+        appendU16(height, to: &data)
+        appendString16(title, to: &data)
+        appendU16(UInt16(lines.count), to: &data)
+        for line in lines { appendString16(line, to: &data) }
+        return data
+    }
+
+    /// `line_count(u16)` and the lines, as `RichLineEncoder` writes them.
+    private static func appendRichLines(_ lines: [Wire.HoverLine], to data: inout Data) {
+        appendU16(UInt16(lines.count), to: &data)
+        for line in lines {
+            data.append(line.lineType.rawValue)
+            appendU16(UInt16(line.segments.count), to: &data)
+            for segment in line.segments {
+                data.append(segment.style.rawValue)
+                switch segment.style {
+                case .syntaxHighlighted:
+                    let rgb = segment.fgColor ?? 0
+                    data.append(contentsOf: [UInt8(rgb >> 16 & 0xFF), UInt8(rgb >> 8 & 0xFF), UInt8(rgb & 0xFF), segment.flags])
+                case .link, .selectedLink:
+                    appendU16(segment.linkID ?? 2, to: &data)
+                default:
+                    break
+                }
+                appendString16(segment.text, to: &data)
+            }
         }
     }
 

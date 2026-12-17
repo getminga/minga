@@ -2129,7 +2129,8 @@ struct ContentViewTests {
     func signatureCardOccludesOnlyCoveredPaneLabel() async throws {
         let gui = GUIState()
         let spy = SpyEncoder()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         dispatcher.fontManager = editor.fontManager
         let label = GUICellRect(row: 5, col: 0, width: 80, height: 1)
@@ -2142,22 +2143,23 @@ struct ContentViewTests {
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0),
             hitRegions: [.init(kind: .text, rect: text, windowId: 2)]
         )
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiWindowContent(data: try GUIWindowContent(
-            windowId: 2, fullRefresh: true, cursorVisible: false, cursorRow: 0, cursorCol: 0, cursorShape: .block,
-            rows: [.init(kind: .normal, rowId: 20, bufLine: 0, contentHash: 1, text: "call(arg)", spans: [])],
-            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
-            paneGeometry: pane, accessibilityGeneration: 102,
-            fileIdentity: .init(basename: "config.ex", directory: "web", isFocused: false, showsLabel: true)
-        )))
-        dispatcher.dispatch(.guiTextPresentation(windowID: 2, presentationID: 1))
-        // Anchored just under the 32 pt header rail, so the card opens above its line and over the header.
-        dispatcher.dispatch(.guiSignatureHelp(
-            visible: true, anchorRow: label.row + 2, anchorCol: 26, activeSignature: 0, activeParameter: 0,
+        harness.send([
+            .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
+            .guiTheme(slots: completeThemeSlots()),
+            .guiWindowContent(data: try GUIWindowContent(
+                windowId: 2, fullRefresh: true, cursorVisible: false, cursorRow: 0, cursorCol: 0, cursorShape: .block,
+                rows: [.init(kind: .normal, rowId: 20, bufLine: 0, contentHash: 1, text: "call(arg)", spans: [])],
+                selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+                paneGeometry: pane, accessibilityGeneration: 102,
+                fileIdentity: .init(basename: "config.ex", directory: "web", isFocused: false, showsLabel: true)
+            )),
+            .guiTextPresentation(windowID: 2, presentationID: 1),
+            .commitFrame(frameSeq: 1, seq: 0),
+        ], to: dispatcher, coreOnly: CoreFrameHarness.signatureHelp(
+            // Anchored just under the 32 pt header rail, so the card opens above its line and over the header.
+            anchorRow: UInt16(label.row + 2), anchorCol: 26,
             signatures: [.init(label: "call(arg)", documentation: "", parameters: [])]
         ))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         let committed = try #require(dispatcher.committedEditorSnapshot)
         let root = ContentView(gui: gui, encoder: { spy }, editorGeometry: { EditorGeometry(editorNSView: editor) },
                                chrome: .preview, onAgentChatVisibleChange: { _ in }) {

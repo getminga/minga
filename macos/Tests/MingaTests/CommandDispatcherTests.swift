@@ -975,56 +975,82 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.gitStatusState.snapshot.toastAction == .none)
     }
 
-    @Test("guiCompletion visible updates completionState")
+    @Test("completion from the chrome snapshot shows its items, and a selection brings its documentation")
     @MainActor func guiCompletionVisible() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        let items = [Wire.CompletionItem(kind: 1, label: "def", detail: "keyword")]
-        dispatcher.applyForTesting(.guiCompletion(visible: true, anchorRow: 5, anchorCol: 10,
-                                            selectedIndex: 0, items: items, documentation: docLines("Defines a function.")))
-
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        let items = [Wire.CompletionItem(kind: 1, label: "def", detail: "keyword", id: "def-id")]
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.completion(anchorRow: 5, anchorCol: 10, items: items, generation: 3))
         #expect(gui.completionState.content?.items.count == 1)
         #expect(gui.completionState.content?.anchorRow == 5)
+        #expect(gui.completionState.content?.documentation.isEmpty == true)
+
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.completionSelection(generation: 3, selectedItemID: "def-id", documentation: docLines("Defines a function.")))
         #expect(gui.completionState.content?.documentation.map { $0.segments.map(\.text).joined() } == ["Defines a function."])
     }
 
-    @Test("guiCompletion hidden clears completionState")
+    @Test("a committed hidden completion clears completionState")
     @MainActor func guiCompletionHidden() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        // Show then hide
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         let items = [Wire.CompletionItem(kind: 1, label: "def", detail: "keyword")]
-        dispatcher.applyForTesting(.guiCompletion(visible: true, anchorRow: 5, anchorCol: 10,
-                                            selectedIndex: 0, items: items, documentation: docLines("doc")))
-        dispatcher.applyForTesting(.guiCompletion(visible: false, anchorRow: 0, anchorCol: 0,
-                                            selectedIndex: 0, items: [], documentation: []))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.completion(anchorRow: 5, anchorCol: 10, items: items))
+        #expect(gui.completionState.content != nil)
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.completion(visible: false))
 
         #expect(gui.completionState.content == nil)
     }
 
     @Test("completion replacement and hide cannot leak preview or documentation")
     @MainActor func guiCompletionReplacementLifecycle() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        dispatcher.applyForTesting(.guiCompletion(
-            visible: true, anchorRow: 2, anchorCol: 3, selectedIndex: 0,
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        let first = CoreFrameHarness.completion(
+            anchorRow: 2, anchorCol: 3,
             items: [
-                Wire.CompletionItem(kind: 1, label: "old", detail: ""),
-                Wire.CompletionItem(kind: 1, label: "old second", detail: ""),
+                Wire.CompletionItem(kind: 1, label: "old", detail: "", id: "old"),
+                Wire.CompletionItem(kind: 1, label: "old second", detail: "", id: "old-2"),
             ],
-            documentation: docLines("old docs")
-        ))
-        #expect(gui.completionState.previewNavigation(delta: 1))
+            generation: 1
+        )
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+                     coreOnly: first + CoreFrameHarness.completionSelection(generation: 1, selectedItemID: "old", documentation: docLines("old docs")))
+        #expect(gui.completionState.content?.documentation.map { $0.segments.map(\.text).joined() } == ["old docs"])
+        // The local preview moves over the last committed snapshot.
+        #expect(dispatcher.previewCompletionNavigation(codepoint: 57353, modifiers: 0))
+        #expect(gui.completionState.content?.previewSelectedIndex == 1)
 
-        dispatcher.applyForTesting(.guiCompletion(
-            visible: true, anchorRow: 7, anchorCol: 8, selectedIndex: 0,
-            items: [Wire.CompletionItem(kind: 2, label: "replacement", detail: "")],
-            documentation: docLines("replacement docs")
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.completion(
+            anchorRow: 7, anchorCol: 8, items: [Wire.CompletionItem(kind: 2, label: "replacement", detail: "", id: "new")], generation: 2
         ))
 
         #expect(gui.completionState.content?.items.map(\.label) == ["replacement"])
         #expect(gui.completionState.content?.previewSelectedIndex == nil)
-        #expect(gui.completionState.content?.documentation.map { $0.segments.map(\.text).joined() } == ["replacement docs"])
+        #expect(gui.completionState.content?.documentation.isEmpty == true)
 
-        dispatcher.applyForTesting(.guiCompletion(visible: false, anchorRow: 0, anchorCol: 0, selectedIndex: 0, items: [], documentation: []))
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.completion(visible: false))
         #expect(gui.completionState.content == nil)
+    }
+
+    @Test("a completion selection lands only on the completion of its generation that holds its item")
+    @MainActor func staleCompletionSelectionDiscardsPreview() throws {
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        let items = [
+            Wire.CompletionItem(kind: 1, label: "a", detail: "", id: "a"),
+            Wire.CompletionItem(kind: 1, label: "b", detail: "", id: "b"),
+        ]
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.completion(items: items, generation: 4))
+        #expect(gui.completionState.previewNavigation(delta: 1))
+        #expect(gui.completionState.content?.previewSelectedIndex == 1)
+
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.completionSelection(generation: 3, selectedItemID: "b"))
+        #expect(gui.completionState.content?.selectedItemID == "a")
+
+        // The committed selection the BEAM confirms lands and keeps the list.
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher,
+                     coreOnly: CoreFrameHarness.completionSelection(generation: 4, selectedItemID: "b", documentation: docLines("b docs")))
+        #expect(gui.completionState.content?.selectedItemID == "b")
+        #expect(gui.completionState.content?.items.map(\.id) == ["a", "b"])
+        #expect(gui.completionState.content?.documentation.map { $0.segments.map(\.text).joined() } == ["b docs"])
     }
 
     @Test("which-key from the chrome snapshot shows its panel, and a committed hide clears it")
@@ -1972,66 +1998,63 @@ struct CommandDispatcherRoutingTests {
         #expect(snapshot.gutterCol == 5) // 4 + 1
     }
 
-    @Test("guiHoverPopup exposes lines after scroll offset")
+    @Test("the hover popup exposes lines after scroll offset")
     @MainActor func guiHoverPopupScrollOffset() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        let lines = [
-            Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "one")]),
-            Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "two")]),
-            Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "three")])
-        ]
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        let lines = ["one", "two", "three"].map { text in
+            Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: text)])
+        }
 
-        dispatcher.applyForTesting(.guiHoverPopup(visible: true, anchorRow: 4, anchorCol: 8, focused: true, scrollOffset: 1, lines: lines))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.hoverPopup(anchorRow: 4, anchorCol: 8, focused: true, scrollOffset: 1, lines: lines))
 
         #expect(gui.hoverPopupState.content?.scrollOffset == 1)
         #expect(gui.hoverPopupState.content?.visibleLines.map { $0.segments.first?.text } == ["two", "three"])
     }
 
-    @Test("guiHoverAction preserves action-first and payload-first delivery")
+    @Test("a hover action lands on its popup before or after it in the frame, and no offer clears it")
     @MainActor func guiHoverActionOrdering() throws {
         let line = Wire.HoverLine(lineType: .text, segments: [
             Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "hover"),
         ])
 
-        let (actionFirstDispatcher, actionFirstGUI) = makeDispatcher()
-        actionFirstDispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        actionFirstDispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        actionFirstDispatcher.dispatch(.guiHoverAction(.init(id: 32, showsActions: true, openLabel: "Open docs")))
-        actionFirstDispatcher.dispatch(.guiHoverPopup(visible: true, anchorRow: 1, anchorCol: 2, focused: false, scrollOffset: 0, lines: [line]))
-        actionFirstDispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        let (actionFirstHarness, actionFirstDispatcher, actionFirstGUI) = makeCoreDispatcher()
+        actionFirstHarness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: actionFirstDispatcher, coreOnly:
+            CoreFrameHarness.hoverAction(.init(id: 32, showsActions: true, openLabel: "Open docs"))
+            + CoreFrameHarness.hoverPopup(anchorRow: 1, anchorCol: 2, lines: [line]))
         #expect(actionFirstGUI.hoverPopupState.content?.offer == .init(id: 32, showsActions: true, openLabel: "Open docs"))
 
-        let (payloadFirstDispatcher, payloadFirstGUI) = makeDispatcher()
-        payloadFirstDispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        payloadFirstDispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        payloadFirstDispatcher.dispatch(.guiHoverPopup(visible: true, anchorRow: 3, anchorCol: 4, focused: false, scrollOffset: 0, lines: [line]))
-        payloadFirstDispatcher.dispatch(.guiHoverAction(.init(id: 33, showsActions: false, openLabel: "Open source")))
-        payloadFirstDispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        let (payloadFirstHarness, payloadFirstDispatcher, payloadFirstGUI) = makeCoreDispatcher()
+        payloadFirstHarness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: payloadFirstDispatcher, coreOnly:
+            CoreFrameHarness.hoverPopup(anchorRow: 3, anchorCol: 4, lines: [line])
+            + CoreFrameHarness.hoverAction(.init(id: 33, showsActions: false, openLabel: "Open source")))
         #expect(payloadFirstGUI.hoverPopupState.content?.offer == .init(id: 33, showsActions: false, openLabel: "Open source"))
 
-        payloadFirstDispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        payloadFirstDispatcher.dispatch(.guiHoverAction(.hidden))
-        payloadFirstDispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        // A popup sent again without an action keeps the offer.
+        payloadFirstHarness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: payloadFirstDispatcher,
+                                 coreOnly: CoreFrameHarness.hoverPopup(anchorRow: 5, anchorCol: 6, lines: [line]))
+        #expect(payloadFirstGUI.hoverPopupState.content?.anchorRow == 5)
+        #expect(payloadFirstGUI.hoverPopupState.content?.offer?.id == 33)
+
+        payloadFirstHarness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: payloadFirstDispatcher,
+                                 coreOnly: CoreFrameHarness.hoverAction(.hidden))
         #expect(payloadFirstGUI.hoverPopupState.content?.offer == nil)
         #expect(payloadFirstGUI.hoverPopupState.content?.lines.count == 1)
     }
 
     @Test("unmatched hover action cannot attach to a later popup lifecycle")
     @MainActor func unmatchedHoverActionIsDiscarded() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         let line = Wire.HoverLine(lineType: .text, segments: [
             Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "later hover"),
         ])
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiHoverAction(.init(id: 32, showsActions: true, openLabel: "Stale action")))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.hoverAction(.init(id: 32, showsActions: true, openLabel: "Stale action")))
         #expect(gui.hoverPopupState.content == nil)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiHoverPopup(visible: true, anchorRow: 6, anchorCol: 7, focused: false, scrollOffset: 0, lines: [line]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.hoverPopup(anchorRow: 6, anchorCol: 7, lines: [line]))
 
         #expect(gui.hoverPopupState.content?.lines.first?.segments.first?.text == "later hover")
         #expect(gui.hoverPopupState.content?.offer == nil)
@@ -2039,66 +2062,58 @@ struct CommandDispatcherRoutingTests {
 
     @Test("signature help and float popup route complete visible content")
     @MainActor func completeOverlayRouting() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         let signature = Wire.Signature(label: "call(value)", documentation: "docs", parameters: [
             Wire.SignatureParameter(label: "value", documentation: "parameter docs"),
         ])
 
-        dispatcher.applyForTesting(.guiSignatureHelp(visible: true, anchorRow: 5, anchorCol: 6, activeSignature: 0, activeParameter: 0, signatures: [signature]))
-        dispatcher.applyForTesting(.guiFloatPopup(visible: true, width: 40, height: 12, title: "Help", lines: ["line"]))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly:
+            CoreFrameHarness.signatureHelp(anchorRow: 5, anchorCol: 6, signatures: [signature])
+            + CoreFrameHarness.floatPopup(width: 40, height: 12, title: "Help", lines: ["line"]))
 
         #expect(gui.signatureHelpState.content?.anchorRow == 5)
         #expect(gui.signatureHelpState.content?.signatures.first?.label == "call(value)")
+        #expect(gui.signatureHelpState.content?.signatures.first?.parameters.first?.documentation == "parameter docs")
         #expect(gui.floatPopupState.content?.title == "Help")
         #expect(gui.floatPopupState.content?.lines == ["line"])
 
-        dispatcher.applyForTesting(.guiSignatureHelp(visible: false, anchorRow: 0, anchorCol: 0, activeSignature: 0, activeParameter: 0, signatures: []))
-        dispatcher.applyForTesting(.guiFloatPopup(visible: false, width: 0, height: 0, title: "", lines: []))
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly:
+            CoreFrameHarness.signatureHelp(visible: false) + CoreFrameHarness.floatPopup(visible: false))
         #expect(gui.signatureHelpState.content == nil)
         #expect(gui.floatPopupState.content == nil)
+
+        // A keyframe that sends neither hides both.
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly:
+            CoreFrameHarness.signatureHelp(anchorRow: 1, signatures: [signature]) + CoreFrameHarness.floatPopup(title: "Again"))
+        #expect(gui.signatureHelpState.content != nil && gui.floatPopupState.content != nil)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 4), to: dispatcher)
+        #expect(gui.signatureHelpState.content == nil && gui.floatPopupState.content == nil)
     }
 
     @Test("failed frame preparation preserves last-good overlay content")
     @MainActor func failedFramePreservesOverlayContent() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
+        func hoverLine(_ text: String) -> [Wire.HoverLine] {
+            [Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: text)])]
+        }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiCompletion(
-            visible: true, anchorRow: 2, anchorCol: 3, selectedIndex: 0,
-            items: [Wire.CompletionItem(kind: 1, label: "last good", detail: "")],
-            documentation: docLines("published")
-        ))
-        dispatcher.dispatch(.guiHoverPopup(
-            visible: true, anchorRow: 4, anchorCol: 5, focused: false,
-            scrollOffset: 0,
-            lines: [Wire.HoverLine(lineType: .text, segments: [
-                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "last good hover"),
-            ])]
-        ))
-        dispatcher.dispatch(.guiHoverAction(.init(id: 30, showsActions: true, openLabel: "Open last good")))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly:
+            CoreFrameHarness.completion(anchorRow: 2, anchorCol: 3, items: [Wire.CompletionItem(kind: 1, label: "last good", detail: "", id: "good")], generation: 1)
+            + CoreFrameHarness.completionSelection(generation: 1, selectedItemID: "good", documentation: docLines("published"))
+            + CoreFrameHarness.hoverPopup(anchorRow: 4, anchorCol: 5, lines: hoverLine("last good hover"))
+            + CoreFrameHarness.hoverAction(.init(id: 30, showsActions: true, openLabel: "Open last good")))
         #expect(gui.completionState.content?.items.first?.label == "last good")
         #expect(gui.hoverPopupState.content?.offer?.id == 30)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiCompletion(
-            visible: true, anchorRow: 9, anchorCol: 10, selectedIndex: 0,
-            items: [Wire.CompletionItem(kind: 2, label: "rejected", detail: "")],
-            documentation: docLines("must not publish")
-        ))
-        dispatcher.dispatch(.guiHoverAction(.init(id: 31, showsActions: false, openLabel: "Rejected action")))
-        dispatcher.dispatch(.guiHoverPopup(
-            visible: true, anchorRow: 9, anchorCol: 10, focused: true,
-            scrollOffset: 0,
-            lines: [Wire.HoverLine(lineType: .text, segments: [
-                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "rejected hover"),
-            ])]
-        ))
-        dispatcher.dispatch(.guiWindowContent(data: try editorContentRequiringFont(fontId: 7)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiWindowContent(data: try editorContentRequiringFont(fontId: 7))]),
+            to: dispatcher,
+            coreOnly: CoreFrameHarness.completion(anchorRow: 9, anchorCol: 10, items: [Wire.CompletionItem(kind: 2, label: "rejected", detail: "")], generation: 2)
+                + CoreFrameHarness.hoverAction(.init(id: 31, showsActions: false, openLabel: "Rejected action"))
+                + CoreFrameHarness.hoverPopup(anchorRow: 9, anchorCol: 10, focused: true, lines: hoverLine("rejected hover"))
+        )
 
         #expect(results.last == .rejected(
             generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
@@ -4492,13 +4507,10 @@ struct CommandDispatcherStagingTests {
             .setFont(family: "Menlo", size: 14, ligatures: true, weight: 1),
             .guiTheme(slots: completeThemeSlots()),
             .guiWindowContent(data: try windowContent()),
-            .guiCompletion(
-                visible: true, anchorRow: 3, anchorCol: 4, selectedIndex: 0,
-                items: [Wire.CompletionItem(kind: 1, label: "commit", detail: "state")],
-                documentation: docLines("installed after the resource domain")
-            ),
             .commitFrame(frameSeq: 1, seq: 0),
-        ], to: dispatcher, coreOnly: CoreFrameHarness.statusBar(status()))
+        ], to: dispatcher, coreOnly: CoreFrameHarness.statusBar(status()) + CoreFrameHarness.completion(
+            anchorRow: 3, anchorCol: 4, items: [Wire.CompletionItem(kind: 1, label: "commit", detail: "state")]
+        ))
 
         #expect(observation?.0 == true)
         #expect(observation?.1 == "old")
