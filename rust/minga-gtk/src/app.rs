@@ -25,8 +25,8 @@ use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
     Placement, Presented, Surface, SurfacePlacement, act_menu, agent, drawers, file_tree,
-    minibuffer, modeline, output_drawer, panels, picker, popups, task_review, tasks_drawer,
-    which_key,
+    minibuffer, modeline, notifications, output_drawer, panels, picker, popups, task_review,
+    tasks_drawer, which_key,
 };
 use minga_model::Model;
 use minga_model::connection::{Connection, Delivery, Handled, Step, TransportEnd};
@@ -263,6 +263,9 @@ impl Shell {
         for kind in popups::KINDS {
             surfaces.push(Box::new(popups::Popup::new(kind, sink.clone())));
         }
+        surfaces.push(Box::new(notifications::NotificationStack::new(
+            sink.clone(),
+        )));
         let act_menu = act_menu::ActMenu::new(sink.clone());
         surfaces.push(Box::new(Rc::clone(&act_menu)));
         let picker = picker::Picker::new(sink.clone());
@@ -1537,9 +1540,12 @@ fn layout(
     let mut drawers = Vec::new();
     let mut bottom = Vec::new();
     let mut window_overlays = Vec::new();
+    let mut overlaid_drawers = Vec::new();
+    use minga_gtk::surface::SurfaceKind as K;
     for surface in surfaces {
+        let kind = surface.kind();
         let widget = surface.widget();
-        match surface.kind().placement() {
+        match kind.placement() {
             Placement::Editor => panes.set_child(Some(&widget)),
             Placement::Drawer => drawers.push(widget),
             Placement::Bottom => bottom.push(widget),
@@ -1547,6 +1553,19 @@ fn layout(
                 widget.set_halign(halign);
                 widget.set_valign(valign);
                 panes.add_overlay(&widget);
+                match kind {
+                    K::DiagnosticsDrawer | K::QuickfixDrawer => {
+                        overlaid_drawers.push(widget);
+                    }
+                    K::Notifications => {
+                        notifications::anchor_stack(
+                            &panes,
+                            &widget,
+                            std::mem::take(&mut overlaid_drawers),
+                        );
+                    }
+                    _ => {}
+                }
             }
             Placement::Window => window_overlays.push(widget),
         }

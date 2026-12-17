@@ -78,5 +78,9 @@ harness = false
 name = "resync_overlay"
 harness = false
 
+[[test]]
+name = "popups"
+harness = false
+
 [lints]
 workspace = true

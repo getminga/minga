@@ -43,6 +43,12 @@ Because nothing in the frame lists the commands, the mode pill, which-key, the a
 
 The same rule as macOS (`Batch8_windows_focus_lost`): the cursor turns hollow and the chrome rests, and nothing moves or closes. The unfocused look of the frame belongs to whoever draws it: GTK's backdrop state for the header bar, KWin on KDE, the window manager when tiled. Minga never draws its own focus border. See `Linux_FocusLost`.
 
+## In-app popups
+
+In-app notifications appear at the lower right, above the modeline or an open bottom drawer. The newest three show their details and actions. Click ✕ to dismiss just that card without moving focus, or press Esc in Normal mode to dismiss the newest error. The card leaves as soon as the editor confirms dismissal, so it does not cover the next card. The error stays in Messages, and dismissing the card does not clear an ongoing problem.
+
+While a floating popup still uses a placeholder, click ✕ to close it. Press Esc to close hover, signature help, or completion.
+
 ## Minga needs you, in the background
 
 The [macOS rule](surfaces.md#notifications-and-background) holds: only needs-you escalates, nothing steals focus, and the notification says "Minga needs you" and "A task is waiting for your answer." with no project, task, tool or path. `Linux_NeedsYou` shows it.

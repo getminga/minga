@@ -55,6 +55,7 @@ Press `SPC` in Normal mode. These sequences also work from the agent view, the f
 | `SPC b D` | Close the other buffers |
 | `SPC b K` | Close all buffers |
 | `SPC b m` | Open and focus Messages below the editor. While an error card shows, open the drawer on that error and close the card. |
+| `Esc` in Normal mode | Dismiss the newest error card without clearing the problem. In the desktop apps, click ✕ to dismiss a specific card. |
 | `SPC b W` | Open the same drawer with only warnings and errors. Use `q` or the drawer's Close button to return to where you were. |
 | `SPC b l` | Set the buffer's language |
 
