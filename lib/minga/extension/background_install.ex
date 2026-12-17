@@ -8,7 +8,7 @@ defmodule Minga.Extension.BackgroundInstall do
 
   Each try at an install is one attempt (`Minga.Extension.InstallJob`). A running batch remembers the attempts it started, and its reports and its end only ever touch those, so a retry queued while the batch that failed it is still finishing is never mistaken for that batch's work.
 
-  Output is kept under one limit, whether or not anyone shows it: the newest text up to `:max_output_bytes`, older lines dropped first (`Minga.Extension.InstallOutputLines`). Installer output arrives here as whole lines with URL credentials redacted, and every failure reason is redacted again before it is kept; a crash of the install itself becomes a plain sentence, never the crash term. New output is published at most every `:flush_ms` as `:extension_install_output` (`Minga.Extension.InstallOutputEvent`), numbered per install attempt, and `output/2` answers with the output kept so far and the number of the last chunk it includes, so a reader that starts from it and then follows the events never misses or repeats a chunk.
+  Output is kept under one limit, whether or not anyone shows it: the newest text up to `:max_output_bytes`, older lines dropped first (`Minga.Extension.InstallOutputLines`). Installer output arrives here as whole lines with URL credentials redacted, and every failure reason is redacted again before it is kept; a crash of the install itself becomes a plain sentence, never the crash term. New output is published at most every `:flush_ms` as `:extension_install_output` (`Minga.Extension.InstallOutputEvent`), numbered per install run (this process and the attempt, so a restarted installer's runs never pass for its predecessor's), and `output/2` answers with the output kept so far and the number of the last chunk it includes, so a reader that starts from it and then follows the events never misses or repeats a chunk.
 
   It owns each install's `Minga.Extension.InstallJob` and the installer's output, and publishes every change as `:extension_install_changed` (`Minga.Extension.InstallChangedEvent`), so the modeline and the extensions list update by identity instead of asking. It also publishes where every install stands when it starts, so after a restart of this process the editor drops installs the old process was running. A finished install adds one line to `*Messages*`; a failed one is presented by the editor, which also records it there. `retry/2` runs a failed extension's install again, and `output/2` returns an install's output for the Show output drawer.
 
@@ -70,6 +70,7 @@ defmodule Minga.Extension.BackgroundInstall do
          }
 
   @typep state :: %{
+           installer: InstallJob.installer(),
            jobs: %{atom() => InstallJob.t()},
            order: [atom()],
            queue: :queue.queue(batch()),
@@ -113,8 +114,8 @@ defmodule Minga.Extension.BackgroundInstall do
   def retry(server \\ __MODULE__, name) when is_atom(name),
     do: GenServer.call(server, {:retry, name})
 
-  @typedoc "An install's output so far: its attempt, the number of the last published chunk it includes, and the text."
-  @type output :: %{attempt: pos_integer(), seq: non_neg_integer(), text: String.t()}
+  @typedoc "An install's output so far: its run (`Minga.Extension.InstallJob.run/1`), the number of the last published chunk it includes, and the text."
+  @type output :: %{run: InstallJob.run(), seq: non_neg_integer(), text: String.t()}
 
   @doc """
   Returns `name`'s install output kept so far, after publishing any output not yet published, so the `:extension_install_output` events that follow carry exactly the chunks after `seq`.
@@ -154,6 +155,7 @@ defmodule Minga.Extension.BackgroundInstall do
   @spec init(keyword()) :: {:ok, state(), {:continue, {:install, [atom()] | :from_loader}}}
   def init(opts) do
     state = %{
+      installer: make_ref(),
       jobs: %{},
       order: [],
       queue: :queue.new(),
@@ -243,7 +245,7 @@ defmodule Minga.Extension.BackgroundInstall do
         {:reply,
          {:ok,
           %{
-            attempt: job.attempt,
+            run: InstallJob.run(job),
             seq: Map.get(state.published, name, 0),
             text: Map.get(state.output, name, "")
           }}, state}
@@ -290,7 +292,7 @@ defmodule Minga.Extension.BackgroundInstall do
 
     state =
       Enum.reduce(pending, state, fn {name, source}, acc ->
-        put_job(acc, InstallJob.new(name, source))
+        put_job(acc, InstallJob.new(name, source, acc.installer))
       end)
 
     state = %{state | order: state.order ++ Enum.map(pending, &elem(&1, 0))}
@@ -587,8 +589,8 @@ defmodule Minga.Extension.BackgroundInstall do
 
   @spec publish_output(state(), atom(), pos_integer(), String.t()) :: :ok
   defp publish_output(state, name, seq, text) do
-    %InstallJob{attempt: attempt} = Map.fetch!(state.jobs, name)
-    event = %InstallOutputEvent{name: name, attempt: attempt, seq: seq, text: text}
+    run = state.jobs |> Map.fetch!(name) |> InstallJob.run()
+    event = %InstallOutputEvent{name: name, run: run, seq: seq, text: text}
     Minga.Events.broadcast(:extension_install_output, event, state.events_registry)
   end
 

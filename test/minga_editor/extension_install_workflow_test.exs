@@ -5,14 +5,52 @@ defmodule MingaEditor.ExtensionInstallWorkflowTest do
 
   alias Minga.Extension.InstallChangedEvent
   alias Minga.Extension.InstallJob
+  alias Minga.Extension.InstallOutputEvent
   alias Minga.Test.Call
   alias MingaEditor.Handlers.Notifications
   alias MingaEditor.RenderModel.UI.NotificationsBuilder
+  alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.InstallOutputDrawer
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State.Feedback
   alias MingaEditor.UI.Picker.ExtensionListSource
 
-  defp job(name, stage, failures \\ 0, reason \\ nil) do
-    %InstallJob{InstallJob.new(name, :hex) | stage: stage, failures: failures, reason: reason}
+  # One installer's identity, the same on every call.
+  defp installer, do: :erlang.list_to_ref(~c"#Ref<0.1.2.3>")
+
+  defp job(name, stage, failures \\ 0, reason \\ nil, installer \\ installer()) do
+    %InstallJob{
+      InstallJob.new(name, :hex, installer)
+      | stage: stage,
+        failures: failures,
+        reason: reason
+    }
+  end
+
+  # Opens Show output on `name` as if `run` of it had printed `text`, its chunks up to `seq`.
+  defp open_drawer(ctx, name, run, seq, text) do
+    drawer = InstallOutputDrawer.new(name, 1, run, seq, text)
+
+    Call.replace_state(ctx.editor, fn state ->
+      runtime = state.shell_runtime
+      shell = TraditionalState.open_install_output_drawer(Runtime.state(runtime), drawer)
+      %{state | shell_runtime: Runtime.install_traditional_state(runtime, shell)}
+    end)
+  end
+
+  defp output(ctx, name, run, seq, text) do
+    event = %InstallOutputEvent{name: name, run: run, seq: seq, text: text}
+    send(ctx.editor, {:minga_event, :extension_install_output, event})
+    editor_state(ctx).shell_runtime.state.install_output_drawer
+  end
+
+  defp restart_installer(ctx, jobs) do
+    send(
+      ctx.editor,
+      {:minga_event, :extension_install_changed, InstallChangedEvent.snapshot(jobs)}
+    )
+
+    editor_state(ctx).shell_runtime.state.install_output_drawer
   end
 
   defp publish(ctx, changed, jobs) do
@@ -50,6 +88,48 @@ defmodule MingaEditor.ExtensionInstallWorkflowTest do
 
     assert Feedback.installing_extensions(state.feedback) == []
     assert state.feedback.notifications.items == []
+  end
+
+  describe "a restarted installer while Show output is open" do
+    test "a drawer on the old installer's attempt 2 shows the new installer's attempt 1" do
+      ctx = start_editor("hello")
+      old = make_ref()
+      new = make_ref()
+      open_drawer(ctx, :minga_org, {old, 2}, 1, "old run\n")
+
+      drawer = restart_installer(ctx, [job(:minga_org, :waiting, 0, nil, new)])
+      assert drawer.offer != 1
+      assert InstallOutputDrawer.lines(drawer) == []
+
+      drawer = output(ctx, :minga_org, {new, 1}, 1, "new run\n")
+      assert InstallOutputDrawer.lines(drawer) == [{1, "new run"}]
+
+      # The old installer's last chunk, arriving late, is not mixed in.
+      assert output(ctx, :minga_org, {old, 2}, 2, "old tail\n") == drawer
+    end
+
+    test "a drawer on the old installer's attempt 1 drops the old run's text and takes the new attempt 1 from its first chunk" do
+      ctx = start_editor("hello")
+      old = make_ref()
+      new = make_ref()
+      open_drawer(ctx, :minga_org, {old, 1}, 3, "a\nb\nc\n")
+
+      restart_installer(ctx, [job(:minga_org, :waiting, 0, nil, new)])
+      drawer = output(ctx, :minga_org, {new, 1}, 1, "fresh\n")
+      assert InstallOutputDrawer.lines(drawer) == [{1, "fresh"}]
+
+      assert output(ctx, :minga_org, {old, 1}, 4, "old tail\n") == drawer
+    end
+
+    test "with no install of the drawer's extension, the drawer ends the old run and keeps its lines" do
+      ctx = start_editor("hello")
+      old = make_ref()
+      open_drawer(ctx, :minga_org, {old, 1}, 1, "a\nunfinished")
+
+      drawer = restart_installer(ctx, [job(:minga_tools, :waiting, 0, nil, make_ref())])
+      assert InstallOutputDrawer.lines(drawer) == [{1, "a"}, {2, "unfinished"}]
+      assert drawer.offer == 1
+    end
   end
 
   test "a failed install is a chip card with Retry and Show output on SPC ! keys, and no Messages button" do

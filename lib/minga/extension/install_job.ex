@@ -3,6 +3,8 @@ defmodule Minga.Extension.InstallJob do
   One extension's background install: where it is, how often it was tried, and why it last failed.
 
   `Minga.Extension.BackgroundInstall` owns these. The stages run in this order: `:waiting` until its turn, `:resolving` while Mix picks versions, `:downloading` while packages or the Git checkout arrive, `:compiling` while it builds and loads, then `:ready` once its commands, keys and panels are registered, or `:failed`. A retry goes back to `:waiting` as a new attempt: `attempt` counts the tries, so work started for an earlier try can tell it is no longer current.
+
+  `installer` names the installer process that owns the job. A restarted installer counts attempts from 1 again, so an attempt number alone does not say which run it is; `run/1`, the installer and the attempt together, does.
   """
 
   @typedoc "Where an install stands."
@@ -11,10 +13,17 @@ defmodule Minga.Extension.InstallJob do
   @typedoc "Where the extension comes from, which decides how it installs."
   @type source :: :hex | :git
 
-  @enforce_keys [:name, :source]
+  @typedoc "One installer process's identity, new each time the installer starts."
+  @type installer :: reference()
+
+  @typedoc "One run of one install: the installer that ran it and its attempt there. No two runs share it, even across installer restarts."
+  @type run :: {installer(), pos_integer()}
+
+  @enforce_keys [:name, :source, :installer]
   defstruct [
     :name,
     :source,
+    :installer,
     :reason,
     :started_at_ms,
     :duration_ms,
@@ -26,6 +35,7 @@ defmodule Minga.Extension.InstallJob do
   @type t :: %__MODULE__{
           name: atom(),
           source: source(),
+          installer: installer(),
           stage: stage(),
           failures: non_neg_integer(),
           attempt: pos_integer(),
@@ -36,10 +46,15 @@ defmodule Minga.Extension.InstallJob do
 
   @stage_order [:waiting, :resolving, :downloading, :compiling]
 
-  @doc "A job waiting for its first install."
-  @spec new(atom(), source()) :: t()
-  def new(name, source) when is_atom(name) and source in [:hex, :git],
-    do: %__MODULE__{name: name, source: source}
+  @doc "A job of `installer` waiting for its first install."
+  @spec new(atom(), source(), installer()) :: t()
+  def new(name, source, installer)
+      when is_atom(name) and source in [:hex, :git] and is_reference(installer),
+      do: %__MODULE__{name: name, source: source, installer: installer}
+
+  @doc "The run the job's current attempt is."
+  @spec run(t()) :: run()
+  def run(%__MODULE__{installer: installer, attempt: attempt}), do: {installer, attempt}
 
   @doc "Whether the install is still waiting or running, which is what the modeline counts."
   @spec active?(t()) :: boolean()

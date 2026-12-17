@@ -4,7 +4,7 @@ defmodule Minga.Extension.InstallJobTest do
   alias Minga.Extension.InstallJob
 
   test "stages only move forward while the install runs" do
-    job = InstallJob.new(:minga_org, :hex) |> InstallJob.start(0)
+    job = InstallJob.new(:minga_org, :hex, make_ref()) |> InstallJob.start(0)
 
     job = InstallJob.advance(job, :downloading)
     assert job.stage == :downloading
@@ -14,7 +14,7 @@ defmodule Minga.Extension.InstallJobTest do
 
   test "a failed install counts its failures and goes back to waiting on retry" do
     job =
-      InstallJob.new(:minga_org, :hex)
+      InstallJob.new(:minga_org, :hex, make_ref())
       |> InstallJob.start(100)
       |> InstallJob.fail("no network", 400)
 

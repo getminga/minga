@@ -26,9 +26,9 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
   @spec open(EditorState.t(), atom()) :: EditorState.t()
   def open(%EditorState{} = state, name) when is_atom(name) do
     case installer_output(state, name) do
-      {:ok, %{attempt: attempt, seq: seq, text: text}} ->
-        drawer = InstallOutputDrawer.new(name, next_offer(), attempt, seq, text)
-        drawer = follow_job(drawer, Feedback.extension_install(state.feedback, name))
+      {:ok, %{run: run, seq: seq, text: text}} ->
+        drawer = InstallOutputDrawer.new(name, next_offer(), run, seq, text)
+        drawer = follow_seed_job(drawer, Feedback.extension_install(state.feedback, name))
         update(state, &TraditionalState.open_install_output_drawer(&1, drawer))
 
       {:error, :unknown} ->
@@ -45,7 +45,7 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
     case kept(state) do
       %InstallOutputDrawer{name: ^name} = drawer ->
         state
-        |> replace(InstallOutputDrawer.output(drawer, event.attempt, event.seq, event.text))
+        |> replace(InstallOutputDrawer.output(drawer, event.run, event.seq, event.text))
         |> MingaEditor.schedule_render(16)
 
       _other ->
@@ -127,14 +127,53 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
     end
   end
 
-  @spec follow_job(InstallOutputDrawer.t(), InstallJob.t() | nil) :: InstallOutputDrawer.t()
+  @doc """
+  Follows a restarted installer's first word, which says where every install stands. The drawer still shows a run of the installer before it, whose output will never come, and the new installer counts its runs from attempt 1 again. So the drawer starts over on the new installer's run of its extension, or, when the new installer has no such install, ends the run it shows.
+  """
+  @spec installs_replaced(EditorState.t(), [InstallJob.t()]) :: EditorState.t()
+  def installs_replaced(%EditorState{} = state, jobs) when is_list(jobs) do
+    case kept(state) do
+      %InstallOutputDrawer{name: name} = drawer ->
+        case Enum.find(jobs, &(&1.name == name)) do
+          %InstallJob{} = job -> replace(state, follow_job(drawer, job))
+          nil -> replace(state, InstallOutputDrawer.finish(drawer))
+        end
+
+      nil ->
+        state
+    end
+  end
+
+  # The editor's list of installs may still be the last word of an installer that `output/2`'s has replaced since, so
+  # opening only follows a job of the installer the output came from.
+  @spec follow_seed_job(InstallOutputDrawer.t(), InstallJob.t() | nil) :: InstallOutputDrawer.t()
+  defp follow_seed_job(
+         %InstallOutputDrawer{run: {installer, _attempt}} = drawer,
+         %InstallJob{installer: installer} = job
+       ),
+       do: follow_job(drawer, job)
+
+  defp follow_seed_job(drawer, _job), do: drawer
+
+  @spec follow_job(InstallOutputDrawer.t(), InstallJob.t()) :: InstallOutputDrawer.t()
+  # A job of another installer: the drawer's run is over for good, so it shows this job's run from the start.
   defp follow_job(
-         %InstallOutputDrawer{attempt: shown} = drawer,
-         %InstallJob{attempt: attempt} = job
+         %InstallOutputDrawer{run: {shown_installer, _attempt}} = drawer,
+         %InstallJob{installer: installer} = job
+       )
+       when installer != shown_installer,
+       do:
+         drawer
+         |> InstallOutputDrawer.restart(next_offer(), InstallJob.run(job))
+         |> follow_job(job)
+
+  defp follow_job(
+         %InstallOutputDrawer{run: {installer, shown}} = drawer,
+         %InstallJob{installer: installer, attempt: attempt} = job
        )
        when attempt > shown do
     if InstallJob.active?(job),
-      do: InstallOutputDrawer.restart(drawer, next_offer(), attempt),
+      do: InstallOutputDrawer.restart(drawer, next_offer(), InstallJob.run(job)),
       else: drawer
   end
 
@@ -158,7 +197,12 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
     case ExtensionCommands.request_retry(state, name) do
       # The installer has started the next attempt by the time retry answers; its change event follows.
       {:ok, state} ->
-        replace(state, InstallOutputDrawer.restart(drawer, next_offer(), drawer.attempt + 1))
+        {installer, attempt} = drawer.run
+
+        replace(
+          state,
+          InstallOutputDrawer.restart(drawer, next_offer(), {installer, attempt + 1})
+        )
 
       {:error, state} ->
         state

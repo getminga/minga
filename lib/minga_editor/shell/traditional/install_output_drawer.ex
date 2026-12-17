@@ -4,9 +4,10 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawer do
 
   `offer` names one run, so a retry, which starts the output over, is a new offer. Lines are numbered from 1 for each offer, and a line's id and text never change (`docs/GUI_PROTOCOL.md`, 0xBA). The drawer keeps the newest lines under the retention rule of `Minga.Extension.InstallOutputLines`; when it drops older ones, `first_id` moves up and the frontend drops them too. Only finished lines are shown: text after the last line end waits until its line ends or the run ends.
 
-  Output arrives from `Minga.Extension.BackgroundInstall` as numbered chunks of one install attempt (`attempt`, `seq`); a chunk of another attempt, or one already included, is ignored. While the install runs the drawer follows the newest line. A failure marks the line that says why and selects it (`docs/design/surfaces.md`, "Install output"). Moving the selection stops following until a new run starts.
+  Output arrives from `Minga.Extension.BackgroundInstall` as numbered chunks of one install run (`run`, `seq`); a chunk of another run, including a run of a restarted installer, or one already included, is ignored. While the install runs the drawer follows the newest line. A failure marks the line that says why and selects it (`docs/design/surfaces.md`, "Install output"). Moving the selection stops following until a new run starts.
   """
 
+  alias Minga.Extension.InstallJob
   alias Minga.Extension.InstallOutputLines
 
   # The protocol's retention cap (`Minga.Extension.InstallOutputLines.max_lines/0`), as a constant for the guard below.
@@ -21,7 +22,7 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawer do
   @type t :: %__MODULE__{
           name: atom(),
           offer: offer(),
-          attempt: pos_integer(),
+          run: InstallJob.run(),
           seq: non_neg_integer(),
           first_id: line_id(),
           lines: :queue.queue(String.t()),
@@ -36,11 +37,11 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawer do
         }
 
   # `lines` has no default: a queue is opaque, so each drawer builds its own at run time.
-  @enforce_keys [:name, :offer, :attempt, :lines]
+  @enforce_keys [:name, :offer, :run, :lines]
   defstruct [
     :name,
     :offer,
-    :attempt,
+    :run,
     :lines,
     seq: 0,
     first_id: 1,
@@ -55,19 +56,19 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawer do
   ]
 
   @doc """
-  A drawer that shows `name`'s run `attempt` as offer `offer`, starting from the output kept so far (`text`, which includes the output chunks up to `seq`), following its newest line. `:max_bytes` replaces the byte budget in tests.
+  A drawer that shows `name`'s install run `run` as offer `offer`, starting from the output kept so far (`text`, which includes the output chunks up to `seq`), following its newest line. `:max_bytes` replaces the byte budget in tests.
   """
-  @spec new(atom(), offer(), pos_integer(), non_neg_integer(), binary(), keyword()) :: t()
-  def new(name, offer, attempt, seq, text, opts \\ [])
-      when is_atom(name) and is_integer(offer) and offer > 0 and is_integer(attempt) and
-             is_integer(seq) and is_binary(text) do
+  @spec new(atom(), offer(), InstallJob.run(), non_neg_integer(), binary(), keyword()) :: t()
+  def new(name, offer, {installer, attempt} = run, seq, text, opts \\ [])
+      when is_atom(name) and is_integer(offer) and offer > 0 and is_reference(installer) and
+             is_integer(attempt) and is_integer(seq) and is_binary(text) do
     max_bytes = Keyword.get(opts, :max_bytes, InstallOutputLines.max_bytes())
 
     append(
       %__MODULE__{
         name: name,
         offer: offer,
-        attempt: attempt,
+        run: run,
         seq: seq,
         lines: :queue.new(),
         max_bytes: max_bytes
@@ -76,22 +77,22 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawer do
     )
   end
 
-  @doc "Adds output chunk `seq` of `attempt`, unless it belongs to another attempt or the drawer already has it."
-  @spec output(t(), pos_integer(), pos_integer(), binary()) :: t()
-  def output(%__MODULE__{attempt: attempt, seq: held} = drawer, attempt, seq, text)
+  @doc "Adds output chunk `seq` of `run`, unless it belongs to another run or the drawer already has it."
+  @spec output(t(), InstallJob.run(), pos_integer(), binary()) :: t()
+  def output(%__MODULE__{run: run, seq: held} = drawer, run, seq, text)
       when seq > held,
       do: %{append(drawer, text) | seq: seq}
 
-  def output(%__MODULE__{} = drawer, _attempt, _seq, _text), do: drawer
+  def output(%__MODULE__{} = drawer, _run, _seq, _text), do: drawer
 
-  @doc "Starts showing a new run, attempt `attempt`, as `offer`: no lines, no selection or mark, following again."
-  @spec restart(t(), offer(), pos_integer()) :: t()
-  def restart(%__MODULE__{} = drawer, offer, attempt)
-      when is_integer(offer) and offer > 0 and is_integer(attempt),
+  @doc "Starts showing a new run, `run`, as `offer`: no lines, no selection or mark, following again."
+  @spec restart(t(), offer(), InstallJob.run()) :: t()
+  def restart(%__MODULE__{} = drawer, offer, {installer, attempt} = run)
+      when is_integer(offer) and offer > 0 and is_reference(installer) and is_integer(attempt),
       do: %__MODULE__{
         name: drawer.name,
         offer: offer,
-        attempt: attempt,
+        run: run,
         lines: :queue.new(),
         max_bytes: drawer.max_bytes
       }

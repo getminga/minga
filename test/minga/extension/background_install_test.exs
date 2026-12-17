@@ -156,13 +156,17 @@ defmodule Minga.Extension.BackgroundInstallTest do
     assert failed.failures == 1
     assert BackgroundInstall.reason_line(failed) == "repo.hex.pm did not answer."
 
-    assert {:ok, %{attempt: 1, text: text}} = BackgroundInstall.output(server, :minga_org)
+    assert {:ok, %{run: {_installer, 1}, text: text}} =
+             BackgroundInstall.output(server, :minga_org)
+
     assert text =~ "httpc request failed"
 
     assert {:error, :not_failed} = BackgroundInstall.retry(server, :minga_tools)
     assert :ok = BackgroundInstall.retry(server, :minga_org)
     assert_receive {:batch_started, {:hex, [:minga_org]}, retry_worker}
-    assert {:ok, %{attempt: 2, seq: 0, text: ""}} = BackgroundInstall.output(server, :minga_org)
+
+    assert {:ok, %{run: {_installer, 2}, seq: 0, text: ""}} =
+             BackgroundInstall.output(server, :minga_org)
 
     send(retry_worker, {:script, [{:output, [:minga_org], "ok\n"}, {:done, :minga_org, :ok}]})
 
@@ -171,7 +175,8 @@ defmodule Minga.Extension.BackgroundInstallTest do
                       job: %InstallJob{name: :minga_org, stage: :ready, failures: 1}
                     }}
 
-    assert {:ok, %{attempt: 2, text: "ok\n"}} = BackgroundInstall.output(server, :minga_org)
+    assert {:ok, %{run: {_installer, 2}, text: "ok\n"}} =
+             BackgroundInstall.output(server, :minga_org)
   end
 
   test "an install that crashes fails the extensions it had not finished", ctx do
@@ -324,7 +329,7 @@ defmodule Minga.Extension.BackgroundInstallTest do
 
     assert_receive :pong
 
-    assert {:ok, %{attempt: 1, seq: seq, text: seeded}} =
+    assert {:ok, %{run: {_installer, 1}, seq: seq, text: seeded}} =
              BackgroundInstall.output(server, :from_git)
 
     assert byte_size(seeded) <= 100
@@ -491,7 +496,7 @@ defmodule Minga.Extension.BackgroundInstallTest do
 
   test "reason_line/1 keeps the installer's first words and drops its wrapper" do
     job = %InstallJob{
-      InstallJob.new(:minga_org, :hex)
+      InstallJob.new(:minga_org, :hex, make_ref())
       | reason:
           "Hex extension install failed. Load the extension from a local checkout.\nMix.install failed: no matching version\nInstaller output:\n..."
     }

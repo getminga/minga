@@ -31,11 +31,12 @@ defmodule MingaEditor.ExtensionInstallWorkflow do
   @doc """
   Applies one published install change.
 
-  An event with no `job` only says where every install stands, which a restarted installer publishes first: the editor replaces the list it kept, so the Installing chip stops counting installs the old installer never finished.
+  An event with no `job` only says where every install stands, which a restarted installer publishes first: the editor replaces the list it kept, so the Installing chip stops counting installs the old installer never finished, and an open Show output drawer leaves the old installer's run for the new one's.
   """
   @spec changed(EditorState.t(), InstallChangedEvent.t()) :: EditorState.t()
   def changed(%EditorState{} = state, %InstallChangedEvent{job: nil, jobs: jobs}) do
     %{state | feedback: Feedback.track_extension_installs(state.feedback, jobs)}
+    |> InstallOutputDrawerWorkflow.installs_replaced(jobs)
     |> ExtensionListSource.installs_changed()
     |> MingaEditor.schedule_render(16)
   end
