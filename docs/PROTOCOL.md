@@ -1167,7 +1167,7 @@ Total size: 4 + msg_len bytes.
 
 The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `PROTOCOL_VERSION` (Swift), `opcodes::PROTOCOL_VERSION` (`rust/minga-wire/src/generated/opcodes.rs`). Bump it whenever the wire contract changes incompatibly.
 
-Version 117 widens `authoritative_scroll_seq` from u32 to u64 in `scroll_batch` (`0x09`, now `fixed:41`) and in the `gui_window_content` `ScrollPresentation` section (`0x0A`). The value is an opaque ordered token that frontends compare and echo unchanged.
+Version 117 widens `authoritative_scroll_seq` from u32 to u64 in `scroll_batch` (`0x09`, now `fixed:41`) and in the `gui_window_content` `ScrollPresentation` section (`0x0A`). The value is an opaque ordered token that frontends compare and echo unchanged. The BEAM packs two counts into it, the editor's in the high 32 bits and the renderer's in the low 32 bits, so that a move the editor makes always orders above any token the renderer issued before it; a frontend must not read or change either part.
 
 Version 115 adds `reset_probe` (`0x63`) for connected-mode BEAM restarts over surviving pipes and appends an optional `conn_epoch: u32` tail on `ready` (`0x03`). The BEAM sends `reset_probe(epoch)` when starting in `:connected` mode, and frontends reset protocol state and respond with epoch-tagged `ready`.
 

@@ -22,6 +22,7 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
   alias MingaEditor.Renderer.BufferChanges
   alias MingaEditor.Renderer.EditHistory
   alias MingaEditor.Renderer.RenderReceipt
+  alias MingaEditor.Renderer.RenderWindow
   alias MingaEditor.Renderer.State, as: RendererState
   alias MingaEditor.Renderer.WindowCache
   alias MingaEditor.Renderer.WindowObservation
@@ -1425,6 +1426,30 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
       {_renderer, frame_b, _receipt_b} = render_frame(renderer, state)
       assert frame_top(frame_b, win_id) == 0
       assert frame_b.windows.map[win_id].stale_pre_reanchor?
+    end
+
+    test "a pre-reanchor wheel that survives a resize reaches the frontend as a renderer move" do
+      {state, buffer, win_id} = detached_state(200)
+      {renderer, frame_a, _receipt_a} = render_frame(RendererState.new([]), state)
+      assert frame_top(frame_a, win_id) == 0
+      seq_a = RenderWindow.scroll_seq(frame_a.windows.map[win_id])
+
+      # A wheel the frontend sent before it saw frame A still carries token 0, and the editor applies it.
+      state = Mouse.handle_scroll_batch(state, wheel(state, buffer, win_id, 1, 30, 0))
+      window = state.workspace.windows.map[win_id]
+      assert window.viewport.top == 30
+
+      # The pane's geometry changes before frame A's receipt is handled, so this is not the stale frame.
+      resized = %{window | geometry_gen: window.geometry_gen + 1}
+      state = %{state | workspace: SessionState.replace_window(state.workspace, win_id, resized)}
+
+      {_renderer, frame_b, _receipt_b} = render_frame(renderer, state)
+      rendered = frame_b.windows.map[win_id]
+      refute rendered.stale_pre_reanchor?
+      assert rendered.viewport.top == 30
+
+      # The frontend last drew the re-anchored view, so line 30 must arrive as a move, not its own echo.
+      assert RenderWindow.scroll_seq(rendered) > seq_a
     end
   end
 end

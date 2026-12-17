@@ -658,8 +658,10 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     cache = window.render_cache
     cache_auth = WindowCache.last_authoritative_seq(cache)
 
+    pre_last_auth? = pre_last_auth?(window, cache, cache_auth)
+
     stale =
-      pre_last_auth?(window, cache, cache_auth) and
+      pre_last_auth? and
         stale_pre_reanchor(
           window,
           cache,
@@ -672,8 +674,11 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         )
 
     case stale do
-      {:ok, window, viewport} -> {window, viewport}
-      _not_stale -> {Window.adopt_settled_authority(window), fitted_viewport}
+      {:ok, window, viewport} ->
+        {window, viewport}
+
+      _not_stale ->
+        {Window.adopt_settled_authority(window, pre_last_auth?), fitted_viewport}
     end
   end
 

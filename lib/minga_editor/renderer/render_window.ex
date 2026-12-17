@@ -250,12 +250,21 @@ defmodule MingaEditor.Renderer.RenderWindow do
   Raises the frame's token to the last token this cache settled when the editor has not caught up with it yet.
 
   A frame never carries a token below one the renderer already sent for this window, even when the receipt that would have taught the editor that token was superseded (`AuthMax(s.auth, r.lastAuth)` in the scroll model). Otherwise the frontend would stamp its next wheel report with the older token and the renderer would treat that report as sent before its own re-anchor.
+
+  When the editor's token is older than that one (`pre_last_auth?`), the wheel echo is dropped as well, as the model's `echoEff` does: the top this frame keeps was set by a wheel sent before the renderer's last move, so the frontend must be told about it as a renderer move and not have it pass as its own echo.
   """
-  @spec adopt_settled_authority(t()) :: t()
+  @spec adopt_settled_authority(t(), boolean()) :: t()
   def adopt_settled_authority(
-        %__MODULE__{authoritative_scroll_seq: auth_seq, render_cache: cache} = window
-      ) do
-    %{window | authoritative_scroll_seq: max(auth_seq, RenderCache.last_authoritative_seq(cache))}
+        %__MODULE__{authoritative_scroll_seq: auth_seq, render_cache: cache} = window,
+        pre_last_auth?
+      )
+      when is_boolean(pre_last_auth?) do
+    window = %{
+      window
+      | authoritative_scroll_seq: max(auth_seq, RenderCache.last_authoritative_seq(cache))
+    }
+
+    if pre_last_auth?, do: %{window | scroll_echo_anchor: nil}, else: window
   end
 
   @doc "Marks whether the active cursor moved away from the wheel detach marker this frame."

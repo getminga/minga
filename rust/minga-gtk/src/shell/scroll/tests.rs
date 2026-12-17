@@ -53,7 +53,6 @@ fn resident_window(
         horizontal_pan_ack: 0,
         horizontal_pan_limit: 0,
         scroll_ack,
-        // A u32 until protocol version 117 and a u64 after it, so this compiles against both.
         authoritative_scroll_seq: auth_seq,
         fold_generation: 2,
         buffer_sequence: buf_seq,
