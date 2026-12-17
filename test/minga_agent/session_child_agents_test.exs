@@ -14,7 +14,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
   alias MingaAgent.Session.ChildLedger.Record
   alias MingaAgent.Session.JobNotice
   alias MingaAgent.SessionManager
-  alias MingaAgent.Subagent.Handle
+  alias MingaAgent.Subagent.{Handle, Launch}
   alias MingaAgent.Test.ModelSelectionFixture
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Registry, as: ToolRegistry
@@ -304,13 +304,25 @@ defmodule MingaAgent.SessionChildAgentsTest do
     assert_receive {:parent_request, _first_notice}
     await_idle(parent)
 
+    {:ok, %Record{runner: old_runner}} = Session.child(parent, "agent-1")
+    old_key = child_run_key(parent, old_runner)
     assert :ok = Session.message_child(parent, "agent-1", "second pass")
     assert_receive {:child_request, turn2, "second pass"}
     {:ok, %Record{runner: runner, run_seq: run2_seq}} = Session.child(parent, "agent-1")
     assert run2_seq > 1
 
-    # Deliver a stale settled event carrying run 1's sequence while run 2 is active.
-    send(parent, {:child_agent_event, "agent-1", runner, {:settled, :completed, "stale", 1}})
+    new_key = child_run_key(parent, runner)
+    refute new_key == old_key
+
+    send(
+      parent,
+      {:child_agent_event, "agent-1", runner, new_key, {:settled, :completed, "stale", 1}}
+    )
+
+    send(
+      parent,
+      {:child_agent_event, "agent-1", runner, old_key, {:settled, :completed, "stale", run2_seq}}
+    )
 
     assert {:ok, %Record{status: :running, output: "pass 1 done"}} =
              Session.child(parent, "agent-1")
@@ -328,6 +340,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
 
   test "/new retires running children and their waiters even when the next child reuses the id and run sequence",
        ctx do
+    Minga.Events.subscribe(:agent_session_stopped)
     parent = start_parent(ctx, spawn_call([{"old work", nil}]))
     assert :ok = Session.send_prompt(parent, "old conversation")
     await_children(["old work"])
@@ -338,6 +351,8 @@ defmodule MingaAgent.SessionChildAgentsTest do
       old = await_started_child(parent, "agent-1")
 
     old_processes = monitor_child(ctx.manager, old)
+    old_session_id = old.session_id
+    old_run_key = child_run_key(parent, old_runner)
     waiter = Task.async(fn -> Session.await_children(parent, [id], 60_000) end)
     %{key: old_wait_key, timer: old_wait_timer} = await_waiter(parent)
 
@@ -348,6 +363,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
 
     refute Process.read_timer(old_wait_timer)
     assert_child_stopped(old_processes)
+    assert_receive {:minga_event, :agent_session_stopped, %{session_id: ^old_session_id}}
 
     assert {:ok, [%Record{id: ^id, run_seq: ^seq, runner: new_runner}]} =
              Session.spawn_children(parent, "shared background", [
@@ -363,7 +379,16 @@ defmodule MingaAgent.SessionChildAgentsTest do
     transcript = Session.messages(parent)
 
     send(parent, {:child_wait_timeout, old_wait_key})
-    send(parent, {:child_agent_event, id, old_runner, {:settled, :completed, "old result", seq}})
+
+    send(
+      parent,
+      {:child_agent_event, id, old_runner, old_run_key, {:settled, :completed, "old result", seq}}
+    )
+
+    send(
+      parent,
+      {:child_agent_event, id, new_runner, old_run_key, {:settled, :completed, "old result", seq}}
+    )
 
     assert {:ok, %Record{status: :running, output: nil}} = Session.child(parent, id)
     assert :timeout = :gen_server.wait_response(request, 0)
@@ -385,8 +410,17 @@ defmodule MingaAgent.SessionChildAgentsTest do
     assert notice_text(notice) =~ "new result"
     await_idle(parent)
 
-    send(parent, {:child_agent_event, id, old_runner, {:steer_missed, "old follow-up"}})
-    send(parent, {:child_agent_event, id, new_runner, {:settled, :completed, "duplicate", seq}})
+    send(
+      parent,
+      {:child_agent_event, id, old_runner, old_run_key, {:steer_missed, "old follow-up"}}
+    )
+
+    new_key = child_run_key(parent, new_runner)
+
+    send(
+      parent,
+      {:child_agent_event, id, new_runner, new_key, {:settled, :completed, "duplicate", seq}}
+    )
 
     assert {:ok, %Record{status: {:ended, :completed}, output: "new result"}} =
              Session.child(parent, id)
@@ -428,7 +462,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
     try do
       # Session is still alive and owns the run, but cannot answer the runner's authorization call.
       ReceiveTrace.await_queued(parent, fn
-        {:child_agent_event, ^id, ^runner, {:settled, :failed, _message, ^seq}} -> true
+        {:child_agent_event, ^id, ^runner, _run_key, {:settled, :failed, _message, ^seq}} -> true
         _other -> false
       end)
     after
@@ -492,6 +526,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
              Session.children(parent)
 
     processes = Enum.map([finished, working], &monitor_child(ctx.manager, &1))
+    old_run_key = child_run_key(parent, working.runner)
 
     # The target is still open. A rejected load must not retire the source's children.
     assert {:error, :session_id_in_use} = Session.load_session(parent, saved_id)
@@ -506,7 +541,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
 
     transcript = Session.messages(parent)
     late = {:settled, :completed, "late load result", working.run_seq}
-    send(parent, {:child_agent_event, working.id, working.runner, late})
+    send(parent, {:child_agent_event, working.id, working.runner, old_run_key, late})
     assert Session.status(parent) == :idle
     assert Session.messages(parent) == transcript
     refute_received {:agent_event, ^parent, {:child_agent_settled, _, _, "late load result"}}
@@ -628,7 +663,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
                      GenServer.call(parent, spawn_request("retired provisional child"))
 
             ReceiveTrace.await_queued(ctx.manager, fn
-              {:"$gen_call", {^retired, _}, {:start_background_subagent, ^parent, _, _}} -> true
+              {:"$gen_call", {^retired, _}, {:prepare_runner_child, _, _, _, _, _}} -> true
               _other -> false
             end)
 
@@ -655,6 +690,110 @@ defmodule MingaAgent.SessionChildAgentsTest do
     assert_child_stopped(retired_processes)
     assert_current_child_launch(ctx.manager, parent, current)
     refute_received {:minga_event, :background_subagent_started, %Handle{pid: ^child_pid}}
+  end
+
+  test "a grant acknowledged after same-ID replacement cannot publish or prompt the old child",
+       ctx do
+    Minga.Events.subscribe(:background_subagent_started)
+    parent = start_parent(ctx, nil)
+    parent_id = Session.session_id(parent)
+    gate = hold_runner_activation(ctx.manager)
+
+    assert {:ok, [%Record{id: id, run_seq: seq, runner: retired}]} =
+             GenServer.call(parent, spawn_request("retired awaiting activation"))
+
+    assert_receive {:activation_held, %Launch{runner: ^retired, child: child}}
+    processes = Enum.map([retired, child], &Process.monitor/1)
+
+    current =
+      try do
+        clear = Session.request_clear_mcp_session(parent, parent_id)
+        assert {:reply, :ok} = :gen_server.wait_response(clear, wait_timeout())
+
+        assert {:ok, [%Record{id: ^id, run_seq: ^seq, runner: current}]} =
+                 GenServer.call(parent, spawn_request("next child"))
+
+        current
+      after
+        send(ctx.manager, gate)
+      end
+
+    assert_child_stopped(processes)
+    assert_current_child_launch(ctx.manager, parent, current)
+    assert Session.session_id(parent) == parent_id
+    refute_received {:minga_event, :background_subagent_started, %Handle{pid: ^child}}
+  end
+
+  test "same-ID Clear stays responsive but cannot commit ahead of an issued finalization", ctx do
+    Minga.Events.subscribe(:background_subagent_started)
+    parent = start_parent(ctx, nil)
+    parent_id = Session.session_id(parent)
+    Session.add_system_message(parent, "old transcript")
+    old_messages = Session.messages(parent)
+    gate = hold_runner_activation(ctx.manager, :finalize_runner_child)
+
+    assert {:ok, [%Record{id: id, run_seq: seq, runner: retired}]} =
+             GenServer.call(parent, spawn_request("publishes in old conversation"))
+
+    assert_receive {:activation_held, %Launch{runner: ^retired, child: child}}
+    processes = Enum.map([retired, child], &Process.monitor/1)
+
+    clear =
+      try do
+        clear = Session.request_clear_mcp_session(parent, parent_id)
+        assert Session.messages(parent) == old_messages
+        assert {:ok, %Record{runner: ^retired}} = Session.child(parent, id)
+        assert :timeout = :gen_server.wait_response(clear, 0)
+        assert {:error, :child_not_active} = Session.send_prompt(child, "before host commit")
+        refute_received {:minga_event, :background_subagent_started, %Handle{pid: ^child}}
+        clear
+      after
+        send(ctx.manager, gate)
+      end
+
+    assert {:reply, :ok} = :gen_server.wait_response(clear, wait_timeout())
+
+    assert_received {:minga_event, :background_subagent_started,
+                     %Handle{pid: ^child, parent_session_id: ^parent_id}}
+
+    assert [{:system, "Session cleared" <> _time, :info}] = Session.messages(parent)
+    assert_child_stopped(processes)
+
+    assert {:ok, [%Record{id: ^id, run_seq: ^seq, runner: current}]} =
+             GenServer.call(parent, spawn_request("next child"))
+
+    assert_current_child_launch(ctx.manager, parent, current)
+  end
+
+  test "a held finalization times out a Clear without replacing its conversation", ctx do
+    Minga.Events.subscribe(:background_subagent_started)
+    parent = start_parent(ctx, nil)
+    parent_id = Session.session_id(parent)
+    Session.add_system_message(parent, "still this conversation")
+    old_messages = Session.messages(parent)
+    gate = hold_runner_activation(ctx.manager, :finalize_runner_child)
+
+    assert {:ok, [%Record{id: id, runner: runner}]} =
+             GenServer.call(parent, spawn_request("publication unresolved"))
+
+    assert_receive {:activation_held, %Launch{runner: ^runner, child: child}}
+
+    try do
+      clear = Session.request_clear_mcp_session(parent, parent_id)
+
+      assert {:reply, {:error, :child_replacement_unavailable}} =
+               :gen_server.wait_response(clear, wait_timeout())
+
+      assert {:ok, %Record{runner: ^runner}} = Session.child(parent, id)
+      assert Session.messages(parent) == old_messages
+    after
+      send(ctx.manager, gate)
+    end
+
+    assert_receive {:minga_event, :background_subagent_started, %Handle{pid: ^child}}
+    clear = Session.request_clear_mcp_session(parent, parent_id)
+    assert {:reply, :ok} = :gen_server.wait_response(clear, wait_timeout())
+    assert [] = Session.children(parent)
   end
 
   test "ending a Session still stops its managed children", ctx do
@@ -750,12 +889,40 @@ defmodule MingaAgent.SessionChildAgentsTest do
     end
   end
 
+  defp child_run_key(parent, runner) do
+    {_owner, run} = :sys.get_state(parent).children.capabilities[runner]
+    run
+  end
+
+  defp hold_runner_activation(manager, boundary \\ :ready_runner_child) do
+    owner = self()
+    gate = make_ref()
+
+    hook = fn
+      :armed, {:in, message}, _ when elem(message, 0) == boundary ->
+        receipt = elem(message, 1)
+        send(owner, {:activation_held, receipt})
+
+        receive do
+          ^gate -> :released
+        after
+          wait_timeout() -> raise "test did not release runner activation"
+        end
+
+      state, _event, _name ->
+        state
+    end
+
+    assert :ok = :sys.install(manager, {gate, hook, :armed})
+    gate
+  end
+
   defp hold_child_prompt(parent) do
     owner = self()
     gate = make_ref()
 
     hook = fn
-      :armed, {:in, {:"$gen_call", {runner, _}, {:authorize_child_prompt, _, _}}}, _ ->
+      :armed, {:in, {:"$gen_call", {runner, _}, {:authorize_child_prompt, _, _, _}}}, _ ->
         send(owner, {:child_prompt_held, runner})
 
         receive do
@@ -810,13 +977,13 @@ defmodule MingaAgent.SessionChildAgentsTest do
     ReceiveTrace.await_queued(parent, &child_start_request?(&1, runner))
     {:messages, messages} = Process.info(parent, :messages)
 
-    {:"$gen_call", _, {:accept_child_start, _, handle}} =
+    {:"$gen_call", _, {:accept_child_start, _, handle, _key}} =
       Enum.find(messages, &child_start_request?(&1, runner))
 
     handle
   end
 
-  defp child_start_request?({:"$gen_call", {runner, _}, {:accept_child_start, _, _}}, runner),
+  defp child_start_request?({:"$gen_call", {runner, _}, {:accept_child_start, _, _, _}}, runner),
     do: true
 
   defp child_start_request?(_message, _runner), do: false

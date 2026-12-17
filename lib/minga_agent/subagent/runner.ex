@@ -2,9 +2,9 @@ defmodule MingaAgent.Subagent.Runner do
   @moduledoc """
   Drives one child agent for its parent Session.
 
-  The runner starts the child's session through `MingaAgent.SessionManager` as a background subagent (so the editor lists it beneath its parent task), gives it the parent's session-wide tool trust, sends it each prompt the parent asks for, and watches its events. When a request it sent ends, the runner reads the child's final answer and reports it to the parent as `{:child_agent_event, id, runner, {:settled, outcome, text, run_seq}}`. A `reviewer` child must answer with a valid result; the runner reminds it up to three times and then reports it failed.
+  The runner starts the child's session through `MingaAgent.SessionManager` as a background subagent (so the editor lists it beneath its parent task), gives it the parent's session-wide tool trust, sends it each prompt the parent asks for, and watches its events. When a request it sent ends, the runner reads the child's final answer and reports it to the parent as `{:child_agent_event, id, runner, run_key, {:settled, outcome, text, run_seq}}`. A `reviewer` child must answer with a valid result; the runner reminds it up to three times and then reports it failed.
 
-  The runner never decides a child's recorded status: `MingaAgent.Session.ChildLedger`, owned by the parent Session, does. The runner lives as long as the child's session. When the parent exits, the runner stops the child's session and exits too.
+  The runner never decides a child's recorded status: `MingaAgent.Session.ChildLedger`, owned by the parent Session, does. When the parent or child session exits, the runner exits. The hosting manager monitors the runner and owns the session's teardown.
   """
 
   use GenServer, restart: :temporary
@@ -15,6 +15,7 @@ defmodule MingaAgent.Subagent.Runner do
   alias MingaAgent.SessionManager
   alias MingaAgent.Subagent.AgentType
   alias MingaAgent.Subagent.Handle
+  alias MingaAgent.Subagent.Launch
   alias MingaAgent.Subagent.Router
   alias MingaAgent.Subagent.SessionOptions
   alias MingaAgent.SubagentContext
@@ -27,6 +28,8 @@ defmodule MingaAgent.Subagent.Runner do
   @typedoc "Options for `start_link/1`."
   @type opts :: [
           parent: pid(),
+          owner_key: reference(),
+          run_key: reference(),
           id: String.t(),
           agent: AgentType.t(),
           task: String.t(),
@@ -61,6 +64,9 @@ defmodule MingaAgent.Subagent.Runner do
 
   @typep state :: %{
            parent: pid(),
+           parent_ref: reference(),
+           owner_key: reference(),
+           run_key: reference(),
            id: String.t(),
            agent: AgentType.t(),
            task: String.t(),
@@ -73,7 +79,10 @@ defmodule MingaAgent.Subagent.Runner do
            router_opts: keyword(),
            remote_call_fun: (node(), module(), atom(), list(), timeout() -> term()),
            route: remote_route() | nil,
+           launch: Launch.t() | nil,
+           trust: %{String.t() => Session.trust_scope()},
            child: pid() | nil,
+           child_ref: reference() | nil,
            session_id: String.t() | nil,
            phase: phase(),
            run_seq: pos_integer(),
@@ -86,35 +95,35 @@ defmodule MingaAgent.Subagent.Runner do
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
   @doc "Sends a follow-up prompt for `run_seq` to the child. The parent has already counted it as running."
-  @spec follow_up(pid(), String.t(), pos_integer()) :: :ok
-  def follow_up(runner, prompt, run_seq)
-      when is_pid(runner) and is_binary(prompt) and is_integer(run_seq) and run_seq >= 1,
-      do: GenServer.cast(runner, {:follow_up, prompt, run_seq})
+  @spec follow_up(pid(), reference(), reference(), String.t(), pos_integer()) :: :ok
+  def follow_up(runner, owner_key, run_key, prompt, run_seq),
+    do: GenServer.cast(runner, {:follow_up, owner_key, run_key, prompt, run_seq})
 
   @doc """
   Adds a message to the child's current request.
 
   When that request has already settled, the runner reports `{:steer_missed, prompt}` to the parent after its settle report, and the parent sends the message as a counted follow-up.
   """
-  @spec steer(pid(), String.t()) :: :ok
-  def steer(runner, prompt) when is_pid(runner) and is_binary(prompt),
-    do: GenServer.cast(runner, {:steer, prompt})
+  @spec steer(pid(), reference(), String.t()) :: :ok
+  def steer(runner, run_key, prompt), do: GenServer.cast(runner, {run_key, {:steer, prompt}})
 
   @doc "Stops the child's current request. The child keeps its session for a later follow-up."
-  @spec stop(pid()) :: :ok
-  def stop(runner) when is_pid(runner), do: GenServer.cast(runner, :stop)
+  @spec stop(pid(), reference()) :: :ok
+  def stop(runner, run_key), do: GenServer.cast(runner, {run_key, :stop})
 
   @doc "Ends the child's session and the runner."
-  @spec shut_down(pid()) :: :ok
-  def shut_down(runner) when is_pid(runner), do: GenServer.cast(runner, :shut_down)
+  @spec shut_down(pid(), reference()) :: :ok
+  def shut_down(runner, owner_key), do: GenServer.cast(runner, {:shut_down, owner_key})
 
   @impl GenServer
   def init(opts) do
     parent = Keyword.fetch!(opts, :parent)
-    Process.monitor(parent)
 
     state = %{
       parent: parent,
+      parent_ref: Process.monitor(parent),
+      owner_key: Keyword.fetch!(opts, :owner_key),
+      run_key: Keyword.fetch!(opts, :run_key),
       id: Keyword.fetch!(opts, :id),
       agent: Keyword.fetch!(opts, :agent),
       task: Keyword.fetch!(opts, :task),
@@ -127,7 +136,10 @@ defmodule MingaAgent.Subagent.Runner do
       router_opts: Keyword.get(opts, :router_opts, []),
       remote_call_fun: Keyword.get(opts, :remote_call_fun, &:erpc.call/5),
       route: nil,
+      launch: nil,
+      trust: %{},
       child: nil,
+      child_ref: nil,
       session_id: nil,
       phase: :starting,
       run_seq: Keyword.get(opts, :run_seq, 1),
@@ -140,7 +152,9 @@ defmodule MingaAgent.Subagent.Runner do
 
   @impl GenServer
   def handle_continue(:start, state) do
-    case safe_call(fn -> Session.child_start_context(state.parent, state.id, state.run_seq) end) do
+    case safe_call(fn ->
+           Session.child_start_context(state.parent, state.id, state.run_seq, state.run_key)
+         end) do
       {:ok, context, trust} ->
         case start_child(state, {context, trust}) do
           {:ok, started, handle} ->
@@ -157,15 +171,28 @@ defmodule MingaAgent.Subagent.Runner do
   end
 
   @impl GenServer
-  def handle_cast({:follow_up, prompt, run_seq}, %{phase: :idle} = state),
-    do: {:noreply, send_prompt(%{state | run_seq: run_seq}, prompt, 0)}
+  def handle_cast(
+        {:follow_up, owner_key, run_key, prompt, run_seq},
+        %{owner_key: owner_key, run_seq: previous, phase: :idle} = state
+      )
+      when is_reference(run_key) and is_binary(prompt) and is_integer(run_seq) and
+             run_seq > previous,
+      do: {:noreply, send_prompt(%{state | run_seq: run_seq, run_key: run_key}, prompt, 0)}
 
-  def handle_cast({:follow_up, _prompt, _run_seq}, state), do: {:noreply, state}
+  def handle_cast({:shut_down, owner_key}, %{owner_key: owner_key} = state),
+    do: {:stop, :normal, state}
+
+  def handle_cast({run_key, operation}, %{run_key: run_key} = state),
+    do: run_control(operation, state)
+
+  def handle_cast(_unauthorized, state), do: {:noreply, state}
+
+  @spec run_control(term(), state()) :: {:noreply, state()}
 
   # A message for a working child joins its current request; the request's end reports the answer.
   # A child that went idle before the runner saw it starts a new turn with the message instead.
   # That turn is now the request: the stale idle event is ignored and the new turn's end settles it.
-  def handle_cast({:steer, prompt}, %{phase: {:awaiting, reminders, _seen?}} = state) do
+  defp run_control({:steer, prompt}, %{phase: {:awaiting, reminders, _seen?}} = state) do
     case send_child_prompt(state, prompt) do
       {:queued, :steering} ->
         {:noreply, state}
@@ -184,43 +211,38 @@ defmodule MingaAgent.Subagent.Runner do
   end
 
   # The child's session is not ready for the request's prompt yet, so the message goes with it.
-  def handle_cast(
-        {:steer, prompt},
-        %{phase: {:sending, pending, reminders, attempt, ref}} = state
-      ),
-      do:
-        {:noreply,
-         %{state | phase: {:sending, pending <> "\n\n" <> prompt, reminders, attempt, ref}}}
+  defp run_control(
+         {:steer, prompt},
+         %{phase: {:sending, pending, reminders, attempt, ref}} = state
+       ),
+       do:
+         {:noreply,
+          %{state | phase: {:sending, pending <> "\n\n" <> prompt, reminders, attempt, ref}}}
 
-  def handle_cast({:steer, prompt}, state) do
+  defp run_control({:steer, prompt}, state) do
     report(state, {:steer_missed, prompt})
     {:noreply, state}
   end
 
-  def handle_cast(:stop, %{phase: {:sending, _prompt, _reminders, _attempt, timer}} = state) do
+  defp run_control(:stop, %{phase: {:sending, _prompt, _reminders, _attempt, timer}} = state) do
     Process.cancel_timer(timer)
     {:noreply, settle(state, :cancelled, "Stopped before it started.")}
   end
 
-  def handle_cast(
-        :stop,
-        %{phase: {:awaiting, _reminders, _seen?}, stop_target: {_, _} = target} = state
-      ) do
+  defp run_control(
+         :stop,
+         %{phase: {:awaiting, _reminders, _seen?}, stop_target: {_, _} = target} = state
+       ) do
     _ = stop_child_turn(state, target)
     {:noreply, state}
   end
 
-  def handle_cast(:stop, %{phase: {:awaiting, _reminders, _seen?}} = state) do
+  defp run_control(:stop, %{phase: {:awaiting, _reminders, _seen?}} = state) do
     _ = abort_child_session(state)
     {:noreply, settle(state, :cancelled, final_answer(state, ""))}
   end
 
-  def handle_cast(:stop, state), do: {:noreply, state}
-
-  def handle_cast(:shut_down, state) do
-    stop_child_session(state)
-    {:stop, :normal, state}
-  end
+  defp run_control(_ignored, state), do: {:noreply, state}
 
   @impl GenServer
   def handle_info(
@@ -231,17 +253,19 @@ defmodule MingaAgent.Subagent.Runner do
 
   def handle_info({:retry_prompt, _stale}, state), do: {:noreply, state}
 
-  def handle_info({:agent_event, child, event}, %{child: child} = state),
+  def handle_info({:agent_event, child, event}, %{child: child} = state) when is_pid(child),
     do: {:noreply, observe(state, event)}
 
   def handle_info({:agent_event, _other, _event}, state), do: {:noreply, state}
 
-  def handle_info({:DOWN, _ref, :process, parent, _reason}, %{parent: parent} = state) do
-    stop_child_session(state)
-    {:stop, :normal, state}
-  end
+  def handle_info(
+        {:DOWN, ref, :process, parent, _reason},
+        %{parent: parent, parent_ref: ref} = state
+      ),
+      do: {:stop, :normal, state}
 
-  def handle_info({:DOWN, _ref, :process, child, reason}, %{child: child} = state) do
+  def handle_info({:DOWN, ref, :process, child, reason}, %{child: child, child_ref: ref} = state)
+      when is_reference(ref) do
     state =
       if busy?(state),
         do: settle(state, :failed, child_down_message(state, reason)),
@@ -257,12 +281,31 @@ defmodule MingaAgent.Subagent.Runner do
   @spec accept_started_child(state(), Handle.t()) ::
           {:noreply, state()} | {:stop, :normal, state()}
   defp accept_started_child(state, handle) do
-    case safe_call(fn -> Session.accept_child_start(state.parent, state.run_seq, handle) end) do
+    case safe_call(fn ->
+           Session.accept_child_start(state.parent, state.launch, handle, state.run_key)
+         end) do
       :ok ->
-        {:noreply, send_prompt(state, state.first_prompt, 0)}
+        begin_accepted_child(state)
 
       _retired_or_gone ->
-        discard_started_child(state)
+        {:stop, :normal, state}
+    end
+  end
+
+  @spec begin_accepted_child(state()) :: {:noreply, state()} | {:stop, :normal, state()}
+  defp begin_accepted_child(state) do
+    case attach_accepted_child(state) do
+      :ok ->
+        Enum.each(state.trust, &trust_in_child(state.child, &1))
+        {:noreply, send_prompt(%{state | trust: %{}}, state.first_prompt, 0)}
+
+      {kind, reason} when kind in [:error, :exit] ->
+        report(
+          state,
+          {:settled, :failed, "Could not attach to the child agent: #{inspect(reason, limit: 5)}",
+           state.run_seq}
+        )
+
         {:stop, :normal, state}
     end
   end
@@ -337,9 +380,10 @@ defmodule MingaAgent.Subagent.Runner do
       child_id: state.id,
       call: state.call,
       tool_allowlist: AgentType.tool_allowlist(state.agent),
-      parent_context: parent_ctx,
-      trusted_tools: for({name, :session} <- trust, do: name)
+      parent_context: parent_ctx
     ]
+
+    launch = Launch.new(state.parent, state.id, state.run_seq)
 
     # An older broker must refuse before launching anything; its legacy start publishes eagerly.
     case remote_call(
@@ -347,11 +391,11 @@ defmodule MingaAgent.Subagent.Runner do
            worker.node,
            RemoteAPI,
            :prepare_remote_subagent,
-           [remote_opts],
+           [launch, remote_opts],
            15_000
          ) do
-      {:ok, %{session_id: session_id, pid: pid, token: token} = info} ->
-        attach_remote(state, worker, info, session_id, pid, token)
+      {:ok, %Launch{} = receipt, info} ->
+        follow_remote(%{state | trust: trust}, worker, receipt, info)
 
       {:error, :draining} ->
         {:error, :draining, "Remote host #{inspect(worker.server_name)} is draining."}
@@ -366,109 +410,76 @@ defmodule MingaAgent.Subagent.Runner do
     end
   end
 
-  @spec attach_remote(
+  @spec follow_remote(
           state(),
           Router.remote_target(),
-          map(),
-          String.t(),
-          pid(),
-          String.t()
-        ) :: {:ok, state(), Handle.t()} | {:error, atom(), String.t()}
-  defp attach_remote(state, worker, info, session_id, pid, token) do
-    case remote_call(
-           state,
-           worker.node,
-           RemoteAPI,
-           :attach,
-           [session_id, token, self(), [role: :driver]],
-           15_000
-         ) do
-      {:ok, _attach_result} ->
-        Process.monitor(pid)
+          Launch.t(),
+          RemoteAPI.remote_subagent_info()
+        ) ::
+          {:ok, state(), Handle.t()}
+  defp follow_remote(state, worker, receipt, info) do
+    child_ref = Process.monitor(info.pid)
 
-        route = %{
-          server_name: worker.server_name,
-          node: worker.node,
-          token: token,
-          worktree_path: Map.get(info, :worktree_path),
-          branch: Map.get(info, :branch),
-          repo_root: Map.get(info, :repo_root)
-        }
+    route = %{
+      server_name: worker.server_name,
+      node: worker.node,
+      token: info.token,
+      worktree_path: info.worktree_path,
+      branch: info.branch,
+      repo_root: info.repo_root
+    }
 
-        handle =
-          Handle.new(
-            session_id: session_id,
-            pid: pid,
-            parent_pid: state.parent,
-            task: state.task,
-            model: Map.get(info, :model),
-            call: state.call,
-            child_id: state.id,
-            started_at: DateTime.utc_now(),
-            host: worker.server_name,
-            node: worker.node,
-            worktree_path: route.worktree_path,
-            branch: route.branch,
-            token: token
-          )
+    handle =
+      Handle.new(
+        session_id: info.session_id,
+        pid: info.pid,
+        parent_pid: state.parent,
+        task: state.task,
+        model: info.model,
+        call: state.call,
+        child_id: state.id,
+        host: worker.server_name,
+        node: worker.node,
+        worktree_path: route.worktree_path,
+        branch: route.branch,
+        token: info.token
+      )
 
-        {:ok, %{state | child: pid, session_id: session_id, route: route}, handle}
-
-      {kind, reason} when kind in [:error, :exit] ->
-        cleanup_failed_remote_attach(state, worker.node, session_id, token, info)
-
-        {:error, :attach_failed,
-         "Could not attach to remote child on #{worker.server_name}: #{inspect(reason, limit: 5)}"}
-    end
-  end
-
-  @spec cleanup_failed_remote_attach(state(), node(), String.t(), String.t(), map()) :: :ok
-  defp cleanup_failed_remote_attach(state, remote_node, session_id, token, info) do
-    _ = remote_call(state, remote_node, RemoteAPI, :stop_session, [session_id, token], 5_000)
-
-    case {Map.get(info, :repo_root), Map.get(info, :worktree_path)} do
-      {repo_root, worktree_path} when is_binary(repo_root) and is_binary(worktree_path) ->
-        remove_opts =
-          case Map.get(info, :branch) do
-            branch when is_binary(branch) and branch != "" -> [branch: branch]
-            _ -> []
-          end
-
-        _ =
-          remote_call(
-            state,
-            remote_node,
-            RemoteAPI,
-            :remove_remote_worktree,
-            [repo_root, worktree_path, remove_opts],
-            5_000
-          )
-
-        :ok
-
-      _ ->
-        :ok
-    end
+    {:ok,
+     %{
+       state
+       | child: info.pid,
+         child_ref: child_ref,
+         session_id: info.session_id,
+         route: route,
+         launch: receipt
+     }, handle}
   end
 
   @spec start_local_child(state(), parent_context()) :: launch_result()
   defp start_local_child(state, {parent_ctx, trust}) do
-    with {:ok, session_opts} <- child_session_opts(state, parent_ctx),
-         {:ok, %Handle{} = handle} <-
-           SessionManager.start_background_subagent(state.manager, state.parent, state.task,
-             session_opts: session_opts,
-             model: Keyword.get(session_opts, :model_name),
-             publish?: false,
-             call: state.call,
-             child_id: state.id
-           ) do
-      Process.monitor(handle.pid)
+    launch = Launch.new(state.parent, state.id, state.run_seq)
 
-      follow_child(
-        %{state | child: handle.pid, session_id: handle.session_id, route: nil},
-        handle,
-        trust
-      )
+    with {:ok, session_opts} <- child_session_opts(state, parent_ctx),
+         {:ok, receipt, %Handle{} = handle, _token} <-
+           SessionManager.prepare_runner_child(
+             state.manager,
+             launch,
+             state.task,
+             state.call,
+             fn -> {:ok, session_opts} end
+           ) do
+      state = %{
+        state
+        | child: handle.pid,
+          child_ref: Process.monitor(handle.pid),
+          session_id: handle.session_id,
+          route: nil,
+          launch: receipt,
+          trust: trust
+      }
+
+      {:ok, state, handle}
     else
       {:error, message} when is_binary(message) -> {:error, message}
       {:error, reason} -> {:error, "Could not start the child agent: #{inspect(reason)}"}
@@ -477,19 +488,23 @@ defmodule MingaAgent.Subagent.Runner do
     :exit, reason -> {:error, "Could not start the child agent: #{inspect(reason, limit: 5)}"}
   end
 
-  @spec follow_child(state(), Handle.t(), %{String.t() => Session.trust_scope()}) ::
-          launch_result()
-  defp follow_child(state, handle, trust) do
-    case safe_call(fn -> Session.subscribe(state.child, self(), [role: :viewer], 15_000) end) do
-      :ok ->
-        Enum.each(trust, &trust_in_child(state.child, &1))
-        {:ok, state, %{handle | model: child_model(state) || handle.model}}
-
-      _failed ->
-        stop_child_session(state)
-        {:error, "Could not follow the child agent's session."}
+  @spec attach_accepted_child(state()) :: :ok | {:error | :exit, term()}
+  defp attach_accepted_child(%{route: %{node: node, token: token}} = state) do
+    case remote_call(
+           state,
+           node,
+           RemoteAPI,
+           :attach,
+           [state.session_id, token, self(), [role: :driver]],
+           15_000
+         ) do
+      {:ok, _result} -> :ok
+      error -> error
     end
   end
+
+  defp attach_accepted_child(state),
+    do: safe_call(fn -> Session.subscribe(state.child, self(), [role: :viewer], 15_000) end)
 
   @spec child_session_opts(state(), SubagentContext.t()) ::
           {:ok, keyword()} | {:error, String.t()}
@@ -514,36 +529,6 @@ defmodule MingaAgent.Subagent.Runner do
   end
 
   defp trust_in_child(_child, _turn_scoped), do: :ok
-
-  @spec child_model(state()) :: String.t() | nil
-  defp child_model(state) do
-    case safe_call(fn -> Session.subagent_context(state.child) end) do
-      %{model: model} when is_binary(model) -> model
-      _unknown -> nil
-    end
-  end
-
-  @spec discard_started_child(state()) :: :ok
-  defp discard_started_child(%{route: %{node: node, token: token} = route} = state),
-    do: cleanup_failed_remote_attach(state, node, state.session_id, token, route)
-
-  defp discard_started_child(state), do: stop_child_session(state)
-
-  @spec stop_child_session(state()) :: :ok
-  defp stop_child_session(%{session_id: nil}), do: :ok
-  defp stop_child_session(%{child: nil, route: %{}}), do: :ok
-
-  defp stop_child_session(%{route: %{node: remote_node, token: token}} = state) do
-    _ =
-      remote_call(state, remote_node, RemoteAPI, :stop_session, [state.session_id, token], 5_000)
-
-    :ok
-  end
-
-  defp stop_child_session(state) do
-    _ = safe_call(fn -> SessionManager.stop_session(state.manager, state.session_id) end)
-    :ok
-  end
 
   # ── Requests ───────────────────────────────────────────────────────────────
 
@@ -636,7 +621,7 @@ defmodule MingaAgent.Subagent.Runner do
 
   @spec report(state(), term()) :: :ok
   defp report(state, event) do
-    send(state.parent, {:child_agent_event, state.id, self(), event})
+    send(state.parent, {:child_agent_event, state.id, self(), state.run_key, event})
     :ok
   end
 
@@ -677,7 +662,7 @@ defmodule MingaAgent.Subagent.Runner do
   @spec send_child_prompt(state(), String.t()) :: term()
   defp send_child_prompt(state, prompt) do
     case safe_call(fn ->
-           Session.authorize_child_prompt(state.parent, state.id, state.run_seq)
+           Session.authorize_child_prompt(state.parent, state.id, state.run_seq, state.run_key)
          end) do
       :ok -> dispatch_child_prompt(state, prompt)
       {:error, :retired_child} = retired -> retired
@@ -741,10 +726,10 @@ defmodule MingaAgent.Subagent.Runner do
     worktree_note =
       case {route.worktree_path, route.branch} do
         {wt, branch} when is_binary(wt) and is_binary(branch) ->
-          " Worktree #{wt} (branch #{branch}) and session #{state.session_id} remain preserved on #{server_name}."
+          " Recover the worktree #{wt} (branch #{branch}) and saved conversation #{state.session_id} on #{server_name}."
 
         _ ->
-          " Session #{state.session_id} remains preserved on #{server_name}."
+          " Look for saved conversation #{state.session_id} on #{server_name}."
       end
 
     "Lost connection to remote host #{server_name} (#{remote_node}) while the child agent was running.#{worktree_note}"

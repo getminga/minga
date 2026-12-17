@@ -17,14 +17,14 @@ defmodule MingaAgent.Session.ChildrenTest do
     ledger = ChildLedger.bind_runner(ledger, "agent-1", self())
     {_started, ledger} = ChildLedger.start_ready(ledger)
     ledger = ChildLedger.attach(ledger, "agent-1", self(), "session-1", "model")
-    %{children | ledger: ledger}
+    %{children | ledger: ledger, capabilities: %{self() => {make_ref(), make_ref()}}}
   end
 
   test "a message for a working child steers its current request" do
-    assert {:ok, _children} =
-             Children.message(running_child("work"), "agent-1", "also check x", @now)
-
-    assert_received {:"$gen_cast", {:steer, "also check x"}}
+    children = running_child("work")
+    {_owner, current_run} = Map.fetch!(children.capabilities, self())
+    assert {:ok, _children} = Children.message(children, "agent-1", "also check x", @now)
+    assert_received {:"$gen_cast", {^current_run, {:steer, "also check x"}}}
   end
 
   test "a message that reached the runner after its request settled becomes a counted follow-up" do
@@ -37,7 +37,8 @@ defmodule MingaAgent.Session.ChildrenTest do
     {:ok, children} =
       Children.event(children, "agent-1", runner, {:steer_missed, "also check x"}, @now)
 
-    assert_received {:"$gen_cast", {:follow_up, "also check x", rep_seq}}
+    {owner, current_run} = Map.fetch!(children.capabilities, runner)
+    assert_received {:"$gen_cast", {:follow_up, ^owner, ^current_run, "also check x", rep_seq}}
     assert rep_seq > 1
 
     assert {:ok, %Record{status: :running, run_seq: ^rep_seq}} =
@@ -78,6 +79,7 @@ defmodule MingaAgent.Session.ChildrenTest do
   test "admission past the retained limit evicts an ended, delivered child and ends its session" do
     runners = start_supervised!(DynamicSupervisor)
     children = %{running_child("old") | supervisor: runners}
+    {owner, _run} = Map.fetch!(children.capabilities, self())
 
     {:settled, _record, children} =
       Children.event(children, "agent-1", self(), {:settled, :completed, "done", 1}, @now)
@@ -94,7 +96,7 @@ defmodule MingaAgent.Session.ChildrenTest do
     assert {:ok, [%Record{id: "agent-129"}], children} =
              Children.spawn(children, "", [%{agent: :scout, task: "new"}], @now)
 
-    assert_received {:"$gen_cast", :shut_down}
+    assert_received {:"$gen_cast", {:shut_down, ^owner}}
     assert {:error, :child_not_found} = Children.fetch(children, "agent-1")
   end
 
@@ -145,6 +147,7 @@ defmodule MingaAgent.Session.ChildrenTest do
 
   test "stopping a queued follow-up shuts down its open runner and clears runner" do
     children = running_child("first")
+    {owner, _run} = Map.fetch!(children.capabilities, self())
 
     # Fill remaining running slots plus one queued waiter so agent-33 takes slot 32 when agent-1 settles.
     extra =
@@ -169,7 +172,7 @@ defmodule MingaAgent.Session.ChildrenTest do
     assert pid == self()
 
     assert {:ok, stopped} = Children.stop(queued, "agent-1", @now)
-    assert_received {:"$gen_cast", :shut_down}
+    assert_received {:"$gen_cast", {:shut_down, ^owner}}
 
     assert {:ok, %Record{status: {:ended, :cancelled}, runner: nil}} =
              Children.fetch(stopped, "agent-1")

@@ -38,8 +38,7 @@ defmodule Minga.Git.System do
   def worktrees(root) do
     case git_cmd(["worktree", "list", "--porcelain", "-z"], cd: root, stderr_to_stdout: true) do
       {output, 0} ->
-        for record <- :binary.split(output, <<0, 0>>, [:global, :trim_all]),
-            ["worktree " <> path | attributes] <- [:binary.split(record, <<0>>, [:global])],
+        for ["worktree " <> path | attributes] <- worktree_records(output),
             not Enum.any?(attributes, &(&1 == "bare" or String.starts_with?(&1, "prunable"))),
             Path.type(path) == :absolute,
             do: path
@@ -82,23 +81,159 @@ defmodule Minga.Git.System do
   @impl true
   @spec remove_worktree(String.t(), String.t(), keyword()) :: :ok | {:error, String.t()}
   def remove_worktree(git_root, worktree_path, opts \\ []) do
-    force? = Keyword.get(opts, :force, true)
+    case Keyword.fetch(opts, :owned_branch) do
+      {:ok, {branch, oid, created?}} ->
+        remove_owned_worktree(git_root, worktree_path, "refs/heads/" <> branch, oid, created?)
 
-    args =
-      if force?,
-        do: ["worktree", "remove", "--force", "--", worktree_path],
-        else: ["worktree", "remove", "--", worktree_path]
+      :error ->
+        args =
+          if Keyword.get(opts, :force, true),
+            do: ["worktree", "remove", "--force", "--", worktree_path],
+            else: ["worktree", "remove", "--", worktree_path]
 
-    case git_cmd(args, cd: git_root, stderr_to_stdout: true, timeout_ms: 15_000) do
-      {_output, 0} ->
-        maybe_delete_branch(git_root, Keyword.get(opts, :branch))
-
-      {output, _status} ->
-        {:error, "git worktree remove failed: #{String.trim(output)}"}
+        with :ok <- run_worktree_remove(git_root, args) do
+          maybe_delete_branch(git_root, Keyword.get(opts, :branch))
+        end
     end
   rescue
     e in [ErlangError, ArgumentError] ->
       {:error, "git worktree remove error: #{Exception.message(e)}"}
+  end
+
+  @spec run_worktree_remove(String.t(), [String.t()]) :: :ok | {:error, String.t()}
+  defp run_worktree_remove(git_root, args) do
+    case git_cmd(args, cd: git_root, stderr_to_stdout: true, timeout_ms: 15_000) do
+      {_output, 0} -> :ok
+      {output, _status} -> {:error, "git worktree remove failed: #{String.trim(output)}"}
+    end
+  end
+
+  @spec remove_owned_worktree(String.t(), String.t(), String.t(), String.t(), boolean()) ::
+          :ok | {:error, String.t()}
+  defp remove_owned_worktree(root, path, ref, oid, created?) do
+    with {:ok, records} <- read_worktree_records(root) do
+      case registered_worktree_branch(records, Path.expand(path)) do
+        ^ref ->
+          remove_registered_checkout(root, path, ref, oid)
+
+        :missing ->
+          discard_without_checkout(root, path, records, ref, oid, created?)
+
+        _other_branch ->
+          {:error, "worktree is not on the owned branch"}
+      end
+    end
+  end
+
+  @spec remove_registered_checkout(String.t(), String.t(), String.t(), String.t()) ::
+          :ok | {:error, String.t()}
+  defp remove_registered_checkout(root, path, ref, oid) do
+    with :ok <- run_worktree_remove(root, ["worktree", "remove", "--", path]),
+         {:ok, remaining} <- read_worktree_records(root) do
+      discard_owned_ref(root, remaining, ref, oid)
+    end
+  end
+
+  @spec discard_without_checkout(
+          String.t(),
+          String.t(),
+          [[binary()]],
+          String.t(),
+          String.t(),
+          boolean()
+        ) ::
+          :ok | {:error, String.t()}
+  defp discard_without_checkout(root, path, records, ref, oid, created?) do
+    # Without proof that the branch was created, it could be the cause of a failed -b.
+    case File.lstat(path) do
+      {:error, :enoent} when created? -> discard_owned_ref(root, records, ref, oid)
+      {:error, :enoent} -> :ok
+      _unowned_path -> {:error, "worktree path exists without the owned Git checkout"}
+    end
+  end
+
+  @spec registered_worktree_branch([[binary()]], String.t()) :: String.t() | :missing | :detached
+  defp registered_worktree_branch(records, path) do
+    Enum.find_value(records, :missing, fn
+      ["worktree " <> ^path | attributes] -> worktree_branch(attributes)
+      _other -> nil
+    end)
+  end
+
+  @spec read_worktree_records(String.t()) :: {:ok, [[binary()]]} | {:error, String.t()}
+  defp read_worktree_records(root) do
+    case git_cmd(["worktree", "list", "--porcelain", "-z"], cd: root, stderr_to_stdout: true) do
+      {output, 0} -> {:ok, worktree_records(output)}
+      {output, _status} -> {:error, "git worktree list failed: #{String.trim(output)}"}
+    end
+  end
+
+  @spec worktree_branch([binary()]) :: binary() | :detached
+  defp worktree_branch(attributes) do
+    Enum.find_value(attributes, :detached, fn
+      "branch " <> branch -> branch
+      _attribute -> nil
+    end)
+  end
+
+  @spec worktree_records(binary()) :: [[binary()]]
+  defp worktree_records(output) do
+    for record <- :binary.split(output, <<0, 0>>, [:global, :trim_all]),
+        do: :binary.split(record, <<0>>, [:global])
+  end
+
+  @spec discard_owned_ref(String.t(), [[binary()]], String.t(), String.t()) ::
+          :ok | {:error, String.t()}
+  defp discard_owned_ref(root, records, ref, oid) do
+    if Enum.any?(records, &(worktree_branch(&1) == ref)) do
+      :ok
+    else
+      case branch_tip(root, ref) do
+        {:ok, ^oid} -> delete_unchanged_ref(root, ref, oid)
+        {:ok, _changed_or_foreign} -> :ok
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  @spec delete_unchanged_ref(String.t(), String.t(), String.t()) :: :ok | {:error, String.t()}
+  defp delete_unchanged_ref(root, ref, oid) do
+    case git_cmd(["update-ref", "--no-deref", "-d", ref, oid], cd: root, stderr_to_stdout: true) do
+      {_output, 0} ->
+        :ok
+
+      {output, _status} ->
+        case branch_tip(root, ref) do
+          {:ok, ^oid} -> {:error, "git branch delete failed: #{String.trim(output)}"}
+          {:ok, _changed_or_foreign} -> :ok
+          {:error, _reason} = error -> error
+        end
+    end
+  end
+
+  @spec branch_tip(String.t(), String.t()) ::
+          {:ok, String.t() | :foreign_or_missing} | {:error, String.t()}
+  defp branch_tip(root, ref) do
+    case git_cmd(
+           ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", ref],
+           cd: root,
+           stderr_to_stdout: true
+         ) do
+      {output, 0} ->
+        {:ok, direct_ref_oid(output, ref)}
+
+      {output, _status} ->
+        {:error, "git branch read failed: #{String.trim(output)}"}
+    end
+  end
+
+  @spec direct_ref_oid(binary(), String.t()) :: String.t() | :foreign_or_missing
+  defp direct_ref_oid(output, ref) do
+    for line <- :binary.split(output, "\n", [:global, :trim_all]),
+        [^ref, oid, ""] <- [:binary.split(line, <<0>>, [:global])],
+        reduce: :foreign_or_missing do
+      _other -> oid
+    end
   end
 
   @spec maybe_delete_branch(String.t(), String.t() | nil) :: :ok | {:error, String.t()}

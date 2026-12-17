@@ -24,7 +24,7 @@ defmodule MingaAgent.RemoteAPI do
   alias MingaAgent.SessionListing
   alias MingaAgent.SessionManager
   alias MingaAgent.SessionStore
-  alias MingaAgent.Subagent.{Handle, SessionOptions}
+  alias MingaAgent.Subagent.{Handle, Launch, SessionOptions}
   alias MingaAgent.ArtifactStore.Fetched
   alias MingaAgent.Tool.Output.{Range, Reference}
 
@@ -186,29 +186,165 @@ defmodule MingaAgent.RemoteAPI do
 
   @doc "Starts and publishes an isolated remote subagent, optionally inside a fresh Git worktree."
   @spec start_remote_subagent(keyword()) :: {:ok, remote_subagent_info()} | {:error, term()}
-  def start_remote_subagent(opts) when is_list(opts), do: launch_remote_subagent(opts, :published)
-
-  @doc "Prepares an isolated remote subagent without publishing it or delivering a prompt."
-  @spec prepare_remote_subagent(keyword()) :: {:ok, remote_subagent_info()} | {:error, term()}
-  def prepare_remote_subagent(opts) when is_list(opts),
-    do: launch_remote_subagent(opts, :provisional)
-
-  @spec launch_remote_subagent(keyword(), :published | :provisional) ::
-          {:ok, remote_subagent_info()} | {:error, term()}
-  defp launch_remote_subagent(opts, publication) do
+  def start_remote_subagent(opts) when is_list(opts) do
     manager = Keyword.get(opts, :session_manager, SessionManager)
 
     with :ok <- check_not_draining(opts),
          {:ok, worktree_info} <- prepare_remote_worktree(opts) do
       case build_remote_subagent_session_opts(opts, worktree_info.workdir) do
         {:ok, session_opts} ->
-          start_remote_subagent_session(manager, opts, worktree_info, session_opts, publication)
+          start_remote_subagent_session(manager, opts, worktree_info, session_opts)
 
         {:error, _reason} = error ->
           cleanup_failed_worktree(worktree_info, opts)
           error
       end
     end
+  end
+
+  @doc "Prepares a private remote child whose hosting manager monitors its actual runner."
+  @spec prepare_remote_subagent(Launch.t(), keyword()) ::
+          {:ok, Launch.t(), remote_subagent_info()} | {:error, term()}
+  def prepare_remote_subagent(%Launch{} = launch, opts) when is_list(opts) do
+    manager = Keyword.get(opts, :session_manager, SessionManager)
+    opts = opts |> Keyword.delete(:branch) |> Keyword.put(:child_id, launch.child_id)
+
+    with :ok <- check_not_draining(opts),
+         {:ok, planned_worktree} <- plan_remote_worktree(opts),
+         plan = reserve_runner_worktree(planned_worktree),
+         {:ok, receipt, handle, token} <-
+           SessionManager.prepare_runner_child(
+             manager,
+             launch,
+             Keyword.fetch!(opts, :task),
+             Keyword.get(opts, :call),
+             fn -> prepare_runner_session_opts(plan, opts) end,
+             runner_worktree_cleanup(plan, opts)
+           ) do
+      {:ok, receipt, remote_subagent_info(handle, token, plan)}
+    end
+  end
+
+  @spec prepare_runner_session_opts(map(), keyword()) :: {:ok, keyword()} | {:error, term()}
+  defp prepare_runner_session_opts(plan, opts) do
+    with {:ok, worktree} <- prepare_runner_worktree(plan, opts) do
+      build_remote_subagent_session_opts(opts, worktree.workdir)
+    end
+  end
+
+  @spec prepare_runner_worktree(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  defp prepare_runner_worktree(%{created?: true} = plan, opts) do
+    head_commit = Keyword.get(opts, :head_commit_fun, &Git.head_commit/1)
+
+    with {:ok, {oid, _message}} <- head_commit.(plan.repo_root),
+         :ok <- reserve_owned_checkout(plan, oid),
+         {:ok, worktree} <- create_remote_worktree(plan, opts, base: oid),
+         :ok <- mark_owned_checkout(plan, worktree.worktree_path) do
+      {:ok, worktree}
+    else
+      :error -> {:error, :worktree_base_unavailable}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp prepare_runner_worktree(shared, _opts), do: {:ok, shared}
+
+  @spec reserve_runner_worktree(map()) :: map()
+  defp reserve_runner_worktree(%{created?: true, worktree_path: root} = plan) do
+    path = Path.join(root, "checkout")
+
+    Map.merge(plan, %{
+      worktree_path: path,
+      workdir: path,
+      reservation: root,
+      nonce: :crypto.strong_rand_bytes(16)
+    })
+  end
+
+  defp reserve_runner_worktree(shared), do: shared
+
+  @spec reserve_owned_checkout(map(), String.t()) :: :ok | {:error, term()}
+  defp reserve_owned_checkout(%{reservation: root, nonce: nonce} = plan, oid) do
+    with :ok <- File.mkdir_p(Path.dirname(root)),
+         :ok <- File.mkdir(root) do
+      File.write(checkout_marker(plan), <<nonce::binary, oid::binary>>, [:exclusive])
+    end
+  end
+
+  @spec mark_owned_checkout(map(), String.t()) :: :ok | {:error, term()}
+  defp mark_owned_checkout(%{worktree_path: path} = plan, path),
+    do: File.write(checkout_marker(plan), <<0>>, [:append])
+
+  defp mark_owned_checkout(_plan, _other_path), do: {:error, :unexpected_worktree_path}
+
+  @spec checkout_marker(map()) :: String.t()
+  defp checkout_marker(plan), do: Path.join(plan.reservation, ".minga-launch")
+
+  @spec runner_worktree_cleanup(map(), keyword()) ::
+          SessionManager.runner_worktree_cleanup() | nil
+  defp runner_worktree_cleanup(%{created?: true} = plan, opts) do
+    %{
+      path: plan.worktree_path,
+      branch: plan.branch,
+      remove: fn -> discard_owned_checkout(plan, opts) end
+    }
+  end
+
+  defp runner_worktree_cleanup(_shared_workdir, _opts), do: nil
+
+  @spec discard_owned_checkout(map(), keyword()) :: :ok | {:error, term()}
+  defp discard_owned_checkout(plan, opts) do
+    with {:ok, ownership} <- read_checkout_ownership(plan),
+         :ok <- remove_provisional_worktree(plan, opts, ownership),
+         :ok <- File.rm(checkout_marker(plan)) do
+      case File.rmdir(plan.reservation) do
+        :ok -> :ok
+        {:error, :enotempty} -> :ok
+        error -> error
+      end
+    else
+      :unreserved -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec read_checkout_ownership(map()) ::
+          {:ok, {String.t(), boolean()}} | :unreserved | {:error, term()}
+  defp read_checkout_ownership(%{nonce: nonce} = plan) do
+    with {:ok, %{type: :directory}} <- File.lstat(plan.reservation),
+         {:ok, %{type: :regular}} <- File.lstat(checkout_marker(plan)),
+         {:ok, marker} <- File.read(checkout_marker(plan)) do
+      checkout_creation(marker, nonce)
+    else
+      # A failed exclusive mkdir (or already completed cleanup) conveys no ownership.
+      {:error, :enoent} -> :unreserved
+      {:error, _reason} = error -> error
+      _foreign_type -> :unreserved
+    end
+  end
+
+  @spec checkout_creation(binary(), binary()) ::
+          {:ok, {String.t(), boolean()}} | :unreserved | {:error, :invalid_checkout_marker}
+  defp checkout_creation(<<nonce::binary-size(16), recorded::binary>>, nonce) do
+    case :binary.split(recorded, <<0>>) do
+      [oid] when byte_size(oid) in [40, 64] -> {:ok, {oid, false}}
+      [oid, ""] when byte_size(oid) in [40, 64] -> {:ok, {oid, true}}
+      _invalid -> {:error, :invalid_checkout_marker}
+    end
+  end
+
+  defp checkout_creation(_foreign_marker, _nonce), do: :unreserved
+
+  @spec remove_provisional_worktree(map(), keyword(), {String.t(), boolean()}) ::
+          :ok | {:error, term()}
+  defp remove_provisional_worktree(plan, opts, {oid, created?}) do
+    remove = Keyword.get(opts, :remove_worktree_fun, &Git.remove_worktree/3)
+
+    remove.(plan.repo_root, plan.worktree_path,
+      branch: plan.branch,
+      owned_branch: {plan.branch, oid, created?},
+      force: false
+    )
   end
 
   @doc "Starts or returns the stable session for a server-side working directory."
@@ -753,6 +889,11 @@ defmodule MingaAgent.RemoteAPI do
            }}
           | {:error, term()}
   defp prepare_remote_worktree(opts) do
+    with {:ok, plan} <- plan_remote_worktree(opts), do: create_remote_worktree(plan, opts)
+  end
+
+  @spec plan_remote_worktree(keyword()) :: {:ok, map()} | {:error, :missing_repo_root}
+  defp plan_remote_worktree(opts) do
     repo_root = Keyword.get(opts, :repo_root)
     worktree? = Keyword.get(opts, :worktree?, true)
 
@@ -768,39 +909,44 @@ defmodule MingaAgent.RemoteAPI do
          }}
 
       is_binary(repo_root) ->
-        create_isolated_worktree(repo_root, opts)
+        {:ok, plan_isolated_worktree(repo_root, opts)}
 
       true ->
         {:error, :missing_repo_root}
     end
   end
 
-  @spec create_isolated_worktree(String.t(), keyword()) ::
-          {:ok, map()} | {:error, term()}
-  defp create_isolated_worktree(repo_root, opts) do
+  @spec plan_isolated_worktree(String.t(), keyword()) :: map()
+  defp plan_isolated_worktree(repo_root, opts) do
     child_id = Keyword.get(opts, :child_id) || "subagent"
     suffix = :crypto.strong_rand_bytes(4) |> Base.encode16(case: :lower)
     safe_id = sanitize_branch_segment(child_id)
     branch = Keyword.get(opts, :branch) || "minga/subagent/#{safe_id}-#{suffix}"
     base_dir = Keyword.get(opts, :worktree_base_dir, default_worktree_base_dir())
     worktree_path = Path.join(base_dir, "#{safe_id}-#{suffix}")
+
+    %{
+      workdir: worktree_path,
+      worktree_path: worktree_path,
+      repo_root: repo_root,
+      branch: branch,
+      created?: true
+    }
+  end
+
+  @spec create_remote_worktree(map(), keyword(), keyword()) :: {:ok, map()} | {:error, term()}
+  defp create_remote_worktree(plan, opts, git_opts \\ [])
+
+  defp create_remote_worktree(%{created?: true} = plan, opts, git_opts) do
     worktree_fun = Keyword.get(opts, :worktree_fun, &Git.add_worktree/3)
+    git_opts = Keyword.put(git_opts, :branch, plan.branch)
 
-    case worktree_fun.(repo_root, worktree_path, branch: branch) do
-      {:ok, created_path} ->
-        {:ok,
-         %{
-           workdir: created_path,
-           worktree_path: created_path,
-           branch: branch,
-           repo_root: repo_root,
-           created?: true
-         }}
-
-      {:error, reason} ->
-        {:error, reason}
+    with {:ok, path} <- worktree_fun.(plan.repo_root, plan.worktree_path, git_opts) do
+      {:ok, %{plan | workdir: path, worktree_path: path}}
     end
   end
+
+  defp create_remote_worktree(plan, _opts, _git_opts), do: {:ok, plan}
 
   @spec build_remote_subagent_session_opts(keyword(), String.t() | nil) ::
           {:ok, keyword()} | {:error, term()}
@@ -831,40 +977,24 @@ defmodule MingaAgent.RemoteAPI do
     end
   end
 
-  @spec start_remote_subagent_session(
-          GenServer.server(),
-          keyword(),
-          map(),
-          keyword(),
-          :published | :provisional
-        ) :: {:ok, remote_subagent_info()} | {:error, term()}
-  defp start_remote_subagent_session(manager, opts, worktree_info, session_opts, publication) do
+  @spec start_remote_subagent_session(GenServer.server(), keyword(), map(), keyword()) ::
+          {:ok, remote_subagent_info()} | {:error, term()}
+  defp start_remote_subagent_session(manager, opts, worktree_info, session_opts) do
     task = Keyword.fetch!(opts, :task)
 
     start_opts = [
       session_opts: session_opts,
       model: Keyword.get(session_opts, :model_name),
       deliver_prompt: Keyword.get(opts, :deliver_prompt, false),
-      publish?: publication == :published,
       call: Keyword.get(opts, :call),
       child_id: Keyword.get(opts, :child_id)
     ]
 
     case SessionManager.start_background_subagent(manager, nil, task, start_opts) do
-      {:ok, %Handle{session_id: session_id, pid: pid, model: model}} ->
-        token = fetch_session_token(manager, session_id)
-        apply_trusted_tools(pid, Keyword.get(opts, :trusted_tools, []))
-
-        {:ok,
-         %{
-           session_id: session_id,
-           pid: pid,
-           token: token,
-           model: model,
-           worktree_path: worktree_info.worktree_path,
-           branch: worktree_info.branch,
-           repo_root: worktree_info.repo_root
-         }}
+      {:ok, %Handle{} = handle} ->
+        token = fetch_session_token(manager, handle.session_id)
+        apply_trusted_tools(handle.pid, Keyword.get(opts, :trusted_tools, []))
+        {:ok, remote_subagent_info(handle, token, worktree_info)}
 
       {:error, _reason} = error ->
         cleanup_failed_worktree(worktree_info, opts)
@@ -872,8 +1002,29 @@ defmodule MingaAgent.RemoteAPI do
     end
   end
 
+  @spec remote_subagent_info(Handle.t(), String.t(), map()) :: remote_subagent_info()
+  defp remote_subagent_info(handle, token, worktree) do
+    %{
+      session_id: handle.session_id,
+      pid: handle.pid,
+      token: token,
+      model: handle.model,
+      worktree_path: worktree.worktree_path,
+      branch: worktree.branch,
+      repo_root: worktree.repo_root
+    }
+  end
+
   @spec cleanup_failed_worktree(map(), keyword()) :: :ok
-  defp cleanup_failed_worktree(
+  defp cleanup_failed_worktree(%{created?: true} = worktree, opts) do
+    _ = remove_created_worktree(worktree, opts)
+    :ok
+  end
+
+  defp cleanup_failed_worktree(_worktree_info, _opts), do: :ok
+
+  @spec remove_created_worktree(map(), keyword()) :: :ok | {:error, term()}
+  defp remove_created_worktree(
          %{created?: true, repo_root: repo_root, worktree_path: wt} = info,
          opts
        )
@@ -882,20 +1033,15 @@ defmodule MingaAgent.RemoteAPI do
 
     case Keyword.get(opts, :remove_worktree_fun) do
       nil ->
-        _ = Git.remove_worktree(repo_root, wt, force: true, branch: branch)
-        :ok
+        Git.remove_worktree(repo_root, wt, force: true, branch: branch)
 
       remove_fun when is_function(remove_fun, 3) ->
-        _ = remove_fun.(repo_root, wt, branch: branch)
-        :ok
+        remove_fun.(repo_root, wt, branch: branch)
 
       remove_fun when is_function(remove_fun, 2) ->
-        _ = remove_fun.(repo_root, wt)
-        :ok
+        remove_fun.(repo_root, wt)
     end
   end
-
-  defp cleanup_failed_worktree(_worktree_info, _opts), do: :ok
 
   @spec fetch_session_token(GenServer.server(), String.t()) :: String.t()
   defp fetch_session_token(SessionManager, session_id) do
