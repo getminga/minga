@@ -9,7 +9,7 @@ defmodule MingaAgent.Session.ChildLedger.Record do
 
   alias MingaAgent.Subagent.AgentType
 
-  @typedoc "Stable child identifier, unique within the parent session."
+  @typedoc "Stable child identifier, unique within the parent conversation."
   @type id :: String.t()
 
   @typedoc "How a child's latest request ended."

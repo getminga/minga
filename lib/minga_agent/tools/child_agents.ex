@@ -23,6 +23,8 @@ defmodule MingaAgent.Tools.ChildAgents do
   @default_wait_seconds 300
   @max_wait_seconds 1_800
 
+  @typep authority :: {pid(), Invocation.t()} | nil
+
   @doc "Returns the child-agent tool declarations."
   @spec specs() :: [Spec.t()]
   def specs, do: [task(), task_wait(), task_inspect(), task_message(), task_stop()]
@@ -98,9 +100,8 @@ defmodule MingaAgent.Tools.ChildAgents do
       capabilities: [:spawn_agent],
       context_requirements: [:tool_context],
       build: fn context ->
-        session = owning_session(context)
-        call = spawning_call(context)
-        fn args -> spawn_children(session, call, args) end
+        authority = authority(context)
+        fn args -> spawn_children(authority, args) end
       end
     )
   end
@@ -135,8 +136,8 @@ defmodule MingaAgent.Tools.ChildAgents do
       capabilities: [],
       context_requirements: [:tool_context],
       build: fn context ->
-        session = owning_session(context)
-        fn args -> wait(session, args) end
+        authority = authority(context)
+        fn args -> wait(authority, args) end
       end
     )
   end
@@ -161,8 +162,8 @@ defmodule MingaAgent.Tools.ChildAgents do
       capabilities: [],
       context_requirements: [:tool_context],
       build: fn context ->
-        session = owning_session(context)
-        fn args -> inspect_child(session, args["id"], context) end
+        authority = authority(context)
+        fn args -> inspect_child(authority, args["id"], context) end
       end
     )
   end
@@ -192,8 +193,8 @@ defmodule MingaAgent.Tools.ChildAgents do
       capabilities: [:spawn_agent],
       context_requirements: [:tool_context],
       build: fn context ->
-        session = owning_session(context)
-        fn args -> message(session, args["id"], args["message"]) end
+        authority = authority(context)
+        fn args -> message(authority, args["id"], args["message"]) end
       end
     )
   end
@@ -218,22 +219,19 @@ defmodule MingaAgent.Tools.ChildAgents do
       capabilities: [],
       context_requirements: [:tool_context],
       build: fn context ->
-        session = owning_session(context)
-        fn args -> stop(session, args["id"]) end
+        authority = authority(context)
+        fn args -> stop(authority, args["id"]) end
       end
     )
   end
 
   # ── Calls ──────────────────────────────────────────────────────────────────
 
-  @spec spawn_children(GenServer.server() | nil, Invocation.key() | nil, map()) ::
-          {:ok, String.t()} | {:error, String.t()}
-  defp spawn_children(nil, _call, _args), do: {:error, @no_session}
-
-  defp spawn_children(session, call, %{"context" => context, "tasks" => [_ | _] = items})
+  @spec spawn_children(authority(), map()) :: {:ok, String.t()} | {:error, String.t()}
+  defp spawn_children(authority, %{"context" => context, "tasks" => [_ | _] = items})
        when is_binary(context) do
     with {:ok, tasks} <- parse_tasks(items) do
-      case Session.spawn_children(session, context, Enum.map(tasks, &Map.put(&1, :call, call))) do
+      case call(authority, {:spawn, context, tasks}) do
         {:ok, records} ->
           {:ok, spawned_text(records)}
 
@@ -243,13 +241,14 @@ defmodule MingaAgent.Tools.ChildAgents do
         {:error, {:child_limit, :retained, max}} ->
           {:error,
            "This session already holds #{max} child agents; wait for some to finish before starting more."}
+
+        {:error, message} when is_binary(message) ->
+          {:error, message}
       end
     end
-  catch
-    :exit, _reason -> {:error, @no_session}
   end
 
-  defp spawn_children(_session, _call, _args),
+  defp spawn_children(_authority, _args),
     do: {:error, "task needs `context` and a non-empty `tasks` list."}
 
   @spec parse_tasks([term()]) ::
@@ -310,14 +309,12 @@ defmodule MingaAgent.Tools.ChildAgents do
     )
   end
 
-  @spec wait(GenServer.server() | nil, map()) :: {:ok, String.t()} | {:error, String.t()}
-  defp wait(nil, _args), do: {:error, @no_session}
-
-  defp wait(session, args) do
+  @spec wait(authority(), map()) :: {:ok, String.t()} | {:error, String.t()}
+  defp wait(authority, args) do
     ids = Map.get(args, "ids") || []
     seconds = Map.get(args, "timeout_seconds") || @default_wait_seconds
 
-    case Session.await_children(session, ids, seconds * 1_000) do
+    case call(authority, {:wait, ids, seconds * 1_000}) do
       {:ok, %{records: [], timed_out?: false}} ->
         {:ok, "No child agents are running."}
 
@@ -332,9 +329,13 @@ defmodule MingaAgent.Tools.ChildAgents do
 
       {:error, {:child_not_found, id}} ->
         {:error, "Child agent not found: #{id}"}
+
+      {:error, :conversation_replaced} ->
+        {:error, "Stopped waiting for child agents because the conversation was replaced."}
+
+      {:error, message} when is_binary(message) ->
+        {:error, message}
     end
-  catch
-    :exit, _reason -> {:error, @no_session}
   end
 
   @spec wait_entry(Record.t()) :: String.t()
@@ -345,37 +346,24 @@ defmodule MingaAgent.Tools.ChildAgents do
   defp wait_entry(%Record{} = record),
     do: "#{record.id} (#{record.agent}) is still #{Record.status_name(record)}."
 
-  @spec inspect_child(GenServer.server() | nil, term(), Context.t()) ::
+  @spec inspect_child(authority(), term(), Context.t()) ::
           {:ok, String.t() | Output.t()} | {:error, String.t()}
-  defp inspect_child(nil, _id, _context), do: {:error, @no_session}
-
-  defp inspect_child(session, nil, _context) do
-    case Session.children(session) do
+  defp inspect_child(authority, id, context) when is_nil(id) or is_binary(id) do
+    case call(authority, {:inspect, id}) do
       [] -> {:ok, "No child agents."}
-      records -> {:ok, Enum.map_join(records, "\n", &summary_line/1)}
-    end
-  catch
-    :exit, _reason -> {:error, @no_session}
-  end
-
-  defp inspect_child(session, id, context) when is_binary(id) do
-    case Session.child(session, id) do
+      [_ | _] = records -> {:ok, Enum.map_join(records, "\n", &summary_line/1)}
       {:ok, record} -> retained(detail(record), context)
       {:error, :child_not_found} -> {:error, "Child agent not found: #{id}"}
+      {:error, message} when is_binary(message) -> {:error, message}
     end
-  catch
-    :exit, _reason -> {:error, @no_session}
   end
 
-  defp inspect_child(_session, id, _context),
+  defp inspect_child(_authority, id, _context),
     do: {:error, "Child agent not found: #{inspect(id)}"}
 
-  @spec message(GenServer.server() | nil, term(), term()) ::
-          {:ok, String.t()} | {:error, String.t()}
-  defp message(nil, _id, _text), do: {:error, @no_session}
-
-  defp message(session, id, text) when is_binary(id) and is_binary(text) do
-    case Session.message_child(session, id, text) do
+  @spec message(authority(), term(), term()) :: {:ok, String.t()} | {:error, String.t()}
+  defp message(authority, id, text) when is_binary(id) and is_binary(text) do
+    case call(authority, {:message, id, text}) do
       :ok ->
         {:ok, "Message sent to #{id}. Its answer is delivered to you when it ends."}
 
@@ -391,18 +379,18 @@ defmodule MingaAgent.Tools.ChildAgents do
       {:error, :child_session_gone} ->
         {:error,
          "#{id}'s session has ended, so it cannot take a follow-up. Start a new child instead."}
+
+      {:error, message} when is_binary(message) ->
+        {:error, message}
     end
-  catch
-    :exit, _reason -> {:error, @no_session}
   end
 
-  defp message(_session, _id, _text), do: {:error, "task_message needs an `id` and a `message`."}
+  defp message(_authority, _id, _text),
+    do: {:error, "task_message needs an `id` and a `message`."}
 
-  @spec stop(GenServer.server() | nil, term()) :: {:ok, String.t()} | {:error, String.t()}
-  defp stop(nil, _id), do: {:error, @no_session}
-
-  defp stop(session, id) when is_binary(id) do
-    case Session.stop_child(session, id) do
+  @spec stop(authority(), term()) :: {:ok, String.t()} | {:error, String.t()}
+  defp stop(authority, id) when is_binary(id) do
+    case call(authority, {:stop, id}) do
       :ok ->
         {:ok,
          "Stopping #{id}. Its partial answer is delivered to you when it stops; task_message can give it a follow-up."}
@@ -412,12 +400,13 @@ defmodule MingaAgent.Tools.ChildAgents do
 
       {:error, :already_ended} ->
         {:error, "#{id} has already ended."}
+
+      {:error, message} when is_binary(message) ->
+        {:error, message}
     end
-  catch
-    :exit, _reason -> {:error, @no_session}
   end
 
-  defp stop(_session, id), do: {:error, "Child agent not found: #{inspect(id)}"}
+  defp stop(_authority, id), do: {:error, "Child agent not found: #{inspect(id)}"}
 
   # ── Formatting ─────────────────────────────────────────────────────────────
 
@@ -466,17 +455,28 @@ defmodule MingaAgent.Tools.ChildAgents do
   defp outcome_word(:failed), do: "failed"
   defp outcome_word(:cancelled), do: "was stopped"
 
-  @spec owning_session(Context.t()) :: GenServer.server() | nil
-  defp owning_session(%Context{metadata: %{session_jobs?: true, parent_session: session}})
-       when is_pid(session) or is_atom(session),
-       do: session
+  @spec authority(Context.t()) :: authority()
+  defp authority(%Context{
+         metadata: %{session_jobs?: true, parent_session: session},
+         session_invocation: {session, %Invocation{}} = authority
+       })
+       when is_pid(session),
+       do: authority
 
-  defp owning_session(%Context{}), do: nil
+  defp authority(%Context{}), do: nil
 
-  # The `task` call that starts the children, so the editor can group them under its transcript row.
-  @spec spawning_call(Context.t()) :: Invocation.key() | nil
-  defp spawning_call(%Context{session_invocation: {_session, %Invocation{} = invocation}}),
-    do: Invocation.key(invocation)
+  @spec call(authority(), Session.child_tool_operation()) :: term()
+  defp call(nil, _operation), do: {:error, @no_session}
 
-  defp spawning_call(%Context{}), do: nil
+  defp call({session, invocation}, operation) do
+    case Session.child_tool(session, invocation, operation) do
+      {:error, :stale_invocation} ->
+        {:error, "This child-agent tool call no longer belongs to the active conversation turn."}
+
+      result ->
+        result
+    end
+  catch
+    :exit, _reason -> {:error, @no_session}
+  end
 end
