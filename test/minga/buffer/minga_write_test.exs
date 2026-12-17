@@ -11,6 +11,7 @@ defmodule Minga.Buffer.MingaWriteTest do
   alias Minga.Buffer.EffectAdmission
   alias Minga.Buffer.FileMutation
   alias Minga.Buffer.FileMutation.Receipt
+  alias Minga.Buffer.Persistence.Backing
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Buffer.State.Swap, as: SwapState
   alias Minga.Events
@@ -298,6 +299,36 @@ defmodule Minga.Buffer.MingaWriteTest do
       # The buffer had no committed checkpoint before, so the record goes away with the pending one.
       assert_receive {:swap_deleted, ^buffer, _path, :ok}
       assert {:error, :enoent} = Swap.read(swap_path(ctx))
+    end
+
+    test "a lost commit receipt leaves a pending checkpoint that recovers the edit after reopening",
+         ctx do
+      buffer =
+        start_buffer(ctx,
+          swap_backend: ControllableSwapBackend,
+          swap_backend_options: [controller: self()],
+          persistence_file_system: ControllableFileSystem,
+          persistence_file_system_options: [fail_at: :commit_receipt]
+        )
+
+      expected = revision(buffer, ctx.path)
+
+      call =
+        Task.async(fn -> mutate_with(buffer, ctx.path, expected, {:edit, [{"two", "TWO"}]}) end)
+
+      release_prepare(buffer, ctx.path, "", :ok)
+
+      assert {:error, :write_outcome_unconfirmed} = Task.await(call, wait_timeout())
+      assert File.read!(ctx.path) == "one\nTWO\nthree\n"
+      assert Buffer.content(buffer) == "one\ntwo\nthree\n"
+
+      assert {:ok, %{review: %{pending: %{text: "one\nTWO\nthree\n"}}}, ""} =
+               Swap.read(swap_path(ctx))
+
+      assert :ok = GenServer.stop(buffer)
+      reopened = start_buffer(ctx)
+      assert Buffer.content(reopened) == "one\nTWO\nthree\n"
+      assert Buffer.author_at(reopened, {1, 0}) == @task
     end
 
     test "a run that stopped after the file write and before the promotion keeps Minga's authorship",
@@ -744,7 +775,7 @@ defmodule Minga.Buffer.MingaWriteTest do
                else
                  {:ok, {ctx.path, ctx.path}}
                end
-             end}
+             end, nil}
 
           result =
             BufferProcess.conditional_mutate(
@@ -771,6 +802,58 @@ defmodule Minga.Buffer.MingaWriteTest do
         assert Buffer.content(buffer) == "one\ntwo\nthree\n"
       after
         CancellationGate.end_reject_save(reject_token)
+      end
+    end
+
+    test "a cancellation during final target authorization blocks the prepared write", ctx do
+      {:ok, {path, stamp}} = Backing.observe(ctx.path)
+      buffer = start_buffer(ctx, file_path: path)
+      task = "final-check-#{System.unique_integer([:positive])}"
+      source = EditSource.minga(task, "step")
+      admission = EffectAdmission.new(self(), "final-check", buffer, {:file, path})
+      ref = admission.ref
+      parent = self()
+      entry = {path, path}
+
+      resolver = fn ^path, phase ->
+        if phase == :recheck and
+             Enum.any?(
+               File.ls!(Path.dirname(path)),
+               &String.starts_with?(&1, ".file.txt.minga-save-")
+             ) do
+          send(parent, {:final_check, self()})
+
+          receive do
+            :checked -> {:ok, entry}
+          end
+        else
+          {:ok, entry}
+        end
+      end
+
+      writer =
+        Task.async(fn ->
+          BufferProcess.conditional_mutate(
+            buffer,
+            revision(buffer, path),
+            {:edit, [{"two", "TWO"}]},
+            {:buffer, path},
+            source,
+            target: {entry, resolver, stamp},
+            admission: fn _owner -> {:ok, admission} end
+          )
+        end)
+
+      assert_receive {:final_check, ^buffer}, wait_timeout()
+      token = CancellationGate.begin_reject_save(buffer, [task])
+
+      try do
+        send(buffer, :checked)
+        assert {:error, :stopped} = Task.await(writer, wait_timeout())
+        assert_receive {:live_effect_settled, "final-check", ^ref, {:error, :stopped}}
+        assert File.read!(path) == "one\ntwo\nthree\n"
+      after
+        CancellationGate.end_reject_save(token)
       end
     end
 

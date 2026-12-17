@@ -83,6 +83,36 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
 
   defp find_section(<<>>, _remaining, _target_id, _op), do: nil
 
+  test "a metadata-only edit revision travels with just the changed transcript suffix" do
+    tool = %ToolCallView{status: :complete}
+    first = model(7, [user(1, "edit it"), {2, {:tool_call, tool}}])
+    {_, caches} = Encoder.encode(first, Caches.new())
+
+    next = %{
+      first
+      | resident_messages: [user(1, "edit it"), {2, {:tool_call, %{tool | diff_counts: {0, 1}}}}]
+    }
+
+    {frame, caches} = Encoder.encode(next, caches)
+    opcode = Opcodes.gui_agent_transcript_details()
+
+    assert <<^opcode, size::32, 7::32, 1::32, 2::32, 1, 0::32, 1::32, 0::16, 0::64, 0::16,
+             transcript::binary>> = frame
+
+    assert size == 33
+    assert %{mode: @mode_append, base: 1, count: 1} = decode(transcript)
+    assert ids(decode(transcript)) == [2]
+    assert {nil, ^caches} = Encoder.encode(next, caches)
+  end
+
+  test "a bare legacy tool has no stable ID for companion details" do
+    body = {:tool_call, %ToolCallView{status: :complete, diff_counts: {1, 0}}}
+    {frame, _cache} = Encoder.encode(model(7, [body]), Caches.new())
+
+    assert %{mode: @mode_full_replace, count: 1} = decode(frame)
+    assert ids(decode(frame)) == [0]
+  end
+
   describe "encode/2 mode selection" do
     test "first emit is a full_replace carrying every message" do
       messages = [user(1, "a"), user(2, "b"), user(3, "c")]

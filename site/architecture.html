@@ -235,6 +235,7 @@
             <li><strong>You save the file.</strong> Minga checks that the retry edit still fits before writing it. If you changed that line in the meantime and the edit no longer fits, Minga leaves your text alone and must read the file again.</li>
             <li><strong>You review what Minga wrote.</strong> Git, your tests and file watchers see the change as soon as the write succeeds. Keep leaves the file alone. Reject removes Minga's change without undoing your timeout edit.</li>
           </ol>
+          <p>On macOS, the conversation shows how long a tool has been running and how to stop the turn. Finished edit rows and edit approvals show how many lines were added and removed, and failed commands show a short reason when one is available.</p>
           <h3>Where this promise stops</h3>
           <ul>
             <li><strong>Commands are not file edits.</strong> A shell command, build, or test runs in the project and sees what's saved, not an unsaved buffer. Minga asks before running commands by default, but an approved command runs as you and can write files on its own.</li>

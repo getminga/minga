@@ -276,8 +276,9 @@ defmodule MingaAgent.Tools.JobOwner do
   def handle_info({:job_result, job_id, result, exit_code}, state) do
     case Map.fetch(state.live, job_id) do
       {:ok, entry} ->
-        {outcome, exit_code, output} = classify_result(result, exit_code)
-        {:noreply, settle(state, entry, outcome, exit_code, output, result)}
+        result = preserve_capture_failure(result, exit_code, entry.sink)
+        outcome = job_outcome(result, exit_code)
+        {:noreply, settle(state, entry, outcome, exit_code, result_output(result), result)}
 
       :error ->
         {:noreply, state}
@@ -701,43 +702,41 @@ defmodule MingaAgent.Tools.JobOwner do
   defp check_working_directory(nil), do: :ok
   defp check_working_directory(check), do: check.()
 
-  # The outcome follows the exit status, not whether the whole output fit in its retained capture.
-  @spec classify_result(Shell.result(), integer() | nil) ::
-          {Record.outcome(), integer() | nil, Record.output()}
-  defp classify_result({:ok, text}, exit_code) when is_binary(text),
-    do: {exit_outcome(exit_code), exit_code, %{reference: nil, preview: text}}
+  # A failed finalization can leave no retained reference. Keep the bounded preview and the
+  # capture error so the caller can record the observed exit without trying to capture it again.
+  @spec preserve_capture_failure(Shell.result(), integer() | nil, OutputSink.t()) ::
+          Shell.result()
+  defp preserve_capture_failure({:error, %Output{}} = result, _exit_code, _sink), do: result
 
-  defp classify_result({:ok, %Output{} = output}, exit_code),
-    do: {exit_outcome(exit_code), exit_code, output_facts(output)}
+  defp preserve_capture_failure(
+         {:error, {:incomplete, _reason, _text}} = result,
+         _exit_code,
+         _sink
+       ),
+       do: result
 
-  defp classify_result({:error, {:incomplete, :timeout, text}}, _exit_code) when is_binary(text),
-    do: {:timeout, nil, %{reference: nil, preview: text}}
+  defp preserve_capture_failure({:error, reason}, exit_code, sink) when is_integer(exit_code),
+    do: {:error, OutputCapture.unretained_failure(OutputSink.view(sink), reason)}
 
-  defp classify_result({:error, %Output{capture: {:incomplete, :timeout}} = output}, _exit_code),
-    do: {:timeout, nil, output_facts(output)}
+  defp preserve_capture_failure(result, _exit_code, _sink), do: result
 
-  defp classify_result(
-         {:error, %Output{capture: {:incomplete, :capture_byte_limit}} = output},
-         exit_code
-       )
-       when is_integer(exit_code),
-       do: {exit_outcome(exit_code), exit_code, output_facts(output)}
+  @spec job_outcome(Shell.result(), integer() | nil) :: Record.outcome()
+  defp job_outcome(_result, 0), do: :completed
+  defp job_outcome(_result, exit_code) when is_integer(exit_code), do: :failed
+  defp job_outcome({:error, {:incomplete, :timeout, _text}}, nil), do: :timeout
+  defp job_outcome({:error, %Output{capture: {:incomplete, :timeout}}}, nil), do: :timeout
+  defp job_outcome(_result, nil), do: :failed
 
-  defp classify_result({:error, %Output{} = output}, exit_code),
-    do: {:failed, exit_code, output_facts(output)}
-
-  defp classify_result({:error, reason}, exit_code) when is_binary(reason),
-    do: {:failed, exit_code, %{reference: nil, preview: reason}}
-
-  defp classify_result({:error, _reason}, exit_code), do: {:failed, exit_code, no_output()}
-
-  @spec exit_outcome(integer() | nil) :: :completed | :failed
-  defp exit_outcome(0), do: :completed
-  defp exit_outcome(_nonzero_or_unknown), do: :failed
-
-  @spec output_facts(Output.t()) :: Record.output()
-  defp output_facts(%Output{reference: reference, view: view}),
+  @spec result_output(Shell.result()) :: Record.output()
+  defp result_output({_tag, %Output{reference: reference, view: view}}),
     do: %{reference: reference, preview: view}
+
+  defp result_output({_tag, text}) when is_binary(text), do: %{reference: nil, preview: text}
+
+  defp result_output({:error, {:incomplete, _reason, text}}) when is_binary(text),
+    do: %{reference: nil, preview: text}
+
+  defp result_output({:error, _reason}), do: no_output()
 
   @spec no_output() :: Record.output()
   defp no_output, do: %{reference: nil, preview: nil}

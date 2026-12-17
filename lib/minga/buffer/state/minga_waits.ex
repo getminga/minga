@@ -24,6 +24,7 @@ defmodule Minga.Buffer.State.MingaWaits do
           required(:source) => EditSource.undo_source(),
           required(:path) => String.t(),
           required(:checked) => {FileMutation.target() | nil, FileMutation.Admission.t() | nil},
+          required(:backing_lineage) => reference() | nil,
           optional(:turn_gate) => :atomics.atomics_ref() | nil
         }
 

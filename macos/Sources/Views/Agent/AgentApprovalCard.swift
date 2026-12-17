@@ -36,7 +36,7 @@ public struct AgentApprovalCard: View {
         let visiblePreviewLines = Array(previewLines.prefix(8))
 
         VStack(alignment: .leading, spacing: ConversationMetrics.approvalSectionGap) {
-            approvalToolCallHeader(headline: summary)
+            approvalToolCallHeader
 
             if !visiblePreviewLines.isEmpty {
                 approvalPreviewLines(visiblePreviewLines)
@@ -63,19 +63,59 @@ public struct AgentApprovalCard: View {
 
     // MARK: - Header
 
-    /// The card's title is the question the BEAM wrote ("Write notes.txt?"). The frontend adds no words of its own and never shows the tool's raw name.
-    private func approvalToolCallHeader(headline: String) -> some View {
+    @ViewBuilder
+    private var approvalToolCallHeader: some View {
+        if offer.filename != nil || offer.diffCounts != nil {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.xl) {
+                    approvalQuestion
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    approvalEditMetadata
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    approvalQuestion
+                    approvalEditMetadata
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+        } else {
+            approvalQuestion
+        }
+    }
+
+    /// The BEAM's question stays intact when metadata no longer fits on the same line.
+    private var approvalQuestion: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
             Image(systemName: "exclamationmark.shield")
                 .font(Typography.font(.title))
                 .foregroundStyle(theme.roleColor(.needsYou))
                 .accessibilityHidden(true)
 
-            Text(headline)
+            Text(summary)
                 .font(Typography.font(.title, weight: .semibold))
                 .foregroundStyle(theme.agentTextFg)
                 .lineLimit(2)
+                .anatomyPart("conversation.approvalQuestion", text: summary, font: .title)
         }
+    }
+
+    private var approvalEditMetadata: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+            if let filename = offer.filename {
+                Text(filename)
+                    .font(Typography.font(.body, design: .monospaced))
+                    .foregroundStyle(theme.agentSecondaryFg)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(filename)
+            }
+            if let counts = offer.diffCounts {
+                AgentLineDiffCountLabel(counts: counts)
+            }
+        }
+        .anatomyPart("conversation.approvalChange")
     }
 
     // MARK: - Preview lines

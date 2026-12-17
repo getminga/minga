@@ -32,7 +32,10 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
 
   @spec fixtures() :: [Messages.fixture()]
   def fixtures,
-    do: chat_fixtures() ++ transcript_fixtures() ++ subagent_fixtures() ++ help_fixtures()
+    do:
+      chat_fixtures() ++
+        transcript_fixtures() ++
+        transcript_detail_fixtures() ++ subagent_fixtures() ++ help_fixtures()
 
   @spec encoded({binary() | nil, Caches.t()}) :: binary()
   defp encoded({bytes, _caches}) when is_binary(bytes), do: bytes
@@ -442,6 +445,69 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       end
 
     full ++ deltas
+  end
+
+  defp transcript_detail_fixtures do
+    model = %AgentChat{
+      visible?: true,
+      transcript_epoch: 9,
+      resident_messages: [
+        {1, {:tool_call, %ToolCallView{diff_counts: {3, 1}, status: :complete}}},
+        {2, {:tool_call, %ToolCallView{started_at_unix_ms: 1_800_000_000_000, stop_key: "⌘."}}},
+        {3,
+         {:approval_tool_call,
+          %ApprovalView{
+            tool_call_id: "tc",
+            session_id: "s",
+            request_id: "r",
+            filename: "λ.ex",
+            diff_counts: {0, 2}
+          }}}
+      ]
+    }
+
+    <<_opcode, size::32, _payload::binary-size(size), _transcript::binary>> =
+      wire = encoded(AgentTranscriptEncoder.encode(model, Caches.new()))
+
+    [
+      Messages.inbound(
+        "gui_agent_transcript_details",
+        "tool_and_approval",
+        binary_part(wire, 0, 5 + size),
+        Schema.command_fields("gui_agent_transcript_details", %{
+          epoch: 9,
+          entries: [
+            %{
+              id: 1,
+              has_diff: 1,
+              lines_added: 3,
+              lines_removed: 1,
+              edit_filename: "",
+              started_at_unix_ms: 0,
+              stop_key: ""
+            },
+            %{
+              id: 2,
+              has_diff: 0,
+              lines_added: 0,
+              lines_removed: 0,
+              edit_filename: "",
+              started_at_unix_ms: 1_800_000_000_000,
+              stop_key: "⌘."
+            },
+            %{
+              id: 3,
+              has_diff: 1,
+              lines_added: 0,
+              lines_removed: 2,
+              edit_filename: "λ.ex",
+              started_at_unix_ms: 0,
+              stop_key: ""
+            }
+          ]
+        })
+      )
+    ]
   end
 
   defp transcript_full(epoch, truncated, messages) do

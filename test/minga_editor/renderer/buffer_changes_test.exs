@@ -241,6 +241,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     assert Map.keys(Map.from_struct(bounded.frame)) |> Enum.sort() ==
              [
                :act_menu,
+               :agent_stop_key_hint,
                :backend,
                :capabilities,
                :chat_enter_sends,

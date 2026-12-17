@@ -1524,7 +1524,8 @@ defmodule MingaAgent.Session.TurnExecution do
       name: event.name,
       args: event.args,
       reply_to: event.reply_to,
-      working_directory: event.working_directory
+      working_directory: event.working_directory,
+      preview: event.preview
     )
   end
 

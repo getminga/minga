@@ -4,16 +4,24 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
 
   The conversation shows each tool call as a single line: a state glyph and a plain sentence such as "Read native.ex", "Running `mix test`" or "Stopped while editing chrome_state.ex" (`docs/design/surfaces.md`, Conversation and composer). The BEAM writes the sentence and picks the state here, once, so the macOS and terminal frontends draw the same words and never map a tool status to a word of their own.
 
-  The state is one of the shared state tokens (`Minga.Design.Tokens.state_ids/0`): a running call is working, a finished call is done, a failed call (or an approval that expired) is failed, and a call you denied or stopped is stopped. The sentence never repeats the state word except where it says what was interrupted.
+  The state is one of the shared state tokens (`Minga.Design.Tokens.state_ids/0`): a call that has not started is waiting, a running call is working, a finished call is done, a failed call (or an approval that expired) is failed, and a call you denied or stopped is stopped.
   """
 
   alias Minga.RenderModel.UI.AgentChat.ToolArgSummary
 
-  @typedoc "A resolved tool-call outcome, as `Minga.RenderModel.UI.AgentChat.ToolCallView` carries it."
-  @type status :: :running | :complete | :error | :denied | :cancelled | :approval_expired
+  @typedoc "A resolved tool-call status, as `Minga.RenderModel.UI.AgentChat.ToolCallView` carries it."
+  @type status ::
+          :waiting
+          | :running
+          | :complete
+          | :error
+          | :denied
+          | :cancelled
+          | :cancelled_before_execution
+          | :approval_expired
 
   @typedoc "The shared state a tool step is drawn in."
-  @type state :: :working | :done | :failed | :stopped
+  @type state :: :waiting | :working | :done | :failed | :stopped
 
   # The longest target a sentence quotes; the frontends clip the whole line to their width.
   @target_limit 240
@@ -41,12 +49,14 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
 
   @doc "The state a tool call with this status is drawn in."
   @spec state(status()) :: state()
+  def state(:waiting), do: :waiting
   def state(:running), do: :working
   def state(:complete), do: :done
   def state(:error), do: :failed
   def state(:approval_expired), do: :failed
   def state(:denied), do: :stopped
   def state(:cancelled), do: :stopped
+  def state(:cancelled_before_execution), do: :stopped
 
   @doc """
   The one-line sentence for a tool call: its name, arguments and status.
@@ -54,11 +64,17 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
   Shell commands are quoted in backticks; any other target is the argument summary. A multi-line argument keeps its first line, and a long target is cut with an ellipsis.
   """
   @spec sentence(String.t(), map(), status()) :: String.t()
-  def sentence(name, args, status) when is_binary(name) and is_map(args) do
+  @spec sentence(String.t(), map(), status(), String.t() | nil) :: String.t()
+  def sentence(name, args, status, failure_summary \\ nil)
+      when is_binary(name) and is_map(args) do
     name = String.trim(name)
     {gerund, past, infinitive} = verbs(name)
     target = target(name, args)
-    phrase(status, gerund, past, infinitive, target)
+
+    case {status, failure_summary} do
+      {:error, detail} when is_binary(detail) -> join(past, target) <> " · " <> detail
+      _ -> phrase(status, gerund, past, infinitive, target)
+    end
   end
 
   @doc "The completed action's words when its verified target is rendered as a separate link."
@@ -81,6 +97,9 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
   end
 
   @spec phrase(status(), String.t(), String.t(), String.t(), String.t()) :: String.t()
+  defp phrase(:waiting, _gerund, _past, infinitive, target),
+    do: join("Waiting to " <> infinitive, target)
+
   defp phrase(:running, gerund, _past, _infinitive, target), do: join(gerund, target)
   defp phrase(:complete, _gerund, past, _infinitive, target), do: join(past, target)
 
@@ -95,6 +114,9 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
 
   defp phrase(:cancelled, gerund, _past, _infinitive, target),
     do: "Stopped while " <> lower(join(gerund, target))
+
+  defp phrase(:cancelled_before_execution, gerund, _past, _infinitive, target),
+    do: "Stopped before " <> lower(join(gerund, target))
 
   @spec verbs(String.t()) :: {String.t(), String.t(), String.t()}
   defp verbs(name) do

@@ -412,13 +412,7 @@ defmodule MingaAgent.Tools do
       approval_level: :ask,
       capabilities: [:mutate_project],
       context_requirements: [:tool_context],
-      build: fn context ->
-        fn args ->
-          with {:ok, operation} <- write_operation(args) do
-            mutate_file(context, args, operation)
-          end
-        end
-      end
+      build: fn context -> &execute_file_mutation(context, "write_file", &1) end
     )
   end
 
@@ -460,14 +454,7 @@ defmodule MingaAgent.Tools do
       approval_level: :ask,
       capabilities: [:mutate_project],
       context_requirements: [:tool_context],
-      build: fn context ->
-        fn args ->
-          edits =
-            Enum.map(args["edits"] || [], fn edit -> {edit["old_text"], edit["new_text"]} end)
-
-          mutate_file(context, args, {:edit, edits})
-        end
-      end
+      build: fn context -> &execute_file_mutation(context, "edit_file", &1) end
     )
   end
 
@@ -493,7 +480,7 @@ defmodule MingaAgent.Tools do
       approval_level: :ask,
       capabilities: [:mutate_project],
       context_requirements: [:tool_context],
-      build: fn context -> fn args -> mutate_file(context, args, :delete) end end
+      build: fn context -> &execute_file_mutation(context, "delete_file", &1) end
     )
   end
 
@@ -506,31 +493,114 @@ defmodule MingaAgent.Tools do
     }
   end
 
-  @spec write_operation(map()) ::
-          {:ok, Minga.Buffer.FileMutation.operation()} | {:error, String.t()}
-  defp write_operation(%{"mode" => "create", "content" => content}), do: {:ok, {:create, content}}
+  @doc "Prepares the exact file operation and writable route used by the built-in callback."
+  @spec preview_file_mutation(Context.t(), String.t(), map()) :: ProjectView.mutation_preview()
+  def preview_file_mutation(%Context{} = context, name, args) do
+    with {:ok, path, expected, operation} <- file_mutation_request(name, args),
+         {:ok, {context, requested, canonical}} <- preview_mutation_route(context, path),
+         :ok <-
+           Minga.Project.WriteTarget.require_writable(context.project_root, [requested, canonical]) do
+      ToolRouter.preflight_mutation(
+        context.router_context,
+        context.project_root,
+        requested,
+        expected,
+        operation
+      )
+    end
+  end
 
-  defp write_operation(%{"mode" => "replace", "content" => content}),
-    do: {:ok, {:replace, content}}
-
-  defp write_operation(_args),
-    do:
-      {:error, "stale revision: explicit create/replace mode and expected_revision are required"}
-
-  @spec mutate_file(Context.t(), map(), Minga.Buffer.FileMutation.operation()) ::
+  @spec execute_file_mutation(Context.t(), String.t(), map()) ::
           {:ok, String.t() | MingaAgent.Tool.FileMutationResult.t()} | {:error, String.t()}
-  defp mutate_file(context, args, operation) do
-    {context, path} = Context.for_path(context, args["path"])
-    root = Path.expand(context.project_root)
-    {requested, canonical} = checked_tool_path!(root, path, :both)
-    shown = mutation_display_path(context, requested, args["path"])
+  defp execute_file_mutation(context, name, args) do
+    case file_mutation_request(name, args) do
+      {:ok, path, expected, operation} ->
+        mutate_file(context, path, expected, operation)
+
+      {:error, :invalid_arguments} ->
+        {:error, "A path, expected_revision and valid file operation are required"}
+    end
+  end
+
+  @spec file_mutation_request(String.t(), map()) ::
+          {:ok, String.t(), Minga.Buffer.FileMutation.expectation(),
+           Minga.Buffer.FileMutation.operation()}
+          | {:error, :invalid_arguments}
+  defp file_mutation_request(name, %{"path" => path, "expected_revision" => token} = args)
+       when is_binary(path) and is_binary(token) do
+    expected = if token == "absent", do: :absent, else: token
+
+    case file_operation(name, args) do
+      {:ok, operation} -> {:ok, path, expected, operation}
+      {:error, :invalid_arguments} = error -> error
+    end
+  end
+
+  defp file_mutation_request(_name, _args), do: {:error, :invalid_arguments}
+
+  @spec file_operation(String.t(), map()) ::
+          {:ok, Minga.Buffer.FileMutation.operation()} | {:error, :invalid_arguments}
+  defp file_operation("write_file", %{"mode" => "create", "content" => content})
+       when is_binary(content),
+       do: {:ok, {:create, content}}
+
+  defp file_operation("write_file", %{"mode" => "replace", "content" => content})
+       when is_binary(content),
+       do: {:ok, {:replace, content}}
+
+  defp file_operation("edit_file", %{"edits" => [_ | _] = edits}) do
+    with {:ok, pairs} <- edit_pairs(edits, []), do: {:ok, {:edit, pairs}}
+  end
+
+  defp file_operation("delete_file", _args), do: {:ok, :delete}
+  defp file_operation(_name, _args), do: {:error, :invalid_arguments}
+
+  @spec edit_pairs(list(), [{String.t(), String.t()}]) ::
+          {:ok, [{String.t(), String.t()}]} | {:error, :invalid_arguments}
+  defp edit_pairs([], pairs), do: {:ok, Enum.reverse(pairs)}
+
+  defp edit_pairs([%{"old_text" => old, "new_text" => new} | rest], pairs)
+       when is_binary(old) and is_binary(new),
+       do: edit_pairs(rest, [{old, new} | pairs])
+
+  defp edit_pairs([%{old_text: old, new_text: new} | rest], pairs)
+       when is_binary(old) and is_binary(new),
+       do: edit_pairs(rest, [{old, new} | pairs])
+
+  defp edit_pairs(_invalid, _pairs), do: {:error, :invalid_arguments}
+
+  @spec preview_mutation_route(Context.t(), String.t()) ::
+          {:ok, {Context.t(), String.t(), String.t()}} | {:error, {:target_path, String.t()}}
+  defp preview_mutation_route(context, path) do
+    {:ok, file_mutation_route(context, path)}
+  rescue
+    error in ArgumentError -> {:error, {:target_path, Exception.message(error)}}
+  end
+
+  @spec file_mutation_route(Context.t(), String.t()) :: {Context.t(), String.t(), String.t()}
+  defp file_mutation_route(context, path) do
+    {context, path} = Context.for_path(context, path)
+    {requested, canonical} = checked_tool_path!(context.project_root, path, :both)
+    {context, requested, canonical}
+  end
+
+  @spec mutate_file(
+          Context.t(),
+          String.t(),
+          Minga.Buffer.FileMutation.expectation(),
+          Minga.Buffer.FileMutation.operation()
+        ) :: {:ok, String.t() | MingaAgent.Tool.FileMutationResult.t()} | {:error, String.t()}
+  defp mutate_file(context, path, expected, operation) do
+    {context, requested, canonical} = file_mutation_route(context, path)
+    shown = mutation_display_path(context, requested, path)
     fallback_path = if operation == :delete, do: requested, else: canonical
 
-    expected =
-      if args["expected_revision"] == "absent", do: :absent, else: args["expected_revision"]
-
     result =
-      with :ok <- Minga.Project.WriteTarget.require_writable(root, [requested, canonical]) do
+      with :ok <-
+             Minga.Project.WriteTarget.require_writable(context.project_root, [
+               requested,
+               canonical
+             ]) do
         ToolRouter.conditional_mutate(
           context.router_context,
           requested,
@@ -625,6 +695,22 @@ defmodule MingaAgent.Tools do
   defp mutation_refusal(path, _shown, _operation, :git_metadata),
     do: "Git metadata cannot be modified by file tools: #{path}"
 
+  defp mutation_refusal(path, _shown, _operation, :write_target_changed),
+    do:
+      "The write target for #{path} changed before the write. No edit was made; read the file again."
+
+  defp mutation_refusal(path, _shown, _operation, :write_outcome_unconfirmed),
+    do:
+      "Could not confirm whether the write to #{path} finished. Reopen and read the file before retrying."
+
+  defp mutation_refusal(path, _shown, _operation, :unsupported_acl),
+    do:
+      "Did not write #{path}: Minga cannot preserve the file's access controls during an approved replacement."
+
+  defp mutation_refusal(path, _shown, _operation, :unsafe_staging),
+    do:
+      "Did not write #{path}: Minga could not stage an approved save in a directory writable only by its owner."
+
   defp mutation_refusal(path, _shown, operation, reason) do
     case reason do
       :stale_revision ->
@@ -641,9 +727,6 @@ defmodule MingaAgent.Tools do
 
       :file_changed ->
         "#{path} changed on disk while your edit was being written, so it was not made. Read the file again before editing it."
-
-      :write_outcome_unconfirmed ->
-        "Could not confirm whether the write to #{path} finished. Read the file before retrying."
 
       {:edit_failed, index, :empty_edit} ->
         "edit #{index} failed for #{path}: old_text and new_text are both empty, so the edit changes nothing; no edits committed"

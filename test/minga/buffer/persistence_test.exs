@@ -7,17 +7,22 @@ defmodule Minga.Buffer.PersistenceTest do
   alias Minga.Buffer.SaveState
   alias Minga.Buffer.State, as: BufState
   alias Minga.Buffer.State.LocalPersistence
+  alias Minga.Project.Root
 
   @moduletag :tmp_dir
 
   test "load_content returns scratch content when no file path is set" do
-    assert Persistence.load_content(:local, nil, "scratch") == {:ok, "scratch", nil, {nil, nil}}
+    assert Persistence.load_content(:local, nil, "scratch") == {:ok, "scratch", {nil, nil}, nil}
   end
 
   test "load_content treats missing files as new empty buffers", %{tmp_dir: tmp_dir} do
     path = Path.join(tmp_dir, "missing.txt")
 
-    assert Persistence.load_content(:local, path, "ignored") == {:ok, "", path, {nil, nil}}
+    assert {:ok, resolved_dir} = Root.canonical_path(tmp_dir)
+    backing = Path.join(resolved_dir, "missing.txt")
+
+    assert {:ok, "", {nil, nil}, {^backing, :absent}} =
+             Persistence.load_content(:local, path, "ignored")
   end
 
   test "load_content rejects a missing file when the caller requires an existing one",
@@ -33,7 +38,7 @@ defmodule Minga.Buffer.PersistenceTest do
     path = Path.join([tmp_dir, "nested", "dir", "file.txt"])
     state = local_state()
 
-    assert Persistence.write_content(state, path, "hello") == :ok
+    assert {:ok, _commit} = Persistence.write_content(state, path, "hello")
     assert Persistence.read_content(state, path) == {:ok, "hello"}
     assert {_mtime, 5} = Persistence.file_metadata(state, path)
   end
@@ -53,7 +58,7 @@ defmodule Minga.Buffer.PersistenceTest do
     path = Path.join([tmp_dir, "new", "created.txt"])
     state = local_state()
 
-    assert :ok = Persistence.write_content(state, path, <<0, 255>>, :exclusive_create)
+    assert {:ok, _commit} = Persistence.write_content(state, path, <<0, 255>>, :exclusive_create)
     assert File.read!(path) == <<0, 255>>
 
     assert Persistence.write_content(state, path, "later", :exclusive_create) ==
@@ -96,7 +101,8 @@ defmodule Minga.Buffer.PersistenceTest do
     path = Path.join(tmp_dir, "valid.txt")
     File.write!(path, "hello 🌍")
 
-    assert {:ok, "hello 🌍", ^path, {_mtime, _size}} = Persistence.load_content(:local, path, "")
+    assert {:ok, "hello 🌍", {_mtime, _size}, _backing} =
+             Persistence.load_content(:local, path, "")
   end
 
   defp saved_state(path, content, mtime, size) do

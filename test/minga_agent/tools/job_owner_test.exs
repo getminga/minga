@@ -3,7 +3,10 @@ defmodule MingaAgent.Tools.JobOwnerTest do
 
   alias Minga.Test.Call
   alias Minga.Test.FakeCommand
+  alias MingaAgent.ArtifactQuota
+  alias MingaAgent.ArtifactStore
   alias MingaAgent.Session.JobLedger.Record
+  alias MingaAgent.Tool.Output
   alias MingaAgent.Tools.JobOwner
 
   # Jobs run through the real shell tool, but the command is a fake that reports output, exit and timeouts only when
@@ -64,6 +67,41 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       assert {:settled, {:ok, output}, {:failed, 42}} = Task.await(caller, wait_timeout())
       assert output =~ "PASS"
       assert_received {:job_settled, "job-1", @epoch, :failed, 42, _output}
+    end
+
+    test "a failed final capture keeps the observed successful exit and the preview", %{
+      owner: owner,
+      id: id,
+      cwd: cwd
+    } do
+      quota = start_supervised!({ArtifactQuota, root: cwd, synchronous: :off})
+
+      store =
+        start_supervised!(
+          {ArtifactStore,
+           root: cwd,
+           quota: quota,
+           session_id: "job-output",
+           synchronous: :off,
+           fault_injector: %{before_blob_rename: {:error, :enospc}}}
+        )
+
+      caller =
+        start_foreground(owner, record(cwd, "job-1", "echo hello"), id,
+          artifact_store: store,
+          capture_key: {:delivery, "checkpoint", "call-id"}
+        )
+
+      pid = await_command(id)
+      feed(pid, id, "hello\n")
+      FakeCommand.emit(pid, id, {:exit_status, 0})
+
+      assert {:settled,
+              {:error, %Output{capture: {:incomplete, :disk_full}, reference: nil, view: view}},
+              {:completed, 0}} = Task.await(caller, wait_timeout())
+
+      assert view == "hello\n"
+      assert_received {:job_settled, "job-1", @epoch, :completed, 0, %{preview: ^view}}
     end
 
     test "at its deadline a job is stopped and settles as timeout, keeping its output", %{

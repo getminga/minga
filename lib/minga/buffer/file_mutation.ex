@@ -17,8 +17,14 @@ defmodule Minga.Buffer.FileMutation do
   @typedoc "A write entry and its backing file; for a symlink unlink these differ."
   @type destination :: {entry :: String.t(), backing :: String.t()}
   @type target_phase :: :admit | :recheck
+  @type backing_stamp ::
+          {major_device :: integer(), minor_device :: integer(), inode :: integer(),
+           ctime :: integer(), mtime :: integer(), size :: non_neg_integer()}
+          | :absent
+  @type backing_evidence :: {{String.t(), backing_stamp()}, reference()}
   @type target ::
-          {destination(), (String.t(), target_phase() -> {:ok, destination()} | {:error, term()})}
+          {destination(), (String.t(), target_phase() -> {:ok, destination()} | {:error, term()}),
+           backing_stamp() | nil}
   @type replacement ::
           {start_byte :: non_neg_integer(), length :: non_neg_integer(), text :: binary()}
   @typedoc "An accepted replacement in the byte coordinates it was applied to."
@@ -76,6 +82,9 @@ defmodule Minga.Buffer.FileMutation do
 
   def prepare(_source, _generation, _identity, _expected, _operation),
     do: {:error, :revision_required}
+
+  @typedoc "The validated source and proposed text, with no write performed."
+  @type preflight :: {:ok, source(), binary() | :deleted} | {:error, term()}
 
   @doc """
   Prepares an operation the writer's revision already validated against `read` again, against the text the owner holds `now`.

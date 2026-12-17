@@ -163,6 +163,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
           draft_attachment_offer: pos_integer() | nil,
           pending_question: Minga.RenderModel.UI.QuestionCard.t() | nil,
           stop_target: {String.t(), String.t()} | nil,
+          stop_key_hint: String.t() | nil,
           continue_target: {String.t(), String.t()} | nil,
           queue_target: {String.t(), String.t(), pos_integer()} | nil,
           prompt_completion: PromptCompletion.t() | nil,
@@ -193,6 +194,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
             queue_target: nil,
             pending_question: nil,
             stop_target: nil,
+            stop_key_hint: nil,
             continue_target: nil,
             prompt_line_count: 1,
             prompt_cursor_line: 0,
@@ -343,15 +345,14 @@ defmodule Minga.RenderModel.UI.AgentChat do
 
     The editor builder converts the agent's tool-call struct into this core view
     so the GUI encoder never touches the agent struct: `summary` is already the
-    resolved one-line summary string, `status` is a core atom
-    (`:running | :complete | :error | :denied | :cancelled | :approval_expired`), and `auto_approved_scope` is a core atom
-    (`:session | :turn | nil`).
+    resolved one-line summary string, `status` is the `ToolStep` lifecycle status,
+    and `auto_approved_scope` is a core atom (`:session | :turn | nil`).
 
     `step` is the one sentence the conversation shows for the call and `state` the shared state it is drawn in, both from `Minga.RenderModel.UI.AgentChat.ToolStep`, so no frontend maps a status to words.
     """
 
-    @typedoc "Resolved tool-call outcome, including an explicitly expired approval."
-    @type status :: :running | :complete | :error | :denied | :cancelled | :approval_expired
+    @typedoc "Resolved tool-call state, including waiting to start and an explicitly expired approval."
+    @type status :: Minga.RenderModel.UI.AgentChat.ToolStep.status()
 
     @typedoc "Resolved scope that auto-approved this tool call."
     @type auto_approved_scope :: :session | :turn | nil
@@ -367,6 +368,9 @@ defmodule Minga.RenderModel.UI.AgentChat do
             is_error: boolean(),
             collapsed: boolean(),
             duration_ms: non_neg_integer() | nil,
+            started_at_unix_ms: non_neg_integer() | nil,
+            stop_key: String.t() | nil,
+            diff_counts: {non_neg_integer(), non_neg_integer()} | nil,
             auto_approved_scope: auto_approved_scope(),
             preview_kind: preview_kind(),
             preview_lines: [String.t()],
@@ -386,6 +390,9 @@ defmodule Minga.RenderModel.UI.AgentChat do
               is_error: false,
               collapsed: true,
               duration_ms: nil,
+              started_at_unix_ms: nil,
+              stop_key: nil,
+              diff_counts: nil,
               auto_approved_scope: nil,
               preview_kind: :args,
               preview_lines: [],
@@ -431,6 +438,8 @@ defmodule Minga.RenderModel.UI.AgentChat do
             session_id: String.t(),
             request_id: String.t(),
             summary: String.t(),
+            filename: String.t() | nil,
+            diff_counts: {non_neg_integer(), non_neg_integer()} | nil,
             preview_kind: preview_kind(),
             preview_lines: [String.t()],
             access_lines: [String.t()],
@@ -445,6 +454,8 @@ defmodule Minga.RenderModel.UI.AgentChat do
               session_id: nil,
               request_id: nil,
               summary: "",
+              filename: nil,
+              diff_counts: nil,
               preview_kind: :args,
               preview_lines: [],
               access_lines: [],

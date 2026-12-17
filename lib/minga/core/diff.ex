@@ -91,28 +91,48 @@ defmodule Minga.Core.Diff do
   def diff_lines_within(base_lines, current_lines, max_edits)
       when is_list(base_lines) and is_list(current_lines) and is_integer(max_edits) and
              max_edits >= 0 do
-    if edits_within?(List.to_tuple(base_lines), List.to_tuple(current_lines), max_edits),
-      do: {:ok, diff_lines(base_lines, current_lines)},
-      else: :over_budget
+    case edit_distance_within(List.to_tuple(base_lines), List.to_tuple(current_lines), max_edits) do
+      :over_budget -> :over_budget
+      _distance -> {:ok, diff_lines(base_lines, current_lines)}
+    end
+  end
+
+  @doc "Counts inserted and deleted lines without building a diff, up to the given total edit budget."
+  @spec edit_counts_within([String.t()], [String.t()], non_neg_integer()) ::
+          {added :: non_neg_integer(), removed :: non_neg_integer()} | :over_budget
+  def edit_counts_within(base_lines, current_lines, max_edits)
+      when is_list(base_lines) and is_list(current_lines) and is_integer(max_edits) and
+             max_edits >= 0 do
+    base = List.to_tuple(base_lines)
+    current = List.to_tuple(current_lines)
+    growth = tuple_size(current) - tuple_size(base)
+
+    case edit_distance_within(base, current, max_edits) do
+      :over_budget -> :over_budget
+      distance -> {div(distance + growth, 2), div(distance - growth, 2)}
+    end
   end
 
   # Myers' greedy shortest-edit-script search, measuring only the distance.
   # Round `edits` extends the furthest-reaching path on every diagonal `k = x - y` within reach.
   # `reach` maps each diagonal to the base index its path has consumed.
-  @spec edits_within?(tuple(), tuple(), non_neg_integer()) :: boolean()
-  defp edits_within?(base, current, max_edits) do
-    abs(tuple_size(base) - tuple_size(current)) <= max_edits and
-      edit_rounds(base, current, 0, max_edits, %{1 => 0})
+  @spec edit_distance_within(tuple(), tuple(), non_neg_integer()) ::
+          non_neg_integer() | :over_budget
+  defp edit_distance_within(base, current, max_edits) do
+    if abs(tuple_size(base) - tuple_size(current)) <= max_edits,
+      do: edit_rounds(base, current, 0, max_edits, %{1 => 0}),
+      else: :over_budget
   end
 
   @spec edit_rounds(tuple(), tuple(), non_neg_integer(), non_neg_integer(), %{
           integer() => non_neg_integer()
-        }) :: boolean()
-  defp edit_rounds(_base, _current, edits, max_edits, _reach) when edits > max_edits, do: false
+        }) :: non_neg_integer() | :over_budget
+  defp edit_rounds(_base, _current, edits, max_edits, _reach) when edits > max_edits,
+    do: :over_budget
 
   defp edit_rounds(base, current, edits, max_edits, reach) do
     case extend_diagonals(base, current, edits, -edits, reach) do
-      :reached_end -> true
+      :reached_end -> edits
       {:continue, reach} -> edit_rounds(base, current, edits + 1, max_edits, reach)
     end
   end

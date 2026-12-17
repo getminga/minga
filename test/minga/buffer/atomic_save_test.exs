@@ -6,6 +6,7 @@ defmodule Minga.Buffer.AtomicSaveTest do
 
   alias Minga.Buffer
   alias Minga.Buffer.ControllableFileSystem
+  alias Minga.Buffer.Persistence.LocalWriter
   alias Minga.Buffer.Process, as: BufferProcess
 
   @moduletag :tmp_dir
@@ -109,7 +110,7 @@ defmodule Minga.Buffer.AtomicSaveTest do
 
     first =
       Task.async(fn ->
-        Minga.Buffer.Persistence.LocalWriter.write(
+        LocalWriter.write(
           path,
           "first",
           :exclusive_create,
@@ -120,7 +121,7 @@ defmodule Minga.Buffer.AtomicSaveTest do
 
     second =
       Task.async(fn ->
-        Minga.Buffer.Persistence.LocalWriter.write(
+        LocalWriter.write(
           path,
           "second",
           :exclusive_create,
@@ -144,10 +145,62 @@ defmodule Minga.Buffer.AtomicSaveTest do
     assert [first_result, second_result] =
              Enum.sort([Task.await(first, wait_timeout()), Task.await(second, wait_timeout())])
 
-    assert first_result == :ok
-    assert second_result == {:error, :eexist}
+    assert first_result == {:error, :eexist}
+    assert {:ok, _commit} = second_result
     assert File.read!(path) in ["first", "second"]
     assert directory_entries(tmp_dir) == [Path.basename(path)]
+  end
+
+  test "guarded writes reject a different resolved destination before creating staging directories",
+       %{tmp_dir: tmp_dir} do
+    requested = Path.join(tmp_dir, "requested.txt")
+    expected = Path.join(tmp_dir, "approved.txt")
+    unapproved_dir = Path.join(tmp_dir, "unapproved")
+    File.ln_s!(Path.join(unapproved_dir, "other.txt"), requested)
+
+    authorize = fn
+      ^expected -> :ok
+      _other -> {:error, :write_target_changed}
+    end
+
+    assert {:error, :write_target_changed} =
+             LocalWriter.write(
+               requested,
+               "approved content",
+               :exclusive_create,
+               ControllableFileSystem,
+               authorize_target: authorize
+             )
+
+    assert directory_entries(tmp_dir) == ["requested.txt"]
+    refute File.exists?(unapproved_dir)
+  end
+
+  test "a guarded save does not stage bytes when the opened file is no longer in the approved directory",
+       %{tmp_dir: tmp_dir} do
+    {:ok, root} = Minga.Project.Root.canonical_path(tmp_dir)
+    approved = Path.join(root, "approved")
+    other = Path.join(root, "other")
+    File.mkdir!(approved)
+    target = Path.join(approved, "destination.txt")
+    controller = self()
+
+    writer =
+      Task.async(fn ->
+        LocalWriter.write(target, "approved bytes", :exclusive_create, ControllableFileSystem,
+          authorize_target: fn ^target -> :ok end,
+          open_controller: controller
+        )
+      end)
+
+    assert_receive {:local_save_temp_opened, worker, temporary}
+    File.rename!(approved, other)
+    File.ln_s!(other, approved)
+    send(worker, :continue_local_save_write)
+
+    assert Task.await(writer, wait_timeout()) == {:error, :write_target_changed}
+    assert File.read!(Path.join(other, Path.basename(temporary))) == ""
+    refute File.exists?(target)
   end
 
   test "exclusive save does not replace a target that appears at the commit boundary", %{

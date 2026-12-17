@@ -1203,7 +1203,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     for {name, args, headline} <- [
           {"write_file", %{"path" => "./notes.txt", "content" => "hello"}, "Write ./notes.txt?"},
           {"shell", %{"command" => "mix ecto.reset"}, "Run `mix ecto.reset`?"},
+          {"edit_file", %{"path" => "lib/a.ex"}, "Edit lib/a.ex?"},
           {"multi_edit_file", %{"path" => "lib/a.ex"}, "Edit lib/a.ex?"},
+          {"apply_diff", %{"path" => "lib/a.ex"}, "Apply a diff to lib/a.ex?"},
           {"lsp_rename", %{}, "Run lsp rename?"}
         ] do
       target = ApprovalTarget.new("session-A", "request-1", "tool-1")
@@ -1221,6 +1223,43 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
 
       refute headline =~ name
     end
+  end
+
+  test "a queued tool shows a waiting step until the worker starts its clock" do
+    session = fake_session_pid()
+    tool = ToolCall.waiting("tool-1", "shell", %{"command" => "mix test"}, nil)
+    started = ToolCall.begin_execution(tool, -10, 100)
+
+    waiting_chat =
+      context(session, synced_panel([{:tool_call, tool}])) |> AgentChatBuilder.build()
+
+    assert [
+             {id,
+              {:tool_call,
+               %ToolCallView{
+                 state: :waiting,
+                 step: "Waiting to run `mix test`",
+                 started_at_unix_ms: nil,
+                 stop_key: nil
+               } = waiting}}
+             | _
+           ] = waiting_chat.resident_messages
+
+    assert AgentChatMessageCodec.resident_details(id, {:tool_call, waiting}) == nil
+
+    running_chat =
+      context(session, synced_panel([{:tool_call, started}])) |> AgentChatBuilder.build()
+
+    assert [
+             {^id,
+              {:tool_call,
+               %ToolCallView{
+                 state: :working,
+                 step: "Running `mix test`",
+                 started_at_unix_ms: 100
+               }}}
+             | _
+           ] = running_chat.resident_messages
   end
 
   test "build/1 does not reactivate historical tool cards when a request reuses a tool ID" do

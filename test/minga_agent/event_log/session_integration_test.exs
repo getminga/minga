@@ -145,7 +145,7 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
         Call.call(
           state.subscriber,
           {:complete_tool_effect, request.request_id, checkpoint_id, "tool-1", result_message,
-           nil}
+           nil, nil}
         )
 
       ProviderRequest.emit(

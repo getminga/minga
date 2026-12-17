@@ -19,6 +19,7 @@ defmodule MingaAgent.Event do
           | retry_scheduled()
           | thinking_delta()
           | tool_start()
+          | tool_executing()
           | tool_update()
           | tool_waiting_for_save()
           | tool_end()
@@ -50,8 +51,11 @@ defmodule MingaAgent.Event do
   @typedoc "A chunk of the agent's internal reasoning."
   @type thinking_delta :: %__MODULE__.ThinkingDelta{delta: String.t()}
 
-  @typedoc "A tool call has started."
+  @typedoc "A tool call was announced; providers may signal execution separately."
   @type tool_start :: __MODULE__.ToolStart.t()
+
+  @typedoc "An announced invocation has begun executing."
+  @type tool_executing :: __MODULE__.ToolExecuting.t()
 
   @typedoc "Partial progress on a running tool call."
   @type tool_update :: %__MODULE__.ToolUpdate{
@@ -169,14 +173,27 @@ defmodule MingaAgent.Event do
   defmodule ToolStart do
     @moduledoc false
     @enforce_keys [:tool_call_id, :name]
-    defstruct [:tool_call_id, :name, :invocation_key, :entry_id, args: %{}]
+    defstruct [:tool_call_id, :name, :invocation_key, :entry_id, args: %{}, execution: :running]
 
     @type t :: %__MODULE__{
             tool_call_id: String.t(),
             name: String.t(),
             args: map(),
             invocation_key: MingaAgent.Tool.Invocation.key() | nil,
-            entry_id: pos_integer() | nil
+            entry_id: pos_integer() | nil,
+            execution: :waiting | :running
+          }
+  end
+
+  defmodule ToolExecuting do
+    @moduledoc false
+    @enforce_keys [:invocation_key, :monotonic_ms, :unix_ms]
+    defstruct [:invocation_key, :monotonic_ms, :unix_ms]
+
+    @type t :: %__MODULE__{
+            invocation_key: MingaAgent.Tool.Invocation.key(),
+            monotonic_ms: integer(),
+            unix_ms: non_neg_integer()
           }
   end
 
@@ -232,14 +249,15 @@ defmodule MingaAgent.Event do
   defmodule ToolApproval do
     @moduledoc false
     @enforce_keys [:tool_call_id, :name, :reply_to]
-    defstruct [:tool_call_id, :name, :reply_to, :working_directory, args: %{}]
+    defstruct [:tool_call_id, :name, :reply_to, :working_directory, :preview, args: %{}]
 
     @type t :: %__MODULE__{
             tool_call_id: String.t(),
             name: String.t(),
             args: map(),
             reply_to: pid(),
-            working_directory: String.t() | nil
+            working_directory: String.t() | nil,
+            preview: MingaAgent.ToolApproval.Preview.t() | nil
           }
   end
 

@@ -487,6 +487,8 @@ Each card belongs to one request in one conversation. A stale or duplicate activ
 
 While a tool waits for a decision, the conversation shows **Awaiting approval**, and Stop remains available. Denied, Cancelled and Expired are separate outcomes, not tool errors. Stopping a tool that has already started may leave its outcome unknown: Minga keeps the output it captured and does not claim that Stop undid anything. The Stop button applies only to the turn shown in the workspace.
 
+A running tool row on macOS shows its elapsed time and the Stop shortcut for the turn. Completed edit rows and edit approvals show how many lines were added and removed.
+
 While Help is open, `esc` or `?` closes Help before anything else, and typing, Enter and paste cannot edit or send the draft underneath.
 
 See [Agent tool approval](CONFIGURATION.md#agent-tool-approval) to choose which tools ask first.

@@ -3892,8 +3892,9 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call(
-         {:complete_tool_effect, request_id, checkpoint_id, tool_call_id, result_message, change},
-         {worker, _tag},
+         {:complete_tool_effect, request_id, checkpoint_id, tool_call_id, result_message, change,
+          counts},
+         _from,
          state
        )
        when is_binary(request_id) and is_binary(checkpoint_id) and is_binary(tool_call_id) do
@@ -3913,7 +3914,7 @@ defmodule MingaAgent.Session do
                  tool_call_id,
                  result_message
                ) do
-          reply_completed_effect(state, continuation, changes, identity, result_message, worker)
+          reply_completed_effect(state, continuation, changes, identity, result_message, counts)
         else
           {:error, reason} ->
             {:reply, {:error, {:tool_outcome_persistence_failed, reason}}, state}
@@ -3926,7 +3927,7 @@ defmodule MingaAgent.Session do
 
   defp session_call(
          {:cancel_unadmitted_tool, request_id, checkpoint_id, tool_call_id, result_message},
-         {worker, _tag},
+         _from,
          state
        )
        when is_binary(request_id) and is_binary(checkpoint_id) and is_binary(tool_call_id) do
@@ -3951,7 +3952,7 @@ defmodule MingaAgent.Session do
             state.file_changes,
             identity,
             result_message,
-            worker
+            nil
           )
         else
           {:already_completed, ^result_message} ->
@@ -3976,7 +3977,7 @@ defmodule MingaAgent.Session do
           [FileChange.t()],
           FileChange.identity(),
           ReqLLM.Message.t(),
-          pid()
+          ToolCall.diff_counts() | nil
         ) ::
           {:reply, :ok | {:error, term()}, state()}
   defp reply_completed_effect(
@@ -3985,7 +3986,7 @@ defmodule MingaAgent.Session do
          changes,
          _identity,
          _message,
-         _worker
+         _counts
        ),
        do: {:reply, :ok, state}
 
@@ -3995,7 +3996,7 @@ defmodule MingaAgent.Session do
          changes,
          {request_id, _, tool_call_id} = identity,
          result_message,
-         _worker
+         counts
        ) do
     source = completed_effect_source(state.continuation, changes, identity, result_message)
 
@@ -4006,7 +4007,7 @@ defmodule MingaAgent.Session do
           file_changes: changes,
           live_effects: Map.delete(state.live_effects, tool_call_id)
       }
-      |> install_saved_tool_result(identity, result_message, source)
+      |> install_saved_tool_result(identity, result_message, source, counts)
 
     case commit_effect_snapshot(state, candidate) do
       {:ok, committed} ->
@@ -4128,10 +4129,10 @@ defmodule MingaAgent.Session do
           state(),
           Invocation.key(),
           ReqLLM.Message.t(),
-          ToolCall.source() | nil
-        ) ::
-          state()
-  defp install_saved_tool_result(state, identity, result_message, source \\ nil) do
+          ToolCall.source() | nil,
+          ToolCall.diff_counts() | nil
+        ) :: state()
+  defp install_saved_tool_result(state, identity, result_message, source, counts) do
     transcript =
       revise_checkpoint_tool(state, identity, fn tool ->
         {:tool_call, reconciled} =
@@ -4141,7 +4142,9 @@ defmodule MingaAgent.Session do
             active_request_authored_text(state)
           )
 
-        ToolCall.bind_source(reconciled, source)
+        reconciled
+        |> ToolCall.bind_source(source)
+        |> ToolCall.record_committed_file_counts(counts)
       end)
 
     %{state | transcript: transcript}
@@ -7880,7 +7883,13 @@ defmodule MingaAgent.Session do
               Transcript.update_tool_call(
                 candidate.transcript,
                 id,
-                &ToolCall.cancel(&1, "Cancelled before approval")
+                &ToolCall.reconcile(
+                  &1,
+                  :cancelled,
+                  :before_execution,
+                  "Cancelled before approval",
+                  nil
+                )
               )
 
             %{candidate | transcript: transcript}
@@ -7888,7 +7897,7 @@ defmodule MingaAgent.Session do
           {:already_completed, result} ->
             checkpoint = state.continuation.tool_checkpoint
             identity = {checkpoint.request_id, checkpoint.checkpoint_id, id}
-            install_saved_tool_result(state, identity, result)
+            install_saved_tool_result(state, identity, result, nil, nil)
 
           {:error, reason} ->
             append_system_message(
@@ -8026,9 +8035,15 @@ defmodule MingaAgent.Session do
   @spec append_tool_start(state(), Event.ToolStart.t(), trust_scope() | nil) :: state()
   defp append_tool_start(state, event, scope) do
     tool_call =
-      event.tool_call_id
-      |> ToolCall.new(event.name, event.args, event.invocation_key)
-      |> ToolCall.set_auto_approved_scope(scope)
+      case event.execution do
+        :waiting ->
+          ToolCall.waiting(event.tool_call_id, event.name, event.args, event.invocation_key)
+
+        :running ->
+          ToolCall.new(event.tool_call_id, event.name, event.args, event.invocation_key)
+      end
+
+    tool_call = ToolCall.set_auto_approved_scope(tool_call, scope)
 
     # A `task` call names the transcript row it draws, so the editor can open the children it starts from that row.
     event =
@@ -9507,6 +9522,25 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp handle_provider_event(%Event.ToolExecuting{} = event, state) do
+    {_, _, id} = key = event.invocation_key
+
+    case Transcript.current_tool_call(state.transcript, id) do
+      %ToolCall{invocation_key: ^key, status: :running, started_at: nil} = tool ->
+        transcript =
+          Transcript.update_tool_call(state.transcript, id, fn call ->
+            ToolCall.begin_execution(call, event.monotonic_ms, event.unix_ms)
+          end)
+
+        %{state | transcript: transcript}
+        |> broadcast({:tool_executing, id, tool.name, tool.args})
+        |> notify_messages_changed()
+
+      _already_started_ended_or_missing ->
+        state
+    end
+  end
+
   defp handle_provider_event(%Event.ToolFileChanged{} = event, state) do
     tool_name =
       case TurnExecution.tool_name(state.turn_execution, event.tool_call_id) do
@@ -9900,6 +9934,7 @@ defmodule MingaAgent.Session do
         args: event.args,
         reply_to: event.reply_to,
         working_directory: event.working_directory,
+        preview: event.preview,
         offer: offer,
         policy_generation: generation
       )
@@ -10074,16 +10109,32 @@ defmodule MingaAgent.Session do
 
   @spec record_tool_file_preview(state(), Event.ToolFileChanged.t()) :: state()
   defp record_tool_file_preview(state, %Event.ToolFileChanged{} = event) do
-    preview =
-      ToolApproval.build_file_diff_preview(
-        event.path,
-        if(event.before_content == :absent, do: "", else: event.before_content),
-        if(event.after_content == :absent, do: "", else: event.after_content)
-      )
-
     transcript =
-      Transcript.update_tool_call(state.transcript, event.tool_call_id, fn tool_call ->
-        ToolCall.set_preview(tool_call, preview)
+      Transcript.update_tool_call(state.transcript, event.tool_call_id, fn
+        %ToolCall{invocation_key: nil} = tool_call ->
+          preview =
+            ToolApproval.build_file_diff_preview(
+              event.path,
+              event.before_content,
+              event.after_content
+            )
+
+          ToolCall.set_preview(tool_call, preview)
+
+        %ToolCall{status: :complete, diff_counts: counts} = tool_call ->
+          # The receipt and any exact counts are already durable for checkpointed calls.
+          preview =
+            ToolApproval.build_file_diff_preview(
+              event.path,
+              event.before_content,
+              event.after_content,
+              counts
+            )
+
+          ToolCall.set_preview(tool_call, preview)
+
+        tool_call ->
+          tool_call
       end)
 
     %{state | transcript: transcript}
@@ -10760,6 +10811,20 @@ defmodule MingaAgent.Session do
 
   @spec editor_snapshot_from_state(state()) :: editor_snapshot()
   defp editor_snapshot_from_state(state) do
+    active_tools =
+      for {id, _name} = entry <- TurnExecution.active_tools(state.turn_execution),
+          tool = Transcript.current_tool_call(state.transcript, id),
+          ToolCall.executing?(tool),
+          reduce: [] do
+        acc -> [entry | acc]
+      end
+
+    active_tool_name =
+      case active_tools do
+        [{_id, name} | _] -> name
+        [] -> nil
+      end
+
     %{
       status: TurnExecution.status(state.turn_execution),
       conversation_title: state.custom_title,
@@ -10771,8 +10836,8 @@ defmodule MingaAgent.Session do
       pending_question: public_question(state.turn_execution),
       queue_target: displayed_queue_target(state),
       error: TurnExecution.error(state.turn_execution),
-      active_tool_name: TurnExecution.active_tool_name(state.turn_execution),
-      active_tools: TurnExecution.active_tools(state.turn_execution),
+      active_tool_name: active_tool_name,
+      active_tools: Enum.reverse(active_tools),
       checklist: state.checklist,
       credentials_configured: state.credentials_configured,
       credential_readiness: state.credential_readiness,

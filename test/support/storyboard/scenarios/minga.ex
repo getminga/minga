@@ -90,9 +90,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       {:assistant,
        "A 429 with usage_limit_reached is its own case. I'll carry the plan, window and reset time on the error."},
       {:tool_call, tool_call("t1", "read_file", %{"path" => "lib/native.ex"}, :complete)},
-      {:tool_call, tool_call("t2", "edit_file", %{"path" => "lib/retry.ex"}, :complete)},
       {:tool_call,
-       tool_call("t3", "shell", %{"command" => "mix test test/retry_test.exs"}, :error)}
+       %{
+         tool_call("t2", "edit_file", %{"path" => "lib/retry.ex"}, :complete)
+         | diff_counts: {1, 1}
+       }},
+      {:tool_call,
+       %{
+         tool_call("t3", "shell", %{"command" => "mix test test/retry_test.exs"}, :error)
+         | failure_summary: "1 failure"
+       }}
     ]
   end
 
@@ -842,11 +849,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new("the drawer keeps the keyboard", &assert_tasks_drawer/1),
           Check.new("the answered task is working again", &assert_tasks_selected(&1, :working)),
           Check.new(
-            "the approved edit and real checklist belong to the selected task",
+            "the task shows its own checklist without claiming that an edit held before execution has started",
             fn model ->
               selected = Minga.RenderModel.UI.TasksDrawer.selected(model.ui.tasks_drawer)
               assert selected.title == @activity_goal
-              assert selected.words =~ "Editing"
+              assert selected.words =~ "Thinking"
+              refute selected.words =~ "Editing"
               assert selected.words =~ "step 2 of 3"
 
               assert Enum.any?(
@@ -1290,6 +1298,37 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               assert_mode(model, :normal)
             end
           )
+        ]
+      ),
+      Entry.built("minga.conversation.edit_approval",
+        start: [
+          conversation: [
+            verified_source?: true,
+            prompt: "Do not retry when the plan limit is reached.",
+            turn: :working,
+            open?: true
+          ]
+        ],
+        reach: "",
+        recognize: fn model ->
+          Model.open?(model, :agent_chat) and
+            Enum.any?(model.ui.agent_chat.resident_messages, fn
+              {_id, {:approval_tool_call, %{filename: "retry.ex"}}} -> true
+              _other -> false
+            end)
+        end,
+        checks: [
+          Check.new("the pending edit names its file and exact counts", fn model ->
+            assert Enum.any?(model.ui.agent_chat.resident_messages, fn
+                     {_id, {:approval_tool_call, %{filename: "retry.ex", diff_counts: {1, 1}}}} ->
+                       true
+
+                     _other ->
+                       false
+                   end)
+
+            model
+          end)
         ]
       ),
       # Before minga.conversation: the same conversation with the @ popup open.

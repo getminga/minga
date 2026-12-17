@@ -57,6 +57,29 @@ defmodule MingaAgent.ToolRouter do
     SourceCapture.capture(context, path, artifact_store, capture_key, opts)
   end
 
+  @doc "Checks the same writable route used for execution and pins it for approval."
+  @spec preflight_mutation(
+          context(),
+          String.t(),
+          String.t(),
+          Minga.Buffer.FileMutation.expectation(),
+          Minga.Buffer.FileMutation.operation()
+        ) :: ProjectView.mutation_preview()
+  def preflight_mutation(
+        %Context{project_view: %ProjectView{} = view},
+        _root,
+        path,
+        expected,
+        operation
+      ),
+      do: ProjectView.preflight_mutation(view, path, expected, operation, :project_view)
+
+  def preflight_mutation(%Context{}, root, path, expected, operation) do
+    with {:ok, view} <- ProjectView.direct(root) do
+      ProjectView.preflight_mutation(view, path, expected, operation, :buffer)
+    end
+  end
+
   @doc """
   Commits one complete conditional file mutation at the selected content owner.
 
@@ -86,21 +109,25 @@ defmodule MingaAgent.ToolRouter do
   end
 
   def conditional_mutate(%Context{} = context, path, expected, operation, opts) do
-    case Buffer.pid_for_file(path) do
-      {:ok, buffer} ->
-        :ok = Buffer.lease(buffer, Keyword.get(opts, :lease_holder, self()))
+    identity = {:buffer, path}
 
-        Buffer.conditional_mutate(
-          buffer,
-          expected,
-          operation,
-          {:buffer, path},
-          context.edit_source,
-          Keyword.take(opts, [:on_wait, :admission])
-        )
+    with {:ok, target} <-
+           ProjectView.approved_file_target(Keyword.get(opts, :approved_target), identity),
+         {:ok, buffer} <- Buffer.pid_for_file(path),
+         :ok <- Buffer.lease(buffer, Keyword.get(opts, :lease_holder, self())) do
+      buffer_opts = [{:target, target} | Keyword.take(opts, [:on_wait, :admission])]
 
-      :not_found ->
-        {:error, :editable_view_unavailable}
+      Buffer.conditional_mutate(
+        buffer,
+        expected,
+        operation,
+        identity,
+        context.edit_source,
+        buffer_opts
+      )
+    else
+      :not_found -> {:error, :editable_view_unavailable}
+      {:error, _reason} = error -> error
     end
   catch
     :exit, reason -> {:error, {:buffer_unavailable, reason}}

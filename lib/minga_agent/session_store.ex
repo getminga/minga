@@ -2025,6 +2025,7 @@ defmodule MingaAgent.SessionStore do
 
   defp valid_tool_reason?("error", {:ok, "approval_timeout"}), do: true
   defp valid_tool_reason?("denied", {:ok, "no_working_folder"}), do: true
+  defp valid_tool_reason?("cancelled", {:ok, "before_execution"}), do: true
 
   defp valid_tool_reason?(status, {:ok, nil})
        when status in ["running", "complete", "denied", "cancelled", "error"], do: true
@@ -2041,6 +2042,7 @@ defmodule MingaAgent.SessionStore do
   defp valid_tool_duration?("denied", _reason, duration), do: is_nil(duration)
   defp valid_tool_duration?("error", "approval_timeout", nil), do: true
   defp valid_tool_duration?("error", "approval_timeout", _duration), do: false
+  defp valid_tool_duration?("cancelled", "before_execution", duration), do: is_nil(duration)
   defp valid_tool_duration?(_status, _reason, nil), do: true
 
   defp valid_tool_duration?(_status, _reason, duration),
@@ -2620,7 +2622,9 @@ defmodule MingaAgent.SessionStore do
       "collapsed" => tc.collapsed,
       "auto_approved_scope" => serialize_auto_approved_scope(tc.auto_approved_scope),
       "duration_ms" => tc.duration_ms,
-      "preview" => serialize_tool_preview(tc.preview)
+      "preview" => serialize_tool_preview(tc.preview),
+      "diff_counts" => serialize_diff_counts(tc.diff_counts),
+      "failure_summary" => tc.failure_summary
     }
     |> put_recovery_text(MingaAgent.ToolCall.recovery_text(tc))
     |> put_tool_source(tc)
@@ -2650,6 +2654,7 @@ defmodule MingaAgent.SessionStore do
   defp serialize_terminal_reason(nil), do: nil
   defp serialize_terminal_reason(:approval_timeout), do: "approval_timeout"
   defp serialize_terminal_reason(:no_working_folder), do: "no_working_folder"
+  defp serialize_terminal_reason(:before_execution), do: "before_execution"
 
   @spec serialize_output(Output.t() | nil) :: map() | nil
   defp serialize_output(nil), do: nil
@@ -2932,8 +2937,10 @@ defmodule MingaAgent.SessionStore do
         collapsed: Map.get(raw, "collapsed", true),
         auto_approved_scope: deserialize_auto_approved_scope(raw["auto_approved_scope"]),
         preview: deserialize_tool_preview(raw["preview"]),
+        diff_counts: deserialize_diff_counts(raw["diff_counts"]),
         started_at: nil,
-        duration_ms: raw["duration_ms"]
+        duration_ms: raw["duration_ms"],
+        failure_summary: optional_non_empty_string(raw["failure_summary"])
       )
 
     {:tool_call, tool_call}
@@ -2992,6 +2999,18 @@ defmodule MingaAgent.SessionStore do
       size_kb: Map.get(attachment, "size_kb", 0)
     }
   end
+
+  @spec serialize_diff_counts(MingaAgent.ToolCall.diff_counts() | nil) ::
+          [non_neg_integer()] | nil
+  defp serialize_diff_counts({added, removed}), do: [added, removed]
+  defp serialize_diff_counts(nil), do: nil
+
+  @spec deserialize_diff_counts(term()) :: MingaAgent.ToolCall.diff_counts() | nil
+  defp deserialize_diff_counts([added, removed])
+       when is_integer(added) and added >= 0 and is_integer(removed) and removed >= 0,
+       do: {added, removed}
+
+  defp deserialize_diff_counts(_counts), do: nil
 
   @spec serialize_tool_preview(MingaAgent.ToolApproval.Preview.t() | nil) :: map() | nil
   defp serialize_tool_preview(nil), do: nil
@@ -3053,6 +3072,7 @@ defmodule MingaAgent.SessionStore do
   defp deserialize_terminal_reason(nil), do: nil
   defp deserialize_terminal_reason("approval_timeout"), do: :approval_timeout
   defp deserialize_terminal_reason("no_working_folder"), do: :no_working_folder
+  defp deserialize_terminal_reason("before_execution"), do: :before_execution
 
   @spec deserialize_system_level(String.t() | nil) :: MingaAgent.Message.system_level()
   defp deserialize_system_level("error"), do: :error

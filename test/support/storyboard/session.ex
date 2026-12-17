@@ -1898,21 +1898,23 @@ defmodule Minga.Test.Storyboard.Session do
       message: "expected the real conditional edit's approval request"
     )
 
-    %{pending_approval: %{target: target}} = MingaAgent.Session.editor_snapshot(session)
-    :ok = MingaAgent.Session.respond_to_approval(session, target, :approve)
+    if conversation[:turn] == :completed do
+      %{pending_approval: %{target: target}} = MingaAgent.Session.editor_snapshot(session)
+      :ok = MingaAgent.Session.respond_to_approval(session, target, :approve)
 
-    EditorCase.wait_until(
-      ctx,
-      fn state ->
-        agent_status(state) == :idle and
-          Enum.any?(MingaAgent.Session.messages(session), fn
-            {:tool_call, %MingaAgent.ToolCall{source: source}} when not is_nil(source) -> true
-            _other -> false
-          end)
-      end,
-      observe: [session],
-      message: "expected the real completed edit to retain its verified source"
-    )
+      EditorCase.wait_until(
+        ctx,
+        fn state ->
+          agent_status(state) == :idle and
+            Enum.any?(MingaAgent.Session.messages(session), fn
+              {:tool_call, %MingaAgent.ToolCall{source: source}} when not is_nil(source) -> true
+              _other -> false
+            end)
+        end,
+        observe: [session],
+        message: "expected the real completed edit to retain its verified source"
+      )
+    end
 
     :ok
   rescue

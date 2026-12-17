@@ -8,6 +8,7 @@ struct AgentActivityRailView: View {
     let isActivePhase: Bool
     let followedByProse: Bool
     let animateIncremental: Bool
+    let canStop: Bool
     let sendAction: ViewActionHandler<AgentToolCallCard.Action>?
 
     @Environment(\.themeColors) private var theme
@@ -22,6 +23,7 @@ struct AgentActivityRailView: View {
         isActivePhase: Bool,
         followedByProse: Bool,
         animateIncremental: Bool,
+        canStop: Bool = false,
         sendAction: ViewActionHandler<AgentToolCallCard.Action>?,
         initialFoldOverride: Bool? = nil,
         initialShowAllSteps: Bool = false
@@ -30,6 +32,7 @@ struct AgentActivityRailView: View {
         self.isActivePhase = isActivePhase
         self.followedByProse = followedByProse
         self.animateIncremental = animateIncremental
+        self.canStop = canStop
         self.sendAction = sendAction
         self._userFoldOverride = State(initialValue: initialFoldOverride)
         self._showAllSteps = State(initialValue: initialShowAllSteps)
@@ -55,15 +58,11 @@ struct AgentActivityRailView: View {
     }
 
     private var hasFolderRecovery: Bool {
-        toolEntries.contains {
-            switch $0 {
-            case .toolCall(_, _, _, _, _, _, _, _, _, _, _, _, _, let step),
-                 .styledToolCall(_, _, _, _, _, _, _, _, _, _, _, _, _, let step):
-                return step.folderRecovery != nil
-            default:
-                return false
-            }
-        }
+        entries.contains { Self.toolStep(of: $0)?.folderRecovery != nil }
+    }
+
+    private var hasFinishedDiffCounts: Bool {
+        entries.contains { Self.toolStep(of: $0)?.diffCounts != nil && Self.spineState(of: $0) == .done }
     }
 
     private var hasSourceOffer: Bool {
@@ -124,7 +123,7 @@ struct AgentActivityRailView: View {
     private var defaultFolded: Bool {
         if entries.isEmpty { return true }
         if isWorking { return false }
-        if hasFailure || hasStopped || hasFolderRecovery { return false }
+        if hasFailure || hasStopped || hasFolderRecovery || hasFinishedDiffCounts { return false }
         if !followedByProse && (hasSourceOffer || hasExpandedToolOutput) { return false }
         return true
     }
@@ -148,10 +147,12 @@ struct AgentActivityRailView: View {
     var body: some View {
         let info = headerInfo
         let folded = isFolded
+        let visibleTools: ArraySlice<ChatMessageEntry> = folded || showAllSteps
+            ? [] : toolEntries.suffix(ConversationMetrics.railRollingStepLimit)
         let shape = RoundedRectangle(cornerRadius: ConversationMetrics.railCornerRadius)
 
         VStack(alignment: .leading, spacing: 0) {
-            headerBar(info: info, folded: folded)
+            headerBar(info: info, folded: folded, visibleTools: visibleTools)
 
             if !folded && !entries.isEmpty {
                 Rectangle()
@@ -161,7 +162,7 @@ struct AgentActivityRailView: View {
                 if showAllSteps {
                     expandedBody
                 } else {
-                    rollingBody
+                    rollingBody(visibleTools: visibleTools)
                 }
             }
         }
@@ -172,7 +173,7 @@ struct AgentActivityRailView: View {
         )
         .clipShape(shape)
         .onChange(of: isWorking) { wasWorking, nowWorking in
-            if wasWorking && !nowWorking && !hasFailure && !hasStopped && !hasFolderRecovery {
+            if wasWorking && !nowWorking && !hasFailure && !hasStopped && !hasFolderRecovery && !hasFinishedDiffCounts {
                 userFoldOverride = nil
                 showAllSteps = false
             }
@@ -182,7 +183,11 @@ struct AgentActivityRailView: View {
 
     // MARK: - Header
 
-    private func headerBar(info: AgentActivityRailSummary.Header, folded: Bool) -> some View {
+    private func headerBar(
+        info: AgentActivityRailSummary.Header,
+        folded: Bool,
+        visibleTools: ArraySlice<ChatMessageEntry>
+    ) -> some View {
         HStack(spacing: Spacing.sm) {
             Button {
                 guard !entries.isEmpty else { return }
@@ -211,8 +216,13 @@ struct AgentActivityRailView: View {
             .accessibilityLabel(info.title)
             .accessibilityHint(entries.isEmpty ? "" : (folded ? "Expands activity steps" : "Folds activity steps"))
 
-            let showCountPill = !folded && canToggleRolling && !showAllSteps && hiddenToolCount > 0
-            if !info.trailing.isEmpty && !(isWorking && showCountPill) {
+            let hasHiddenRollingTools = !folded && !showAllSteps && hiddenToolCount > 0
+            if info.state == .working, liveThinkingEntry == nil, let runningToolEntry,
+               folded || (hasHiddenRollingTools && !visibleTools.contains(where: { $0.id == runningToolEntry.id })),
+               let step = Self.toolStep(of: runningToolEntry),
+               step.startedAtUnixMs != nil || (canStop && step.stopKey != nil) {
+                AgentToolRunningMetadata(startedAtUnixMs: step.startedAtUnixMs, stopKey: canStop ? step.stopKey : nil)
+            } else if !info.trailing.isEmpty && !(isWorking && hasHiddenRollingTools) {
                 Text(info.trailing)
                     .font(Typography.font(.small).monospacedDigit())
                     .foregroundStyle(theme.agentMutedFg)
@@ -274,8 +284,7 @@ struct AgentActivityRailView: View {
 
     // MARK: - Bodies
 
-    private var rollingBody: some View {
-        let visibleTools = Array(toolEntries.suffix(ConversationMetrics.railRollingStepLimit))
+    private func rollingBody(visibleTools: ArraySlice<ChatMessageEntry>) -> some View {
         let showWaitingRow = isActivePhase && runningToolEntry == nil && liveThinkingEntry == nil
         let scrollTailID: String? = {
             if showWaitingRow { return "rail-working-tail" }
@@ -353,7 +362,7 @@ struct AgentActivityRailView: View {
                 collapsed: collapsed, autoApprovedScope: autoApprovedScope,
                 result: result, resultLines: nil, previewLines: previewLines,
                 retainedOutputOffer: offer, sourceOffer: sourceOffer,
-                durationMs: durationMs, insideRail: true, sendAction: sendAction
+                durationMs: durationMs, insideRail: true, canStop: canStop, sendAction: sendAction
             )
         case .styledToolCall(let id, let name, let summary, let status, let isError, let collapsed, let autoApprovedScope, let durationMs, let resultLines, _, let previewLines, let offer, let sourceOffer, let step):
             AgentToolCallCard(
@@ -361,7 +370,7 @@ struct AgentActivityRailView: View {
                 collapsed: collapsed, autoApprovedScope: autoApprovedScope,
                 result: nil, resultLines: resultLines, previewLines: previewLines,
                 retainedOutputOffer: offer, sourceOffer: sourceOffer,
-                durationMs: durationMs, insideRail: true, sendAction: sendAction
+                durationMs: durationMs, insideRail: true, canStop: canStop, sendAction: sendAction
             )
         default:
             EmptyView()
@@ -447,6 +456,16 @@ struct AgentActivityRailView: View {
             Spacer(minLength: 0)
         }
         .frame(minHeight: ConversationMetrics.railRowMinHeight)
+    }
+
+    private static func toolStep(of entry: ChatMessageEntry) -> Wire.ToolStep? {
+        switch entry {
+        case .toolCall(_, _, _, _, _, _, _, _, _, _, _, _, _, let step),
+             .styledToolCall(_, _, _, _, _, _, _, _, _, _, _, _, _, let step):
+            return step
+        default:
+            return nil
+        }
     }
 
     static func spineState(of entry: ChatMessageEntry) -> SpineState {

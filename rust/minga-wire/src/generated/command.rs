@@ -161,6 +161,8 @@ pub enum Command {
     GuiDropResult(hand::gui_drop_result::GuiDropResult),
     /// `gui_which_key_panel` (0xB8).
     GuiWhichKeyPanel(messages::GuiWhichKeyPanel),
+    /// `gui_agent_transcript_details` (0xB9).
+    GuiAgentTranscriptDetails(messages::GuiAgentTranscriptDetails),
 }
 
 impl Command {
@@ -242,6 +244,7 @@ impl Command {
             Command::GuiTaskReview(_) => opcodes::GUI_TASK_REVIEW,
             Command::GuiDropResult(_) => opcodes::GUI_DROP_RESULT,
             Command::GuiWhichKeyPanel(_) => opcodes::GUI_WHICH_KEY_PANEL,
+            Command::GuiAgentTranscriptDetails(_) => opcodes::GUI_AGENT_TRANSCRIPT_DETAILS,
         }
     }
 
@@ -323,6 +326,7 @@ impl Command {
             Command::GuiTaskReview(_) => "gui_task_review",
             Command::GuiDropResult(_) => "gui_drop_result",
             Command::GuiWhichKeyPanel(_) => "gui_which_key_panel",
+            Command::GuiAgentTranscriptDetails(_) => "gui_agent_transcript_details",
         }
     }
 }
@@ -349,6 +353,7 @@ macro_rules! schema_text_bytes {
             $crate::Command::GuiQuickfixDrawer(value) => value.title.len().saturating_add(value.hints.iter().map(|entry| entry.key.len().saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.rows.iter().map(|entry| entry.location.len().saturating_add(entry.text.len())).fold(0usize, usize::saturating_add)),
             $crate::Command::GuiTaskReview(value) => value.nodes.iter().map(|entry| entry.id.len().saturating_add(entry.parent_id.len()).saturating_add(entry.fields.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add),
             $crate::Command::GuiWhichKeyPanel(value) => value.path.len().saturating_add(value.crumbs.iter().map(|entry| entry.key.len().saturating_add(entry.label.len()).saturating_add(entry.path.len())).fold(0usize, usize::saturating_add)).saturating_add(value.count.len()).saturating_add(value.hints.iter().map(|entry| entry.key.len().saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.entries.iter().map(|entry| entry.key.len().saturating_add(entry.label.len()).saturating_add(entry.section.len()).saturating_add(entry.count.len()).saturating_add(entry.platform_key.len()).saturating_add(entry.icon.len())).fold(0usize, usize::saturating_add)),
+            $crate::Command::GuiAgentTranscriptDetails(value) => value.entries.iter().map(|entry| entry.edit_filename.len().saturating_add(entry.stop_key.len())).fold(0usize, usize::saturating_add),
             _ => 0,
         }
     };
@@ -462,6 +467,7 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         opcodes::GUI_TASK_REVIEW => decode_gui_task_review_command(packet, offset, opcode),
         opcodes::GUI_DROP_RESULT => decode_gui_drop_result_command(packet, offset, opcode),
         opcodes::GUI_WHICH_KEY_PANEL => decode_gui_which_key_panel_command(packet, offset, opcode),
+        opcodes::GUI_AGENT_TRANSCRIPT_DETAILS => decode_gui_agent_transcript_details_command(packet, offset, opcode),
         _ => Err(fail(opcode, offset, ErrorKind::UnknownOpcode)),
     }
 }
@@ -1606,6 +1612,22 @@ fn decode_gui_which_key_panel_command(packet: &[u8], offset: usize, opcode: u8) 
     }
 }
 
+/// Decodes the `gui_agent_transcript_details` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_agent_transcript_details_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match decode::decode_gui_agent_transcript_details(&mut body) {
+        Ok(message) => finish(Command::GuiAgentTranscriptDetails(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
 /// The offset where the command that starts at `offset` in `packet` ends. A custom-framed opcode is sized by its decoder or, until that lands, by its hand-written `size`.
 pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
     let mut head = Cursor {
@@ -1987,6 +2009,17 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
             out.push(opcode);
             out.extend_from_slice(&[0, 0, 0, 0]);
             if encode::encode_gui_which_key_panel(message, out).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            if crate::codec::patch_len32(out, start + 1).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            Ok(())
+        }
+        Command::GuiAgentTranscriptDetails(message) => {
+            out.push(opcode);
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            if encode::encode_gui_agent_transcript_details(message, out).is_err() {
                 return Err(too_large(opcode, out.len()));
             }
             if crate::codec::patch_len32(out, start + 1).is_err() {

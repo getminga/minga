@@ -58,7 +58,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder do
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.EncodingError
   alias Minga.Frontend.Adapter.GUI.Wire.Writer
-  alias Minga.Protocol.Opcodes
+  alias Minga.Protocol.{Encode, Opcodes}
   alias Minga.RenderModel.UI.AgentChat
 
   # Within one epoch, a streamed tail is resent only when its hash changes, so use the full 32-bit
@@ -66,6 +66,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder do
   @hash_range 4_294_967_296
 
   @op_gui_agent_transcript Opcodes.gui_agent_transcript()
+  @op_details Opcodes.gui_agent_transcript_details()
 
   @version 1
   @mode_full_replace 0
@@ -73,7 +74,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder do
 
   @command :gui_agent_transcript
 
-  @typep entry :: {non_neg_integer(), binary()}
+  @typep entry :: {non_neg_integer(), binary(), map() | nil}
   @typep key :: SentState.key()
   @typep delta ::
            :nothing
@@ -92,17 +93,17 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder do
 
   def encode(%AgentChat{visible?: true} = model, %Caches{} = caches) do
     source = {model.transcript_epoch, model.resident_messages, model.resident_truncated?}
-    {payload, sent} = encode_payload(source, caches.last_agent_transcript)
-    {frame(payload), %{caches | last_agent_transcript: sent}}
+    {payload, details, sent} = encode_payload(source, caches.last_agent_transcript)
+    {frame(payload, details, @op_gui_agent_transcript), %{caches | last_agent_transcript: sent}}
   end
 
   @doc "Builds a resident transcript payload against one stream's own sent state."
   @spec encode_payload({non_neg_integer(), [AgentChat.message()], boolean()}, SentState.t()) ::
-          {binary() | nil, SentState.t()}
+          {binary() | nil, binary() | nil, SentState.t()}
   def encode_payload(source, %SentState{} = previous) do
     fp = :erlang.phash2(source, @hash_range)
 
-    if fp == previous.fp, do: {nil, previous}, else: encode_changed(source, fp, previous)
+    if fp == previous.fp, do: {nil, nil, previous}, else: encode_changed(source, fp, previous)
   end
 
   @spec encode_changed(
@@ -110,7 +111,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder do
           integer(),
           SentState.t()
         ) ::
-          {binary() | nil, SentState.t()}
+          {binary() | nil, binary() | nil, SentState.t()}
   defp encode_changed({epoch, messages, truncated?}, fp, prev) do
     validate_unique_message_ids!(messages)
     entries = Enum.map(messages, &message_entry/1)
@@ -120,16 +121,17 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder do
 
     case select_delta(prev.epoch, prev.keys, epoch, keys, entries) do
       :nothing when prev.truncated? == truncated? ->
-        {nil, sent}
+        {nil, nil, sent}
 
       :nothing ->
-        {build_append(epoch, truncated?, 0, length(entries), []), sent}
+        {build_append(epoch, truncated?, 0, length(entries), []), nil, sent}
 
       {:full_replace, out} ->
-        {build_full_replace(epoch, truncated?, out), sent}
+        {build_full_replace(epoch, truncated?, out), encode_details(epoch, out), sent}
 
       {:append, trim_front, base_count, out} ->
-        {build_append(epoch, truncated?, trim_front, base_count, out), sent}
+        {build_append(epoch, truncated?, trim_front, base_count, out), encode_details(epoch, out),
+         sent}
     end
   end
 
@@ -229,19 +231,37 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder do
   defp entries_body(entries), do: Enum.map(entries, &encode_entry/1)
 
   @spec encode_entry(entry()) :: binary()
-  defp encode_entry({id, body}) do
+  defp encode_entry({id, body, _details}) do
     Writer.new(@command)
     |> Writer.uint32(:message_id, id)
     |> Writer.payload32(:message_body, body)
     |> Writer.finish()
   end
 
-  @spec frame(binary() | nil) :: binary() | nil
-  defp frame(nil), do: nil
+  @spec encode_details(non_neg_integer(), [entry()]) :: binary() | nil
+  defp encode_details(epoch, entries) do
+    case for({_, _, details} <- entries, details != nil, do: details) do
+      [] ->
+        nil
 
-  defp frame(payload) do
+      details ->
+        payload = Encode.encode_gui_agent_transcript_details(%{epoch: epoch, entries: details})
+
+        Writer.new(:gui_agent_transcript_details)
+        |> Writer.uint8(:opcode, @op_details)
+        |> Writer.payload32(:payload, payload)
+        |> Writer.finish()
+    end
+  end
+
+  @doc "Frames a resident update with its optional details immediately before it in the same packet."
+  @spec frame(binary() | nil, binary() | nil, byte()) :: binary() | nil
+  def frame(nil, nil, _opcode), do: nil
+
+  def frame(payload, details, opcode) do
     Writer.new(@command)
-    |> Writer.uint8(:opcode, @op_gui_agent_transcript)
+    |> Writer.append(details || [])
+    |> Writer.uint8(:opcode, opcode)
     |> Writer.payload32(:payload, payload)
     |> Writer.finish()
   end
@@ -269,7 +289,9 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder do
 
   @spec message_entry(AgentChat.message()) :: entry()
   defp message_entry(message) do
-    {Codec.message_id(message), Codec.encode_message_body(message_body(message))}
+    id = Codec.message_id(message)
+    body = message_body(message)
+    {id, Codec.encode_message_body(body), Codec.resident_details(id, body)}
   end
 
   @spec message_body(AgentChat.message()) :: AgentChat.message_body()
@@ -277,5 +299,5 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder do
   defp message_body(body), do: body
 
   @spec entry_key(entry()) :: key()
-  defp entry_key({id, body_bin}), do: {id, :erlang.phash2(body_bin, @hash_range)}
+  defp entry_key({id, body, details}), do: {id, :erlang.phash2({body, details}, @hash_range)}
 end

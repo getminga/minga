@@ -618,6 +618,8 @@ Needs you marks an Agent whose start failed and is waiting for the user's action
 
 Approval waiting is a presentation status, not a new execution or busy state. Render it without an execution animation, but keep Stop available because the turn is still active.
 
+Section `0x1A` (StopKeyHint) carries `key(string16)` only when the active keyboard scope routes that chord to Stop. It annotates the `0x0C` Stop target; omitting it leaves the Stop button available but removes the keyboard hint independently of transcript updates.
+
 Pending approval payload:
 ```
 0(1) — no pending approval
@@ -1292,6 +1294,8 @@ message:
   id(4) + body_len(4) + body(body_len)   # body is the shared agent-chat message codec
 ```
 
+This update can be preceded by `0xB9 gui_agent_transcript_details` in the same packet. The companion has no independent resident state; see its contract below.
+
 Typed body payloads:
 ```
 0x01 (user):      type(1) + text_len(4) + text
@@ -1331,7 +1335,9 @@ The card's controls and what it asks for come from the BEAM, never from the fron
 
 In an approval card, a command preview (`preview_kind` 2) is the decision itself, not a sample (a finished tool call keeps a sample of at most 300 characters). Its first line is `$ ` followed by the whole command with the command's own line breaks, up to 16,000 bytes; when the command is longer, the next line says how many characters are left out. A `cwd:` line follows when the session has a working folder. Frontends draw every line of a command preview wrapped to the card and never cut one at the card's edge: a part that is not drawn is a part approved unread. Diff, target and args previews are samples under a question that already names the file, so a frontend may show only their first lines.
 
-For `tool_call` (`0x04`) and `styled_tool_call` (`0x08`), `step` is the one line the conversation shows for the call, a plain sentence the BEAM writes ("Read native.ex", "Running `mix test`", "Stopped while editing chrome_state.ex"), and `state` is the shared state byte it is drawn in (`Minga.Design.Tokens.state_wire/1`: 1 working, 5 failed, 4 stopped, 6 done). Frontends draw the state's glyph in its colour role before the sentence and render the sentence exactly as sent; they never map `status` to words. `status` is authoritative: 0 = running, 1 = complete, 2 = error, 3 = denied, 4 = cancelled, 5 = approval_expired. The retained `error` flag does not override this outcome. Denial, known cancellation, and approval expiry carry no execution duration (`duration_ms = 0`); a human approval wait must not appear as tool execution time. An error known to have occurred without execution also carries no execution duration. An admitted effect with an unknown result is an error with its retained explanation and output, not a fabricated cancellation or completion.
+For `tool_call` (`0x04`) and `styled_tool_call` (`0x08`), `step` is the one line the conversation shows for the call. The BEAM writes the sentence ("Waiting to run `mix test`", "Running `mix test`", "Read native.ex") and its shared `state` byte (`Minga.Design.Tokens.state_wire/1`: 1 working, 3 waiting, 4 stopped, 5 failed, 6 done). Frontends draw that state's glyph and render the sentence exactly as sent. `status` is authoritative for terminal outcomes: 0 = unfinished, 1 = complete, 2 = error, 3 = denied, 4 = cancelled, 5 = approval_expired. An unfinished call is working or waiting according to `state`. The retained `error` flag does not override the outcome.
+
+Waiting for an earlier call or for approval does not count as execution time. Denial, known cancellation, approval expiry, and errors known to have occurred without execution carry no execution duration (`duration_ms = 0`). An admitted effect with an unknown result is an error with its retained explanation and output, not a fabricated cancellation or completion.
 
 Markdown block payloads are BEAM-authored semantic structure. Frontends must render these blocks directly and must not infer code cards from styled-run flags, decorative rails, or all-code lines. Each block starts with `block_id(4) + kind(1) + flags(1)` and then a kind-specific payload:
 
@@ -1357,6 +1363,12 @@ Styled run flags: 0x01=bold, 0x02=italic, 0x04=underline, 0x08=link URL present,
 - **append** — an incremental delta within the current epoch. Apply in this order: drop `trim_front` messages from the **front** of the store (cap eviction of older messages); of the remainder, keep the first `base_count` messages unchanged; then upsert each of the `count` messages by `id` (a new `id` appends; a matching `id` patches the streaming last message in place).
 
 `base_count` is the count of unchanged leading messages **of the remainder** (after the `trim_front` drop), i.e. keep `[0, base_count)` and upsert from there. It is **not** the store's resident count, and is normally less than it on every streaming patch (the patched last message is part of the upserted suffix). A frontend desyncs (drops the delta and requests / awaits the next `full_replace`) only when its resident count is **less than** `trim_front + base_count`, meaning the delta cannot be applied against what the store holds. Because eviction rides `trim_front`, an over-cap session in steady streaming keeps emitting bounded appends rather than degrading to a full replace per frame.
+
+### 0xB9 — gui_agent_transcript_details
+
+This optional `len32` command immediately precedes the `0x86` or `0xB0` update whose emitted entries it annotates, in the same packet. Its epoch must equal the update's epoch. Each detail identifies a distinct message in the emitted suffix, in the order those messages appear. A resent row with no detail has none; untouched prefix rows retain all their facts. A frontend that draws these details attaches them before applying the transcript update and rejects a dangling companion, an epoch mismatch, or a detail that does not match an emitted entry.
+
+The payload is `epoch(u32) + count(u32)`, then `count` records: `id(u32) + has_diff(u8) + lines_added(u32) + lines_removed(u32) + edit_filename(string16) + started_at_unix_ms(u64) + stop_key(string16)`. `has_diff = 1` means show the exact counts, including zero; `0` means there are no recorded counts. The filename is for an edit approval header. A nonzero start time is a Unix-millisecond clock anchor for a running tool; zero and empty strings mean absent. Draw the stop shortcut only when the conversation has an active Stop target and the current keyboard scope advertises its hint. The failure summary is part of the existing step sentence, not an interpretation of output by the frontend.
 
 ### 0x87 — gui_request
 

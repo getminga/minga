@@ -400,6 +400,7 @@ defmodule Minga.Integration.GUIProtocolTest do
             draft_attachment_offer: Map.get(d, :draft_attachment_offer),
             pending_question: Map.get(d, :pending_question),
             stop_target: Map.get(d, :stop_target),
+            stop_key_hint: Map.get(d, :stop_key_hint),
             continue_target: Map.get(d, :continue_target)
           }
       end
@@ -625,6 +626,14 @@ defmodule Minga.Integration.GUIProtocolTest do
 
       assert %{"stop_request_id" => "", "continue_request_id" => ""} =
                round_trip(harness, encode_gui_agent_chat(draft), "gui_agent_chat")
+
+      with_shortcut = Map.put(working, :stop_key_hint, "⌘.")
+
+      assert %{"stop_request_id" => "turn-b", "stop_key_hint" => "⌘."} =
+               round_trip(harness, encode_gui_agent_chat(with_shortcut), "gui_agent_chat")
+
+      assert %{"stop_request_id" => "turn-b", "stop_key_hint" => ""} =
+               round_trip(harness, encode_gui_agent_chat(working), "gui_agent_chat")
     end
 
     test "gui_theme encodes and decodes correctly", %{harness: harness} do

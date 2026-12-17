@@ -501,6 +501,18 @@ pub struct AgentQueueRow {
     pub attachments: Vec<AgentQueueAttachment>,
 }
 
+/// The `agent_transcript_entry_details` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentTranscriptEntryDetails {
+    pub id: u32,
+    pub has_diff: u8,
+    pub lines_added: u32,
+    pub lines_removed: u32,
+    pub edit_filename: Vec<u8>,
+    pub started_at_unix_ms: u64,
+    pub stop_key: Vec<u8>,
+}
+
 /// The `subagent_peek_step` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SubagentPeekStep {
@@ -1132,6 +1144,12 @@ pub struct GuiAgentChatPaneTarget {
     pub generation: u64,
 }
 
+/// Section 26 (`stop_key_hint`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatStopKeyHint {
+    pub key: Vec<u8>,
+}
+
 /// The leading fields of the `gui_theme` command; the rest is decoded by hand in `crate::hand::gui_theme`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiThemePrefix {
@@ -1175,6 +1193,13 @@ pub struct GuiWhichKeyPanel {
     pub count_tone: u8,
     pub hints: Vec<WhichKeyHint>,
     pub entries: Vec<WhichKeyPanelEntry>,
+}
+
+/// The `gui_agent_transcript_details` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentTranscriptDetails {
+    pub epoch: u32,
+    pub entries: Vec<AgentTranscriptEntryDetails>,
 }
 
 /// The `gui_focus_owner` command.

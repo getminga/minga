@@ -13,6 +13,7 @@ defmodule Minga.Buffer.State do
   alias Minga.Buffer.KeptReview.{Ledger, Observation}
   alias Minga.Buffer.LineTraversal
   alias Minga.Buffer.LocalMarks
+  alias Minga.Buffer.FileMutation
   alias Minga.Buffer.SaveState
   alias Minga.Buffer.Syntax
   alias Minga.Buffer.State.Leases
@@ -46,6 +47,7 @@ defmodule Minga.Buffer.State do
   @enforce_keys [:document]
   defstruct document: nil,
             file_path: nil,
+            backing: nil,
             filetype: :text,
             options_server: Minga.Config.Options.default_server(),
             storage: :local,
@@ -105,6 +107,7 @@ defmodule Minga.Buffer.State do
   @type t :: %__MODULE__{
           document: Document.t(),
           file_path: String.t() | nil,
+          backing: FileMutation.backing_evidence() | nil,
           filetype: atom(),
           options_server: options_server(),
           storage: storage(),

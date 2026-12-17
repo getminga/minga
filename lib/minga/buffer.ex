@@ -1234,6 +1234,17 @@ defmodule Minga.Buffer do
   defdelegate conditional_mutate(server, expected, operation, identity, source, opts \\ []),
     to: BufferProcess
 
+  @doc "Checks a file mutation against the live owner without leasing, waiting, or writing."
+  @spec preflight_mutation(
+          t(),
+          FileMutation.expectation(),
+          FileMutation.operation(),
+          FileMutation.identity(),
+          FileMutation.target()
+        ) :: FileMutation.preflight()
+  defdelegate preflight_mutation(server, expected, operation, identity, target),
+    to: BufferProcess
+
   @doc "Drops the Minga edits of task `task_id` that wait for you to save this buffer, and returns their steps."
   @spec drop_minga_waits(t(), Minga.Buffer.Author.id()) :: [Minga.Buffer.Author.step()]
   defdelegate drop_minga_waits(server, task_id), to: BufferProcess

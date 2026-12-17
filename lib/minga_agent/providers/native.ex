@@ -81,11 +81,13 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Credentials
   alias MingaAgent.Skills
   alias MingaAgent.UsageLimit
+  alias MingaAgent.Tool.FileDiff
   alias MingaAgent.Tool.FileMutationResult
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Limitation
   alias MingaAgent.Tool.Output.Range
+  alias MingaAgent.ToolApproval
   alias MingaAgent.Tool.Context, as: ToolContext
   alias MingaAgent.Tool.Executor, as: ToolExecutor
   alias MingaAgent.Tool.Registry, as: ToolRegistry
@@ -2260,7 +2262,8 @@ defmodule MingaAgent.Providers.Native do
         name: tool_call.name,
         invocation_key:
           Invocation.key(lctx.request.request_id, checkpoint_id, to_string(tool_call.id)),
-        args: tool_call.arguments || %{}
+        args: tool_call.arguments || %{},
+        execution: :waiting
       })
     end)
 
@@ -2408,8 +2411,8 @@ defmodule MingaAgent.Providers.Native do
 
   @typep approval_mode :: :none | :ask | :ask_all
   @typep indexed_tool_call :: {ReqLLMAdapter.ToolCall.t(), non_neg_integer()}
-  # Called by a tool worker once admission and any approval are settled and the effect itself begins.
-  @typep execution_signal :: (-> :ok | term())
+  # Called by the executor immediately before invoking the tool callback.
+  @typep execution_signal :: (-> term())
   @typep unstarted_tool_task ::
            {non_neg_integer(), map(), pid(), reference(), reference(), reference()}
   @typep tool_task :: {non_neg_integer(), map(), pid(), reference(), reference()}
@@ -2463,7 +2466,11 @@ defmodule MingaAgent.Providers.Native do
           spawn_link(fn ->
             receive do
               {^start_ref, :run} ->
-                signal_execution = fn -> send(parent, {result_ref, :executing}) end
+                signal_execution = fn ->
+                  signal_tool_execution(lctx, checkpoint_id, tool_call.id)
+                  send(parent, {result_ref, :executing})
+                end
+
                 result = execute_tool_call(lctx, checkpoint_id, tool_call, signal_execution)
 
                 send(parent, {result_ref, :tool_result, result})
@@ -2476,6 +2483,19 @@ defmodule MingaAgent.Providers.Native do
       end)
 
     start_registered_tool_tasks(lctx, tasks)
+  end
+
+  @spec signal_tool_execution(loop_ctx(), String.t(), String.t()) :: :ok
+  defp signal_tool_execution(lctx, checkpoint_id, id) do
+    event = %Event.ToolExecuting{
+      invocation_key: Invocation.key(lctx.request.request_id, checkpoint_id, to_string(id)),
+      monotonic_ms: System.monotonic_time(:millisecond),
+      unix_ms: System.system_time(:millisecond)
+    }
+
+    # Send from the worker to Session so the clock arrives before that worker's durable result.
+    notify(lctx.session_pid, lctx.request.request_id, event)
+    :ok
   end
 
   @spec start_registered_tool_tasks(loop_ctx(), [unstarted_tool_task()]) :: [tool_task()]
@@ -2499,7 +2519,7 @@ defmodule MingaAgent.Providers.Native do
   end
 
   # Waits for every task and returns results in task order.
-  # A task's clock starts when it reports that execution began, so admission and approval time never counts.
+  # A task's clock starts at the callback, so approval, hooks, and admission do not count.
   # Tasks that began together share one deadline, so N hung reads cost one timeout rather than N.
   # An expired task is stopped at once and reported as timed out, so it cannot finish later beside a slower sibling.
   # With :infinity (sequential effects), only the task's own result or exit ends the wait.
@@ -2919,20 +2939,19 @@ defmodule MingaAgent.Providers.Native do
   defp settle_tool_execution_result(
          lctx,
          checkpoint_id,
-         %{tool_call: tool_call, admitted?: true} = result
+         %{tool_call: tool_call, admitted?: true, mutation: mutation} = result
        ) do
-    {store, change} =
-      capture_file_change(lctx, checkpoint_id, tool_call, Map.get(result, :mutation))
-
+    {store, change} = capture_file_change(lctx, checkpoint_id, tool_call, mutation)
+    counts = committed_file_counts(mutation)
     message = tool_result_message(result)
 
     completion =
       {:complete_tool_effect, lctx.request.request_id, checkpoint_id, to_string(tool_call.id),
-       message, change}
+       message, change, counts}
 
     case persist_tool_execution_result(lctx, completion, 3) do
       :ok ->
-        emit_receipt_preview(lctx, tool_call, Map.get(result, :mutation))
+        emit_file_changed(lctx, tool_call, mutation)
         emit_tool_end(lctx, tool_call, result)
         result
 
@@ -3127,8 +3146,7 @@ defmodule MingaAgent.Providers.Native do
 
     case GenServer.call(lctx.session_pid, {:prepare_tool_invocation, invocation}) do
       {:ok, :ready} ->
-        signal_execution.()
-        execute_live_tool(lctx, tool_call, invocation, tool_context)
+        execute_live_tool(lctx, tool_call, invocation, tool_context, signal_execution)
 
       {:ok, :approval_required} ->
         request_approval(lctx, tool_call, invocation, tool_context, signal_execution)
@@ -3240,13 +3258,29 @@ defmodule MingaAgent.Providers.Native do
         ) ::
           {boolean(), approved_tool_result()}
   defp request_approval(lctx, tool_call, invocation, tool_context, signal_execution) do
-    # Send approval request through the event pipeline (Task → Provider → Session)
+    {preview, file_approval} =
+      ToolApproval.prepare_preview(tool_call.name, tool_call.arguments, tool_context)
+
+    {args, approved_context} =
+      case file_approval do
+        {:error, _reason} = error ->
+          {Map.take(tool_call.arguments, ["path"]), error}
+
+        {:ok, target} ->
+          {tool_call.arguments, {:ok, ToolContext.bind_file_approval(tool_context, target)}}
+
+        :not_file ->
+          {tool_call.arguments, {:ok, tool_context}}
+      end
+
+    # Send approval request through the event pipeline (Task → Provider → Session).
     send_agent_event(lctx.provider_pid, lctx.request, %Event.ToolApproval{
       tool_call_id: tool_call.id,
       name: tool_call.name,
-      args: tool_call.arguments,
+      args: args,
       reply_to: self(),
-      working_directory: tool_context.project_root
+      working_directory: tool_context.project_root,
+      preview: preview
     })
 
     call_id = tool_call.id
@@ -3254,8 +3288,13 @@ defmodule MingaAgent.Providers.Native do
     # Block until the user responds (or timeout after 5 minutes)
     receive do
       {:tool_approval_response, ^call_id, :approve} ->
-        signal_execution.()
-        execute_live_tool(lctx, tool_call, invocation, tool_context)
+        case approved_context do
+          {:ok, context} ->
+            execute_live_tool(lctx, tool_call, invocation, context, signal_execution)
+
+          {:error, reason} ->
+            {false, {reason, :error, nil, false, nil}}
+        end
 
       {:tool_approval_response, ^call_id, :reject} ->
         {false, {"Tool rejected by user", :denied, nil, false, nil}}
@@ -3268,9 +3307,9 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec execute_live_tool(loop_ctx(), map(), Invocation.t(), ToolContext.t()) ::
+  @spec execute_live_tool(loop_ctx(), map(), Invocation.t(), ToolContext.t(), execution_signal()) ::
           {boolean(), approved_tool_result()}
-  defp execute_live_tool(lctx, tool_call, invocation, tool_context) do
+  defp execute_live_tool(lctx, tool_call, invocation, tool_context, signal_execution) do
     tool_context = tool_context_with_call_metadata(tool_context, tool_call, lctx)
 
     {admitted?, result, mutation} =
@@ -3278,6 +3317,7 @@ defmodule MingaAgent.Providers.Native do
         config: lctx.config,
         hook_runner: lctx.hook_runner,
         tool_context: tool_context,
+        on_execution_start: signal_execution,
         dispatch_post_hook: false
       )
 
@@ -3286,9 +3326,14 @@ defmodule MingaAgent.Providers.Native do
     {admitted?, payload}
   end
 
-  @spec emit_receipt_preview(loop_ctx(), map(), MingaAgent.Tool.FileMutationResult.t() | nil) ::
-          :ok
-  defp emit_receipt_preview(
+  @spec committed_file_counts(FileMutationResult.t() | nil) :: FileDiff.counts() | nil
+  defp committed_file_counts(%FileMutationResult{receipt: receipt}),
+    do: FileDiff.counts(receipt.before, receipt.after)
+
+  defp committed_file_counts(nil), do: nil
+
+  @spec emit_file_changed(loop_ctx(), map(), FileMutationResult.t() | nil) :: :ok
+  defp emit_file_changed(
          lctx,
          tool_call,
          %MingaAgent.Tool.FileMutationResult{
@@ -3305,7 +3350,7 @@ defmodule MingaAgent.Providers.Native do
     })
   end
 
-  defp emit_receipt_preview(_lctx, _tool_call, _mutation), do: :ok
+  defp emit_file_changed(_lctx, _tool_call, _mutation), do: :ok
 
   @spec tool_context_with_call_metadata(ToolContext.t(), map(), loop_ctx()) :: ToolContext.t()
   defp tool_context_with_call_metadata(%ToolContext{} = context, tool_call, lctx) do
@@ -3365,6 +3410,14 @@ defmodule MingaAgent.Providers.Native do
   defp format_executor_result({:storage_error, reason}, _bound),
     do: throw({:tool_storage_failed, reason})
 
+  # An observed exit decides the tool outcome; the capture tag only describes the output.
+  defp format_executor_result({_tag, %Output{job_verdict: {:completed, 0}} = output}, bound),
+    do: {format_output(output, bound), :complete, nil, false, output}
+
+  defp format_executor_result({_tag, %Output{job_verdict: {:failed, code}} = output}, bound)
+       when is_integer(code),
+       do: {format_output(output, bound), :error, nil, false, output}
+
   defp format_executor_result({:ok, %Output{} = output}, bound),
     do: {format_output(output, bound), :complete, nil, false, output}
 
@@ -3403,7 +3456,24 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
+  defp format_output(
+         %Output{
+           capture: {:incomplete, reason},
+           job_verdict: {_outcome, code},
+           view: view
+         },
+         bound
+       )
+       when is_integer(code) do
+    "[Command exited with status #{code}. Output capture is incomplete: #{capture_reason(reason)}.]\n" <>
+      ToolResultBound.limit(view, bound)
+  end
+
   defp format_output(%Output{} = output, bound), do: ToolResultBound.limit(output.view, bound)
+
+  @spec capture_reason(Output.incomplete_reason()) :: String.t()
+  defp capture_reason(:capture_byte_limit), do: "byte limit reached"
+  defp capture_reason(reason), do: reason |> Atom.to_string() |> String.replace("_", " ")
 
   @spec deterministic_output(String.t()) :: Output.t()
   defp deterministic_output(text) when is_binary(text) do

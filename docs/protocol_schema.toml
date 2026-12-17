@@ -157,7 +157,8 @@ version = "2.0.0"
 # protocol_version 113 appends content_epoch(u32) to scroll_batch (0x09), upgrading it to fixed:37 so same-pane buffer switches reject wheels from the prior epoch.
 # protocol_version 114 (#5494) appends u32 duration_ms to gui_agent_transcript thinking entries (0x03) so folded thoughts report how long Minga thought.
 # protocol_version 115 adds reset_probe (0x63) and epoch-tagged ready rehandshake so connected-mode BEAM Manager restarts re-synchronize surviving frontend pipes deterministically.
-protocol_version = 115
+# protocol_version 116 (#5553) adds gui_agent_transcript_details (0xB9) before the resident transcript delta and gui_agent_chat section 0x1A for the active Stop hint.
+protocol_version = 116
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1352,6 +1353,16 @@ name = "gui_which_key_panel"
 value = 0xB8
 direction = "beam_to_frontend"
 consumers = ["swift", "go", "rust"]
+framing = "len32"
+
+# Metadata for the entries of the immediately following transcript delta.
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_agent_transcript_details"
+value = 0xB9
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "Native tool-step metadata; transcript bodies and identities are unchanged." }
 framing = "len32"
 
 # Sub-opcodes inside gui_action (0x07).
@@ -2761,6 +2772,19 @@ fields = [
   { name = "attachments", type = "counted_array", count_type = "u8", element = "agent_queue_attachment" },
 ]
 
+# Sparse metadata for individual entries of the accompanying resident transcript update.
+[[structures]]
+name = "agent_transcript_entry_details"
+fields = [
+  { name = "id", type = "u32" },
+  { name = "has_diff", type = "u8" },
+  { name = "lines_added", type = "u32" },
+  { name = "lines_removed", type = "u32" },
+  { name = "edit_filename", type = "string16" },
+  { name = "started_at_unix_ms", type = "u64" },
+  { name = "stop_key", type = "string16" },
+]
+
 [[structures]]
 name = "subagent_peek_step"
 fields = [
@@ -3800,6 +3824,15 @@ fields = [
   { name = "generation", type = "u64" },
 ]
 
+# The Mac Stop chord is reachable through the current keyboard scope, independently of the transcript.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x1A
+name = "stop_key_hint"
+fields = [
+  { name = "key", type = "string16" },
+]
+
 # ── Command field layouts for custom-framed commands ───────────────────────
 #
 # Each [[command_fields]] entry describes the body of one opcode, after its opcode byte and any length prefix. The generator emits a struct and a decoder for it.
@@ -3851,6 +3884,13 @@ conditional_tail = { guard = "visible == 1", fields = [
   { name = "hints", type = "counted_array", count_type = "u8", element = "which_key_hint" },
   { name = "entries", type = "counted_array", count_type = "u16", element = "which_key_panel_entry" },
 ] }
+
+[[command_fields]]
+opcode = "gui_agent_transcript_details"
+fields = [
+  { name = "epoch", type = "u32" },
+  { name = "entries", type = "counted_array", count_type = "u32", element = "agent_transcript_entry_details" },
+]
 
 [[command_fields]]
 opcode = "gui_focus_owner"

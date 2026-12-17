@@ -426,6 +426,22 @@ fn write_array_u16_which_key_panel_entry(out: &mut Vec<u8>, items: &[WhichKeyPan
     Ok(())
 }
 
+fn write_array_u32_agent_transcript_entry_details(out: &mut Vec<u8>, items: &[AgentTranscriptEntryDetails]) -> Result<(), TooLarge> {
+    match write_count_u32(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_agent_transcript_entry_details(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u32_diagnostics_drawer_row(out: &mut Vec<u8>, items: &[DiagnosticsDrawerRow]) -> Result<(), TooLarge> {
     match write_count_u32(out, items.len()) {
         Ok(()) => {}
@@ -1887,6 +1903,24 @@ pub fn encode_agent_queue_row(value: &AgentQueueRow, out: &mut Vec<u8>) -> Resul
     Ok(())
 }
 
+/// Encodes one `AgentTranscriptEntryDetails`.
+pub fn encode_agent_transcript_entry_details(value: &AgentTranscriptEntryDetails, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.id);
+    out.push(value.has_diff);
+    write_u32(out, value.lines_added);
+    write_u32(out, value.lines_removed);
+    match write_string16(out, &value.edit_filename) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u64(out, value.started_at_unix_ms);
+    match write_string16(out, &value.stop_key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `SubagentPeekStep`.
 pub fn encode_subagent_peek_step(value: &SubagentPeekStep, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u32(out, value.entry_id);
@@ -2928,6 +2962,15 @@ pub fn encode_gui_agent_chat_pane_target(value: &GuiAgentChatPaneTarget, out: &m
     Ok(())
 }
 
+/// Encodes one `GuiAgentChatStopKeyHint`.
+pub fn encode_gui_agent_chat_stop_key_hint(value: &GuiAgentChatStopKeyHint, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `GuiThemePrefix`.
 pub fn encode_gui_theme_prefix(value: &GuiThemePrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.color_count);
@@ -2994,6 +3037,16 @@ pub fn encode_gui_which_key_panel(value: &GuiWhichKeyPanel, out: &mut Vec<u8>) -
             Ok(()) => {}
             Err(e) => return Err(e),
         }
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiAgentTranscriptDetails`.
+pub fn encode_gui_agent_transcript_details(value: &GuiAgentTranscriptDetails, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.epoch);
+    match write_array_u32_agent_transcript_entry_details(out, &value.entries) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
     }
     Ok(())
 }
