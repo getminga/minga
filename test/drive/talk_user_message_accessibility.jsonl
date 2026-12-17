@@ -1,0 +1,22 @@
+# #5923: read a completed You message before it leaves the lazy transcript, then read it again after scrolling back.
+{"action": "launch", "copy": {"mix.exs": "test/drive/fixtures/mix.exs.fixture"}, "files": {"notes.md": "# Accessibility fixture\n"}, "open": "notes.md", "config": ["set :lsp_auto_start, false"], "agent": [{"reply": "First turn complete."}, {"reply": "Paragraph 01.\n\nParagraph 02.\n\nParagraph 03.\n\nParagraph 04.\n\nParagraph 05.\n\nParagraph 06.\n\nParagraph 07.\n\nParagraph 08.\n\nParagraph 09.\n\nParagraph 10.\n\nParagraph 11.\n\nParagraph 12.\n\nParagraph 13.\n\nParagraph 14.\n\nParagraph 15.\n\nParagraph 16.\n\nParagraph 17.\n\nParagraph 18.\n\nParagraph 19.\n\nParagraph 20.\n\nParagraph 21.\n\nParagraph 22.\n\nParagraph 23.\n\nParagraph 24.\n\nParagraph 25.\n\nParagraph 26.\n\nParagraph 27.\n\nParagraph 28.\n\nParagraph 29.\n\nParagraph 30.\n\nParagraph 31.\n\nParagraph 32.\n\nParagraph 33.\n\nParagraph 34.\n\nParagraph 35.\n\nParagraph 36.\n\nParagraph 37.\n\nParagraph 38.\n\nParagraph 39.\n\nParagraph 40."}], "width": 1100, "height": 620}
+{"action": "key", "keys": "<Space>av"}
+{"action": "waitFrame", "quietMs": 3000, "timeoutMs": 30000}
+{"action": "text", "text": "Earlier message for accessibility."}
+{"action": "key", "keys": "<Esc><CR>"}
+{"action": "waitFrame", "quietMs": 1500}
+{"action": "capture", "name": "first-read"}
+{"action": "assert", "capture": "first-read", "that": "accessibilityElement", "value": {"role": "AXStaticText", "value": "First turn complete."}}
+{"action": "assert", "capture": "first-read", "that": "accessibilityElement", "value": {"role": "AXStaticText", "value": "Earlier message for accessibility."}}
+{"action": "key", "keys": "i"}
+{"action": "text", "text": "Give me the long reply."}
+{"action": "key", "keys": "<Esc><CR>"}
+{"action": "waitFrame", "quietMs": 1500}
+{"action": "capture", "name": "long-reply"}
+{"action": "assert", "capture": "long-reply", "that": "accessibilityElement", "value": {"role": "AXStaticText", "value": "Paragraph 40."}}
+{"action": "assert", "capture": "long-reply", "that": "accessibilityElement", "op": "!=", "value": {"role": "AXStaticText", "value": "Earlier message for accessibility."}, "message": "the first prompt has left the lazy accessibility tree"}
+{"action": "scroll", "x": 850, "y": 260, "lines": -180, "intervalMs": 2}
+{"action": "waitFrame", "quietMs": 600}
+{"action": "capture", "name": "read-after-scroll"}
+{"action": "assert", "capture": "read-after-scroll", "that": "accessibilityElement", "value": {"role": "AXHeading", "label": "You"}}
+{"action": "assert", "capture": "read-after-scroll", "that": "accessibilityElement", "value": {"role": "AXStaticText", "value": "Earlier message for accessibility."}}

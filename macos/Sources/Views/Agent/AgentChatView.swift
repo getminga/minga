@@ -673,11 +673,12 @@ struct AgentConversationList: View {
     }
 
     private func userMessage(_ text: String) -> some View {
+        // The turn's "You" heading names the speaker. Overriding the label on
+        // selectable Text can recurse through its AppKit view when a row is recreated.
         Text(AgentInlineCode.attributedString(text, step: .title, color: theme.agentTextFg, theme: theme))
             .textSelection(.enabled)
             .lineSpacing(ConversationMetrics.proseLineSpacing)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel("You: \(text)")
     }
 
     // A message sent into a working turn stays inside Minga's reply, where Minga read it, under a small "You ↑ sent now" header.
