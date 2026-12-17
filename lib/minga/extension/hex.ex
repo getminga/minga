@@ -142,7 +142,8 @@ defmodule Minga.Extension.Hex do
 
   # ── Private ─────────────────────────────────────────────────────────────────
 
-  # Sorted by app name, because the dependency list is the build's cache key: map order follows atom creation order, which can differ between launches.
+  # Sorted by app name, because the dependency list is the build's cache key.
+  # The registry's map order follows atom creation order, which can differ between launches.
   @spec collect_hex_entries(GenServer.server()) :: [{atom(), mix_dep()}]
   defp collect_hex_entries(registry) do
     registry

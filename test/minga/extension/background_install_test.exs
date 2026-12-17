@@ -317,7 +317,9 @@ defmodule Minga.Extension.BackgroundInstallTest do
     send(
       worker,
       {:script,
-       Enum.map(Enum.take(lines, 20), &{:output, [:from_git], &1}) ++ [{:ping, test_pid}]}
+       Enum.concat(Enum.map(Enum.take(lines, 20), &{:output, [:from_git], &1}), [
+         {:ping, test_pid}
+       ])}
     )
 
     assert_receive :pong
@@ -344,7 +346,7 @@ defmodule Minga.Extension.BackgroundInstallTest do
     # lines after line 20.
     after_seed = receive_output(:from_git, [])
     assert Enum.map(after_seed, & &1.seq) == Enum.to_list((seq + 1)..(seq + length(after_seed)))
-    assert length(after_seed) < 5
+    assert Enum.count_until(after_seed, 5) < 5
     assert Enum.map_join(after_seed, & &1.text) == Enum.join(Enum.drop(lines, 20))
 
     assert {:ok, %{text: kept}} = BackgroundInstall.output(server, :from_git)

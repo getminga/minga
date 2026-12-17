@@ -15,7 +15,7 @@ defmodule Minga.Frontend.Adapter.GUI.InstallOutputDrawerEncoderTest do
       fixtures =
         Enum.filter(Messages.beam_to_frontend(), &(&1.message == "gui_install_output_drawer"))
 
-      assert length(fixtures) >= 15
+      assert Enum.count_until(fixtures, 15) == 15
 
       for fixture <- fixtures do
         {model, caches} = scene(object(fixture.expected))
@@ -28,7 +28,7 @@ defmodule Minga.Frontend.Adapter.GUI.InstallOutputDrawerEncoderTest do
       fixtures =
         Enum.filter(Messages.frontend_to_beam(), &(&1.action == "install_output_drawer_action"))
 
-      assert length(fixtures) == 4
+      assert [_, _, _, _] = fixtures
 
       # documented_gui_action/5 already checked that each decoded term is the documented one; this proves the BEAM
       # decoded them rather than refusing the kind.
