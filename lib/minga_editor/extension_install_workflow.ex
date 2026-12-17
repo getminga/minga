@@ -28,8 +28,18 @@ defmodule MingaEditor.ExtensionInstallWorkflow do
     |> Enum.reduce(state, &Notifications.report_extension_install_failure(&2, &1))
   end
 
-  @doc "Applies one published install change."
+  @doc """
+  Applies one published install change.
+
+  An event with no `job` only says where every install stands, which a restarted installer publishes first: the editor replaces the list it kept, so the Installing chip stops counting installs the old installer never finished.
+  """
   @spec changed(EditorState.t(), InstallChangedEvent.t()) :: EditorState.t()
+  def changed(%EditorState{} = state, %InstallChangedEvent{job: nil, jobs: jobs}) do
+    %{state | feedback: Feedback.track_extension_installs(state.feedback, jobs)}
+    |> ExtensionListSource.installs_changed()
+    |> MingaEditor.schedule_render(16)
+  end
+
   def changed(%EditorState{} = state, %InstallChangedEvent{job: job, jobs: jobs}) do
     previous = Feedback.extension_install(state.feedback, job.name)
     state = %{state | feedback: Feedback.track_extension_installs(state.feedback, jobs)}

@@ -39,6 +39,19 @@ defmodule MingaEditor.ExtensionInstallWorkflowTest do
     assert state.feedback.notifications.items == []
   end
 
+  test "a restarted installer's first word replaces the installs the old one left, so the Installing count clears" do
+    ctx = start_editor("hello")
+    jobs = [job(:minga_org, :compiling), job(:minga_tools, :waiting)]
+    state = publish(ctx, hd(jobs), jobs)
+    assert Feedback.installing_extensions(state.feedback) == [:minga_org, :minga_tools]
+
+    send(ctx.editor, {:minga_event, :extension_install_changed, InstallChangedEvent.snapshot([])})
+    state = editor_state(ctx)
+
+    assert Feedback.installing_extensions(state.feedback) == []
+    assert state.feedback.notifications.items == []
+  end
+
   test "a failed install is a chip card with Retry and Show output on SPC ! keys, and no Messages button" do
     ctx = start_editor("hello")
     failed = job(:minga_org, :failed, 1, "Mix.install failed: {:failed_connect, []}")

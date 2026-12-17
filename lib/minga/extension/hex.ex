@@ -9,13 +9,14 @@ defmodule Minga.Extension.Hex do
   subsequent boots with the same extensions skip all network and compilation
   work, and a Minga upgrade that bumps `minga_sdk` triggers a fresh resolve.
 
-  ## Development launcher
+  ## Where the install runs
 
-  `Mix.install/2` cannot run inside a Mix project, and `bin/minga` runs Minga through
-  `mix minga`. In that case the install runs in a disposable OS process through
-  `Minga.Extension.HexIsolatedInstall`, which builds into Minga's data directory and appends
-  the resulting `ebin` directories to the code path without letting them shadow host modules.
-  Admission is the same in both cases.
+  `Mix.install/2` changes the whole VM while it runs: it changes the working directory, pushes a Mix project, and stops the applications it started. That is only safe before the editor exists, so only the synchronous startup install of a release runs it in this VM. Every other install runs in a disposable OS process through `Minga.Extension.HexIsolatedInstall`, which appends the resulting `ebin` directories to the code path without letting them shadow host modules:
+
+    * `bin/minga` runs Minga through `mix minga`, and `Mix.install/2` cannot run inside a Mix project, so every install there is isolated and builds into Minga's data directory.
+    * In a release, an install asked for with `isolated: true` (an install after the editor opened) builds in the child into the same directory an in-VM install of the same list uses, so `installed?/1` and the next start's in-VM install find that build.
+
+  Admission is the same in every case.
   """
 
   alias Minga.Extension.Entry
@@ -51,7 +52,7 @@ defmodule Minga.Extension.Hex do
   individually so incompatible extensions are dropped and reported by name
   while compatible extensions still install and start.
 
-  Options: `:installer` replaces the install function (tests), `:only` limits the install to the named extensions (a retry of one failed extension), and `:on_output` is called with each chunk of installer output while it runs (a background install shows it live).
+  Options: `:installer` replaces the install function (tests), `:only` limits the install to the named extensions, `:isolated` runs the install outside this VM even in a release (an install while the editor runs), and `:on_output` is called with each chunk of installer output while it runs (a background install shows it live).
   """
   @spec install_all() :: install_result()
   @spec install_all(GenServer.server()) :: install_result()
@@ -136,7 +137,7 @@ defmodule Minga.Extension.Hex do
   @doc """
   Whether every Hex extension in the registry is already built, so starting them needs no download or compile.
 
-  `Mix.install/2` caches one build per dependency list, in a directory named by a hash of the list and its options. This rebuilds that name the way Mix does for the call `install_all/2` would make (in this VM for a release, or in the isolated installer's directory under `bin/minga`) and checks that each application in the list has an `ebin` directory there. Any mismatch with Mix's own naming only ever answers `false`, which costs a background install that Mix answers from its cache; it never starts an extension that is not built. A registry with no Hex extensions is installed.
+  `Mix.install/2` caches one build per dependency list, in a directory named by a hash of the list and its options. This rebuilds that name the way Mix does for the call `install_all/2` would make (in Mix's own install directory for a release, whether the install ran in this VM at startup or in the isolated installer after the editor opened; in the isolated installer's directory under `bin/minga`) and checks that each application in the list has an `ebin` directory there. Any mismatch with Mix's own naming only ever answers `false`, which costs a background install that Mix answers from its cache; it never starts an extension that is not built. A registry with no Hex extensions is installed.
   """
   @spec installed?(GenServer.server()) :: boolean()
   def installed?(registry \\ ExtRegistry) do
@@ -148,7 +149,7 @@ defmodule Minga.Extension.Hex do
 
   @spec built?([mix_dep()]) :: boolean()
   defp built?(deps) do
-    project_dir = install_project_dir(deps, inside_mix_project?())
+    project_dir = install_project_dir(deps, build_location())
 
     Enum.all?(deps, fn dep ->
       app = Atom.to_string(elem(dep, 0))
@@ -156,15 +157,24 @@ defmodule Minga.Extension.Hex do
     end)
   end
 
-  # Mirrors `Mix.install/2`: the directory is named by the MD5 of `{deps, config, system_env, consolidate_protocols}`
-  # under a folder for this Elixir and ERTS version. The isolated installer turns protocol consolidation off.
-  @spec install_project_dir([mix_dep()], boolean()) :: String.t()
-  defp install_project_dir(deps, isolated?) do
-    {root, consolidate?} =
-      if isolated?,
-        do: {HexIsolatedInstall.default_install_dir(), false},
-        else: {in_vm_install_root(), true}
+  # Where every install in this OS process builds, whether it runs in this VM or in the isolated installer: the
+  # install root and whether protocols are consolidated, which is part of the build's name. Under `bin/minga` only the
+  # isolated installer runs, into Minga's data directory without consolidation. A release builds where an in-VM
+  # `Mix.install/2` does, so a build made in the background is the one the next start finds.
+  @spec build_location() :: {String.t(), boolean()}
+  defp build_location do
+    if inside_mix_project?(),
+      do: {HexIsolatedInstall.default_install_dir(), false},
+      else: {in_vm_install_root(), true}
+  end
 
+  @doc """
+  The directory `Mix.install/2` builds `deps` in under `root`, with protocol consolidation on or off.
+
+  It mirrors Mix: the directory is named by the MD5 of `{deps, config, system_env, consolidate_protocols}` under a folder for this Elixir and ERTS version. `installed?/1` reads it, and an isolated install with consolidation on builds into the same one an in-VM install uses.
+  """
+  @spec install_project_dir([mix_dep()], {String.t(), boolean()}) :: String.t()
+  def install_project_dir(deps, {root, consolidate?}) do
     id =
       {deps, [], [], consolidate?}
       |> :erlang.term_to_binary()
@@ -305,10 +315,21 @@ defmodule Minga.Extension.Hex do
     applications = deps |> Enum.map(&elem(&1, 0)) |> Enum.reject(&(&1 == :minga_sdk))
 
     StartupProgress.during_hex_install(applications, fn ->
-      if inside_mix_project?(),
-        do: install_isolated(deps, applications, opts),
-        else: install_in_vm(deps, opts)
+      case install_route(opts, inside_mix_project?()) do
+        :isolated -> install_isolated(deps, applications, opts)
+        :in_vm -> install_in_vm(deps, opts)
+      end
     end)
+  end
+
+  @doc """
+  Where an install runs: `:in_vm` with `Mix.install/2` in this VM, or `:isolated` in a disposable OS process.
+
+  Only a release runs it in this VM, and only for an install that did not ask for `isolated: true`: the synchronous install at startup, before the editor exists. Inside a Mix project (`bin/minga`) every install is isolated.
+  """
+  @spec install_route(keyword(), boolean()) :: :in_vm | :isolated
+  def install_route(opts, inside_mix_project?) do
+    if inside_mix_project? or Keyword.get(opts, :isolated, false), do: :isolated, else: :in_vm
   end
 
   # `Mix.install/2` refuses to run inside a Mix project, which is how the development
@@ -321,13 +342,13 @@ defmodule Minga.Extension.Hex do
 
   @spec install_isolated([mix_dep()], [atom()], keyword()) :: :ok | {:error, String.t()}
   defp install_isolated(deps, applications, opts) do
-    Log.info(
-      :config,
-      "Installing hex extensions in an isolated build (running inside a Mix project)"
-    )
+    Log.info(:config, "Installing hex extensions in an isolated build")
+    {install_dir, consolidate?} = build_location()
 
     install_opts =
       [
+        install_dir: install_dir,
+        consolidate_protocols: consolidate?,
         force: Keyword.get(opts, :force, false),
         stage_only: Keyword.get(opts, :stage_only, false)
       ] ++ Keyword.take(opts, [:on_output])

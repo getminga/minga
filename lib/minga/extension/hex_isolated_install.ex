@@ -4,7 +4,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
   `Mix.install/2` refuses to run inside a Mix project, and the development launcher (`bin/minga`) runs Minga through `mix minga`. This module runs `Mix.install/2` in a standalone OS process instead, with a dedicated install directory, and then appends the resulting dependency `ebin` directories to the host code path. Extension admission then proceeds exactly as it does after an in-VM install: `Minga.Extension.Instance.Source` starts the declared application and adopts its modules through `Minga.Extension.ArtifactAdmission`.
 
-  The child process boots with the host code path, so `use Minga.Extension` expands against the real host modules, and `minga_sdk` compiles no stub modules (its `mix.exs` detects the host). Protocol consolidation is disabled in the child because consolidated protocols would replace host modules.
+  The child process boots with the host code path, so `use Minga.Extension` expands against the real host modules, and `minga_sdk` compiles no stub modules (its `mix.exs` detects the host). Consolidated protocols never reach the host, because they would replace host modules: the child consolidates only when asked to (`:consolidate_protocols`), so its build is the one an in-VM `Mix.install/2` at the next start finds in its cache, and the consolidated directory is never admitted.
 
   The host never lets an installed dependency shadow a host module:
 
@@ -43,6 +43,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
           {:install_dir, String.t()}
           | {:force, boolean()}
           | {:stage_only, boolean()}
+          | {:consolidate_protocols, boolean()}
           | {:timeout, pos_integer()}
           | {:owner_uid, non_neg_integer()}
           | {:on_output, (String.t() -> term())}
@@ -51,6 +52,8 @@ defmodule Minga.Extension.HexIsolatedInstall do
   Installs `deps` in a disposable OS process and appends their `ebin` directories to the host code path.
 
   `extension_apps` names the declared extension applications. Returns the appended `ebin` directories.
+
+  Options: `:install_dir` (default `default_install_dir/0`), `:force`, `:stage_only` (build without touching the host code path), `:consolidate_protocols` (default `false`; `true` builds the same directory an in-VM `Mix.install/2` with the same deps uses under that install directory), `:timeout`, `:owner_uid` and `:on_output`.
   """
   @spec install([dep()], [atom()], [option()]) :: {:ok, [String.t()]} | {:error, String.t()}
   def install(deps, extension_apps, opts \\ []) when is_list(deps) and is_list(extension_apps) do
@@ -220,6 +223,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
       "deps" => encoded_deps,
       "install_dir" => install_dir,
       "force" => Keyword.get(opts, :force, false),
+      "consolidate_protocols" => Keyword.get(opts, :consolidate_protocols, false),
       "report_path" => report_path,
       "stream" => Keyword.has_key?(opts, :on_output)
     }
@@ -512,7 +516,12 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
     report =
       try do
-        install_in_child(deps, install_dir, force)
+        install_in_child(
+          deps,
+          install_dir,
+          force,
+          Map.get(request, "consolidate_protocols") == true
+        )
       rescue
         error -> {:error, Exception.message(error)}
       catch
@@ -526,9 +535,9 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
   def run_disposable(_request), do: :ok
 
-  @spec install_in_child([map()], String.t(), boolean()) ::
+  @spec install_in_child([map()], String.t(), boolean(), boolean()) ::
           {:ok, [String.t()]} | {:error, String.t()}
-  defp install_in_child(deps, install_dir, force) do
+  defp install_in_child(deps, install_dir, force, consolidate?) do
     Enum.each(@project_env, &System.delete_env/1)
     System.put_env("MIX_INSTALL_DIR", install_dir)
     {:ok, _applications} = Application.ensure_all_started(:elixir)
@@ -537,7 +546,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
     Mix.install(Enum.map(deps, &decode_dep/1),
       force: force,
-      consolidate_protocols: false,
+      consolidate_protocols: consolidate?,
       start_applications: false
     )
 

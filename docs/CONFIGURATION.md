@@ -1454,13 +1454,13 @@ When you add a Git or Hex extension that is not on disk yet, Minga does not make
 - The modeline's right side starts with "Installing 2 extensions" (a narrow window shows "Installing 2"). It counts the installs that are waiting or running and goes away when the last one finishes. Click it, or press `SPC h e l`, to see each one.
 - `SPC h e l` lists your extensions in the order your config declares them. An installed extension shows its version; one that is installing shows its stage instead: Waiting, Resolving, Downloading, Compiling, Ready or Failed. The rows change in place while the list is open, and the title counts what is installing and what failed. Press `↩` on an installing row to read the installer's output.
 - When an extension is ready, its commands, keys and panels start working, and `*Messages*` gets one line, such as "minga_org 0.4.2 installed in 8 s."
-- When an install fails, an error card says which extension failed and why in one line, with two actions: Retry (`SPC ! r`) runs only that extension's install again, and Show output (`SPC ! o`) opens `*install <name>*`, a read-only buffer with the installer's own output, in a bottom drawer. Clicking the card opens `*Messages*` on its error. A retry that succeeds says "<name> installed" in the echo line; another failure brings the card back with ×2. The failure stays in the list as a Failed row and in `*Messages*` as an Error line after you dismiss the card.
+- When an install fails, an error card says which extension failed and why in one line, with two actions: Retry (`SPC ! r`) runs that extension's install again, and Show output (`SPC ! o`) opens `*install <name>*`, a read-only buffer with the installer's own output, in a bottom drawer. Clicking the card opens `*Messages*` on its error. A retry that succeeds says "<name> installed" in the echo line; another failure brings the card back with ×2. The failure stays in the list as a Failed row and in `*Messages*` as an Error line after you dismiss the card.
 
 `SPC !` and a letter always act on the newest error card, using the letters its buttons show.
 
 Launches where every extension is already installed load them before the first frame, as before. An extension that installs in the background starts as soon as it is ready, even if it would otherwise wait for its first command, key or deferred start.
 
-One limit applies to Hex extensions in a release build: `Mix.install/2` installs one set of dependencies per Minga process. If a Hex install fails after another Hex install already succeeded in the same run, Retry reports "Restart Minga to try again"; restarting installs the set again. Under the development launcher (`bin/minga`), each install runs in its own process, so Retry works there.
+A background install never runs inside the editor's own process: each one runs in a short-lived process of its own, so Retry works as often as you need it. A Hex retry installs your whole Hex list again (packages that already downloaded come from the cache), so the next launch finds every Hex extension built and loads them before the first frame.
 
 ### Listing extensions
 

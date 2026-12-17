@@ -1117,6 +1117,12 @@ defmodule Minga.Extension.SupervisorTest do
                ExtRegistry.get(ctx.registry, :pending_install)
 
       assert is_pid(pid)
+
+      # A config reload may have started it first; activating it again is not a failure and starts nothing new.
+      assert :ok = ExtSupervisor.activate(ctx.supervisor, ctx.registry, :pending_install)
+
+      assert {:ok, %{status: :running, pid: ^pid}} =
+               ExtRegistry.get(ctx.registry, :pending_install)
     end
 
     test "start_all surfaces git clone failures with the clone reason and keeps starting later extensions",

@@ -65,7 +65,7 @@ defmodule Minga.Events do
   | `:node_upgrade_required` | `Minga.Distribution.Events.NodeUpgradeRequiredEvent` | `server_name, node, reason` |
   | `:power_thermal_state_changed` | `PowerThermalStateEvent` | `low_power?, thermal_state` |
   | `:extension_deferred_batch_complete` | `Minga.Extension.DeferredBatchCompleteEvent` | `count, failures` |
-  | `:extension_install_changed` | `Minga.Extension.InstallChangedEvent` | `job, jobs`; a background extension install moved to another stage |
+  | `:extension_install_changed` | `Minga.Extension.InstallChangedEvent` | `job, jobs`; a background extension install moved to another stage, or (`job: nil`) the installer started and says where every install stands |
 
   ## Why Registry?
 

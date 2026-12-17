@@ -105,4 +105,16 @@ defmodule Minga.Extension.HexTest do
       assert ExtHex.sdk_dep() in deps
     end
   end
+
+  describe "install_route/2" do
+    test "a release runs Mix.install in this VM only for an install that did not ask for isolation" do
+      assert ExtHex.install_route([], false) == :in_vm
+      assert ExtHex.install_route([isolated: true], false) == :isolated
+    end
+
+    test "inside a Mix project every install is isolated" do
+      assert ExtHex.install_route([], true) == :isolated
+      assert ExtHex.install_route([isolated: true], true) == :isolated
+    end
+  end
 end

@@ -2,9 +2,9 @@ defmodule Minga.Extension.BackgroundInstall do
   @moduledoc """
   Installs the extensions that were not installed when Minga started, after the editor opens, and starts each one as it finishes.
 
-  Startup leaves those extensions declared but not started (`Minga.Config.Loader.pending_installs/1`), so the first frame never waits on a download or a compile. This process then installs them one batch at a time, because `Mix.install/2` is VM-wide: every Hex extension goes in one batch, and each Git extension is its own batch. When an install finishes, the extension starts through `Minga.Extension.Supervisor.activate/4`, which adds its commands, keys and panels with no restart.
+  Startup leaves those extensions declared but not started (`Minga.Config.Loader.pending_installs/1`), so the first frame never waits on a download or a compile. This process then installs them one batch at a time: every Hex extension goes in one batch, because Mix builds the whole Hex list as one unit and the next start looks for that build, and each Git extension is its own batch. A Hex install never runs `Mix.install/2` in this VM, which would change the working directory and the Mix state of the editor while you work; it runs in a disposable OS process (`isolated: true`, see `Minga.Extension.Hex`). When an install finishes, the extension starts through `Minga.Extension.Supervisor.activate/4`, which adds its commands, keys and panels with no restart. Activation waits for a config reload in progress, and a reload leaves alone the extensions this process is still installing (`installing/1`), so the two never start the same extension.
 
-  It owns each install's `Minga.Extension.InstallJob` and the installer's output, and publishes every change as `:extension_install_changed` (`Minga.Extension.InstallChangedEvent`), so the modeline and the extensions list update by identity instead of asking. A finished install adds one line to `*Messages*`; a failed one is presented by the editor, which also records it there. `retry/2` runs one failed extension's install again, and `output_buffer/2` opens a read-only buffer, `*install <name>*`, that shows the installer's output and follows it while it runs.
+  It owns each install's `Minga.Extension.InstallJob` and the installer's output, and publishes every change as `:extension_install_changed` (`Minga.Extension.InstallChangedEvent`), so the modeline and the extensions list update by identity instead of asking. It also publishes where every install stands when it starts, so after a restart of this process the editor drops installs the old process was running. A finished install adds one line to `*Messages*`; a failed one is presented by the editor, which also records it there. `retry/2` runs a failed extension's install again, and `output_buffer/2` opens a read-only buffer, `*install <name>*`, that shows the installer's output and follows it while it runs.
 
   The work runs in a supervised task, so a slow network never blocks this process and its callers.
   """
@@ -14,6 +14,7 @@ defmodule Minga.Extension.BackgroundInstall do
   alias Minga.Extension.Entry
   alias Minga.Extension.Git
   alias Minga.Extension.Hex
+  alias Minga.Extension.HexIsolatedInstall
   alias Minga.Extension.InstallChangedEvent
   alias Minga.Extension.InstallJob
   alias Minga.Extension.InstallProgress
@@ -32,6 +33,16 @@ defmodule Minga.Extension.BackgroundInstall do
 
   @typedoc "Runs one batch, calling `report` as it goes. Replaceable in tests."
   @type runner :: (batch(), (report() -> :ok) -> term())
+
+  @typedoc """
+  What the default runner works with: the extension registry and lifecycle supervisor, and in tests `:hex_opts` for `Minga.Extension.Hex.install_all/2` (such as `:installer`) and `:ensure_cloned` in place of `Minga.Extension.Git.ensure_cloned/2`.
+  """
+  @type run_context :: %{
+          required(:registry) => term(),
+          required(:supervisor) => term(),
+          optional(:hex_opts) => keyword(),
+          optional(:ensure_cloned) => (atom(), map() -> {:ok, String.t()} | {:error, term()})
+        }
 
   # The output kept per extension; the oldest text goes first when an install prints more.
   @max_output_bytes 512 * 1024
@@ -77,7 +88,11 @@ defmodule Minga.Extension.BackgroundInstall do
   @spec jobs(GenServer.server()) :: [InstallJob.t()]
   def jobs(server \\ __MODULE__), do: GenServer.call(server, :jobs)
 
-  @doc "Runs one failed extension's install again. Any other extension's install is left as it is."
+  @doc """
+  Runs one failed extension's install again.
+
+  A Git extension clones again. A Hex extension installs the whole Hex list again, so the build is the one the next start looks for, and then only the retried extension starts; the ones already running are left as they are. Retries of several Hex extensions that are still waiting share one install.
+  """
   @spec retry(GenServer.server(), atom()) :: :ok | {:error, :not_failed}
   def retry(server \\ __MODULE__, name) when is_atom(name),
     do: GenServer.call(server, {:retry, name})
@@ -88,6 +103,10 @@ defmodule Minga.Extension.BackgroundInstall do
   @spec output_buffer(GenServer.server(), atom()) :: {:ok, pid()} | {:error, :unknown}
   def output_buffer(server \\ __MODULE__, name) when is_atom(name),
     do: GenServer.call(server, {:output_buffer, name})
+
+  @doc "The extensions whose install has not finished yet: waiting, or running. A config reload leaves them to this process."
+  @spec installing(GenServer.server()) :: [atom()]
+  def installing(server \\ __MODULE__), do: GenServer.call(server, :installing)
 
   @doc "The name of the buffer that shows `name`'s install output."
   @spec buffer_name(atom()) :: String.t()
@@ -100,20 +119,15 @@ defmodule Minga.Extension.BackgroundInstall do
   def reason_line(%InstallJob{reason: nil}), do: "The install failed."
 
   def reason_line(%InstallJob{source: source, reason: reason}) do
-    cond do
-      source == :hex and reason =~ ~r/failed_connect|nxdomain|econnrefused/ ->
-        "repo.hex.pm did not answer."
-
-      reason =~ "can only be called with the same dependencies" ->
-        "Restart Minga to try again; Hex installs one set of extensions per run."
-
-      true ->
-        reason
-        |> String.split("\n", trim: true)
-        |> Enum.map(&String.trim/1)
-        |> Enum.reject(&(&1 == "" or String.starts_with?(&1, @wrapper_lines)))
-        |> List.first("The install failed.")
-        |> String.replace_prefix("Mix.install failed: ", "")
+    if source == :hex and reason =~ ~r/failed_connect|nxdomain|econnrefused/ do
+      "repo.hex.pm did not answer."
+    else
+      reason
+      |> String.split("\n", trim: true)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == "" or String.starts_with?(&1, @wrapper_lines)))
+      |> List.first("The install failed.")
+      |> String.replace_prefix("Mix.install failed: ", "")
     end
   end
 
@@ -156,11 +170,16 @@ defmodule Minga.Extension.BackgroundInstall do
           entry.status != :running,
           do: {name, source}
 
-    {:noreply, state |> add_jobs(pending) |> run_next()}
+    state = add_jobs(state, pending)
+    {:noreply, state |> publish_all() |> run_next()}
   end
 
   @impl true
   def handle_call(:jobs, _from, state), do: {:reply, ordered_jobs(state), state}
+
+  def handle_call(:installing, _from, state) do
+    {:reply, for(job <- ordered_jobs(state), InstallJob.active?(job), do: job.name), state}
+  end
 
   def handle_call({:retry, name}, _from, state) do
     case Map.fetch(state.jobs, name) do
@@ -259,7 +278,21 @@ defmodule Minga.Extension.BackgroundInstall do
   defp batch_names({:hex, names}), do: names
   defp batch_names({:git, name}), do: [name]
 
+  # A Hex retry joins a Hex batch that is still waiting, since each Hex batch installs the whole Hex list anyway.
   @spec enqueue(state(), batch()) :: state()
+  defp enqueue(state, {:hex, names} = batch) do
+    queued = :queue.to_list(state.queue)
+
+    case Enum.find_index(queued, &match?({:hex, _names}, &1)) do
+      nil ->
+        %{state | queue: :queue.in(batch, state.queue)}
+
+      index ->
+        merged = List.update_at(queued, index, fn {:hex, waiting} -> {:hex, waiting ++ names} end)
+        %{state | queue: :queue.from_list(merged)}
+    end
+  end
+
   defp enqueue(state, batch), do: %{state | queue: :queue.in(batch, state.queue)}
 
   @spec put_job(state(), InstallJob.t()) :: state()
@@ -271,6 +304,15 @@ defmodule Minga.Extension.BackgroundInstall do
   @spec publish(state(), InstallJob.t()) :: state()
   defp publish(state, %InstallJob{} = job) do
     event = InstallChangedEvent.new(job, ordered_jobs(state))
+    Minga.Events.broadcast(:extension_install_changed, event, state.events_registry)
+    state
+  end
+
+  # Where every install stands, with no single install that moved: the first word of a process that may have replaced
+  # one that crashed, whose last word the editor still shows.
+  @spec publish_all(state()) :: state()
+  defp publish_all(state) do
+    event = InstallChangedEvent.snapshot(ordered_jobs(state))
     Minga.Events.broadcast(:extension_install_changed, event, state.events_registry)
     state
   end
@@ -489,14 +531,17 @@ defmodule Minga.Extension.BackgroundInstall do
 
   defp bind_runner(runner, _registry, _supervisor) when is_function(runner, 2), do: runner
 
+  # Mix builds the whole Hex list as one unit, and the next start looks for that build, so even a retry of one extension
+  # installs the whole list. Only the batch's own extensions are reported and started; the others already run.
   @doc false
-  @spec run_batch(batch(), (report() -> :ok), %{registry: term(), supervisor: term()}) :: :ok
+  @spec run_batch(batch(), (report() -> :ok), run_context()) :: :ok
   def run_batch({:hex, names}, report, %{registry: registry} = ctx) do
     report.({:stage, names, :resolving})
     on_output = fn chunk -> report.({:output, names, chunk}) end
+    opts = Keyword.merge(Map.get(ctx, :hex_opts, []), isolated: true, on_output: on_output)
 
     failed =
-      case Hex.install_all(registry, only: names, on_output: on_output) do
+      case Hex.install_all(registry, opts) do
         :ok -> %{}
         {_partial_or_error, failures} -> Map.new(failures, &{&1.extension, &1.reason})
       end
@@ -511,15 +556,18 @@ defmodule Minga.Extension.BackgroundInstall do
 
   def run_batch({:git, name}, report, %{registry: registry} = ctx) do
     report.({:stage, [name], :downloading})
+    ensure_cloned = Map.get(ctx, :ensure_cloned, &Git.ensure_cloned/2)
 
     with {:ok, %Entry{source: {:git, git_opts}}} <- ExtRegistry.get(registry, name),
-         :ok <- report.({:output, [name], "Cloning #{git_opts.url}\n"}),
-         {:ok, path} <- Git.ensure_cloned(name, Map.take(git_opts, [:url, :branch, :ref])) do
+         :ok <- report.({:output, [name], "Cloning #{redact(git_opts.url)}\n"}),
+         {:ok, path} <- ensure_cloned.(name, Map.take(git_opts, [:url, :branch, :ref])) do
       report.({:output, [name], "Cloned into #{path}\n"})
       activate(name, report, ctx)
     else
       {:error, reason} ->
-        report.({:output, [name], "#{reason_text(reason)}\n"})
+        # Git repeats the URL in its errors, and the reason reaches the output, the card and *Messages*.
+        reason = redact(reason_text(reason))
+        report.({:output, [name], reason <> "\n"})
         report.({:done, name, {:error, reason}})
 
       _not_git ->
@@ -527,9 +575,21 @@ defmodule Minga.Extension.BackgroundInstall do
     end
   end
 
+  # A Git URL may carry a user name and token; the installer output only ever shows the URL without them.
+  @spec redact(String.t()) :: String.t()
+  defp redact(text), do: HexIsolatedInstall.redact_url_credentials(text)
+
+  # A config reload stops, forgets and declares again every extension, so starting one in the middle of it would find it
+  # undeclared or have it stopped under it. Activation waits for the reload to finish, and holds the next one off.
   @spec activate(atom(), (report() -> :ok), map()) :: :ok
   defp activate(name, report, %{registry: registry, supervisor: supervisor}) do
     report.({:stage, [name], :compiling})
-    report.({:done, name, ExtSupervisor.activate(supervisor, registry, name)})
+
+    result =
+      Minga.Config.Loader.between_reloads(fn ->
+        ExtSupervisor.activate(supervisor, registry, name)
+      end)
+
+    report.({:done, name, result})
   end
 end

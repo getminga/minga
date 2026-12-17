@@ -42,6 +42,7 @@ defmodule Minga.Config.Loader do
   alias Minga.Config.Options
   alias Minga.Config.Writer
   alias Minga.Extension.ArtifactAdmission
+  alias Minga.Extension.BackgroundInstall
   alias Minga.Extension.ContributionCleanup
   alias Minga.Extension.InstallPlan
   alias Minga.Extension.Registry, as: ExtRegistry
@@ -52,6 +53,9 @@ defmodule Minga.Config.Loader do
   alias Minga.Project.Trust
   alias Minga.Log
   alias Minga.Telemetry.StartupProgress
+
+  # Reloads and background activations take this lock, so neither runs in the middle of a reload.
+  @reload_lock {__MODULE__, :reload}
 
   @extracted_extensions [
     {:minga_adversarial, "minga-adversarial",
@@ -382,14 +386,25 @@ defmodule Minga.Config.Loader do
   @doc "Runs a reload and reports whether the global config was evaluated."
   @spec reload_outcome(GenServer.server(), :same | {:root, String.t() | nil}) :: reload_outcome()
   def reload_outcome(server, target) do
-    Writer.set_reloading(true)
+    between_reloads(fn ->
+      Writer.set_reloading(true)
 
-    try do
-      do_reload(server, target)
-    after
-      Writer.set_reloading(false)
-    end
+      try do
+        do_reload(server, target)
+      after
+        Writer.set_reloading(false)
+      end
+    end)
   end
+
+  @doc """
+  Runs `fun` when no config reload is in progress, and holds the next reload off until it returns.
+
+  A reload stops, forgets and declares again every extension, so anything that starts an extension on its own, such as `Minga.Extension.BackgroundInstall` when an install finishes, runs through here. Reloads themselves take the same lock, so they never overlap either.
+  """
+  @spec between_reloads((-> result)) :: result when result: term()
+  def between_reloads(fun) when is_function(fun, 0),
+    do: :global.trans({@reload_lock, self()}, fun, [node()])
 
   @spec result(reload_outcome()) :: reload_result()
   defp result({:evaluated, result, _failure, _project_message}), do: result
@@ -1220,12 +1235,22 @@ defmodule Minga.Config.Loader do
   end
 
   # The split at startup: an extension that is not installed yet does not hold up the first frame. It is left
-  # declared but not started, and the background install picks it up once the editor is open.
+  # declared but not started, and the background install picks it up once the editor is open. A reload also leaves
+  # alone what the background install is still working on, even when its build is already on disk: that install
+  # starts it when it finishes, and installing or starting it here as well would race it.
   @spec pending_installs_now() :: [atom()]
   defp pending_installs_now do
     if extensions_load?() and Application.get_env(:minga, :background_extension_installs, true),
-      do: InstallPlan.missing(ExtRegistry),
+      do: Enum.uniq(InstallPlan.missing(ExtRegistry) ++ background_installing()),
       else: []
+  end
+
+  # Not running at startup, before the editor opens; nothing is installing in the background then.
+  @spec background_installing() :: [atom()]
+  defp background_installing do
+    BackgroundInstall.installing()
+  catch
+    :exit, _not_running -> []
   end
 
   @spec start_all_extensions(%{atom() => ContributionCleanup.cleanup_fun()} | nil, [atom()]) ::
