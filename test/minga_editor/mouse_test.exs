@@ -9,6 +9,7 @@ defmodule MingaEditor.MouseTest do
   alias Minga.Core.Decorations
   alias Minga.Editing.Fold.Range, as: FoldRange
   alias Minga.Mode.VisualState
+  alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Commands.Movement
   alias MingaEditor.FoldMap
   alias MingaEditor.Frontend.Capabilities
@@ -2010,6 +2011,17 @@ defmodule MingaEditor.MouseTest do
 
       assert BufferProcess.content(original) == "old text"
       assert BufferProcess.content(replacement) == "abf"
+    end
+
+    test "Shift-click extends a selection left by :normal from its original anchor" do
+      {state, buffer} = start_mouse_state("abcdef")
+      state = BufferManagement.execute_ex_command(state, {:normal, :cursor, "lvl"}, nil)
+      target = text_target(state, buffer, BufferProcess.sync_revision(buffer), {0, 5})
+      press = %{text_event(state, :press) | mods: @shift}
+      selected = Mouse.handle_text_event(state, press, target)
+      MingaEditor.KeyDispatch.handle_key(selected, ?d, 0)
+
+      assert BufferProcess.content(buffer) == "a"
     end
 
     test "Shift-click extends the same pane's selection from its original anchor" do

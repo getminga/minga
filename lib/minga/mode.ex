@@ -182,6 +182,7 @@ defmodule Minga.Mode do
         filetype: filetype,
         visual_type: visual_type,
         visual_anchor: visual_anchor,
+        anchor_source: anchor_source,
         mode_trie: mode_trie,
         leader_trie: leader_trie
       }) do
@@ -189,6 +190,7 @@ defmodule Minga.Mode do
       filetype: filetype,
       visual_type: visual_type,
       visual_anchor: visual_anchor,
+      anchor_source: anchor_source,
       mode_trie: mode_trie,
       leader_trie: leader_trie
     }
