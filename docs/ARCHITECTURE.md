@@ -1196,7 +1196,7 @@ File tools use `MingaAgent.ProjectView` to read the current buffer or project fi
 
 ### Agent conversation persistence and recovery
 
-`MingaAgent.Session` is the sole writer of a session's lossless ReqLLM continuation and its separate display transcript. Native providers receive an immutable `MingaAgent.Session.Request` snapshot and return a versioned outcome; they do not own a second mutable conversation. `MingaAgent.SessionStore` persists the completed continuation boundary, display entries and their stable identities, branches, pins, usage, provider selection, and memory snapshot together. Display-only transformations such as collapsing thinking do not alter the next request.
+`MingaAgent.Session` is the sole writer of a session's lossless ReqLLM continuation and its separate display transcript. Native providers receive an immutable `MingaAgent.Session.Request` snapshot and return a versioned outcome; they do not own a second mutable conversation. `MingaAgent.SessionStore` persists the completed continuation boundary, display entries and their stable identities, branches, pins, usage, and provider selection together. The profile's `MEMORY.md` is independent of conversation persistence. Display-only transformations such as collapsing thinking do not alter the next request.
 
 `MingaAgent.Session.Transcript` is the pure canonical display-source owner. Active
 order lives only in an Erlang `:array`; derived ID/tool occurrence indexes preserve

@@ -3,22 +3,87 @@ defmodule MingaAgent.SessionPersistenceTest do
   alias Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder
   alias Minga.Frontend.Adapter.GUI.AgentTranscriptSentState
   alias Minga.Test.Call
-  alias MingaAgent.Branch
   alias MingaAgent.ArtifactStore
   alias MingaAgent.ArtifactStore.CaptureSpec
   alias MingaAgent.ArtifactStores
+  alias MingaAgent.Branch
   alias MingaAgent.Checklist
   alias MingaAgent.DraftSnapshot
-  alias MingaAgent.TranscriptEntry
+  alias MingaAgent.Memory
   alias MingaAgent.Session.Continuation
   alias MingaAgent.Session.FileChange
-  alias MingaAgent.ToolCall
+  alias MingaAgent.Session.JobLedger.Record, as: JobRecord
+  alias MingaAgent.SessionManager
+  alias MingaAgent.SessionManager.SessionStoppedEvent
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Output.Range
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
+  alias MingaAgent.ToolCall
+  alias MingaAgent.Tools.JobOwner
+  alias MingaAgent.TranscriptEntry
   alias MingaEditor.Agent.UIState.TranscriptProjection.Index
   alias ReqLLM.Context
+
+  defmodule ClearJobBackend do
+    @moduledoc false
+    @behaviour MingaAgent.Tools.ProcessBackend
+
+    @impl true
+    def find(_pattern, _path, _opts, _exec_opts), do: {:error, "unsupported"}
+
+    @impl true
+    def grep(_pattern, _path, _opts, _exec_opts), do: {:error, "unsupported"}
+
+    @impl true
+    def shell("block", _cwd, _timeout_secs, opts) do
+      send(Keyword.fetch!(opts, :observer), {:clear_job_started, self()})
+
+      receive do
+        :release ->
+          Keyword.fetch!(opts, :on_exit_status).(0)
+          {:ok, "job finished"}
+      end
+    end
+  end
+
+  defmodule RefusingRekeyManager do
+    @moduledoc false
+    use GenServer
+
+    @spec start_link(keyword()) :: GenServer.on_start()
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+    @impl true
+    def init(opts) do
+      {:ok,
+       %{
+         observer: Keyword.fetch!(opts, :observer),
+         commit_reply: Keyword.get(opts, :commit_reply, {:error, :stale_identity_reservation})
+       }}
+    end
+
+    @impl true
+    def handle_call({:reserve_session_identity, target_id}, _from, state) do
+      {:reply, {:ok, {target_id, make_ref()}}, state}
+    end
+
+    def handle_call({:begin_session_identity_commit, _reservation}, _from, state) do
+      {:reply, {:ok, {:staged, make_ref()}}, state}
+    end
+
+    def handle_call({:finish_session_identity_commit, _staged}, _from, state) do
+      {:reply, state.commit_reply, state}
+    end
+
+    def handle_call({:abort_session_identity, reservation}, _from, state) do
+      send(state.observer, {:aborted_reservation, reservation})
+      {:reply, :ok, state}
+    end
+
+    @impl true
+    def handle_info(_msg, state), do: {:noreply, state}
+  end
 
   setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
 
@@ -377,7 +442,12 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert Session.session_id(session) == current
     end
 
-    test "load_session restores messages, model, provider metadata, and branches", %{tmp_dir: dir} do
+    test "load_session restores the conversation without replacing profile memory", %{
+      tmp_dir: dir
+    } do
+      :ok = Memory.append("Current preference", dir)
+      current_memory = Memory.read(dir)
+
       session =
         start_test_session(
           provider: Minga.Test.SessionMockProvider,
@@ -462,7 +532,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert meta.provider_name == "native"
       assert meta.turn_count == 1
       assert DateTime.to_iso8601(meta.last_message_at) == "2026-01-02T00:00:00Z"
-      assert MingaAgent.Memory.read(dir) =~ "Prefer direct answers"
+      assert Memory.read(dir) == current_memory
 
       assert {:ok, branches} = Session.list_branches(session)
       assert branches =~ "branch-1"
@@ -474,6 +544,7 @@ defmodule MingaAgent.SessionPersistenceTest do
              ]
 
       assert {:ok, saved_branch} = SessionStore.load("resumable-session", dir)
+      refute Map.has_key?(saved_branch, :memory)
 
       assert Enum.map(saved_branch.continuation.messages, & &1.role) == [
                :system,
@@ -581,7 +652,8 @@ defmodule MingaAgent.SessionPersistenceTest do
           "model_name" => "test-model",
           "provider_name" => "native",
           "messages" => [%{"type" => "user", "text" => "legacy prompt"}],
-          "usage" => %{}
+          "usage" => %{},
+          "memory" => nil
         })
       )
 
@@ -599,7 +671,8 @@ defmodule MingaAgent.SessionPersistenceTest do
       request = Session.request_copy_legacy_session(session, "legacy-session", origin)
       assert {:reply, {:ok, copied_id}} = :gen_server.wait_response(request, wait_timeout())
       assert copied_id not in [origin, "legacy-session"]
-      assert {:ok, %{title: "Legacy"}} = SessionStore.load(copied_id, dir)
+      assert {:ok, %{title: "Legacy"} = copied} = SessionStore.load(copied_id, dir)
+      refute Map.has_key?(copied, :memory)
       assert Session.session_id(session) == origin
       assert File.read!(Path.join(sessions_dir, "legacy-session.json")) == source
 
@@ -615,6 +688,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert Session.session_id(session) != "legacy-session"
       assert {:ok, imported} = SessionStore.load(Session.session_id(session), dir)
+      refute Map.has_key?(imported, :memory)
 
       assert Enum.any?(imported.messages, fn
                {:system, message, :info} ->
@@ -3635,35 +3709,36 @@ defmodule MingaAgent.SessionPersistenceTest do
         is_error: false
       })
 
-    sessions_dir = SessionStore.sessions_dir(dir)
-    backup = sessions_dir <> ".pa-blocked"
-    File.rename!(sessions_dir, backup)
-    File.write!(sessions_dir, "blocked")
+    with_save_trace(blocked_session, fn ->
+      drain_save_traces(blocked_session)
 
-    try do
-      assert {:error, {:tool_outcome_persistence_failed, _reason}} =
-               Call.call(
-                 blocked_session,
-                 {:complete_tool_effect, req.request_id, cp_id, "pa-1", result, nil, nil}
-               )
+      with_blocked_sessions_dir(dir, "pa-blocked", fn ->
+        assert {:error, {:tool_outcome_persistence_failed, _reason}} =
+                 Call.call(
+                   blocked_session,
+                   {:complete_tool_effect, req.request_id, cp_id, "pa-1", result, nil, nil}
+                 )
 
-      send_provider_event(blocked_session, %Event.Error{
-        message: "Durable tool execution failed: persistence error"
-      })
+        assert_receive {:trace, ^blocked_session, :call, {SessionStore, :save, _args}}
+        drain_save_traces(blocked_session)
 
-      send_provider_event(blocked_session, %Event.AgentEnd{usage: nil})
-    after
-      File.rm!(sessions_dir)
-      File.rename!(backup, sessions_dir)
-    end
+        send_provider_event(blocked_session, %Event.Error{
+          message: "Durable tool execution failed: persistence error"
+        })
+
+        send_provider_event(blocked_session, %Event.AgentEnd{usage: nil})
+      end)
+
+      refute_receive {:trace, ^blocked_session, :call, {SessionStore, :save, _args}}, 1_100
+    end)
 
     assert Session.status(blocked_session) == :error
     blocked_state = Call.state(blocked_session)
     refute is_nil(blocked_state.continuation.active_request)
     refute is_nil(blocked_state.continuation.tool_checkpoint)
     assert blocked_state.stopped_request_id == nil
-    assert blocked_state.persistence.timer == nil
-    assert blocked_state.persistence.retry_count == 0
+    refute_received {:agent_event, ^blocked_session, {:error, "Conversation save failed:" <> _}}
+    refute_received {:agent_event, ^blocked_session, {:resumable_boundary, _}}
 
     assert {:error, :effect_reconciliation_required} =
              Session.send_prompt(blocked_session, "still blocked")
@@ -3715,15 +3790,21 @@ defmodule MingaAgent.SessionPersistenceTest do
       invocation_key: {clean_req.request_id, clean_cp_id, "pa-clean"}
     })
 
-    send_provider_event(session, %Event.Error{message: "upstream stream closed"})
-    send_provider_event(session, %Event.AgentEnd{usage: nil})
+    with_save_trace(session, fn ->
+      drain_save_traces(session)
+      send_provider_event(session, %Event.Error{message: "upstream stream closed"})
+      send_provider_event(session, %Event.AgentEnd{usage: nil})
+      assert_receive {:trace, ^session, :call, {SessionStore, :save, _args}}
+      assert_receive {:trace, ^session, :call, {SessionStore, :save, _args}}
+      refute_receive {:trace, ^session, :call, {SessionStore, :save, _args}}, 1_100
+    end)
 
     assert Session.status(session) == :error
     settled = Call.state(session)
     assert settled.continuation.active_request == nil
     assert settled.continuation.tool_checkpoint == nil
     assert settled.stopped_request_id == nil
-    assert settled.persistence.retry_count == 0
+    refute_received {:agent_event, ^session, {:error, "Conversation save failed:" <> _}}
 
     clean_calls_by_id =
       Map.new(for {:tool_call, call} <- Session.messages(session), do: {call.id, call})
@@ -3993,6 +4074,16 @@ defmodule MingaAgent.SessionPersistenceTest do
   end
 
   defp advance_to_second_tool_group(session, prompt) do
+    {req, cp1_id, group2_messages, calls2, assistant2, args2} =
+      complete_first_tool_group(session, prompt)
+
+    assert {:ok, cp2_id} =
+             Call.call(session, {:checkpoint_tool_group, req.request_id, group2_messages, calls2})
+
+    {req, cp1_id, cp2_id, assistant2, args2}
+  end
+
+  defp complete_first_tool_group(session, prompt) do
     assert :ok = Session.send_prompt(session, prompt)
     assert_receive {:continuation_request, req}
     :ok = admit_stub_dispatch!(session, req.request_id)
@@ -4057,11 +4148,1686 @@ defmodule MingaAgent.SessionPersistenceTest do
       )
 
     group2_messages = req.messages ++ [assistant1, result1, assistant2]
+    {req, cp1_id, group2_messages, calls2, assistant2, args2}
+  end
 
-    assert {:ok, cp2_id} =
-             Call.call(session, {:checkpoint_tool_group, req.request_id, group2_messages, calls2})
+  test "FailStartToolGroup retains active request across ProviderAbort and Stop until reload recovers",
+       %{tmp_dir: dir} do
+    for interruption <- [:provider_abort, :stop_turn] do
+      %{
+        session: session,
+        session_id: session_id,
+        durable_before: durable_before,
+        trigger_failure_fn: trigger_failure_fn
+      } = prepare_fail_start_tool_group(dir)
 
-    {req, cp1_id, cp2_id, assistant2, args2}
+      verify_blocked_persistence_recovery(
+        session,
+        session_id,
+        dir,
+        durable_before,
+        nil,
+        "fail-start-#{interruption}",
+        trigger_failure_fn,
+        interruption
+      )
+
+      GenServer.stop(session, :normal)
+    end
+  end
+
+  test "FailStartToolGroup preserves active request and blocks model switches across provider death until reload",
+       %{tmp_dir: dir} do
+    %{
+      session: session,
+      session_id: session_id,
+      durable_before: durable_before,
+      trigger_failure_fn: trigger_failure_fn
+    } =
+      prepare_fail_start_tool_group(dir,
+        provider_restart_backoff_base_ms: 30_000,
+        provider_restart_backoff_max_ms: 30_000
+      )
+
+    dead_provider = Session.get_provider(session)
+    assert is_pid(dead_provider)
+
+    %{active_request: request_before, revision: rev_before} =
+      Call.state(session).continuation
+
+    record_path = Path.join(SessionStore.sessions_dir(dir), "#{session_id}.json")
+    raw_before = File.read!(record_path)
+
+    with_save_trace(session, fn ->
+      drain_save_traces(session)
+
+      with_blocked_sessions_dir(dir, "fail-start-provider-death", fn ->
+        trigger_failure_fn.()
+        assert_receive {:trace, ^session, :call, {SessionStore, :save, _args}}
+        drain_save_traces(session)
+
+        Process.exit(dead_provider, :kill)
+        assert_receive {:agent_event, ^session, {:error, "Agent provider crashed" <> _}}
+      end)
+
+      assert Call.state(session).continuation.active_request == request_before
+      assert Call.state(session).continuation.revision == rev_before
+      assert Session.status(session) == :error
+
+      {_timer_ref, token} =
+        MingaAgent.Session.ProviderLifecycle.retry_timer(Call.state(session).provider)
+
+      send(session, {:start_provider, token})
+      restarted_provider = Session.get_provider(session)
+      assert is_pid(restarted_provider)
+      assert restarted_provider != dead_provider
+      assert Session.status(session) == :error
+
+      assert {:error, :effect_reconciliation_required} =
+               Session.set_model(session, "anthropic:claude-sonnet-4-20250514")
+
+      assert {:error, :effect_reconciliation_required} = Session.set_provider(session, "native")
+
+      refute_receive {:trace, ^session, :call, {SessionStore, :save, _args}}, 1_100
+    end)
+
+    assert File.read!(record_path) == raw_before
+
+    assert_blocked_until_reload(session, session_id, dir, durable_before, nil)
+    GenServer.stop(session, :normal)
+  end
+
+  test "send_queued_input_now and checkpoint_tool_group return effect_reconciliation_required during FailStartToolGroup without promoting queued input",
+       %{tmp_dir: dir} do
+    %{
+      session: session,
+      session_id: session_id,
+      req: req,
+      durable_before: durable_before,
+      assistant: assistant,
+      calls: calls,
+      trigger_failure_fn: trigger_failure_fn
+    } = prepare_fail_start_tool_group(dir)
+
+    assert {:queued, :steering} = Session.send_prompt(session, "queued steering")
+
+    assert {:ok, %{pending: [%{identity: queued_id}]}} =
+             Session.queue_contents(session, session_id)
+
+    with_blocked_sessions_dir(dir, "fail-start-send-now", fn ->
+      trigger_failure_fn.()
+    end)
+
+    assert {:error, :effect_reconciliation_required} =
+             Session.send_queued_input_now(session, session_id, queued_id)
+
+    assert {:error, :effect_reconciliation_required} =
+             Call.call(
+               session,
+               {:checkpoint_tool_group, req.request_id, Enum.concat(req.messages, [assistant]),
+                calls}
+             )
+
+    refute_receive {:continuation_request, _req}, 50
+    assert Session.get_queued_messages(session) == {["queued steering"], []}
+
+    assert_blocked_until_reload(session, session_id, dir, durable_before, nil)
+
+    GenServer.stop(session, :normal)
+  end
+
+  test "FailNextToolGroup retains completed Group 1 checkpoint across ProviderAbort and Stop until reload recovers",
+       %{tmp_dir: dir} do
+    for interruption <- [:provider_abort, :stop_turn] do
+      session =
+        start_test_session(
+          provider: Minga.Test.SessionContinuationProvider,
+          provider_opts: [test_pid: self()],
+          session_store_dir: dir,
+          persist?: true
+        )
+
+      session_id = Session.session_id(session)
+      assert :ok = Session.subscribe(session)
+
+      {req, cp1_id, group2_messages, calls2, _assistant2, _args2} =
+        complete_first_tool_group(session, "fail next group #{interruption}")
+
+      {:ok, durable_before} = SessionStore.load(session_id, dir)
+      assert durable_before.continuation.tool_checkpoint.checkpoint_id == cp1_id
+
+      verify_blocked_persistence_recovery(
+        session,
+        session_id,
+        dir,
+        durable_before,
+        durable_before.continuation.tool_checkpoint,
+        "fail-next-#{interruption}",
+        fn ->
+          assert {:error, {:tool_checkpoint_failed, _reason}} =
+                   Call.call(
+                     session,
+                     {:checkpoint_tool_group, req.request_id, group2_messages, calls2}
+                   )
+        end,
+        interruption
+      )
+
+      GenServer.stop(session, :normal)
+    end
+  end
+
+  test "first-call effect_admission_failed retains pending checkpoint across ProviderAbort until reload recovers",
+       %{tmp_dir: dir} do
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    session_id = Session.session_id(session)
+    assert :ok = Session.subscribe(session)
+    assert :ok = Session.send_prompt(session, "fail first admission")
+    assert_receive {:continuation_request, req}
+    :ok = admit_stub_dispatch!(session, req.request_id)
+
+    args = %{"path" => "admit-fail.txt"}
+    calls = [%{tool_call_id: "admit-fail-1", name: "write_file", arguments: args}]
+
+    assistant =
+      Context.assistant("",
+        tool_calls: [ReqLLM.ToolCall.new("admit-fail-1", "write_file", JSON.encode!(args))]
+      )
+
+    assert {:ok, cp_id} =
+             Call.call(
+               session,
+               {:checkpoint_tool_group, req.request_id, Enum.concat(req.messages, [assistant]),
+                calls}
+             )
+
+    {:ok, durable_before} = SessionStore.load(session_id, dir)
+
+    assert [%{tool_call_id: "admit-fail-1", status: :pending}] =
+             durable_before.continuation.tool_checkpoint.calls
+
+    verify_blocked_persistence_recovery(
+      session,
+      session_id,
+      dir,
+      durable_before,
+      durable_before.continuation.tool_checkpoint,
+      "fail-admit",
+      fn ->
+        assert {:error, {:effect_admission_failed, _reason}} =
+                 Call.call(
+                   session,
+                   {:admit_tool_effect, req.request_id, cp_id, "admit-fail-1", "write_file", args}
+                 )
+      end,
+      :provider_abort
+    )
+
+    GenServer.stop(session, :normal)
+  end
+
+  test "concurrent Native read-only tool starts close admission request-wide after a store fault",
+       %{tmp_dir: dir} do
+    options = start_supervised!({Minga.Config.Options, name: nil}, id: make_ref())
+    assert {:ok, :none} = Minga.Config.Options.set(options, :agent_tool_approval, :none)
+    executed = :atomics.new(1, [])
+    injected = :atomics.new(1, [])
+    calls_emitted = :atomics.new(1, [])
+    test_pid = self()
+
+    probe_a = build_probe_tool("probe_a", executed)
+    probe_b = build_probe_tool("probe_b", executed)
+
+    llm_client = fn _model, messages, opts ->
+      :ok = admit_mock_request!(messages, opts)
+
+      chunks =
+        if :atomics.compare_exchange(calls_emitted, 1, 0, 1) == :ok do
+          [
+            ReqLLM.StreamChunk.tool_call("probe_a", %{}, %{id: "tc_probe_a", index: 0}),
+            ReqLLM.StreamChunk.tool_call("probe_b", %{}, %{id: "tc_probe_b", index: 1}),
+            ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
+          ]
+        else
+          send(test_pid, :unexpected_second_llm_round)
+
+          [
+            ReqLLM.StreamChunk.text("unexpected"),
+            ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+          ]
+        end
+
+      build_stream_response(chunks)
+    end
+
+    fault_injector = fn
+      :before_session_snapshot_rename ->
+        if checkpoint_exists_on_disk?(dir) and
+             :atomics.compare_exchange(injected, 1, 0, 1) == :ok do
+          {:error, :injected_admission_store_fault}
+        else
+          :ok
+        end
+
+      _point ->
+        :ok
+    end
+
+    session =
+      start_test_session(
+        provider: MingaAgent.Providers.Native,
+        persist?: true,
+        session_store_dir: dir,
+        artifact_runtime: start_artifact_runtime(dir),
+        options_server: options,
+        session_store_fault_injector: fault_injector,
+        provider_opts: [
+          provider: "openai",
+          model: MingaAgent.Test.ModelSelectionFixture.model_intent(),
+          model_resolver_opts: MingaAgent.Test.ModelSelectionFixture.resolver_opts(),
+          credential_opts: [env: %{"OPENAI_API_KEY" => "fixture-openai-key"}],
+          tools: [probe_a, probe_b],
+          tool_allowlist: :all,
+          worktree_scope?: false,
+          project_root: dir,
+          config: %MingaAgent.Config{tool_approval: :none},
+          llm_client: llm_client,
+          max_retries: 0
+        ]
+      )
+
+    session_id = Session.session_id(session)
+    assert :ok = Session.subscribe(session)
+    assert :ok = Session.send_prompt(session, "run both concurrent probes")
+    assert_receive {:agent_event, ^session, {:status_changed, :error}}
+    refute_receive :unexpected_second_llm_round, 100
+
+    assert :atomics.get(injected, 1) == 1
+    assert :atomics.get(executed, 1) == 0
+
+    state = Call.state(session)
+    assert state.tool_authority.persistence_failure != nil
+    req_id = state.continuation.active_request.request_id
+    cp_id = state.continuation.tool_checkpoint.checkpoint_id
+    assert Enum.map(state.continuation.tool_checkpoint.calls, & &1.status) == [:pending, :pending]
+
+    assert {:ok, durable} = SessionStore.load(session_id, dir)
+
+    assert Enum.map(durable.continuation.tool_checkpoint.calls, & &1.status) == [
+             :pending,
+             :pending
+           ]
+
+    assert {:error, :effect_reconciliation_required} =
+             Call.call(session, {:admit_tool_effect, req_id, cp_id, "tc_probe_a", "probe_a", %{}})
+
+    assert Call.state(session).tool_authority.persistence_failure != nil
+
+    assert :ok = Session.load_session(session, session_id)
+    assert Session.status(session) == :idle
+    assert Call.state(session).continuation.tool_checkpoint == nil
+
+    reconciled_statuses =
+      Call.state(session).continuation.messages
+      |> Enum.filter(&(&1.role == :tool))
+      |> Enum.map(& &1.metadata.minga_effect_status)
+
+    assert reconciled_statuses == [:not_executed, :not_executed]
+  end
+
+  test "Stop revokes live write and delta authority while keeping durable reload identity", %{
+    tmp_dir: dir
+  } do
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        artifact_runtime: start_artifact_runtime(dir),
+        persist?: true
+      )
+
+    session_id = Session.session_id(session)
+    assert :ok = Session.subscribe(session)
+    assert :ok = Session.send_prompt(session, "revoke authority on stop")
+    assert_receive {:continuation_request, req}
+    :ok = admit_stub_dispatch!(session, req.request_id)
+
+    args = %{"path" => "stop-auth.txt"}
+
+    calls = [
+      %{tool_call_id: "before-stop", name: "write_file", arguments: args},
+      %{tool_call_id: "after-stop", name: "write_file", arguments: args},
+      %{tool_call_id: "unadmitted-stop", name: "read_file", arguments: args}
+    ]
+
+    assistant =
+      Context.assistant("",
+        tool_calls: [
+          ReqLLM.ToolCall.new("before-stop", "write_file", JSON.encode!(args)),
+          ReqLLM.ToolCall.new("after-stop", "write_file", JSON.encode!(args)),
+          ReqLLM.ToolCall.new("unadmitted-stop", "read_file", JSON.encode!(args))
+        ]
+      )
+
+    assert {:ok, cp_id} =
+             Call.call(
+               session,
+               {:checkpoint_tool_group, req.request_id, Enum.concat(req.messages, [assistant]),
+                calls}
+             )
+
+    send_provider_event(session, %Event.AgentStart{})
+
+    send_provider_event(session, %Event.ToolStart{
+      tool_call_id: "before-stop",
+      name: "write_file",
+      args: args,
+      invocation_key: {req.request_id, cp_id, "before-stop"}
+    })
+
+    assert {:ok, _store} =
+             Call.call(
+               session,
+               {:admit_tool_effect, req.request_id, cp_id, "before-stop", "write_file", args}
+             )
+
+    result1 =
+      Context.tool_result_message("write_file", "before-stop", "committed before stop", %{
+        tool_outcome: :complete,
+        is_error: false
+      })
+
+    with_blocked_sessions_dir(dir, "before-stop-fail", fn ->
+      assert {:error, {:tool_outcome_persistence_failed, _reason}} =
+               Call.call(
+                 session,
+                 {:complete_tool_effect, req.request_id, cp_id, "before-stop", result1, nil, nil}
+               )
+    end)
+
+    assert :ok =
+             Call.call(
+               session,
+               {:complete_tool_effect, req.request_id, cp_id, "before-stop", result1, nil, nil}
+             )
+
+    state_before_stop = Call.state(session)
+    assert state_before_stop.live_request_id == req.request_id
+    assert state_before_stop.tool_authority.invocations == %{}
+
+    send_provider_event(session, %Event.ToolStart{
+      tool_call_id: "after-stop",
+      name: "write_file",
+      args: args,
+      invocation_key: {req.request_id, cp_id, "after-stop"}
+    })
+
+    assert {:ok, _store} =
+             Call.call(
+               session,
+               {:admit_tool_effect, req.request_id, cp_id, "after-stop", "write_file", args}
+             )
+
+    result2 =
+      Context.tool_result_message("write_file", "after-stop", "failed outcome", %{
+        tool_outcome: :complete,
+        is_error: false
+      })
+
+    with_blocked_sessions_dir(dir, "after-stop-fail", fn ->
+      assert {:error, {:tool_outcome_persistence_failed, _reason}} =
+               Call.call(
+                 session,
+                 {:complete_tool_effect, req.request_id, cp_id, "after-stop", result2, nil, nil}
+               )
+    end)
+
+    %{stop_target: {_, _} = stop_target} = Session.editor_snapshot(session)
+    assert {:error, :effect_reconciliation_failed} = Session.stop_turn(session, stop_target)
+    assert Session.status(session) == :error
+
+    stopped = Call.state(session)
+    assert stopped.live_request_id == nil
+    assert stopped.continuation.active_request.request_id == req.request_id
+    assert map_size(stopped.tool_authority.invocations) == 1
+
+    record_path = Path.join(SessionStore.sessions_dir(dir), "#{session_id}.json")
+    raw_at_stop = File.read!(record_path)
+
+    assert {:error, {:tool_outcome_persistence_failed, :effect_reconciliation_required}} =
+             Call.call(
+               session,
+               {:complete_tool_effect, req.request_id, cp_id, "after-stop", result2, nil, nil}
+             )
+
+    cancelled =
+      Context.tool_result_message("read_file", "unadmitted-stop", "cancelled late", %{
+        tool_outcome: :cancelled,
+        is_error: true
+      })
+
+    assert {:error, {:tool_outcome_persistence_failed, :effect_reconciliation_required}} =
+             Call.call(
+               session,
+               {:cancel_unadmitted_tool, req.request_id, cp_id, "unadmitted-stop", cancelled}
+             )
+
+    send(session, {:agent_provider_event, req.request_id, %Event.TextDelta{delta: "late-delta"}})
+    assert Call.state(session).live_request_id == nil
+    refute_receive {:agent_event, ^session, {:text_delta, "late-delta"}}, 50
+    assert File.read!(record_path) == raw_at_stop
+
+    assert :ok = Session.load_session(session, session_id)
+    assert Session.status(session) == :idle
+    assert Call.state(session).continuation.tool_checkpoint == nil
+  end
+
+  test "all composer, queue, thinking, idle reclaim, and drain writes freeze under recovery required",
+       %{tmp_dir: dir} do
+    runtime = start_artifact_runtime(dir)
+
+    for mode <- [:zero_checkpoint, :existing_checkpoint] do
+      assert_all_writes_frozen_under_recovery(dir, runtime, mode)
+    end
+  end
+
+  test "MCP Clear rejects recovery-required state and preserves state when a healthy write fails",
+       %{
+         tmp_dir: dir
+       } do
+    runtime = start_artifact_runtime(dir)
+
+    for mode <- [:zero_checkpoint, :existing_checkpoint] do
+      assert_mcp_clear_blocked_under_recovery(dir, runtime, mode)
+    end
+
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self(), notify_new_session?: true],
+        session_store_dir: dir,
+        artifact_runtime: runtime,
+        persist?: true
+      )
+
+    session_id = Session.session_id(session)
+    provider = Session.get_provider(session)
+    assert :ok = Session.subscribe(session)
+    assert :ok = Session.send_prompt(session, "keep-on-clear")
+    assert_receive {:continuation_request, req}
+
+    assert :ok =
+             Minga.Test.SessionContinuationProvider.complete(
+               provider,
+               req,
+               Enum.concat(req.messages, [Context.assistant("done")])
+             )
+
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+    assert {:user, "keep-on-clear"} in Session.messages(session)
+
+    record_path = Path.join(SessionStore.sessions_dir(dir), "#{session_id}.json")
+    raw_before = File.read!(record_path)
+
+    with_blocked_sessions_dir(dir, "mcp-clear-fail", fn ->
+      req_id = Session.request_clear_mcp_session(session, session_id)
+
+      assert {:reply, {:error, {:conversation_persistence_failed, _reason}}} =
+               :gen_server.wait_response(req_id, wait_timeout())
+    end)
+
+    assert {:user, "keep-on-clear"} in Session.messages(session)
+    assert File.read!(record_path) == raw_before
+    refute_receive :provider_new_session_called, 50
+    first_req_id = req.request_id
+    assert [%{request_id: ^first_req_id}] = Call.call(provider, :prompt_history)
+
+    assert :ok = Session.send_prompt(session, "follow up after failed clear")
+    assert_receive {:continuation_request, follow_up_req}
+
+    assert [
+             %{content: [%{text: "keep-on-clear"}]},
+             %{content: [%{text: "done"}]},
+             %{content: [%{text: "follow up after failed clear"}]}
+           ] = follow_up_req.messages
+
+    assert [_first_req, _second_req] = Call.call(provider, :prompt_history)
+
+    assert :ok =
+             Minga.Test.SessionContinuationProvider.complete(
+               provider,
+               follow_up_req,
+               Enum.concat(follow_up_req.messages, [Context.assistant("done-2")])
+             )
+
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+    # If the provider refuses new_session/1 after disk commits Clear, Session recycles the provider cleanly.
+    assert :ok = Call.call(provider, {:set_new_session_result, {:error, :provider_clear_busy}})
+    req_id_recycle = Session.request_clear_mcp_session(session, session_id)
+    assert {:reply, :ok} = :gen_server.wait_response(req_id_recycle, wait_timeout())
+
+    recycled_provider = Session.get_provider(session)
+    assert is_pid(recycled_provider) and recycled_provider != provider
+    refute Process.alive?(provider)
+    assert Call.call(recycled_provider, :prompt_history) == []
+
+    assert :ok = Session.send_prompt(session, "after recycled clear")
+    assert_receive {:continuation_request, recycled_req}
+    assert [%{role: :user, content: [%{text: "after recycled clear"}]}] = recycled_req.messages
+
+    # Native provider keeps its accumulated session_cost and conversation when pre-rename Clear fails.
+    test_pid = self()
+    native_turn = :atomics.new(1, [])
+
+    native_client = fn _model, messages, opts ->
+      :ok = admit_mock_request!(messages, opts)
+      turn = :atomics.add_get(native_turn, 1, 1)
+      send(test_pid, {:native_clear_request, turn, messages})
+
+      build_stream_response(
+        [
+          ReqLLM.StreamChunk.text("native reply #{turn}"),
+          ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+        ],
+        %{total_cost: 0.2}
+      )
+    end
+
+    native_session =
+      start_test_session(
+        provider: MingaAgent.Providers.Native,
+        persist?: true,
+        session_store_dir: dir,
+        artifact_runtime: runtime,
+        provider_opts: [
+          provider: "openai",
+          model: MingaAgent.Test.ModelSelectionFixture.model_intent(),
+          model_resolver_opts: MingaAgent.Test.ModelSelectionFixture.resolver_opts(),
+          credential_opts: [env: %{"OPENAI_API_KEY" => "fixture-openai-key"}],
+          tools: [],
+          worktree_scope?: false,
+          project_root: dir,
+          config: %MingaAgent.Config{tool_approval: :none},
+          llm_client: native_client,
+          max_retries: 0,
+          max_cost: 1.0
+        ]
+      )
+
+    native_id = Session.session_id(native_session)
+    assert :ok = Session.subscribe(native_session)
+    assert :ok = Session.send_prompt(native_session, "native keep")
+    assert_receive {:native_clear_request, 1, _messages}
+    assert_receive {:agent_event, ^native_session, {:status_changed, :idle}}
+
+    native_provider = Session.get_provider(native_session)
+    assert_in_delta Call.state(native_provider).session_cost, 0.2, 0.0001
+
+    with_blocked_sessions_dir(dir, "native-mcp-clear-fail", fn ->
+      native_req_id = Session.request_clear_mcp_session(native_session, native_id)
+
+      assert {:reply, {:error, {:conversation_persistence_failed, _reason}}} =
+               :gen_server.wait_response(native_req_id, wait_timeout())
+    end)
+
+    assert_in_delta Call.state(native_provider).session_cost, 0.2, 0.0001
+    assert :ok = Session.send_prompt(native_session, "native follow up")
+    assert_receive {:native_clear_request, 2, turn2_messages}
+    assert_receive {:agent_event, ^native_session, {:status_changed, :idle}}
+    non_system = Enum.reject(turn2_messages, &(&1.role == :system))
+
+    assert [
+             %{content: [%{text: "native keep"}]},
+             %{content: [%{text: "native reply 1"}]},
+             %{content: [%{text: "native follow up"}]}
+           ] = non_system
+
+    assert_in_delta Call.state(native_provider).session_cost, 0.4, 0.0001
+
+    # Post-rename Clear failure installs cleared state matching disk and resets the provider.
+    {armed_clear, injector_clear} = armed_after_rename_fault()
+
+    uncertain_session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self(), notify_new_session?: true],
+        session_store_dir: dir,
+        artifact_runtime: runtime,
+        session_store_fault_injector: injector_clear,
+        persist?: true
+      )
+
+    uncertain_id = Session.session_id(uncertain_session)
+    uncertain_provider = Session.get_provider(uncertain_session)
+    assert :ok = Session.subscribe(uncertain_session)
+    assert :ok = Session.send_prompt(uncertain_session, "drop on post-rename clear")
+    assert_receive {:continuation_request, uncertain_req}
+
+    assert :ok =
+             Minga.Test.SessionContinuationProvider.complete(
+               uncertain_provider,
+               uncertain_req,
+               Enum.concat(uncertain_req.messages, [Context.assistant("uncertain-done")])
+             )
+
+    assert_receive {:agent_event, ^uncertain_session, {:status_changed, :idle}}
+    :atomics.put(armed_clear, 1, 1)
+
+    uncertain_req_id = Session.request_clear_mcp_session(uncertain_session, uncertain_id)
+
+    assert {:reply, {:error, {:conversation_persistence_uncertain, :injected_post_rename_fault}}} =
+             :gen_server.wait_response(uncertain_req_id, wait_timeout())
+
+    assert_receive :provider_new_session_called
+    assert Call.call(uncertain_provider, :prompt_history) == []
+    assert {:ok, disk_cleared} = SessionStore.load(uncertain_id, dir, artifact_runtime: runtime)
+    assert disk_cleared.continuation.messages == []
+    refute {:user, "drop on post-rename clear"} in Session.messages(uncertain_session)
+
+    assert :ok = Session.send_prompt(uncertain_session, "after uncertain clear")
+    assert_receive {:continuation_request, after_uncertain_req}
+
+    assert [%{role: :user, content: [%{text: "after uncertain clear"}]}] =
+             after_uncertain_req.messages
+  end
+
+  test "refused MCP Clear preserves active background jobs and pending save timers", %{
+    tmp_dir: dir
+  } do
+    runtime = start_artifact_runtime(dir)
+
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self(), notify_new_session?: true],
+        session_store_dir: dir,
+        artifact_runtime: runtime,
+        persist?: true
+      )
+
+    session_id = Session.session_id(session)
+    provider = Session.get_provider(session)
+    assert :ok = Session.subscribe(session)
+    assert :ok = Session.send_prompt(session, "keep job alive on clear refusal")
+    assert_receive {:continuation_request, req}
+
+    assert :ok =
+             Minga.Test.SessionContinuationProvider.complete(
+               provider,
+               req,
+               Enum.concat(req.messages, [Context.assistant("done")])
+             )
+
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+    job_spec = %{command: "block", cwd: dir, background?: true, timeout_secs: 30}
+    assert {:ok, record, owner} = Session.admit_job(session, job_spec)
+
+    assert :ok =
+             JobOwner.start_background(owner, record,
+               process_backend: ClearJobBackend,
+               observer: self(),
+               capture_key: {:delivery, "clear-job", "call-1"}
+             )
+
+    assert_receive {:clear_job_started, job_task}
+    owner_ref = Process.monitor(owner)
+    job_task_ref = Process.monitor(job_task)
+
+    assert {_token, timer_ref} = Call.state(session).persistence.timer
+    assert is_integer(Process.read_timer(timer_ref))
+
+    with_blocked_sessions_dir(dir, "clear-job-refusal", fn ->
+      req_id = Session.request_clear_mcp_session(session, session_id)
+
+      assert {:reply, {:error, {:conversation_persistence_failed, _reason}}} =
+               :gen_server.wait_response(req_id, wait_timeout())
+    end)
+
+    refute_receive {:DOWN, ^owner_ref, :process, ^owner, _reason}, 50
+    refute_receive {:DOWN, ^job_task_ref, :process, ^job_task, _reason}, 50
+    refute_receive {:agent_event, ^session, {:jobs_changed, []}}, 50
+    assert Process.alive?(owner)
+    assert Process.alive?(job_task)
+    assert [%JobRecord{id: job_id, status: :running}] = Session.jobs(session)
+    assert job_id == record.id
+    assert is_integer(Process.read_timer(timer_ref))
+
+    # The surviving job still completes cleanly under the original JobOwner and wakes idle notice delivery.
+    send(job_task, :release)
+    assert_receive {:DOWN, ^job_task_ref, :process, ^job_task, :normal}
+    assert_receive {:agent_event, ^session, {:jobs_changed, []}}
+    assert {:ok, %JobRecord{status: {:terminal, :completed, 0}}} = Session.job(session, job_id)
+    assert_receive {:continuation_request, notice_req}
+
+    assert :ok =
+             Minga.Test.SessionContinuationProvider.complete(
+               provider,
+               notice_req,
+               Enum.concat(notice_req.messages, [Context.assistant("noticed")])
+             )
+
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+    # Once Clear commits, a live job is reaped and replaced as part of teardown.
+    assert {:ok, second_record, second_owner} = Session.admit_job(session, job_spec)
+
+    assert :ok =
+             JobOwner.start_background(second_owner, second_record,
+               process_backend: ClearJobBackend,
+               observer: self(),
+               capture_key: {:delivery, "clear-job", "call-2"}
+             )
+
+    assert_receive {:clear_job_started, second_task}
+    second_owner_ref = Process.monitor(second_owner)
+    second_task_ref = Process.monitor(second_task)
+
+    req_id_ok = Session.request_clear_mcp_session(session, session_id)
+    assert {:reply, :ok} = :gen_server.wait_response(req_id_ok, wait_timeout())
+
+    assert_receive {:DOWN, ^second_owner_ref, :process, ^second_owner, _reason}
+    assert_receive {:DOWN, ^second_task_ref, :process, ^second_task, _reason}
+    assert_receive {:agent_event, ^session, {:jobs_changed, []}}
+    assert Session.jobs(session) == []
+  end
+
+  test "staged reload recovery keeps durable record intact when provider restoration fails after preparation",
+       %{tmp_dir: dir} do
+    runtime = start_artifact_runtime(dir)
+
+    source =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        artifact_runtime: runtime,
+        persist?: true
+      )
+
+    session_id = Session.session_id(source)
+    assert :ok = Session.send_prompt(source, "persist interrupted tool")
+    assert_receive {:continuation_request, req}
+    :ok = admit_stub_dispatch!(source, req.request_id)
+
+    args = %{"path" => "staged-reload.txt"}
+    calls = [%{tool_call_id: "staged-1", name: "write_file", arguments: args}]
+
+    assistant =
+      Context.assistant("",
+        tool_calls: [ReqLLM.ToolCall.new("staged-1", "write_file", JSON.encode!(args))]
+      )
+
+    assert {:ok, _cp_id} =
+             Call.call(
+               source,
+               {:checkpoint_tool_group, req.request_id, Enum.concat(req.messages, [assistant]),
+                calls}
+             )
+
+    record_path = Path.join(SessionStore.sessions_dir(dir), "#{session_id}.json")
+    raw_before = File.read!(record_path)
+    GenServer.stop(source, :normal)
+
+    loader =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self(), model: "other-model-requiring-switch"],
+        session_store_dir: dir,
+        artifact_runtime: runtime,
+        persist?: true
+      )
+
+    loader_provider = Session.get_provider(loader)
+
+    assert :ok =
+             Call.call(
+               loader_provider,
+               {:set_model_result, {:error, :injected_model_restore_fault}}
+             )
+
+    assert {:error, {:provider_model_restore_failed, :injected_model_restore_fault}} =
+             Session.load_session(loader, session_id)
+
+    assert File.read!(record_path) == raw_before
+
+    assert :ok = Call.call(loader_provider, {:set_model_result, :ok})
+    assert :ok = Session.load_session(loader, session_id)
+    assert Session.status(loader) == :idle
+    assert Call.state(loader).continuation.tool_checkpoint == nil
+  end
+
+  test "post-rename checkpoint reconciliation fault during Reload switches Session, provider, and identity to match disk",
+       %{tmp_dir: dir} do
+    runtime = start_artifact_runtime(dir)
+    manager = start_test_session_manager()
+
+    {target_id, raw_target, target_record_path} =
+      save_interrupted_target_record(
+        dir,
+        runtime,
+        "post-rename-reload",
+        "claude-sonnet-4-20250514"
+      )
+
+    injector =
+      nth_rename_fault_injector(:after_session_snapshot_rename, 2, :injected_post_rename_fault)
+
+    {:ok, initial_id, loader} =
+      start_managed_loader_session(
+        manager,
+        dir,
+        runtime,
+        [test_pid: self(), model: "loader-initial-model"],
+        session_store_fault_injector: injector
+      )
+
+    assert {:error, {:checkpoint_reconciliation_uncertain, :injected_post_rename_fault}} =
+             Session.load_session(loader, target_id)
+
+    assert File.read!(target_record_path) != raw_target
+    assert Session.session_id(loader) == target_id
+    assert {:ok, ^loader} = MingaAgent.SessionManager.get_session(manager, target_id)
+    assert {:error, :not_found} = MingaAgent.SessionManager.get_session(manager, initial_id)
+    assert Session.status(loader) == :idle
+    assert Call.state(loader).continuation.tool_checkpoint == nil
+    assert Call.state(loader).provider.model_name == "claude-sonnet-4-20250514"
+
+    assert {:ok, on_disk} = SessionStore.load(target_id, dir, artifact_runtime: runtime)
+    assert on_disk.continuation.tool_checkpoint == nil
+    assert Call.state(loader).continuation.messages == on_disk.continuation.messages
+
+    assert :ok = Session.send_prompt(loader, "continue after uncertain reload")
+    assert_receive {:continuation_request, req}
+    assert Enum.any?(req.messages, &match?(%{role: :tool}, &1))
+  end
+
+  test "foreign managed record reload refuses stale reservation before clearing target checkpoint and rolls back provider model",
+       %{tmp_dir: dir} do
+    runtime = start_artifact_runtime(dir)
+    manager = start_test_session_manager()
+
+    {target_id, raw_target, target_record_path} =
+      save_interrupted_target_record(dir, runtime, "stale-reservation-target", "target-model")
+
+    {:ok, initial_id, loader} =
+      start_managed_loader_session(manager, dir, runtime,
+        test_pid: self(),
+        model: "loader-initial-model",
+        set_model_gate: self()
+      )
+
+    load_task = Task.async(fn -> Session.load_session(loader, target_id) end)
+    assert_receive {:provider_set_model_paused, provider_pid, "target-model"}
+
+    :sys.replace_state(manager, fn s ->
+      %{s | identity_reservations: %{}, identity_reservations_by_owner: %{}}
+    end)
+
+    send(provider_pid, {:release_set_model, :ok})
+
+    assert {:error, {:session_identity_commit_failed, :stale_identity_reservation}} =
+             Task.await(load_task, wait_timeout())
+
+    assert File.read!(target_record_path) == raw_target
+    assert Session.session_id(loader) == initial_id
+    assert {:ok, ^loader} = MingaAgent.SessionManager.get_session(manager, initial_id)
+    assert {:error, :not_found} = MingaAgent.SessionManager.get_session(manager, target_id)
+    assert Call.state(loader).provider.model_name == "loader-initial-model"
+    assert ["target-model", "loader-initial-model"] = Call.call(provider_pid, :set_model_calls)
+
+    assert {:ok, persisted_target} = SessionStore.load(target_id, dir, artifact_runtime: runtime)
+    assert persisted_target.continuation.tool_checkpoint != nil
+  end
+
+  test "foreign managed record reload rolls back identity and provider on pre-rename refusal",
+       %{tmp_dir: dir} do
+    runtime = start_artifact_runtime(dir)
+    manager = start_test_session_manager()
+
+    {target_id, raw_target, target_record_path} =
+      save_interrupted_target_record(dir, runtime, "pre-rename-reload-target", "target-model")
+
+    fault_injector = nth_rename_fault_injector(:before_session_snapshot_rename, 2, :disk_full)
+
+    {:ok, initial_id, loader} =
+      start_managed_loader_session(
+        manager,
+        dir,
+        runtime,
+        [test_pid: self(), model: "loader-initial-model"],
+        session_store_fault_injector: fault_injector
+      )
+
+    assert {:error, {:checkpoint_reconciliation_failed, :disk_full}} =
+             Session.load_session(loader, target_id)
+
+    assert File.read!(target_record_path) == raw_target
+    assert Session.session_id(loader) == initial_id
+    assert {:ok, ^loader} = MingaAgent.SessionManager.get_session(manager, initial_id)
+    assert {:error, :not_found} = MingaAgent.SessionManager.get_session(manager, target_id)
+    assert Call.state(loader).provider.model_name == "loader-initial-model"
+  end
+
+  test "managed reload keeps source registered and target reserved while disk write is held",
+       %{tmp_dir: dir} do
+    runtime = start_artifact_runtime(dir)
+    manager = start_test_session_manager()
+
+    {target_id, raw_target, target_record_path} =
+      save_interrupted_target_record(dir, runtime, "held-write-target", "target-model")
+
+    {paused_loader_injector, control} = held_reload_write_injector(self(), 2)
+
+    {:ok, initial_id, loader} =
+      start_managed_loader_session(
+        manager,
+        dir,
+        runtime,
+        [test_pid: self(), model: "loader-initial-model"],
+        session_store_fault_injector: paused_loader_injector
+      )
+
+    {:ok, initial_token} = SessionManager.session_token(manager, initial_id)
+    load_task = Task.async(fn -> Session.load_session(loader, target_id) end)
+    assert_receive {:reload_write_paused, writer_pid}
+
+    assert {:ok, ^loader} = SessionManager.get_session(manager, initial_id)
+    assert {:error, :not_found} = SessionManager.get_session(manager, target_id)
+    assert {:ok, ^initial_token} = SessionManager.session_token(manager, initial_id)
+    assert {:error, :not_found} = SessionManager.session_token(manager, target_id)
+    assert {:ok, ^initial_id} = SessionManager.session_id_for_pid(manager, loader)
+
+    assert {:ok, ^initial_id, ^loader} =
+             SessionManager.start_session(manager, session_id: initial_id)
+
+    assert {:ok, ^initial_id, ^loader} =
+             SessionManager.start_or_get_session(manager, initial_id, [])
+
+    assert {:error, :session_id_in_use} =
+             SessionManager.start_session(manager, session_id: target_id)
+
+    assert {:error, :session_id_in_use} =
+             SessionManager.start_or_get_session(manager, target_id, [])
+
+    send(writer_pid, {:release_reload_write, {:error, :disk_full}})
+
+    assert {:error, {:checkpoint_reconciliation_failed, :disk_full}} =
+             Task.await(load_task, wait_timeout())
+
+    assert File.read!(target_record_path) == raw_target
+    assert {:ok, ^loader} = SessionManager.get_session(manager, initial_id)
+    assert {:error, :not_found} = SessionManager.get_session(manager, target_id)
+
+    # Once rolled back, the target reservation is released so another session may claim target_id,
+    # and a later committed reload swaps source_id to the new target cleanly.
+    {commit_target_id, _raw_commit, _commit_path} =
+      save_interrupted_target_record(dir, runtime, "held-write-commit", "target-model")
+
+    :atomics.put(control, 1, 0)
+    commit_task = Task.async(fn -> Session.load_session(loader, commit_target_id) end)
+    assert_receive {:reload_write_paused, commit_writer_pid}
+    assert {:ok, ^loader} = SessionManager.get_session(manager, initial_id)
+    assert {:error, :not_found} = SessionManager.get_session(manager, commit_target_id)
+
+    assert {:error, :session_id_in_use} =
+             SessionManager.start_session(manager, session_id: commit_target_id)
+
+    send(commit_writer_pid, {:release_reload_write, :ok})
+    assert :ok = Task.await(commit_task, wait_timeout())
+
+    assert {:ok, ^loader} = SessionManager.get_session(manager, commit_target_id)
+    assert {:error, :not_found} = SessionManager.get_session(manager, initial_id)
+
+    assert {:ok, ^initial_id, replacement} =
+             SessionManager.start_session(manager, session_id: initial_id, persist?: false)
+
+    assert replacement != loader
+
+    # A concurrent stop while a reload disk write is held waits until the staged commit settles
+    # so teardown tracks the committed target ID on commit or the source ID on rollback.
+    Minga.Events.subscribe(:agent_session_stopped)
+
+    {stop_commit_injector, _stop_commit_calls} = held_reload_write_injector(self(), 2)
+
+    {stop_commit_target_id, _raw_sc, _sc_path} =
+      save_interrupted_target_record(dir, runtime, "stop-during-commit", "target-model")
+
+    {:ok, stop_commit_initial_id, stop_commit_loader} =
+      start_managed_loader_session(
+        manager,
+        dir,
+        runtime,
+        [test_pid: self(), model: "loader-initial-model"],
+        session_store_fault_injector: stop_commit_injector
+      )
+
+    commit_stop_load =
+      Task.async(fn -> Session.load_session(stop_commit_loader, stop_commit_target_id) end)
+
+    assert_receive {:reload_write_paused, stop_commit_writer}
+
+    commit_stop_task =
+      Task.async(fn -> SessionManager.stop_session(manager, stop_commit_initial_id) end)
+
+    refute_receive {:minga_event, :agent_session_stopped,
+                    %SessionStoppedEvent{pid: ^stop_commit_loader}},
+                   100
+
+    assert Process.alive?(stop_commit_loader)
+
+    send(stop_commit_writer, {:release_reload_write, :ok})
+    assert :ok = Task.await(commit_stop_load, wait_timeout())
+    assert :ok = Task.await(commit_stop_task, wait_timeout())
+
+    assert_receive {:minga_event, :agent_session_stopped,
+                    %SessionStoppedEvent{
+                      session_id: ^stop_commit_target_id,
+                      pid: ^stop_commit_loader
+                    }}
+
+    assert {:error, :not_found} = SessionManager.get_session(manager, stop_commit_initial_id)
+    assert {:error, :not_found} = SessionManager.get_session(manager, stop_commit_target_id)
+
+    {stop_abort_injector, _stop_abort_calls} = held_reload_write_injector(self(), 2)
+
+    {stop_abort_target_id, _raw_sa, _sa_path} =
+      save_interrupted_target_record(dir, runtime, "stop-during-rollback", "target-model")
+
+    {:ok, stop_abort_initial_id, stop_abort_loader} =
+      start_managed_loader_session(
+        manager,
+        dir,
+        runtime,
+        [test_pid: self(), model: "loader-initial-model"],
+        session_store_fault_injector: stop_abort_injector
+      )
+
+    abort_stop_load =
+      Task.async(fn -> Session.load_session(stop_abort_loader, stop_abort_target_id) end)
+
+    assert_receive {:reload_write_paused, stop_abort_writer}
+
+    abort_stop_task =
+      Task.async(fn -> SessionManager.stop_session(manager, stop_abort_initial_id) end)
+
+    refute_receive {:minga_event, :agent_session_stopped,
+                    %SessionStoppedEvent{pid: ^stop_abort_loader}},
+                   100
+
+    assert Process.alive?(stop_abort_loader)
+
+    send(stop_abort_writer, {:release_reload_write, {:error, :disk_full}})
+
+    assert {:error, {:checkpoint_reconciliation_failed, :disk_full}} =
+             Task.await(abort_stop_load, wait_timeout())
+
+    assert :ok = Task.await(abort_stop_task, wait_timeout())
+
+    assert_receive {:minga_event, :agent_session_stopped,
+                    %SessionStoppedEvent{
+                      session_id: ^stop_abort_initial_id,
+                      pid: ^stop_abort_loader
+                    }}
+
+    assert {:error, :not_found} = SessionManager.get_session(manager, stop_abort_initial_id)
+    assert {:error, :not_found} = SessionManager.get_session(manager, stop_abort_target_id)
+
+    # If the manager refuses finish_session_identity_commit, Session never reports :ok or installs target state.
+    refusing_manager = start_supervised!({RefusingRekeyManager, observer: self()})
+    refused_rekey_id = "refused-rekey-initial-#{System.unique_integer([:positive])}"
+
+    refused_rekey_session =
+      start_supervised!(
+        {MingaAgent.Session,
+         session_id: refused_rekey_id,
+         session_manager: refusing_manager,
+         provider: Minga.Test.SessionContinuationProvider,
+         provider_opts: [test_pid: self(), model: "loader-initial-model"],
+         session_store_dir: dir,
+         artifact_runtime: runtime,
+         persist?: true}
+      )
+
+    assert {:error, {:session_identity_commit_failed, :stale_identity_reservation}} =
+             Session.load_session(refused_rekey_session, stop_abort_target_id)
+
+    assert_receive {:aborted_reservation, {^stop_abort_target_id, _ref}}
+    assert Session.session_id(refused_rekey_session) == refused_rekey_id
+    assert Call.state(refused_rekey_session).provider.model_name == "loader-initial-model"
+  end
+
+  test "a refused reload cannot clear profile memory or undo an append during the write", %{
+    tmp_dir: dir
+  } do
+    runtime = start_artifact_runtime(dir)
+    manager = start_test_session_manager()
+    assert :ok = Memory.append("initial saved memory", dir)
+    initial_memory = Memory.read(dir)
+
+    {target_id, _raw_target, _target_path} =
+      save_interrupted_target_record(dir, runtime, "reload-with-null-memory", "target-model",
+        memory: nil
+      )
+
+    {held_injector, _calls} = held_reload_write_injector(self(), 2)
+
+    {:ok, initial_id, loader} =
+      start_managed_loader_session(
+        manager,
+        dir,
+        runtime,
+        [test_pid: self(), model: "loader-initial-model"],
+        session_store_fault_injector: held_injector
+      )
+
+    load_task = Task.async(fn -> Session.load_session(loader, target_id) end)
+    assert_receive {:reload_write_paused, writer_pid}
+
+    assert Memory.read(dir) == initial_memory
+
+    assert {:ok, "Saved to memory: concurrent append during reload"} =
+             MingaAgent.Tools.MemoryWrite.execute("concurrent append during reload", dir)
+
+    send(writer_pid, {:release_reload_write, {:error, :disk_full}})
+
+    assert {:error, {:checkpoint_reconciliation_failed, :disk_full}} =
+             Task.await(load_task, wait_timeout())
+
+    memory = Memory.read(dir)
+    assert String.starts_with?(memory, initial_memory)
+    assert memory =~ "concurrent append during reload"
+    assert Session.session_id(loader) == initial_id
+  end
+
+  test "reload provider rollback failure fences prompts until a new route or valid load recovers",
+       %{tmp_dir: dir} do
+    runtime = start_artifact_runtime(dir)
+    manager = start_test_session_manager()
+
+    {target_id, _raw_target, _target_path} =
+      save_interrupted_target_record(dir, runtime, "provider-rollback-fail", "target-model")
+
+    {clean_id, _raw_clean, _clean_path} =
+      save_interrupted_target_record(dir, runtime, "provider-rollback-recover", "recovered-model")
+
+    {:ok, initial_id, loader} =
+      start_managed_loader_session(
+        manager,
+        dir,
+        runtime,
+        [
+          test_pid: self(),
+          model: "loader-initial-model",
+          model_results: [:ok, {:error, :rollback_refused}]
+        ],
+        session_store_fault_injector:
+          nth_rename_fault_injector(:before_session_snapshot_rename, 2, :disk_full)
+      )
+
+    provider_pid = Session.get_provider(loader)
+    provider_ref = Process.monitor(provider_pid)
+
+    assert {:error,
+            {:restore_rollback_failed, {:checkpoint_reconciliation_failed, :disk_full},
+             :rollback_refused}} = Session.load_session(loader, target_id)
+
+    assert_receive {:DOWN, ^provider_ref, :process, ^provider_pid, _reason}
+    refute Process.alive?(provider_pid)
+    assert Session.get_provider(loader) == nil
+    assert Session.session_id(loader) == initial_id
+
+    assert {:error, {:provider_route_restore_failed, :rollback_refused}} =
+             Session.send_prompt(loader, "must not run on wrong target model")
+
+    assert {:error, {:provider_route_restore_failed, :rollback_refused}} =
+             Session.continue(loader)
+
+    GenServer.cast(loader, :refresh_credentials)
+    Call.state(loader)
+    assert Session.get_provider(loader) == nil
+
+    # Loading a healthy record clears the fence and restores usable conversation state.
+    assert :ok = Session.load_session(loader, clean_id)
+    assert Session.session_id(loader) == clean_id
+    assert is_pid(Session.get_provider(loader))
+
+    assert :ok = Session.send_prompt(loader, "recovered after valid load")
+    assert_receive {:continuation_request, recovered_req}
+    assert Enum.any?(recovered_req.messages, &match?(%{role: :user}, &1))
+
+    # Native provider whose model rollback fails stops its compromised process and recovers via /model.
+    native_requests = :atomics.new(1, [])
+    test_pid = self()
+
+    native_client = fn _model, messages, opts ->
+      :ok = admit_mock_request!(messages, opts)
+      count = :atomics.add_get(native_requests, 1, 1)
+      send(test_pid, {:native_rollback_request, count, messages})
+
+      build_stream_response(
+        [
+          ReqLLM.StreamChunk.text("native ok #{count}"),
+          ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+        ],
+        %{}
+      )
+    end
+
+    native_target_id = "native-rollback-target"
+    target_selection = MingaAgent.Test.ModelSelectionFixture.selection(model_id: "target-native")
+
+    {:ok, _req, target_cp} =
+      Continuation.begin_request(Continuation.new(), "req-native-t", 1, [
+        Context.user("native target prompt")
+      ])
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: native_target_id,
+                 timestamp: "2026-01-01T00:00:00Z",
+                 model_name: "openai:target-native",
+                 provider_name: "openai",
+                 model_selection: target_selection,
+                 messages: [{:user, "native target prompt"}],
+                 continuation: target_cp,
+                 usage: %MingaAgent.TurnUsage{}
+               },
+               dir,
+               artifact_runtime: runtime
+             )
+
+    target_resolver_opts =
+      MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "target-native")
+
+    initial_resolver_opts = MingaAgent.Test.ModelSelectionFixture.resolver_opts()
+
+    combined_resolver_opts =
+      Keyword.put(
+        initial_resolver_opts,
+        :models,
+        Keyword.fetch!(initial_resolver_opts, :models) ++
+          Keyword.fetch!(target_resolver_opts, :models)
+      )
+
+    native_calls = :atomics.new(1, [])
+    native_holder = :ets.new(:native_rollback_holder, [:public, :set])
+    on_exit(fn -> if :ets.info(native_holder) != :undefined, do: :ets.delete(native_holder) end)
+
+    native_injector = fn
+      :before_session_snapshot_rename ->
+        if :atomics.add_get(native_calls, 1, 1) == 2 do
+          [{:pid, pid}] = :ets.lookup(native_holder, :pid)
+          ref = Process.monitor(pid)
+          Process.exit(pid, :kill)
+
+          receive do
+            {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+          end
+
+          {:error, :disk_full}
+        else
+          :ok
+        end
+
+      _other ->
+        :ok
+    end
+
+    native_session =
+      start_test_session(
+        provider: MingaAgent.Providers.Native,
+        persist?: true,
+        session_store_dir: dir,
+        artifact_runtime: runtime,
+        session_store_fault_injector: native_injector,
+        provider_opts: [
+          provider: "openai",
+          model: MingaAgent.Test.ModelSelectionFixture.model_intent(),
+          model_resolver_opts: combined_resolver_opts,
+          credential_opts: [env: %{"OPENAI_API_KEY" => "fixture-openai-key"}],
+          tools: [],
+          worktree_scope?: false,
+          project_root: dir,
+          config: %MingaAgent.Config{tool_approval: :none},
+          llm_client: native_client,
+          max_retries: 0
+        ]
+      )
+
+    native_pid = Session.get_provider(native_session)
+    :ets.insert(native_holder, {:pid, native_pid})
+
+    assert {:error,
+            {:restore_rollback_failed, {:checkpoint_reconciliation_failed, :disk_full},
+             {:provider_unavailable, _reason}}} =
+             Session.load_session(native_session, native_target_id)
+
+    assert Session.get_provider(native_session) == nil
+
+    assert {:error, {:provider_route_restore_failed, {:provider_unavailable, _reason}}} =
+             Session.send_prompt(native_session, "fenced native prompt")
+
+    assert :atomics.get(native_requests, 1) == 0
+
+    # Picking a valid route with /model recovers the Native session cleanly.
+    assert :ok =
+             Session.set_model(
+               native_session,
+               MingaAgent.Test.ModelSelectionFixture.model_intent(),
+               wait_timeout()
+             )
+
+    assert is_pid(Session.get_provider(native_session))
+    assert :ok = Session.subscribe(native_session)
+    assert :ok = Session.send_prompt(native_session, "recovered via set_model")
+    assert_receive {:native_rollback_request, 1, _messages}
+    assert_receive {:agent_event, ^native_session, {:status_changed, :idle}}
+  end
+
+  test "post-rename faults keep uncertain checkpoints and admissions aligned with disk until reload",
+       %{tmp_dir: dir} do
+    runtime = start_artifact_runtime(dir)
+    # Part 1: Group 2 post-rename fault installs Group 2 matching disk and recovers on reload.
+    {armed_group2, injector_group2} = armed_after_rename_fault()
+
+    session_g2 =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        artifact_runtime: runtime,
+        session_store_fault_injector: injector_group2,
+        persist?: true
+      )
+
+    g2_id = Session.session_id(session_g2)
+
+    {req_g2, _cp1_id, group2_messages, calls2, assistant2, _args2} =
+      complete_first_tool_group(session_g2, "group2 uncertain")
+
+    :atomics.put(armed_group2, 1, 1)
+
+    assert {:error, {:tool_checkpoint_uncertain, :injected_post_rename_fault}} =
+             Call.call(
+               session_g2,
+               {:checkpoint_tool_group, req_g2.request_id, group2_messages, calls2}
+             )
+
+    live_g2 = Call.state(session_g2)
+    assert [%{tool_call_id: "g2-call"}] = live_g2.continuation.tool_checkpoint.calls
+
+    assert live_g2.tool_authority.persistence_failure ==
+             {:tool_checkpoint_uncertain, :injected_post_rename_fault}
+
+    assert {:ok, disk_g2} = SessionStore.load(g2_id, dir)
+    assert [%{tool_call_id: "g2-call"}] = disk_g2.continuation.tool_checkpoint.calls
+
+    assert :ok = Session.load_session(session_g2, g2_id)
+    assert Session.status(session_g2) == :idle
+
+    assert [reconciled_g2, ^assistant2 | _rest] =
+             Enum.reverse(Call.state(session_g2).continuation.messages)
+
+    assert reconciled_g2.metadata.minga_effect_status == :not_executed
+
+    # Part 2: First effect admission post-rename fault locks execution, matches disk, and recovers as indeterminate.
+    {armed_admit, injector_admit} = armed_after_rename_fault()
+
+    session_admit =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        artifact_runtime: runtime,
+        session_store_fault_injector: injector_admit,
+        persist?: true
+      )
+
+    admit_id = Session.session_id(session_admit)
+    assert :ok = Session.send_prompt(session_admit, "first admit uncertain")
+    assert_receive {:continuation_request, req_admit}
+    :ok = admit_stub_dispatch!(session_admit, req_admit.request_id)
+
+    args = %{"path" => "admit-uncertain.txt"}
+    calls = [%{tool_call_id: "admit-uncertain-1", name: "write_file", arguments: args}]
+
+    assistant =
+      Context.assistant("",
+        tool_calls: [ReqLLM.ToolCall.new("admit-uncertain-1", "write_file", JSON.encode!(args))]
+      )
+
+    assert {:ok, cp_id} =
+             Call.call(
+               session_admit,
+               {:checkpoint_tool_group, req_admit.request_id,
+                Enum.concat(req_admit.messages, [assistant]), calls}
+             )
+
+    :atomics.put(armed_admit, 1, 1)
+
+    assert {:error, {:effect_admission_uncertain, :injected_post_rename_fault}} =
+             Call.call(
+               session_admit,
+               {:admit_tool_effect, req_admit.request_id, cp_id, "admit-uncertain-1",
+                "write_file", args}
+             )
+
+    live_admit = Call.state(session_admit)
+
+    assert [%{tool_call_id: "admit-uncertain-1", status: :admitted}] =
+             live_admit.continuation.tool_checkpoint.calls
+
+    assert live_admit.tool_authority.persistence_failure ==
+             {:effect_admission_uncertain, :injected_post_rename_fault}
+
+    assert {:ok, disk_admit} = SessionStore.load(admit_id, dir)
+
+    assert [%{tool_call_id: "admit-uncertain-1", status: :admitted}] =
+             disk_admit.continuation.tool_checkpoint.calls
+
+    assert {:error, :effect_reconciliation_required} =
+             Call.call(
+               session_admit,
+               {:admit_tool_effect, req_admit.request_id, cp_id, "admit-uncertain-1",
+                "write_file", args}
+             )
+
+    assert :ok = Session.load_session(session_admit, admit_id)
+    assert Session.status(session_admit) == :idle
+
+    assert [reconciled_admit, ^assistant | _rest] =
+             Enum.reverse(Call.state(session_admit).continuation.messages)
+
+    assert reconciled_admit.metadata.minga_effect_status == :indeterminate
+  end
+
+  defp verify_blocked_persistence_recovery(
+         session,
+         session_id,
+         dir,
+         durable_before,
+         expected_checkpoint,
+         dir_suffix,
+         trigger_failure_fn,
+         interruption
+       ) do
+    record_path = Path.join(SessionStore.sessions_dir(dir), "#{session_id}.json")
+    raw_before = File.read!(record_path)
+
+    with_save_trace(session, fn ->
+      drain_save_traces(session)
+
+      with_blocked_sessions_dir(dir, dir_suffix, fn ->
+        trigger_failure_fn.()
+        assert_receive {:trace, ^session, :call, {SessionStore, :save, _args}}
+        drain_save_traces(session)
+        trigger_persistence_failure_interruption(session, interruption)
+      end)
+
+      refute_receive {:trace, ^session, :call, {SessionStore, :save, _args}}, 1_100
+      send(session, :save_session)
+      assert Session.status(session) == :error
+      refute_receive {:trace, ^session, :call, {SessionStore, :save, _args}}, 200
+    end)
+
+    assert File.read!(record_path) == raw_before
+
+    assert_blocked_until_reload(session, session_id, dir, durable_before, expected_checkpoint)
+  end
+
+  defp prepare_fail_start_tool_group(dir, session_opts \\ []) do
+    session =
+      start_test_session(
+        Keyword.merge(
+          [
+            provider: Minga.Test.SessionContinuationProvider,
+            provider_opts: [test_pid: self()],
+            session_store_dir: dir,
+            persist?: true
+          ],
+          session_opts
+        )
+      )
+
+    session_id = Session.session_id(session)
+    assert :ok = Session.subscribe(session)
+    assert :ok = Session.send_prompt(session, "fail start group")
+    assert_receive {:continuation_request, req}
+    :ok = admit_stub_dispatch!(session, req.request_id)
+
+    args = %{"path" => "start-fail.txt"}
+    calls = [%{tool_call_id: "start-fail-1", name: "write_file", arguments: args}]
+
+    assistant =
+      Context.assistant("",
+        tool_calls: [ReqLLM.ToolCall.new("start-fail-1", "write_file", JSON.encode!(args))]
+      )
+
+    {:ok, durable_before} = SessionStore.load(session_id, dir)
+    assert durable_before.continuation.tool_checkpoint == nil
+    refute is_nil(durable_before.continuation.active_request)
+
+    trigger_failure_fn = fn ->
+      assert {:error, {:tool_checkpoint_failed, _reason}} =
+               Call.call(
+                 session,
+                 {:checkpoint_tool_group, req.request_id, Enum.concat(req.messages, [assistant]),
+                  calls}
+               )
+    end
+
+    %{
+      session: session,
+      session_id: session_id,
+      req: req,
+      durable_before: durable_before,
+      assistant: assistant,
+      calls: calls,
+      trigger_failure_fn: trigger_failure_fn
+    }
+  end
+
+  defp trigger_persistence_failure_interruption(session, :provider_abort) do
+    send_provider_event(session, %Event.Error{message: "Persistence failure aborted turn."})
+    send_provider_event(session, %Event.AgentEnd{usage: nil})
+  end
+
+  defp trigger_persistence_failure_interruption(session, :stop_turn) do
+    %{stop_target: {_, _} = stop_target} = Session.editor_snapshot(session)
+    assert {:error, :effect_reconciliation_failed} = Session.stop_turn(session, stop_target)
+  end
+
+  defp with_blocked_sessions_dir(dir, suffix, fun) do
+    sessions_dir = SessionStore.sessions_dir(dir)
+    backup = "#{sessions_dir}.#{suffix}"
+    File.rename!(sessions_dir, backup)
+    File.write!(sessions_dir, "blocked")
+
+    try do
+      fun.()
+    after
+      File.rm!(sessions_dir)
+      File.rename!(backup, sessions_dir)
+    end
+  end
+
+  defp assert_blocked_until_reload(session, session_id, dir, durable_before, expected_checkpoint) do
+    refute_received {:agent_event, ^session, {:error, "Conversation save failed:" <> _}}
+    refute_received {:agent_event, ^session, {:resumable_boundary, _}}
+    refute {:system, "Stopped", :info} in Session.messages(session)
+
+    blocked = Call.state(session)
+    refute is_nil(blocked.continuation.active_request)
+    assert blocked.continuation.tool_checkpoint == expected_checkpoint
+    assert blocked.stopped_request_id == nil
+
+    assert {:ok, preserved_disk} = SessionStore.load(session_id, dir)
+
+    assert preserved_disk.continuation.active_request ==
+             durable_before.continuation.active_request
+
+    assert preserved_disk.continuation.tool_checkpoint == expected_checkpoint
+
+    assert {:error, :effect_reconciliation_required} = Session.send_prompt(session, "blocked")
+    assert {:error, :effect_reconciliation_required} = Session.continue(session)
+    assert {:error, :effect_reconciliation_required} = Session.branch_at(session, 1)
+    assert {:error, :effect_reconciliation_required} = Session.switch_branch(session, 0)
+
+    assert {:error, :effect_reconciliation_required} =
+             Session.set_model(session, "anthropic:claude-sonnet-4-20250514")
+
+    assert {:error, :effect_reconciliation_required} = Session.set_provider(session, "native")
+    assert {:error, _reason} = Session.compact(session)
+
+    rev_before = blocked.continuation.revision
+    assert :ok = Session.abort(session)
+    assert :ok = Session.abort_for_id(session, session_id)
+    assert Call.state(session).continuation.revision == rev_before
+
+    assert :ok = Session.load_session(session, session_id)
+    assert Session.status(session) == :idle
+    assert Call.state(session).continuation.active_request == nil
+    assert Call.state(session).continuation.tool_checkpoint == nil
+
+    assert {:error, "Use /model to choose a native model."} =
+             Session.set_provider(session, "native")
+
+    assert {:error, "Model switching requires the Native provider."} =
+             Session.set_model(session, "anthropic:claude-sonnet-4-20250514")
+
+    assert :ok = Session.send_prompt(session, "resumed after reload")
+    assert_receive {:continuation_request, _req}
+  end
+
+  defp with_save_trace(session, fun) do
+    trace = :trace.session_create(:"save_trace_#{System.unique_integer([:positive])}", self(), [])
+    1 = :trace.function(trace, {SessionStore, :save, 3}, true, [:global])
+    1 = :trace.process(trace, session, true, [:call])
+
+    try do
+      fun.()
+    after
+      :trace.session_destroy(trace)
+    end
+  end
+
+  defp drain_save_traces(session) do
+    receive do
+      {:trace, ^session, :call, {SessionStore, :save, _args}} -> drain_save_traces(session)
+    after
+      0 -> :ok
+    end
   end
 
   defp max_recorded_boundary_id(continuation) do
@@ -4078,6 +5844,445 @@ defmodule MingaAgent.SessionPersistenceTest do
       |> Enum.max(fn -> 0 end)
 
     max(active_max, branch_max)
+  end
+
+  defp build_probe_tool(name, executed) do
+    MingaAgent.Tool.Spec.new!(
+      source: :config,
+      name: name,
+      description: "#{name} test probe",
+      parameter_schema: %{},
+      effect: :read_only,
+      approval_level: :auto,
+      callback: fn _args ->
+        :atomics.add(executed, 1, 1)
+        {:ok, "#{name} ok"}
+      end
+    )
+  end
+
+  defp checkpoint_exists_on_disk?(dir) do
+    sessions_dir = SessionStore.sessions_dir(dir)
+
+    case File.ls(sessions_dir) do
+      {:ok, files} ->
+        Enum.any?(files, fn file ->
+          String.ends_with?(file, ".json") and
+            match?(
+              {:ok, %{"continuation" => %{"tool_checkpoint" => cp}}} when is_map(cp),
+              JSON.decode(File.read!(Path.join(sessions_dir, file)))
+            )
+        end)
+
+      _other ->
+        false
+    end
+  end
+
+  defp armed_after_rename_fault do
+    armed = :atomics.new(1, [])
+
+    injector = fn
+      :after_session_snapshot_rename ->
+        if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          {:error, :injected_post_rename_fault}
+        else
+          :ok
+        end
+
+      _point ->
+        :ok
+    end
+
+    {armed, injector}
+  end
+
+  defp setup_recovery_write_freeze_session(dir, runtime, mode) do
+    options = start_supervised!({Minga.Config.Options, name: nil}, id: make_ref())
+    assert {:ok, "low"} = Minga.Config.Options.set(options, :agent_thinking_level, "low")
+
+    writer =
+      start_supervised!(
+        {Minga.Config.Writer, name: nil, path: Path.join(dir, "gui_settings_#{mode}.exs")},
+        id: make_ref()
+      )
+
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        artifact_runtime: runtime,
+        options_server: options,
+        model_defaults: {options, writer},
+        idle_gc_timeout_ms: 60_000,
+        persist?: true
+      )
+
+    session_id = Session.session_id(session)
+    assert {:ok, _attachment} = Session.broker_attach(session, self(), :driver, true)
+    assert_receive {:agent_question_attachment, ^session, driver_receipt}
+    authority = {self(), driver_receipt}
+
+    trigger_failure_fn = trigger_mode_prep(session, mode)
+
+    draft = %DraftSnapshot{
+      text: "saved draft",
+      cursor: {0, 0},
+      attachments: [],
+      paste_blocks: []
+    }
+
+    assert {:ok, 1} = request_draft(session, session_id, {:save, 0, draft})
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "queued-one")
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "queued-two")
+    assert {:ok, queue_target} = Session.queue_target(session, session_id)
+
+    with_blocked_sessions_dir(dir, "freeze-#{mode}", trigger_failure_fn)
+
+    record_path = Path.join(SessionStore.sessions_dir(dir), "#{session_id}.json")
+    raw_before = File.read!(record_path)
+
+    %{
+      session: session,
+      session_id: session_id,
+      authority: authority,
+      draft: draft,
+      queue_target: queue_target,
+      options: options,
+      record_path: record_path,
+      raw_before: raw_before
+    }
+  end
+
+  defp trigger_mode_prep(session, :zero_checkpoint) do
+    assert :ok = Session.send_prompt(session, "freeze fail start")
+    assert_receive {:continuation_request, req}
+    :ok = admit_stub_dispatch!(session, req.request_id)
+    args = %{"path" => "freeze-zero.txt"}
+    calls = [%{tool_call_id: "freeze-z1", name: "write_file", arguments: args}]
+
+    assistant =
+      Context.assistant("",
+        tool_calls: [ReqLLM.ToolCall.new("freeze-z1", "write_file", JSON.encode!(args))]
+      )
+
+    fn ->
+      assert {:error, {:tool_checkpoint_failed, _reason}} =
+               Call.call(
+                 session,
+                 {:checkpoint_tool_group, req.request_id, Enum.concat(req.messages, [assistant]),
+                  calls}
+               )
+    end
+  end
+
+  defp trigger_mode_prep(session, :existing_checkpoint) do
+    {req, _cp1_id, group2_messages, calls2, _assistant2, _args2} =
+      complete_first_tool_group(session, "freeze fail next")
+
+    fn ->
+      assert {:error, {:tool_checkpoint_failed, _reason}} =
+               Call.call(
+                 session,
+                 {:checkpoint_tool_group, req.request_id, group2_messages, calls2}
+               )
+    end
+  end
+
+  defp assert_all_writes_frozen_under_recovery(dir, runtime, mode) do
+    ctx = setup_recovery_write_freeze_session(dir, runtime, mode)
+    session = ctx.session
+    session_id = ctx.session_id
+    authority = ctx.authority
+    draft = ctx.draft
+    target = ctx.queue_target
+
+    with_save_trace(session, fn ->
+      drain_save_traces(session)
+
+      assert_frozen_composer_and_queue_writes(session, session_id, authority, draft, target)
+
+      assert {:error, :effect_reconciliation_required} =
+               Session.set_thinking_level(session, "high")
+
+      assert {:error, :effect_reconciliation_required} = Session.cycle_thinking_level(session)
+      assert Minga.Config.Options.get(ctx.options, :agent_thinking_level) == "low"
+
+      assert {:error, :effect_reconciliation_required} =
+               Session.set_model(session, "anthropic:claude-sonnet-4-20250514")
+
+      trigger_persistence_failure_interruption(session, :stop_turn)
+      assert_frozen_composer_and_queue_writes(session, session_id, authority, draft, target)
+
+      send(session, {:session_drain, :settle, self()})
+      assert_receive {:session_drain_state, ^session_id, false}
+      refute_receive {:trace, ^session, :call, {SessionStore, :save, _args}}, 100
+      assert File.read!(ctx.record_path) == ctx.raw_before
+    end)
+
+    GenServer.stop(session, :normal)
+    assert File.read!(ctx.record_path) == ctx.raw_before
+    assert_idle_reclaim_frozen_under_recovery(dir, runtime, mode)
+  end
+
+  defp assert_frozen_composer_and_queue_writes(session, session_id, authority, draft, target) do
+    updated = %{draft | text: "mutated"}
+    token = String.duplicate("z", 24)
+
+    assert {:error, :effect_reconciliation_required} =
+             request_draft(session, session_id, {:save, 1, updated})
+
+    assert {:error, :effect_reconciliation_required} =
+             request_draft(session, session_id, {:remove_attachment, 1, updated})
+
+    assert {:error, :effect_reconciliation_required} =
+             request_draft(session, session_id, {:recall, 1, draft, :keep_running})
+
+    assert {:error, :effect_reconciliation_required} =
+             request_draft(session, session_id, {:recall_one, {1, 1}, 1, draft})
+
+    assert {:error, :effect_reconciliation_required} =
+             Session.submit_queued_draft(
+               session,
+               target,
+               :follow_up,
+               {1, token, [], "new"},
+               "new"
+             )
+
+    assert {:error, :effect_reconciliation_required} =
+             Session.send_idle_composer(session, session_id, "blocked idle direct")
+
+    assert {:reply, {:error, :effect_reconciliation_required}} =
+             :gen_server.wait_response(
+               Session.request_composer_send(session, {:idle, session_id}, "blocked idle"),
+               wait_timeout()
+             )
+
+    assert {:reply, {:error, :effect_reconciliation_required}} =
+             :gen_server.wait_response(
+               Session.request_composer_send(session, :prompt, "blocked prompt"),
+               wait_timeout()
+             )
+
+    assert {:reply, {:error, :effect_reconciliation_required}} =
+             :gen_server.wait_response(
+               Session.request_start_attached_task(session, session_id, "blocked goal", [
+                 %{path: "a.ex", label: "a", text: "hi"}
+               ]),
+               wait_timeout()
+             )
+
+    assert {:reply, {:error, :effect_reconciliation_required}} =
+             :gen_server.wait_response(
+               Session.request_admit_attached_task(session, session_id, 1, []),
+               wait_timeout()
+             )
+
+    assert {:error, :effect_reconciliation_required} =
+             Session.change_queued_input(session, session_id, {1, 1}, {:replace_text, "edited"})
+
+    assert {:error, :effect_reconciliation_required} =
+             Session.place_queued_input(session, session_id, {1, 1}, {:before, {2, 1}})
+
+    assert {:error, :effect_reconciliation_required} =
+             Session.remote_composer(
+               session,
+               session_id,
+               authority,
+               {:submit, 1, token, [], "blocked remote"}
+             )
+
+    assert {:error, :effect_reconciliation_required} =
+             Session.remote_composer(
+               session,
+               session_id,
+               authority,
+               {:queue, target, :follow_up, {1, token, [], "q"}, "q"}
+             )
+
+    assert {:error, :effect_reconciliation_required} =
+             Session.remote_composer(session, session_id, authority, {:save, 1, updated})
+
+    :ok = Session.confirm_queue_receipt(session, session_id, {1, token, :follow_up, 1})
+    assert Session.get_queued_messages(session) == {[], ["queued-one", "queued-two"]}
+    assert {:ok, 1, ^draft} = request_draft(session, session_id, :read)
+  end
+
+  defp start_blocked_mode_session(dir, runtime, mode, suffix, extra_opts \\ []) do
+    session =
+      start_test_session(
+        Keyword.merge(
+          [
+            provider: Minga.Test.SessionContinuationProvider,
+            provider_opts: [test_pid: self(), notify_new_session?: true],
+            session_store_dir: dir,
+            artifact_runtime: runtime,
+            persist?: true
+          ],
+          extra_opts
+        )
+      )
+
+    session_id = Session.session_id(session)
+    trigger_failure_fn = trigger_mode_prep(session, mode)
+    with_blocked_sessions_dir(dir, "#{suffix}-#{mode}", trigger_failure_fn)
+    record_path = Path.join(SessionStore.sessions_dir(dir), "#{session_id}.json")
+    {session, session_id, record_path, File.read!(record_path)}
+  end
+
+  defp assert_idle_reclaim_frozen_under_recovery(dir, runtime, mode) do
+    {session, _session_id, record_path, raw_before} =
+      start_blocked_mode_session(dir, runtime, mode, "idle-reclaim", idle_gc_timeout_ms: 60_000)
+
+    assert :ok = Session.subscribe(session)
+    trigger_persistence_failure_interruption(session, :stop_turn)
+
+    with_save_trace(session, fn ->
+      drain_save_traces(session)
+      mon = Process.monitor(session)
+      assert :ok = Session.unsubscribe(session, self())
+
+      timer_ref =
+        MingaAgent.Session.SubscriberLifecycle.reclaim_timer(
+          Call.state(session).subscriber_lifecycle
+        )
+
+      refute is_nil(timer_ref)
+      send(session, {:timeout, timer_ref, :idle_gc})
+      assert_receive {:DOWN, ^mon, :process, ^session, :normal}
+      refute_receive {:trace, ^session, :call, {SessionStore, :save, _args}}, 100
+    end)
+
+    assert File.read!(record_path) == raw_before
+  end
+
+  defp assert_mcp_clear_blocked_under_recovery(dir, runtime, mode) do
+    {session, session_id, record_path, raw_before} =
+      start_blocked_mode_session(dir, runtime, mode, "mcp-blocked")
+
+    req_id = Session.request_clear_mcp_session(session, session_id)
+
+    assert {:reply, {:error, :effect_reconciliation_required}} =
+             :gen_server.wait_response(req_id, wait_timeout())
+
+    refute_receive :provider_new_session_called, 50
+    assert File.read!(record_path) == raw_before
+    GenServer.stop(session, :normal)
+  end
+
+  defp start_test_session_manager do
+    session_supervisor =
+      start_supervised!({DynamicSupervisor, strategy: :one_for_one}, id: make_ref())
+
+    {:ok, manager} = SessionManager.start_link(name: nil, session_supervisor: session_supervisor)
+    Process.unlink(manager)
+    on_exit(fn -> cleanup_test_session_manager(manager) end)
+    manager
+  end
+
+  defp cleanup_test_session_manager(manager) do
+    if Process.alive?(manager) do
+      for %{id: id} <- SessionManager.list_sessions(manager) do
+        SessionManager.stop_session(manager, id)
+      end
+
+      GenServer.stop(manager)
+    end
+  end
+
+  defp save_interrupted_target_record(dir, runtime, record_id, model_name, extra \\ []) do
+    {:ok, request, continuation} =
+      Continuation.begin_request(Continuation.new(), "req-#{record_id}", 1, [
+        Context.user("interrupted prompt #{record_id}")
+      ])
+
+    args = %{"path" => "#{record_id}.txt"}
+    call_id = "call-#{record_id}"
+
+    assistant =
+      Context.assistant("",
+        tool_calls: [ReqLLM.ToolCall.new(call_id, "write_file", JSON.encode!(args))]
+      )
+
+    {:ok, _cp_id, checkpointed} =
+      Continuation.checkpoint_tool_group(
+        admit_continuation_dispatch(continuation, request.request_id),
+        request.request_id,
+        Enum.concat(request.messages, [assistant]),
+        [%{tool_call_id: call_id, name: "write_file", arguments: args}]
+      )
+
+    record =
+      %{
+        id: record_id,
+        timestamp: "2026-01-01T00:00:00Z",
+        model_name: model_name,
+        provider_name: "stub",
+        messages: [{:user, "interrupted prompt #{record_id}"}],
+        continuation: checkpointed,
+        usage: %MingaAgent.TurnUsage{}
+      }
+      |> Map.merge(Map.new(extra))
+
+    assert :ok = SessionStore.save(record, dir, artifact_runtime: runtime)
+    record_path = Path.join(SessionStore.sessions_dir(dir), "#{record_id}.json")
+    {record_id, File.read!(record_path), record_path}
+  end
+
+  defp start_managed_loader_session(manager, dir, runtime, provider_opts, extra_opts \\ []) do
+    opts =
+      Keyword.merge(
+        [
+          provider: Minga.Test.SessionContinuationProvider,
+          provider_opts: provider_opts,
+          session_store_dir: dir,
+          artifact_runtime: runtime,
+          persist?: true
+        ],
+        extra_opts
+      )
+
+    MingaAgent.SessionManager.start_session(manager, opts)
+  end
+
+  defp held_reload_write_injector(test_pid, target_attempt) do
+    calls = :atomics.new(1, [])
+
+    injector = fn
+      :before_session_snapshot_rename ->
+        if :atomics.add_get(calls, 1, 1) == target_attempt do
+          send(test_pid, {:reload_write_paused, self()})
+
+          receive do
+            {:release_reload_write, result} -> result
+          end
+        else
+          :ok
+        end
+
+      _other ->
+        :ok
+    end
+
+    {injector, calls}
+  end
+
+  defp nth_rename_fault_injector(hook, target_attempt, error_reason) do
+    calls = :atomics.new(1, [])
+
+    fn
+      ^hook ->
+        if :atomics.add_get(calls, 1, 1) == target_attempt do
+          {:error, error_reason}
+        else
+          :ok
+        end
+
+      _point ->
+        :ok
+    end
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)

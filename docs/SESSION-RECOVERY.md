@@ -28,7 +28,9 @@ An older readable conversation without a draft starts at revision zero. A draft-
 
 `MingaAgent.Session` owns two related records. The display transcript contains stable entry IDs, user-visible tool calls, thinking, usage, branches, and pins. The provider continuation contains the exact ReqLLM messages used for the next model request, including inline attachment bytes, grouped tool calls and results, reasoning details, and provider-native content.
 
-After a turn completes, Session persists the continuation boundary, transcript, branch boundaries, pins, provider selection, usage, and memory snapshot together. Reopening the saved session restores that boundary. Collapsing tool output or thinking changes only the display transcript; it does not rewrite the next model request.
+After a turn completes, Session persists the continuation boundary, transcript, branch boundaries, pins, provider selection, and usage together. Reopening the saved session restores that boundary. Collapsing tool output or thinking changes only the display transcript; it does not rewrite the next model request.
+
+`MEMORY.md` belongs to your profile, not to a conversation. Reopening an older conversation neither restores nor clears that file, so it keeps the changes you made since the conversation was saved.
 
 Adjacent native tool turns use the completed assistant ReqLLM message, not reconstructed display text. Ordered content, supported provider blocks and reasoning signatures, and the original tool-call group and IDs reach the next request through the selected transport's encoder. Text, thinking, tool progress, and usage are separate projections. A cancelled or malformed response is incomplete and never becomes a successful assistant turn.
 
