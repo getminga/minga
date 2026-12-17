@@ -1300,6 +1300,9 @@ package final class CommandDispatcher {
         case .guiQuickfixDrawer(let drawer):
             guiState.quickfixDrawerState.update(drawer)
 
+        case .guiInstallOutputDrawer(let drawer):
+            guiState.installOutputDrawerState.update(drawer)
+
         case .guiTheme(let slots):
             guiState.replaceTheme(slots: slots)
             let tc = guiState.themeColors

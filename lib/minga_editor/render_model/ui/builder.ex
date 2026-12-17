@@ -66,6 +66,8 @@ defmodule MingaEditor.RenderModel.UI.Builder do
       tasks_drawer: ctx.intent.frame.tasks_drawer || Minga.RenderModel.UI.TasksDrawer.hidden(),
       diagnostics_drawer: ctx.intent.frame.diagnostics_drawer,
       quickfix_drawer: ctx.intent.frame.quickfix_drawer,
+      install_output_drawer:
+        ctx.intent.frame.install_output_drawer || RenderModel.UI.InstallOutputDrawer.hidden(),
       task_review: ctx.workspace.task_review,
       output_drawer: ctx.intent.frame.output_drawer || RenderModel.UI.OutputDrawer.hidden(),
       extension_overlay: ExtensionOverlayBuilder.build(ctx),

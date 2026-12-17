@@ -850,6 +850,14 @@ public struct ContentView<EditorSurface: View>: View {
                     )
                 }
 
+                if input.installOutputDrawerState.drawer.offer != 0 {
+                    InstallOutputDrawerView(
+                        state: input.installOutputDrawerState,
+                        sendAction: translatedAction(FrontendActionComposition.outbound),
+                        availableHeight: rightPaneHeight
+                    )
+                }
+
                 if input.outputDrawerState.presentation != nil {
                     OutputDrawerView(
                         state: input.outputDrawerState,

@@ -51,7 +51,9 @@ use crate::gutter::{GutterLayout, LineNumberStyle};
 use crate::keys::CommitOwner;
 use crate::surface::SurfaceKind;
 
+mod install_output_drawer;
 mod output_drawer;
+pub use install_output_drawer::InstallOutputDrawer;
 pub use output_drawer::OutputDrawer;
 mod sidebar;
 
@@ -158,6 +160,7 @@ pub struct Chrome {
     last_input_seq: u32,
     tasks_drawer: Option<Arc<GuiTasksDrawer>>,
     output_drawer: Option<Arc<OutputDrawer>>,
+    install_output_drawer: Option<Arc<InstallOutputDrawer>>,
     surface_layout: Option<Arc<GuiSurfaceLayout>>,
     agent_queue: Option<Arc<GuiAgentQueue>>,
     agent_help: Option<Arc<GuiAgentHelp>>,
@@ -512,6 +515,11 @@ impl Chrome {
         self.output_drawer.as_ref()
     }
 
+    /// The committed Show output run for one extension install, shared until another drawer command.
+    pub fn install_output_drawer(&self) -> Option<&Arc<InstallOutputDrawer>> {
+        self.install_output_drawer.as_ref()
+    }
+
     pub fn surface_layout(&self) -> Option<&GuiSurfaceLayout> {
         self.surface_layout.as_deref()
     }
@@ -843,6 +851,15 @@ impl Chrome {
                         .open
                         .insert(SurfaceKind::OutputDrawer, chrome.output_drawer.is_some());
                 }
+                Command::GuiInstallOutputDrawer(drawer) => {
+                    chrome.install_output_drawer =
+                        InstallOutputDrawer::stage(chrome.install_output_drawer.as_deref(), drawer)
+                            .map(Arc::new);
+                    chrome.open.insert(
+                        SurfaceKind::InstallOutputDrawer,
+                        chrome.install_output_drawer.is_some(),
+                    );
+                }
                 Command::GuiActMenu(menu) => {
                     check_act_menu(menu)?;
                     let open = menu.visible != 0;
@@ -1165,8 +1182,8 @@ fn precheck_frame_limits(
 
 /// The largest `gui_focus_owner` responder: `3`, the inline edit field.
 const MAX_FOCUS_RESPONDER: u8 = 3;
-/// The largest `gui_focus_owner` surface the protocol names (`19`, quickfix).
-const MAX_FOCUS_SURFACE: u8 = 19;
+/// The largest `gui_focus_owner` surface the protocol names (`20`, Show output for an extension install).
+const MAX_FOCUS_SURFACE: u8 = 20;
 /// The first surface (`16`, the act menu) that only the editor view responder may own.
 const FIRST_EDITOR_VIEW_SURFACE: u8 = 16;
 /// The largest `gui_search_state` status: `3`, failed.

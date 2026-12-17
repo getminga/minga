@@ -36,7 +36,7 @@ package extension GUIFrameImpact {
         case .guiNotifications, .guiExtensionRuntime, .protocolError:
             return .windowOverlay
 
-        case .guiEditTimeline, .guiDiagnosticsDrawer, .guiQuickfixDrawer:
+        case .guiEditTimeline, .guiDiagnosticsDrawer, .guiQuickfixDrawer, .guiInstallOutputDrawer:
             return .shell
 
         case .guiAgentChat, .guiEmptyState:
@@ -601,7 +601,8 @@ struct PreparedFrameTransactionBuilder {
                 trimFront: Int(trimFront), baseCount: Int(baseCount), messages: messages, child: true
             )
 
-        case .guiOutputDrawer, .guiExtensionRuntime, .guiDiagnosticsDrawer, .guiQuickfixDrawer:
+        case .guiOutputDrawer, .guiExtensionRuntime, .guiDiagnosticsDrawer, .guiQuickfixDrawer,
+             .guiInstallOutputDrawer:
             // Appends, upserts and same-offer retains depend on earlier payloads in the frame.
             stageAppending(command, weight: resourceWeight, domain: .chrome)
 
@@ -1126,6 +1127,7 @@ private extension RenderCommand {
         case .guiFileLocationAction: 73
         case .guiDiagnosticsDrawer: 74
         case .guiQuickfixDrawer: 75
+        case .guiInstallOutputDrawer: 80
         case .guiDropResult: 78
         case .resetProbe: 79
         }

@@ -3176,4 +3176,26 @@ struct BackgroundExtensionInstallChromeTests {
         #expect(chips.opensMessages)
         #expect(!plain.opensMessages)
     }
+
+    @Test("Show output keeps its lines across a run, replaces the growing line, and starts over on a new run")
+    func installOutputDrawerRetainsLines() {
+        func drawer(offer: UInt64, replace: Bool, _ lines: [(UInt32, String)]) -> Wire.InstallOutputDrawer {
+            Wire.InstallOutputDrawer(
+                offer: offer, focused: true, title: "minga_org", state: 1, stateLabel: "Compiling",
+                footer: "install output", hints: [], failingID: 0, cursorID: 0, follow: true,
+                replaceLines: replace, lines: lines.map { Wire.InstallOutputLine(id: $0.0, text: $0.1) }
+            )
+        }
+        let state = InstallOutputDrawerState()
+
+        state.update(drawer(offer: 7, replace: true, [(1, "Resolving"), (2, "==> minga")]))
+        state.update(drawer(offer: 7, replace: false, [(2, "==> minga_org"), (3, "Compiling 4 files")]))
+        #expect(state.drawer.lines.map(\.text) == ["Resolving", "==> minga_org", "Compiling 4 files"])
+
+        state.update(drawer(offer: 6, replace: false, [(4, "stale")]))
+        #expect(state.drawer.offer == 7)
+
+        state.update(drawer(offer: 8, replace: true, []))
+        #expect(state.drawer.lines.isEmpty)
+    }
 }

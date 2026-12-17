@@ -7,7 +7,6 @@ defmodule MingaEditor.Commands.Extensions do
 
   alias Minga.Extension.BackgroundInstall
   alias Minga.Mode.ExtensionConfirmState
-  alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Commands.Help
   alias MingaEditor.FocusOwner
   alias MingaEditor.Handlers.Notifications
@@ -56,27 +55,29 @@ defmodule MingaEditor.Commands.Extensions do
   """
   @spec retry_install(state(), atom()) :: state()
   def retry_install(state, name) when is_atom(name) do
-    case installer_call(state, &BackgroundInstall.retry(&1, name)) do
-      :ok -> Notifications.retire_extension_install_failure(state, name)
-      {:error, :not_failed} -> NoticeWorkflow.publish(state, "#{name} is not waiting for a retry")
-      :not_running -> NoticeWorkflow.publish(state, "Extension installs are not running")
-    end
+    {_result, state} = request_retry(state, name)
+    state
   end
 
-  @doc "Opens `*install <name>*`, the read-only buffer with the extension's installer output, in a bottom drawer."
-  @spec show_install_output(state(), atom()) :: state()
-  def show_install_output(state, name) when is_atom(name) do
-    case installer_call(state, &BackgroundInstall.output_buffer(&1, name)) do
-      {:ok, buffer} ->
-        BufferManagement.show_special_buffer(state, BackgroundInstall.buffer_name(name), buffer)
+  @doc "Retries `name`'s failed install and says whether the installer started it over, telling you why when it did not."
+  @spec request_retry(state(), atom()) :: {:ok | :error, state()}
+  def request_retry(state, name) when is_atom(name) do
+    case installer_call(state, &BackgroundInstall.retry(&1, name)) do
+      :ok ->
+        {:ok, Notifications.retire_extension_install_failure(state, name)}
 
-      {:error, :unknown} ->
-        NoticeWorkflow.publish(state, "#{name} did not install in the background")
+      {:error, :not_failed} ->
+        {:error, NoticeWorkflow.publish(state, "#{name} is not waiting for a retry")}
 
       :not_running ->
-        NoticeWorkflow.publish(state, "Extension installs are not running")
+        {:error, NoticeWorkflow.publish(state, "Extension installs are not running")}
     end
   end
+
+  @doc "Opens Show output: the bottom drawer with the extension's installer output, live while it runs."
+  @spec show_install_output(state(), atom()) :: state()
+  def show_install_output(state, name) when is_atom(name),
+    do: MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.open(state, name)
 
   # The installer answers at once: retry only queues the install, and the output buffer already exists.
   @spec installer_call(state(), (GenServer.server() -> result)) :: result | :not_running

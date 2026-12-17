@@ -125,6 +125,8 @@ extension OutboundAction {
             return .guiAction(GUI_ACTION_DIAGNOSTICS_DRAWER_ACTION, kind: kind, u64s: [offer, row])
         case .quickfixDrawerAction(let offer, let kind, let row):
             return .guiAction(GUI_ACTION_QUICKFIX_DRAWER_ACTION, kind: kind, u32s: [row], u64s: [offer])
+        case .installOutputDrawerAction(let offer, let kind, let line):
+            return .guiAction(GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION, kind: kind, u32s: [line], u64s: [offer])
         case .outputDrawerAction(let offer, let stream, let intent):
             return intent.wireMessage(offer: offer, streamInstance: stream)
         case .agentNotificationOpen(let alert):

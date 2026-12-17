@@ -529,6 +529,61 @@ public enum Wire {
         )
     }
 
+    /// One line of an extension's install output. Its id is its line number in the run, starting at 1.
+    public struct InstallOutputLine: Identifiable, Equatable, Sendable {
+        public let id: UInt32
+        public let text: String
+
+        public init(id: UInt32, text: String) {
+            self.id = id
+            self.text = text
+        }
+    }
+
+    /// One committed Show output drawer update (`gui_install_output_drawer`). The offer names one run of one install,
+    /// so a retry is a new offer. Without `replaceLines` the lines are the run's newest: a line whose id the frontend
+    /// already holds replaces it, the rest append.
+    public struct InstallOutputDrawer: Equatable, Sendable {
+        public let offer: UInt64
+        public let focused: Bool
+        public let title: String
+        /// The design-token state byte (`SpineState(wire:)`), 0 for none.
+        public let state: UInt8
+        public let stateLabel: String
+        public let footer: String
+        public let hints: [TasksDrawer.Hint]
+        public let failingID: UInt32
+        public let cursorID: UInt32
+        public let follow: Bool
+        public let replaceLines: Bool
+        public var lines: [InstallOutputLine]
+
+        public init(
+            offer: UInt64, focused: Bool, title: String, state: UInt8, stateLabel: String, footer: String,
+            hints: [TasksDrawer.Hint], failingID: UInt32, cursorID: UInt32, follow: Bool,
+            replaceLines: Bool, lines: [InstallOutputLine]
+        ) {
+            self.offer = offer
+            self.focused = focused
+            self.title = title
+            self.state = state
+            self.stateLabel = stateLabel
+            self.footer = footer
+            self.hints = hints
+            self.failingID = failingID
+            self.cursorID = cursorID
+            self.follow = follow
+            self.replaceLines = replaceLines
+            self.lines = lines
+        }
+
+        /// A hidden drawer that retains no lines.
+        public static let hidden = InstallOutputDrawer(
+            offer: 0, focused: false, title: "", state: 0, stateLabel: "", footer: "", hints: [],
+            failingID: 0, cursorID: 0, follow: true, replaceLines: true, lines: []
+        )
+    }
+
     /// Rendered log text and row identity; source authority never leaves the editor.
     public struct OutputDrawerRow: Identifiable, Equatable, Sendable {
         public let id: UInt32

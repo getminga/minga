@@ -9,6 +9,7 @@ defmodule MingaEditor.ExtensionInstallWorkflow do
   alias Minga.Extension.InstallChangedEvent
   alias Minga.Extension.InstallJob
   alias MingaEditor.Handlers.Notifications
+  alias MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Feedback
@@ -35,6 +36,7 @@ defmodule MingaEditor.ExtensionInstallWorkflow do
 
     state
     |> present(previous, job)
+    |> InstallOutputDrawerWorkflow.install_changed(job)
     |> ExtensionListSource.installs_changed()
     |> MingaEditor.schedule_render(16)
   end

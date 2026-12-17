@@ -166,6 +166,30 @@ func decodeGUIDiagnosticsDrawerCommand(data: Data, rest: Int) throws -> (RenderC
     return (.guiDiagnosticsDrawer(drawer), 5 + payloadLength)
 }
 
+func decodeGUIInstallOutputDrawerCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
+    guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }
+    let payloadLength = Int(try readU32(data, rest))
+    let start = rest + 4
+    let end = start + payloadLength
+    guard end <= data.count else { throw ProtocolDecodeError.malformed }
+    let (fields, next) = try GeneratedProtocol.decodeGuiInstallOutputDrawerFields(data, start, end)
+    guard next == end, fields.replaceLines <= 1, fields.follow <= 1,
+          zip(fields.lines, fields.lines.dropFirst()).allSatisfy({ $0.id < $1.id }),
+          fields.lines.allSatisfy({ $0.id > 0 }) else {
+        throw ProtocolDecodeError.malformed
+    }
+    try FrameDecodeAccounting.reserve(.arrayEntries, fields.lines.count)
+    let drawer = Wire.InstallOutputDrawer(
+        offer: fields.offer, focused: fields.focused != 0, title: fields.title, state: fields.state,
+        stateLabel: fields.stateLabel, footer: fields.footer,
+        hints: fields.hints.map { Wire.TasksDrawer.Hint(key: $0.key, label: $0.label) },
+        failingID: fields.failingID, cursorID: fields.cursorID, follow: fields.follow != 0,
+        replaceLines: fields.replaceLines != 0,
+        lines: fields.lines.map { Wire.InstallOutputLine(id: $0.id, text: $0.text) }
+    )
+    return (.guiInstallOutputDrawer(drawer), 5 + payloadLength)
+}
+
 func decodeGUIQuickfixDrawerCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
     guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }
     let payloadLength = Int(try readU32(data, rest))

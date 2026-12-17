@@ -144,6 +144,7 @@ public enum RenderCommand: Sendable {
     case guiDiagnosticsDrawer(Wire.DiagnosticsDrawer)
     case guiOutputDrawer(Wire.OutputDrawer)
     case guiQuickfixDrawer(Wire.QuickfixDrawer)
+    case guiInstallOutputDrawer(Wire.InstallOutputDrawer)
     /// Resident agent-chat transcript stream (0x86, #2654). `mode` is 0=full_replace, 1=append.
     /// `truncated` marks older messages sitting outside the resident byte-cap window. On append,
     /// `trimFront` messages are first evicted from the store front, then over the remainder
@@ -590,6 +591,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiGitStatus: return (nil, try coreOwnedGitStatusCommandSize(data: data, rest: rest))
     case .guiDiagnosticsDrawer: return try decodeGUIDiagnosticsDrawerCommand(data: data, rest: rest)
     case .guiQuickfixDrawer: return try decodeGUIQuickfixDrawerCommand(data: data, rest: rest)
+    case .guiInstallOutputDrawer: return try decodeGUIInstallOutputDrawerCommand(data: data, rest: rest)
     case .guiOutputDrawer: return try decodeGUIOutputDrawerCommand(data: data, rest: rest)
     case .guiEditTimeline: return try decodeGUIEditTimelineCommand(data: data, rest: rest)
     case .guiExtensionOverlay: return try decodeGUIExtensionOverlayCommand(data: data, rest: rest)

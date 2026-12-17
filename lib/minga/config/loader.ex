@@ -1782,8 +1782,7 @@ defmodule Minga.Config.Loader do
       Rule.new("*Warnings*", side: :bottom, size: {:percent, 30}, focus: false),
       Rule.new("*Messages*", side: :bottom, size: {:percent, 25}, focus: false, auto_close: true),
       Rule.new("*Help*", side: :bottom, size: {:percent, 40}, focus: true),
-      Rule.new("*Comparison*", side: :bottom, size: {:percent, 40}, focus: true),
-      Rule.new(~r/^\*install .+\*$/, side: :bottom, size: {:percent, 30}, focus: true)
+      Rule.new("*Comparison*", side: :bottom, size: {:percent, 40}, focus: true)
     ]
 
     Enum.each(defaults, &PopupRegistry.register/1)

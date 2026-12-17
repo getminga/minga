@@ -65,10 +65,44 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
           )
         ]
       ),
-      Entry.pending(
-        "settings.extensions.install_output",
-        5792,
-        "Show output opens *install <name>* in a bottom drawer, but the drawer's header (name and state), its r retry key and the tinted failing line are not built"
+      Entry.built("settings.extensions.install_output",
+        start: [
+          extensions: [minga_knowledge_graph: :hex],
+          extension_installs: [
+            pending: [:minga_knowledge_graph],
+            script: ExtensionFixtures.failed_install_script()
+          ]
+        ],
+        # Show output on the failed install's card.
+        reach: "1 SPC ! o",
+        recognize: &install_output?/1,
+        checks: [
+          Check.new(
+            "the header names the extension and its failed state, and the footer offers r retry and q close",
+            fn model ->
+              drawer = model.ui.install_output_drawer
+              assert drawer.title == "minga_knowledge_graph"
+              assert {drawer.state, drawer.state_label} == {:failed, "Failed"}
+              assert drawer.footer == "install output"
+              assert drawer.hints == [{"r", "retry"}, {"q", "close"}]
+              assert match?(%{surface: :install_output}, model.focus)
+              model
+            end
+          ),
+          Check.new(
+            "the installer's own lines, with the failing line tinted and the cursor starting on it",
+            fn model ->
+              drawer = model.ui.install_output_drawer
+              lines = Tuple.to_list(drawer.lines)
+              assert hd(lines) == "Resolving Hex dependencies..."
+              assert drawer.failing != nil
+              assert Enum.at(lines, drawer.failing - 1) =~ "** (Mix) httpc request failed"
+              assert drawer.cursor == drawer.failing
+              refute drawer.follow?
+              model
+            end
+          )
+        ]
       ),
       Entry.built("settings.extensions.none",
         reach: "1 SPC h e l",
@@ -116,6 +150,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
     do: Model.picker_empty_title(model) == nil and match?([_ | _], extension_rows(model))
 
   defp extensions_list?(%Model{}), do: false
+
+  @spec install_output?(Model.t()) :: boolean()
+  defp install_output?(%Model{ui: %{install_output_drawer: %{offer: offer, title: title}}})
+       when offer > 0,
+       do: title == "minga_knowledge_graph"
+
+  defp install_output?(%Model{}), do: false
 
   @spec installing_rows?(Model.t()) :: boolean()
   defp installing_rows?(model), do: Enum.any?(extension_rows(model), &(elem(&1, 2) != ""))

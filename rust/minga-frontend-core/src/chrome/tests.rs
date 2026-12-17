@@ -17,14 +17,14 @@ use minga_wire::generated::enums::{
 use minga_wire::generated::messages::{
     ActMenuRow, CompletionItem, GuiActMenu, GuiAgentChatHeader, GuiAgentChatPaneTarget,
     GuiAgentQueue, GuiCompletion, GuiFocusOwner, GuiGutter, GuiGutterAuthorship,
-    GuiGutterDiagnosticOverview, GuiGutterResident, GuiGutterWindow, GuiOutputDrawer, GuiPicker,
-    GuiPickerHeader, GuiPickerQuery, GuiSearchState, GuiStatusBarReview, GuiSubagentPeek,
-    GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel,
-    GuiWindowContentAccessibility, GuiWindowContentFileIcon, GuiWindowContentFileIdentity,
-    GuiWindowContentReviewSource, GuiWindowRowsDeltaHeader, GutterDiagnosticMark, GutterEntry,
-    GutterReviewMark, OutputDrawerRow, PaneFileIcon, PaneFileIdentity, PaneReviewSource,
-    PickerItem, Rect, SubagentPeekPane, SurfacePlacement, TaskReviewField, TaskReviewFold,
-    TaskReviewNode, WhichKeyPanelEntry,
+    GuiGutterDiagnosticOverview, GuiGutterResident, GuiGutterWindow, GuiInstallOutputDrawer,
+    GuiOutputDrawer, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiSearchState,
+    GuiStatusBarReview, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
+    GuiWhichKeyPanel, GuiWindowContentAccessibility, GuiWindowContentFileIcon,
+    GuiWindowContentFileIdentity, GuiWindowContentReviewSource, GuiWindowRowsDeltaHeader,
+    GutterDiagnosticMark, GutterEntry, GutterReviewMark, InstallOutputLine, OutputDrawerRow,
+    PaneFileIcon, PaneFileIdentity, PaneReviewSource, PickerItem, Rect, SubagentPeekPane,
+    SurfacePlacement, TaskReviewField, TaskReviewFold, TaskReviewNode, WhichKeyPanelEntry,
 };
 use minga_wire::hand::agent_conversation::{
     MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
@@ -1370,6 +1370,125 @@ fn tasks_drawer_is_stored_retained_hidden_and_cleared_on_keyframe() {
 }
 
 #[test]
+fn install_output_drawer_replaces_the_growing_line_appends_the_rest_and_starts_over_on_a_new_run() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let lines = |lines: &[(u32, &str)]| {
+        lines
+            .iter()
+            .map(|&(id, text)| InstallOutputLine {
+                id,
+                text: text.as_bytes().to_vec(),
+            })
+            .collect()
+    };
+    let texts = |chrome: &Chrome| {
+        chrome
+            .install_output_drawer()
+            .unwrap()
+            .lines
+            .iter()
+            .map(|line| String::from_utf8(line.text.clone()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let run = GuiInstallOutputDrawer {
+        offer: 7,
+        focused: 1,
+        title: b"minga_org".to_vec(),
+        state: 1,
+        state_label: b"Compiling".to_vec(),
+        footer: b"install output".to_vec(),
+        follow: 1,
+        replace_lines: 1,
+        lines: lines(&[(1, "Resolving"), (2, "==> minga")]),
+        ..GuiInstallOutputDrawer::default()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiInstallOutputDrawer(run.clone()),
+            ],
+        ),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::InstallOutputDrawer));
+
+    let growing = GuiInstallOutputDrawer {
+        replace_lines: 0,
+        lines: lines(&[(2, "==> minga_org"), (3, "Compiling 4 files")]),
+        ..run.clone()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(2, vec![Command::GuiInstallOutputDrawer(growing)]),
+    )
+    .unwrap();
+    assert_eq!(
+        texts(&chrome),
+        ["Resolving", "==> minga_org", "Compiling 4 files"]
+    );
+    assert_eq!(
+        chrome.install_output_drawer().unwrap().line_index(3),
+        Some(2)
+    );
+    assert!(
+        chrome
+            .install_output_drawer()
+            .unwrap()
+            .presentation
+            .lines
+            .is_empty()
+    );
+
+    let stale = GuiInstallOutputDrawer {
+        offer: 8,
+        replace_lines: 0,
+        lines: lines(&[(4, "stale")]),
+        ..run.clone()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(3, vec![Command::GuiInstallOutputDrawer(stale)]),
+    )
+    .unwrap();
+    assert!(chrome.install_output_drawer().is_none());
+    assert!(!chrome.is_open(SurfaceKind::InstallOutputDrawer));
+
+    let retry = GuiInstallOutputDrawer {
+        offer: 9,
+        lines: lines(&[(1, "Resolving")]),
+        ..run
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(4, vec![Command::GuiInstallOutputDrawer(retry)]),
+    )
+    .unwrap();
+    assert_eq!(texts(&chrome), ["Resolving"]);
+
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            5,
+            vec![Command::GuiInstallOutputDrawer(
+                GuiInstallOutputDrawer::default(),
+            )],
+        ),
+    )
+    .unwrap();
+    assert!(chrome.install_output_drawer().is_none());
+    assert!(!chrome.is_open(SurfaceKind::InstallOutputDrawer));
+}
+
+#[test]
 fn output_drawer_retains_only_matching_rows_and_replaces_or_hides_on_frame_changes() {
     let mut model = Model::new();
     let mut chrome = Chrome::default();
@@ -2419,7 +2538,7 @@ fn search(status: u8) -> Command {
 
 #[test]
 fn a_focus_owner_the_protocol_does_not_name_refuses_the_frame() {
-    for (responder, surface) in [(4, 0), (0, 20), (1, 16), (2, 19)] {
+    for (responder, surface) in [(4, 0), (0, 21), (1, 16), (2, 19), (1, 20)] {
         let mut model = Model::new();
         let refused = stage(
             &mut model,
@@ -2432,7 +2551,7 @@ fn a_focus_owner_the_protocol_does_not_name_refuses_the_frame() {
             "responder {responder} surface {surface}"
         );
     }
-    for (responder, surface) in [(3, 15), (0, 16), (0, 19)] {
+    for (responder, surface) in [(3, 15), (0, 16), (0, 19), (0, 20)] {
         let mut model = Model::new();
         let staged = stage(
             &mut model,

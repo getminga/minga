@@ -590,6 +590,8 @@ struct SwiftRustDifferentialTests {
                     setSurface(&nextMask, .diagnosticsDrawer, open: drawer.offer != 0)
                 case .guiQuickfixDrawer(let drawer):
                     setSurface(&nextMask, .quickfixDrawer, open: drawer.offer != 0)
+                case .guiInstallOutputDrawer(let drawer):
+                    setSurface(&nextMask, .installOutputDrawer, open: drawer.offer != 0)
                 case .guiOutputDrawer(let drawer):
                     setSurface(&nextMask, .outputDrawer, open: drawer.offer != 0)
                 case .guiAgentChat(let visible, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
@@ -1662,7 +1664,8 @@ struct SwiftRustDifferentialTests {
         // Values the protocol does not name refuse the frame and change nothing; the editor view alone may own surfaces from the act menu on.
         for (label, bad) in [
             ("responder 4", Self.guiFocusOwnerCmd(responder: 4, surface: 0, windowID: 1, generation: 0)),
-            ("surface 20", Self.guiFocusOwnerCmd(responder: 0, surface: 20, windowID: 1, generation: 0)),
+            ("surface 21", Self.guiFocusOwnerCmd(responder: 0, surface: 21, windowID: 1, generation: 0)),
+            ("picker query on Show output", Self.guiFocusOwnerCmd(responder: 1, surface: 20, windowID: 1, generation: 0)),
             ("picker query on the act menu", Self.guiFocusOwnerCmd(responder: 1, surface: 16, windowID: 1, generation: 0)),
             ("inline edit on quickfix", Self.guiFocusOwnerCmd(responder: 3, surface: 19, windowID: 1, generation: 0)),
             ("search status 4", Self.guiSearchStateCmd(active: true, matchCount: 0, currentIndex: 0, flags: 0, query: Data(), sessionID: 1, ackEditSeq: 0, status: 4)),
