@@ -14,6 +14,32 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
   defp whichkey(ctx), do: Runtime.state(editor_state(ctx).shell_runtime).whichkey
   defp shown_path(ctx), do: WhichKey.path(whichkey(ctx))
 
+  test "Escape forgets the count before a Normal-mode leader sequence" do
+    ctx = start_editor("one\ntwo\nthree\nfour\nfive")
+
+    send_keys_sync(ctx, "3 <Esc>dd")
+
+    assert buffer_content(ctx) == "two\nthree\nfour\nfive"
+  end
+
+  test "Escape forgets the count before a Visual-mode leader without leaving Visual mode" do
+    ctx = start_editor("one\ntwo\nthree\nfour\nfive")
+
+    send_keys_sync(ctx, "V3 <Esc>")
+    assert editor_mode(ctx) == :visual
+
+    send_keys_sync(ctx, "jd")
+    assert buffer_content(ctx) == "three\nfour\nfive"
+  end
+
+  test "Escape closes an uncounted leader sequence and leaves the next command independent" do
+    ctx = start_editor("one\ntwo\nthree")
+
+    send_keys_sync(ctx, " f<Esc>dd")
+
+    assert buffer_content(ctx) == "two\nthree"
+  end
+
   test "the mode pill opens top-level which-key at once, without waiting for the pause" do
     ctx = start_editor("hello")
 
