@@ -10233,17 +10233,18 @@ defmodule MingaAgent.Session do
 
   @spec release_job_admission(state(), JobRecord.id(), JobRecord.epoch()) :: state()
   defp release_job_admission(state, job_id, epoch) do
-    if JobLedger.current_report?(state.job_ledger, job_id, epoch) do
-      case Enum.find(state.job_admissions, fn {_ref, id} -> id == job_id end) do
-        {ref, _id} ->
-          Process.demonitor(ref, [:flush])
-          %{state | job_admissions: Map.delete(state.job_admissions, ref)}
-
-        nil ->
-          state
+    admission =
+      if JobLedger.current_report?(state.job_ledger, job_id, epoch) do
+        Enum.find(state.job_admissions, fn {_ref, id} -> id == job_id end)
       end
-    else
-      state
+
+    case admission do
+      {ref, _id} ->
+        Process.demonitor(ref, [:flush])
+        %{state | job_admissions: Map.delete(state.job_admissions, ref)}
+
+      nil ->
+        state
     end
   end
 
