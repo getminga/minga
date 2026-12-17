@@ -1979,6 +1979,10 @@ defmodule Minga.Test.Storyboard.Session do
     ^source = EditorCase.editor_state(ctx).last_conversation
     goal = conversation[:prompt]
 
+    # This scenario asserts approval-card behavior, so opt into the beta explicitly.
+    options_server = EditorCase.editor_state(ctx).interaction.options_server
+    {:ok, _} = Minga.Config.Options.set(options_server, :agent_tool_approval, :destructive)
+
     Call.replace_state(ctx.editor, fn state ->
       {next, _row, _conversation} =
         TaskWorkflow.admit(state, goal, model: UIState.model_selection(state.workspace.agent_ui))
