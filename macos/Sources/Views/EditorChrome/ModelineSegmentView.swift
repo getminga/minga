@@ -356,17 +356,18 @@ struct FailureMark: View {
 
     var body: some View {
         Canvas { context, size in
-            let unit = min(size.width, size.height) / 16
+            let side = min(size.width, size.height)
             let x = size.width / 2
             let y = size.height / 2
-            let radius = 6.4 * unit
-            let arm = 2.1 * unit
+            // The SVG's 16-unit geometry expressed as fractions of the mark's side.
+            let radius = side * 0.4
+            let arm = side * 0.13125
             var mark = Path(ellipseIn: CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius))
             mark.move(to: CGPoint(x: x - arm, y: y - arm))
             mark.addLine(to: CGPoint(x: x + arm, y: y + arm))
             mark.move(to: CGPoint(x: x + arm, y: y - arm))
             mark.addLine(to: CGPoint(x: x - arm, y: y + arm))
-            context.stroke(mark, with: .color(color), style: StrokeStyle(lineWidth: 1.7 * unit, lineCap: .round))
+            context.stroke(mark, with: .color(color), style: StrokeStyle(lineWidth: side * 0.10625, lineCap: .round))
         }
     }
 }
