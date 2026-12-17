@@ -618,6 +618,17 @@ impl Shell {
         };
         self.storyboard_stats.borrow_mut().frames_committed += 1;
         *self.chrome.borrow_mut() = staged.chrome;
+        #[cfg(feature = "visible-response")]
+        if let Delivery::Frame(frame) = &item {
+            minga_gtk::response::commit(
+                frame.begin.generation,
+                frame.begin.frame_seq,
+                frame.commit.input_seq,
+                self.chrome
+                    .borrow()
+                    .is_open(minga_gtk::surface::SurfaceKind::WhichKey),
+            );
+        }
         let effects = staged.effects;
         let shell = Rc::clone(self);
         Handled::with_effects(
@@ -1070,13 +1081,15 @@ impl Shell {
             ) {
                 return propagation;
             }
-            if let Some(event) = controller.current_event()
-                && shell.ime().key_pressed(&event)
+            let event = controller.current_event();
+            if let Some(event) = &event
+                && shell.ime().key_pressed(event)
             {
                 return glib::Propagation::Stop;
             }
-            let unshifted = controller
-                .widget()
+            // A benchmark signal has no underlying GdkEvent or keyboard group.
+            let unshifted = event
+                .and_then(|_| controller.widget())
                 .and_then(|w| {
                     w.display().translate_key(
                         keycode,
@@ -1122,6 +1135,21 @@ impl Shell {
                 shell.ime().key_released(&event);
             }
         });
+        #[cfg(feature = "visible-response")]
+        if !self.storyboard_mode {
+            let drawer = self
+                .surfaces
+                .iter()
+                .find(|s| s.kind() == minga_gtk::surface::SurfaceKind::WhichKey)
+                .unwrap();
+            minga_gtk::response::start(
+                self.window.widget().clone(),
+                self.editor.clone(),
+                self.sink.clone(),
+                keys.clone(),
+                drawer.widget(),
+            );
+        }
         self.window.widget().add_controller(keys);
     }
 

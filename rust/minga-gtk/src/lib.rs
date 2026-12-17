@@ -4,6 +4,8 @@
 
 pub mod editor;
 pub mod overlay;
+#[cfg(feature = "visible-response")]
+pub mod response;
 pub mod shell;
 pub mod style;
 pub mod surface;

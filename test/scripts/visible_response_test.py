@@ -11,6 +11,55 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bench"))
 import visible_response as runner
 import visible_response_report as response
+import compare_response as comparison
+
+
+class PairedResponseTest(unittest.TestCase):
+    def test_matching_checkout_cannot_cover_a_different_renderer_or_viewport(self):
+        mac = dict(checkout="a", rendererBuild=dict(commit="a"), smoke=False, build="Release")
+        with self.assertRaisesRegex(ValueError, "revision"):
+            comparison.check_pair(mac, dict(mac, rendererBuild=dict(commit="b")))
+        window = dict(rows=30, cols=106)
+        with self.assertRaisesRegex(ValueError, "cols"):
+            comparison.check_windows(window, dict(window, cols=104))
+
+    def test_a_paint_and_the_next_clocks_feedback_cannot_close_a_snapshot(self):
+        events = [dict(kind="snapshot", clock=9, t=1), dict(kind="paint", clock=9, t=1.01),
+                  dict(kind="timing", clock=9, complete=False, presentation_us=1011000),
+                  dict(kind="timing", clock=10, complete=True, presentation_us=1012000)]
+        draw, = comparison.gtk_attempts(events)
+        self.assertEqual(draw["paint"], 1.01)
+        self.assertIsNone(draw["displayed"])
+
+    def test_a_later_drawable_does_not_erase_stale_state_at_the_first_attempt(self):
+        commits = [dict(id=(2, 9), t=1.001, input=4)]
+        draws = [dict(id=(1, 9), t=1.004, row=0, col=0),
+                 dict(id=(2, 9), t=1.020, row=1, col=0, displayed=1.032)]
+        sample = comparison.link(1, 4, {"cursor": [1, 0]}, commits, draws, False)
+        self.assertTrue(sample["stale"])
+        self.assertEqual(sample["commit_draw"], 3)
+        self.assertEqual(sample["input_feedback"], 32)
+
+    def test_skipped_commit_counts_as_coalesced_not_stale_or_visible(self):
+        commits = [dict(id=(2, 9), t=1.001, input=4), dict(id=(2, 10), t=1.002, input=5)]
+        draws = [dict(id=(2, 10), t=1.004, row=2, col=0, displayed=1.016)]
+        sample = comparison.link(1, 4, {"cursor": [1, 0]}, commits, draws, False)
+        self.assertTrue(sample["coalesced"])
+        self.assertFalse(sample["stale"])
+        self.assertNotIn("input_feedback", sample)
+
+    def test_scroll_preview_is_not_the_commit_or_a_key_echo(self):
+        draws = [dict(id=(3, 1), t=1.001, state=dict(top=0), offset=1.04, paint=1.002),
+                 dict(id=(3, 2), t=1.008, state=dict(top=1), offset=.04, paint=1.01)]
+        commits = [dict(id=(3, 2), t=1.004, state=dict(top=1), input=77)]
+        sample = comparison.link(1, None, {"top": 1}, commits, draws, True)
+        self.assertEqual(sample["preview_to_commit"], 3)
+        self.assertEqual(sample["commit_draw"], 4)
+        self.assertEqual(sample["matching_frame"], (3, 1))
+
+    def test_drag_requires_both_selection_edges_not_just_the_caret(self):
+        draw = dict(state=dict(cursor=[2, 40], selection=["Char", 2, 6, 2, 41]))
+        self.assertFalse(comparison.gtk_match(draw, {"range": [2, 4, 40]}))
 
 
 class VisibleResponseTest(unittest.TestCase):

@@ -320,6 +320,8 @@ impl EditorView {
 
     /// Presents a new committed frame. The widget reads it on every draw until the next one, and redraws only the rows whose identity changed.
     pub fn set_source(&self, source: Rc<dyn EditorSource>) {
+        #[cfg(feature = "visible-response")]
+        crate::response::source(&source);
         let caret = source.caret().map(|c| (c.row, c.col));
         let moved = {
             let mut state = self.state_mut();
@@ -334,6 +336,8 @@ impl EditorView {
         }
         self.report_grid();
         self.queue_draw();
+        #[cfg(feature = "visible-response")]
+        crate::response::queued("source");
     }
 
     /// Recolours the widget. Shaped text is kept; only the cheap render nodes are rebuilt.
@@ -385,6 +389,8 @@ impl EditorView {
             state.local_offset = offset;
             drop(state);
             self.queue_draw();
+            #[cfg(feature = "visible-response")]
+            crate::response::queued("offset");
         }
     }
 
@@ -699,6 +705,11 @@ impl EditorView {
         self.add_controller(scroll);
     }
 
+    #[cfg(feature = "visible-response")]
+    pub fn replay_pointer(&self, event: &PointerEvent) {
+        self.emit_pointer(event);
+    }
+
     fn emit_pointer(&self, event: &PointerEvent) {
         for callback in self.imp().pointer_callbacks.borrow().iter() {
             callback(event);
@@ -789,6 +800,8 @@ impl EditorView {
         };
         let source = Rc::clone(&state.source);
         let epoch = source.content_epoch();
+        #[cfg(feature = "visible-response")]
+        crate::response::snapshot(self, &source, state.local_offset, metrics.pitch);
         let theme = state.theme.clone();
         let font = state.font.clone();
         let cw = metrics.cell_w;
