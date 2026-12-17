@@ -86,7 +86,7 @@ end
 await_identity.(await_identity)
 send(startup_watchdog, {:stage, :native_ready_handshake, %{}})
 {ready_cols, ready_rows} = receive do
-  {:minga_input, {:ready, cols, rows, _text_inset, _origin}} when cols > 0 and rows > 0 -> {cols, rows}
+  {:minga_input, {:ready, cols, rows}} when cols > 0 and rows > 0 -> {cols, rows}
 after
   5000 -> raise "no real native frontend ready handshake"
 end
@@ -100,9 +100,7 @@ geometry_observer = spawn(fn ->
   send(parent, :geometry_observer_ready)
   loop = fn recur, events ->
     receive do
-      {:minga_input, {:ready, cols, rows, _text_inset, _origin}} ->
-        recur.(recur, [{BenchProbe.now(), cols, rows} | events])
-      {:minga_input, {:resize, cols, rows, _text_inset}} ->
+      {:minga_input, {kind, cols, rows}} when kind in [:ready, :resize] ->
         recur.(recur, [{BenchProbe.now(), cols, rows} | events])
       {:finish_geometry, caller} ->
         send(caller, {:native_geometry_events, Enum.reverse(events)})
