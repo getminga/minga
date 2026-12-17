@@ -13,7 +13,20 @@ import visible_response as replay
 
 
 CONFIG = replay.CONFIG.replace('"Menlo"', '"monospace"')
-APP = replay.ROOT / "rust/target/release/minga-gtk"
+
+
+def build_renderer(workspace):
+    # Cargo resolves target-dir and target triples. Never guess a path from the checkout.
+    output = subprocess.check_output(
+        ["cargo", "build", "--release", "--locked", "-p", "minga-gtk", "--bin", "minga-gtk",
+         "--features", "visible-response", "--message-format=json-render-diagnostics"], cwd=workspace, text=True)
+    for artifact in map(json.loads, output.splitlines()):
+        if (artifact["reason"] == "compiler-artifact" and artifact["target"]["name"] == "minga-gtk"
+                and "bin" in artifact["target"]["kind"] and artifact["executable"]):
+            app = Path(artifact["executable"])
+            with app.open("rb") as f:
+                return app, hashlib.file_digest(f, "sha256").hexdigest()
+    raise RuntimeError("Cargo did not report a minga-gtk executable")
 
 
 def main():
@@ -31,13 +44,10 @@ def main():
     revision = replay.revision()
     for command in (["mix", "native.build.support"], ["mix", "compile"]):
         subprocess.run(command, cwd=replay.ROOT, check=True)
-    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "minga-gtk", "--bin", "minga-gtk",
-                    "--features", "visible-response"], cwd=replay.ROOT / "rust", check=True)
+    app, digest = build_renderer(replay.ROOT / "rust")
     env = {k: os.environ[k] for k in ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
                                      "GSK_RENDERER", "LIBGL_ALWAYS_SOFTWARE", "VK_DRIVER_FILES") if k in os.environ}
-    env.update(GDK_BACKEND="wayland", MINGA_GTK_RENDERER=str(APP))
-    with APP.open("rb") as f:
-        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    env.update(GDK_BACKEND="wayland", MINGA_GTK_RENDERER=str(app))
     info = dict(checkout=revision, rendererBuild=dict(commit=revision, sha256=digest), smoke=args.smoke,
                 linux=platform.release(), cpu=next((line.split(":", 1)[1].strip() for line in
                 Path("/proc/cpuinfo").read_text().splitlines() if line.startswith("model name")), platform.machine()),

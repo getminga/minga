@@ -1,10 +1,14 @@
 """Offline checks for bench/visible_response.py. No macOS window or live input required."""
 
+import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -12,9 +16,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bench"))
 import visible_response as runner
 import visible_response_report as response
 import compare_response as comparison
+import gtk_response
 
 
 class PairedResponseTest(unittest.TestCase):
+    def test_redirected_cargo_build_uses_its_executable_despite_a_stale_default(self):
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Path(folder).resolve()
+            stale = workspace / "target/release/minga-gtk"
+            stale.parent.mkdir(parents=True)
+            stale.write_bytes(b"older renderer")
+            (workspace / "Cargo.toml").write_text(
+                '[package]\nname = "minga-gtk"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[features]\nvisible-response = []\n')
+            (workspace / "src").mkdir()
+            (workspace / "src/main.rs").write_text('fn main() { println!("current renderer"); }\n')
+            subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=workspace, check=True)
+            target = workspace / "redirected"
+            host = subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
+            with patch.dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_BUILD_TARGET=host):
+                app, digest = gtk_response.build_renderer(workspace)
+            self.assertEqual(app, target / host / "release/minga-gtk")
+            self.assertEqual(subprocess.check_output([app], text=True), "current renderer\n")
+            self.assertEqual(digest, hashlib.sha256(app.read_bytes()).hexdigest())
+
     def test_matching_checkout_cannot_cover_a_different_renderer_or_viewport(self):
         mac = dict(checkout="a", rendererBuild=dict(commit="a"), smoke=False, build="Release")
         with self.assertRaisesRegex(ValueError, "revision"):
