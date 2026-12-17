@@ -434,7 +434,7 @@ defmodule Minga.Bench.RunBufferStream do
       )
 
     {:ok, editor} = MingaEditor.GenerationSupervisor.editor_owner(generation)
-    send(editor, {:minga_input, {:ready, config.width, config.height}})
+    send(editor, {:minga_input, {:ready, config.width, config.height, 0, :new_connection}})
     :ok = Tap.await_frames(tap, 1, 120_000)
     _ = :sys.get_state(editor, :infinity)
 

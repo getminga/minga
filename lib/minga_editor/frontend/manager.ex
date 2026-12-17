@@ -25,7 +25,9 @@ defmodule MingaEditor.Frontend.Manager do
 
       {:minga_input, event}
 
-  where `event` is a `MingaEditor.Frontend.Protocol.input_event()`.
+  Input events are defined in `MingaEditor.Frontend.Protocol`. Accepted
+  handshakes report `{:ready, width, height, text_inset, origin}` as described
+  by `MingaEditor.Frontend.Adapter`.
   """
 
   use GenServer
@@ -238,7 +240,7 @@ defmodule MingaEditor.Frontend.Manager do
     # or an Editor that restarts, would otherwise never learn them.
     case new_state do
       %{ready: true, terminal_size: {width, height}, text_inset: text_inset} ->
-        send(pid, {:minga_input, {:ready, width, height, text_inset}})
+        send(pid, {:minga_input, {:ready, width, height, text_inset, new_state.ready_origin}})
         replay_connection_reports(pid, new_state)
 
       _ ->
@@ -642,7 +644,6 @@ defmodule MingaEditor.Frontend.Manager do
         {:noreply, state}
 
       true ->
-        # A ready starts a connection: what the last one said about its place and its terminal no longer holds.
         cleared_state = OutputHandler.clear_in_flight_timer(state)
 
         new_state =
@@ -661,7 +662,11 @@ defmodule MingaEditor.Frontend.Manager do
           }
           |> OutputHandler.drain()
 
-        broadcast(new_state.subscribers, {:minga_input, {:ready, width, height, text_inset}})
+        broadcast(
+          new_state.subscribers,
+          {:minga_input, {:ready, width, height, text_inset, new_state.ready_origin}}
+        )
+
         {:noreply, new_state}
     end
   end

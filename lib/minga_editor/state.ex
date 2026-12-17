@@ -544,13 +544,15 @@ defmodule MingaEditor.State do
           t(),
           MingaEditor.Viewport.t(),
           MingaEditor.Frontend.Capabilities.t(),
-          non_neg_integer()
+          non_neg_integer(),
+          MingaEditor.Frontend.Adapter.ready_origin()
         ) :: t()
   def accept_frontend_ready(
         %__MODULE__{} = state,
         %MingaEditor.Viewport{} = viewport,
         %MingaEditor.Frontend.Capabilities{} = capabilities,
-        text_inset \\ 0
+        text_inset,
+        origin
       ) do
     frontend =
       state.frontend
@@ -561,9 +563,17 @@ defmodule MingaEditor.State do
       |> FrontendState.clear_picker_rows()
       |> FrontendState.clear_file_dialog()
 
+    # The acknowledged layout still describes the visible presentation after
+    # an in-place reset. Discarding it would change an otherwise identical intent.
+    invalidate_layout? =
+      origin == :new_connection or viewport != state.frontend.terminal_viewport or
+        text_inset != state.frontend.text_inset or capabilities != state.frontend.capabilities
+
     state = reset_frontend_render_state(%{state | frontend: frontend})
-    render = RenderState.invalidate_layout(state.render)
-    %{state | render: render}
+
+    if invalidate_layout?,
+      do: %{state | render: RenderState.invalidate_layout(state.render)},
+      else: state
   end
 
   @doc """

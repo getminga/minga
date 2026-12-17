@@ -1348,11 +1348,8 @@ defmodule MingaEditor do
     {:noreply, state |> Input.Ordered.expire(key) |> drain_input()}
   end
 
-  def handle_info({:minga_input, {:ready, width, height}}, %MingaEditor.State{} = state),
-    do: handle_info({:minga_input, {:ready, width, height, 0}}, state)
-
   def handle_info(
-        {:minga_input, {:ready, width, height, text_inset}},
+        {:minga_input, {:ready, width, height, text_inset, origin}},
         %MingaEditor.State{} = state
       ) do
     StartupTimer.mark(:frontend_ready_received)
@@ -1371,9 +1368,9 @@ defmodule MingaEditor do
     # is given and derives nothing from line spacing.
     vp = Viewport.new(height, width)
 
-    new_state = EditorState.accept_frontend_ready(state, vp, caps, text_inset)
+    new_state = EditorState.accept_frontend_ready(state, vp, caps, text_inset, origin)
 
-    # A new connection has not said where it is yet, so what the last one reported no longer holds.
+    # Readiness invalidates the last foreground report until the frontend reports it again.
     new_state =
       if MingaEditor.State.Frontend.foreground(state.frontend) == :unknown,
         do: new_state,
@@ -1381,7 +1378,7 @@ defmodule MingaEditor do
 
     Startup.send_font_config(new_state)
     new_state = refresh_gui_config_state(new_state)
-    new_state = Renderer.reset_connection(new_state)
+    new_state = Renderer.frontend_ready(new_state, origin)
     StartupTimer.mark(:first_render_dispatched)
     StartupTimer.report()
 

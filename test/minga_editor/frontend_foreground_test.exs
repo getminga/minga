@@ -50,7 +50,7 @@ defmodule MingaEditor.FrontendForegroundTest do
       {:minga_input, {:terminal_report, TerminalReport.new(true_color: :detected)}}
     )
 
-    send(ctx.editor, {:minga_input, {:ready, 80, 24}})
+    send(ctx.editor, {:minga_input, {:ready, 80, 24, 0, :new_connection}})
 
     frontend = editor_state(ctx).frontend
     assert Frontend.foreground(frontend) == :unknown
@@ -60,7 +60,7 @@ defmodule MingaEditor.FrontendForegroundTest do
                     %FrontendForegroundChangedEvent{status: :unknown}}
 
     # A connection that never said where it is does not announce "unknown" again.
-    send(ctx.editor, {:minga_input, {:ready, 80, 24}})
+    send(ctx.editor, {:minga_input, {:ready, 80, 24, 0, :new_connection}})
     assert Frontend.foreground(editor_state(ctx).frontend) == :unknown
     refute_receive {:minga_event, :frontend_foreground_changed, _event}, 50
   end
