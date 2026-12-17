@@ -36,11 +36,11 @@ impl Actions {
     }
 }
 
-/// One drawn line and the committed line it shows.
+/// One drawn line and the committed line it shows. A line's text never changes within a run, so its label is set once
+/// and only the button (for the marked and selected classes) is kept.
 struct Line {
     line: Arc<InstallOutputLine>,
     button: gtk::Button,
-    label: gtk::Label,
 }
 
 /// One footer hint pill, a button that sends its key's action.
@@ -320,7 +320,6 @@ impl Line {
         Self {
             line: Arc::clone(committed),
             button,
-            label,
         }
     }
 }
