@@ -224,6 +224,8 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
       due_state = %{state | pending_probe: :due}
 
       if is_nil(due_state.output_pressure.current) do
+        # A result already in the mailbox can still settle this frame before the probe is written.
+        send(self(), {:write_due_reset_probe, state.conn_epoch, generation, frame_seq})
         due_state
       else
         issue_reset_probe(due_state)
@@ -234,6 +236,22 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   end
 
   def report_frame_timeout(state, _generation, _frame_seq), do: state
+
+  @doc "Writes a due probe even when no subsequent frame reaches Manager."
+  @spec write_due_reset_probe(State.t(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
+          State.t()
+  def write_due_reset_probe(
+        %State{ready: true, pending_probe: :due, conn_epoch: epoch} = state,
+        epoch,
+        generation,
+        frame_seq
+      ) do
+    if OutputPressure.in_flight?(state.output_pressure, generation, frame_seq),
+      do: issue_reset_probe(state),
+      else: state
+  end
+
+  def write_due_reset_probe(state, _epoch, _generation, _frame_seq), do: state
 
   @doc "Handles Manager's own written-frame acknowledgement deadline."
   @spec in_flight_timeout(State.t(), reference(), non_neg_integer(), non_neg_integer()) ::

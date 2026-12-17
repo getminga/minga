@@ -2426,10 +2426,11 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert {^recovered_seq, 0, _gen} = frame_header(recovered_batch)
     end
 
-    test "Manager in_flight_frame_timeout fences a replacement Renderer keyframe across a RendererServer crash" do
+    test "Manager writes a due reset probe even when a stopped Renderer sends no recovery frame" do
       {manager, manager_pid, port} =
         start_readiness_manager(fn _port, _batch, _opts -> true end, frame_ack_timeout_ms: 25)
 
+      assert_receive {:wire_reset_probe, 1}
       send(manager_pid, {port, {:data, ready_packet(80, 24, 1)}})
       assert Manager.ready?(manager)
 
@@ -2454,9 +2455,10 @@ defmodule MingaEditor.Renderer.ServerTest do
                       {:in_flight_frame_timeout, ^timeout_token, 1, 10}}
 
       :erlang.trace(timer_pid, false, [:receive])
-      assert Call.state(manager_pid).pending_probe == :due
+      assert_receive {:wire_reset_probe, probe_epoch}
+      assert probe_epoch > 1
 
-      # A replacement RendererServer resetting connection is fenced with ResetProbe before emitting
+      # A replacement RendererServer is fenced until the probe is answered.
       replacement_renderer =
         start_readiness_renderer(manager,
           ack_timeout_ms: 60_000,
@@ -2472,7 +2474,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       assert_receive {:readiness_frame, 20, {:refused, :not_ready}, 2, true}
       refute Manager.ready?(manager)
-      probe_epoch = Call.state(manager_pid).pending_probe_epoch
+      refute_received {:wire_reset_probe, _}
 
       caps = <<1, 2, 1, 0, 1, 0, 1>>
       version = Minga.Protocol.Opcodes.protocol_version()
@@ -3431,7 +3433,8 @@ defmodule MingaEditor.Renderer.ServerTest do
     end
 
     recording_commander = fn
-      _port, <<0x63, _epoch::32>>, _opts ->
+      _port, <<0x63, epoch::32>>, _opts ->
+        send(parent, {:wire_reset_probe, epoch})
         true
 
       port, batch, opts ->
