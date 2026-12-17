@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 117;
+pub const PROTOCOL_VERSION: u16 = 118;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -285,6 +285,8 @@ pub const GUI_DROP_RESULT: u8 = 0xB7;
 pub const GUI_WHICH_KEY_PANEL: u8 = 0xB8;
 /// `gui_agent_transcript_details`, beam_to_frontend.
 pub const GUI_AGENT_TRANSCRIPT_DETAILS: u8 = 0xB9;
+/// `gui_install_output_drawer`, beam_to_frontend.
+pub const GUI_INSTALL_OUTPUT_DRAWER: u8 = 0xBA;
 
 /// The `toggle_panel` GUI action.
 pub const GUI_ACTION_TOGGLE_PANEL: u8 = 0x07;
@@ -464,9 +466,11 @@ pub const GUI_ACTION_TASK_REVIEW_ACTION: u8 = 0x80;
 pub const GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE: u8 = 0x81;
 /// The `pane_row_fit` GUI action.
 pub const GUI_ACTION_PANE_ROW_FIT: u8 = 0x86;
+/// The `install_output_drawer_action` GUI action.
+pub const GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION: u8 = 0x87;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
-pub const BEAM_TO_FRONTEND: [u8; 76] = [
+pub const BEAM_TO_FRONTEND: [u8; 77] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -543,6 +547,7 @@ pub const BEAM_TO_FRONTEND: [u8; 76] = [
     GUI_DROP_RESULT,
     GUI_WHICH_KEY_PANEL,
     GUI_AGENT_TRANSCRIPT_DETAILS,
+    GUI_INSTALL_OUTPUT_DRAWER,
 ];
 
 /// The `beam_to_frontend` opcodes whose decoder is hand-written, in a module under `crate::hand`. The rest are decoded by generated code.
@@ -682,6 +687,7 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         GUI_DROP_RESULT => Some("gui_drop_result"),
         GUI_WHICH_KEY_PANEL => Some("gui_which_key_panel"),
         GUI_AGENT_TRANSCRIPT_DETAILS => Some("gui_agent_transcript_details"),
+        GUI_INSTALL_OUTPUT_DRAWER => Some("gui_install_output_drawer"),
         _ => None,
     }
 }
@@ -765,6 +771,7 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         GUI_DROP_RESULT => Some(Framing::Len32),
         GUI_WHICH_KEY_PANEL => Some(Framing::Len32),
         GUI_AGENT_TRANSCRIPT_DETAILS => Some(Framing::Len32),
+        GUI_INSTALL_OUTPUT_DRAWER => Some(Framing::Len32),
         _ => None,
     }
 }

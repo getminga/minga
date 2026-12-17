@@ -474,6 +474,22 @@ fn write_array_u32_hidden_row_range(out: &mut Vec<u8>, items: &[HiddenRowRange])
     Ok(())
 }
 
+fn write_array_u32_install_output_line(out: &mut Vec<u8>, items: &[InstallOutputLine]) -> Result<(), TooLarge> {
+    match write_count_u32(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_install_output_line(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u32_picker_key(out: &mut Vec<u8>, items: &[PickerKey]) -> Result<(), TooLarge> {
     match write_count_u32(out, items.len()) {
         Ok(()) => {}
@@ -722,6 +738,22 @@ fn write_array_u8_hit_region(out: &mut Vec<u8>, items: &[HitRegion]) -> Result<(
     let mut index = 0;
     while index < items.len() {
         match encode_hit_region(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_install_output_hint(out: &mut Vec<u8>, items: &[InstallOutputHint]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_install_output_hint(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -1854,6 +1886,30 @@ pub fn encode_tasks_drawer_row(value: &TasksDrawerRow, out: &mut Vec<u8>) -> Res
         Err(e) => return Err(e),
     }
     write_u64(out, value.approval_offer);
+    Ok(())
+}
+
+/// Encodes one `InstallOutputHint`.
+pub fn encode_install_output_hint(value: &InstallOutputHint, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.action.to_wire());
+    match write_string8(out, &value.key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `InstallOutputLine`.
+pub fn encode_install_output_line(value: &InstallOutputLine, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.id);
+    match write_string16(out, &value.text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
@@ -3260,6 +3316,39 @@ pub fn encode_gui_quickfix_drawer(value: &GuiQuickfixDrawer, out: &mut Vec<u8>) 
     }
     out.push(value.replace_rows);
     match write_array_u32_quickfix_drawer_row(out, &value.rows) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiInstallOutputDrawer`.
+pub fn encode_gui_install_output_drawer(value: &GuiInstallOutputDrawer, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u64(out, value.offer);
+    out.push(value.focused);
+    match write_string16(out, &value.name) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.stage.to_wire());
+    match write_string16(out, &value.stage_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.caption) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_install_output_hint(out, &value.hints) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.follow);
+    write_u32(out, value.selected_id);
+    write_u32(out, value.marked_id);
+    out.push(value.replace_lines);
+    write_u32(out, value.first_retained_id);
+    match write_array_u32_install_output_line(out, &value.lines) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }

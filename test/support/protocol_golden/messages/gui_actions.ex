@@ -816,7 +816,25 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
       )
     ]
 
-    tasks ++ diagnostics ++ quickfix ++ outputs
+    tasks ++ diagnostics ++ quickfix ++ outputs ++ install_output()
+  end
+
+  # From docs/GUI_PROTOCOL.md (0x87), which lands before the BEAM decodes the kind (#5792).
+  defp install_output do
+    for {label, offer, kind, line, term} <- [
+          {"close", 7, 0, 0, :close},
+          {"retry", 7, 1, 0, :retry},
+          {"select", 7, 2, 4, {:select, 4}},
+          {"select_limits", @max64, 2, 0xFFFF_FFFF, {:select, 0xFFFF_FFFF}}
+        ] do
+      Messages.documented_gui_action(
+        "install_output_drawer_action",
+        label,
+        record(offer: u64(offer), kind: u8(kind), line: u32(line)),
+        &Protocol.decode_event/1,
+        {:ok, {:gui_action, {:install_output_drawer_action, offer, term}}}
+      )
+    end
   end
 
   defp menus_and_review do

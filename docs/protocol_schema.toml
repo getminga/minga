@@ -159,7 +159,8 @@ version = "2.0.0"
 # protocol_version 115 adds reset_probe (0x63) and epoch-tagged ready rehandshake so connected-mode BEAM Manager restarts re-synchronize surviving frontend pipes deterministically.
 # protocol_version 116 (#5553) adds gui_agent_transcript_details (0xB9) before the resident transcript delta and gui_agent_chat section 0x1A for the active Stop hint.
 # protocol_version 117 widens authoritative_scroll_seq from u32 to u64 in scroll_batch (0x09), upgrading it to fixed:41, and in the gui_window_content scroll_presentation section (0x0A). The value is an opaque ordered token that frontends compare and echo unchanged; values do not change.
-protocol_version = 117
+# protocol_version 118 (#5792) adds gui_install_output_drawer (0xBA), one extension's installer output in a bottom drawer with lines appended by id, its install_output_drawer_action gui_action (0x87) and gui_focus_owner surface 20.
+protocol_version = 118
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1366,6 +1367,18 @@ consumers = ["swift", "rust"]
 skip = { go = "Native tool-step metadata; transcript bodies and identities are unchanged." }
 framing = "len32"
 
+# One extension's installer output in a bottom drawer (#5792). Offer zero hides it; a retry starts a new run with a new offer.
+# The first packet for an offer and every keyframe replace the lines; later packets drop ids below first_retained_id and append newer lines.
+# Not drawn by any frontend yet: Swift skips it by its len32 framing and the Rust crate decodes it without a surface.
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_install_output_drawer"
+value = 0xBA
+direction = "beam_to_frontend"
+consumers = ["rust"]
+skip = { swift = "Spec only: the macOS install output drawer is not built yet", go = "The Go TUI was removed in #5639; the install output drawer is a native GUI surface" }
+framing = "len32"
+
 # Sub-opcodes inside gui_action (0x07).
 [[gui_actions]]
 name = "toggle_panel"
@@ -1854,6 +1867,12 @@ value = 0x81
 [[gui_actions]]
 name = "pane_row_fit"
 value = 0x86
+
+# Payload: offer(u64) + kind(u8, install_output_action) + line(u32). Kind 0 closes the drawer, 1 retries the failed install the drawer shows, and 2 selects the line with that id.
+# Only a select carries a nonzero line. The BEAM ignores an action whose offer is not the run on screen, a retry unless that run failed, and a select of a line it no longer retains.
+[[gui_actions]]
+name = "install_output_drawer_action"
+value = 0x87
 
 # ── Versioned frontend resource policy (#2801) ─────────────────────────────
 #
@@ -2723,6 +2742,48 @@ fields = [
   { name = "detail", type = "counted_array", count_type = "u8", element = "tasks_drawer_line" },
   { name = "actions", type = "counted_array", count_type = "u8", element = "tasks_drawer_hint" },
   { name = "approval_offer", type = "u64" },
+]
+
+# The stage of one extension's install, as the install output drawer's header names it.
+# Waiting has not started; resolving, downloading and compiling are running; ready loaded the extension; failed stopped with an error.
+[[enums]]
+name = "install_stage"
+repr = "u8"
+default = "waiting"
+values = [
+  { name = "waiting", value = 0 },
+  { name = "resolving", value = 1 },
+  { name = "downloading", value = 2 },
+  { name = "compiling", value = 3 },
+  { name = "ready", value = 4 },
+  { name = "failed", value = 5 },
+]
+
+# What a click on an install output drawer control asks for: the kind byte of install_output_drawer_action.
+[[enums]]
+name = "install_output_action"
+repr = "u8"
+values = [
+  { name = "close", value = 0 },
+  { name = "retry", value = 1 },
+  { name = "select", value = 2 },
+]
+
+# One footer hint of the install output drawer: the action a click on it sends, its key and its words.
+[[structures]]
+name = "install_output_hint"
+fields = [
+  { name = "action", type = "enum", enum = "install_output_action" },
+  { name = "key", type = "string8" },
+  { name = "label", type = "string16" },
+]
+
+# One line of installer output. Ids start at 1 for each run and count up by one per line, so a line's id never changes.
+[[structures]]
+name = "install_output_line"
+fields = [
+  { name = "id", type = "u32" },
+  { name = "text", type = "string16" },
 ]
 
 [[enums]]
@@ -4035,6 +4096,27 @@ fields = [
   { name = "hints", type = "counted_array", count_type = "u8", element = "tasks_drawer_hint" },
   { name = "replace_rows", type = "u8" },
   { name = "rows", type = "counted_array", count_type = "u32", element = "quickfix_drawer_row" },
+]
+
+# Offer zero hides the drawer: replace_lines is 1 and every other field is zero or empty. Otherwise the offer names one install run of one extension.
+# replace_lines is 1 for a new offer and every keyframe, and lines then hold every retained line. With replace_lines 0, the frontend drops its lines below first_retained_id and appends lines, whose ids continue from its last line.
+# selected_id and marked_id 0 mean none; marked_id is nonzero only while stage is failed. follow 1 keeps the newest line in view.
+[[command_fields]]
+opcode = "gui_install_output_drawer"
+fields = [
+  { name = "offer", type = "u64" },
+  { name = "focused", type = "u8" },
+  { name = "name", type = "string16" },
+  { name = "stage", type = "enum", enum = "install_stage" },
+  { name = "stage_label", type = "string16" },
+  { name = "caption", type = "string16" },
+  { name = "hints", type = "counted_array", count_type = "u8", element = "install_output_hint" },
+  { name = "follow", type = "u8" },
+  { name = "selected_id", type = "u32" },
+  { name = "marked_id", type = "u32" },
+  { name = "replace_lines", type = "u8" },
+  { name = "first_retained_id", type = "u32" },
+  { name = "lines", type = "counted_array", count_type = "u32", element = "install_output_line" },
 ]
 
 # Generation zero hides Review. A new generation or keyframe requires replace_nodes = 1.

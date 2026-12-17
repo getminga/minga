@@ -83,6 +83,7 @@ The BEAM-side encoder must use a documented length-prefixed envelope for all new
 | 0xB6 | gui_task_review | The Review pane's structured task, file tree, actions and stable logical row mappings. |
 | 0xB7 | gui_drop_result | The BEAM's answer to one `drop_files` action: what happened to the drop and the sentence a screen reader speaks. |
 | 0xB8 | gui_which_key_panel | Schema-described which-key panel (`len32`) with BEAM-authored semantic icon names per entry, emitted alongside legacy `gui_which_key` (`0x72`). |
+| 0xBA | gui_install_output_drawer | One extension's installer output in a bottom drawer: its stage, its footer hints and its lines, appended by id while the install runs. |
 
 ### 0xA3 — gui_extension_runtime
 
@@ -688,6 +689,36 @@ The `task_review_action` GUI action (`0x80`) carries `window_id(u16) + generatio
 ### 0xB7 `gui_drop_result`
 
 The BEAM answers each `drop_files` gui_action (`0x84`) with one `gui_drop_result` once it has attached, refused or opened the dropped files. The command is `len32` framed. Its payload is `drop_id(u32) + outcome(u8) + announcement(string16)`. `drop_id` echoes the action's, so a frontend can match the answer to the drop it sent. Outcome `0` means the files were attached to the composer, `1` that the drop was refused and nothing was attached or opened, and `2` that the files were opened in an editor pane. `announcement` is the sentence a screen reader speaks, such as "Attached 2 images" or the refusal notice; the frontend posts it as written and decides nothing from it. Only the macOS frontend consumes this opcode: a terminal receives dropped files as a paste and never sends `drop_files`.
+
+### 0xBA `gui_install_output_drawer`
+
+Show output on a failed install's card, `SPC ! o`, or `↩` on an installing, ready or failed row of the extensions list opens one extension's installer output in a bottom drawer: Mix's own resolve, fetch and compile lines, live while the install runs (`docs/design/surfaces.md`, "Extensions", and the board `Batch12_errors_extension_install_failed`). The BEAM decides every word, the stage, the hints, the selection and which line is marked; frontends lay it out by the "Drawer" anatomy in `docs/design/anatomy.md` and decide nothing.
+
+The offer is the identity of one install run of one extension. Retry starts a new run, so it always comes with a new offer, and the new offer clears the lines. A change of stage, selection, focus or hints keeps the offer.
+
+The command is `len32` framed. Its payload is `offer(u64) + focused(u8) + name(string16) + stage(u8) + stage_label(string16) + caption(string16) + hints + follow(u8) + selected_id(u32) + marked_id(u32) + replace_lines(u8) + first_retained_id(u32) + lines`. The hints are a `u8` count of `action(u8) + key(string8) + label(string16)`, and the lines a `u32` count of `id(u32) + text(string16)`. `docs/protocol_schema.toml` names them `install_output_hint` and `install_output_line`.
+
+An offer of zero hides the drawer: `replace_lines` is 1 and every other field is zero or empty. The BEAM sends the command in every frame where it changed and in every keyframe.
+
+**The header.** `name` is the extension's name, such as `minga_knowledge_graph`. `stage` is the `install_stage` byte: 0 waiting, 1 resolving, 2 downloading, 3 compiling, 4 ready and 5 failed. It chooses the mark and its colour as the extensions list does: the hollow dot for waiting, the orbit in the waiting colour for resolving, downloading and compiling (still under Reduce Motion), the done dot for ready, and the failed diamond with the word in the failed colour for failed. `stage_label` is the word the header shows beside the mark, such as `Failed`.
+
+**The footer.** `caption` is the footer's leading words, `install output`. The hints follow in the order the footer shows them, each a key, such as `r`, and its words, such as `retry`. A hint's `action` is the `install_output_action` byte a click on it sends: 0 close and 1 retry. The BEAM offers retry only while the stage is failed and always offers close, so a frontend shows exactly the hints it receives.
+
+**The lines.** A line is one line of the installer's output without its line terminator, so an empty `text` is a blank line. The text is the bytes the installer wrote and may not be valid UTF-8; a frontend draws an invalid sequence as U+FFFD. Line ids start at 1 for each offer and go up by one for each line, and a line's id and text never change.
+
+- With `replace_lines = 1`, which a new offer and every keyframe always use, `lines` holds every line the BEAM retains for the offer, in id order, and the frontend discards the lines it had.
+- With `replace_lines = 0`, the offer is the one the frontend shows. The frontend drops its lines whose id is below `first_retained_id`, then appends `lines`, whose first id is one more than the last line it has. A packet that changes only the header carries no lines. A `replace_lines = 0` packet for another offer, or one whose ids leave a gap, is malformed.
+- `first_retained_id` is the lowest id the BEAM still retains: the first line's id after a replacement, or 1 before the first line. The BEAM retains the newest 10,000 lines of a run at most, so a very long install advances it and the frontend forgets the older lines.
+
+**Selection, mark and following.** `selected_id` is the line the cursor is on, and `marked_id` the failing line, drawn with the failed colour's tint and leading edge; zero means none for both. `marked_id` is nonzero only while the stage is failed, and both name a retained line. A failure selects the marked line and stops following. Keys that move the selection reach the BEAM because the drawer owns the keyboard, and a click on a line sends a select action, so the frontend never moves the selection itself.
+
+`follow = 1` means the frontend brings the newest line into view after it applies the packet. The BEAM follows from the start of a run until a line is selected or the run fails, so a ready run still follows. The scroll offset is local presentation: the user may scroll back while it follows, and the next packet that appends lines brings the newest line back. With `follow = 0`, the frontend brings the selected line into view when `selected_id` changes and otherwise keeps its offset.
+
+**Limits.** `name`, `stage_label`, `caption` and each hint's `label` are at most 255 UTF-8 bytes, a drawer has at most 4 hints, a line's `text` is at most 4,096 UTF-8 bytes (the BEAM cuts a longer line at a character boundary), and one packet carries at most 10,000 lines.
+
+**Focus and actions.** `focused` is 1 while the drawer owns the keyboard, which `gui_focus_owner` names as surface 20 with the editor-view responder. The `install_output_drawer_action` GUI action (0x87) carries `offer(u64) + kind(u8) + line(u32)`. Kind 0 closes the drawer, 1 retries the install the drawer shows, and 2 selects the line with that id. Only a select carries a nonzero line, the line the frontend drew under the pointer. The BEAM ignores an action whose offer is not the run on screen, a retry unless that run failed, and a select of a line it no longer retains.
+
+The macOS and Linux GTK frontends draw this drawer; there is no terminal placement, because the Go TUI was removed in #5639. Until they draw it, the Swift decoder skips the command by its `len32` framing (the schema's `skip` list), and the Rust crate decodes it without a surface that draws it.
 
 ### 0xAC: gui_tasks_drawer
 
