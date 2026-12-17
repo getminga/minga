@@ -8,6 +8,7 @@ defmodule MingaEditor.Handlers.RenderHandler do
   alias MingaEditor.Renderer.RenderReceipt
   alias MingaEditor.Shell.Workflow
   alias MingaEditor.Shell.Traditional.FlashesWorkflow
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.State, as: EditorState
 
   @type state :: EditorState.t()
@@ -47,9 +48,16 @@ defmodule MingaEditor.Handlers.RenderHandler do
     emit_render_done_hop(receipt)
     state = Workflow.ensure_available(state)
     before_windows = state.workspace.windows.map
-    window_anchors = Map.new(before_windows, fn {id, win} -> {id, win.anchor_sequence} end)
-    revisions = RenderReceipt.read_buffer_revisions(receipt, window_anchors)
-    {state, result} = EditorState.integrate_renderer_receipt(state, receipt, revisions)
+
+    {state, result} =
+      EditorState.integrate_renderer_receipt(state, receipt, fn ->
+        window_anchors = Map.new(before_windows, fn {id, win} -> {id, win.anchor_sequence} end)
+
+        RenderReceipt.read_buffer_revisions(receipt, window_anchors, fn buffer ->
+          not InFileReview.rejecting_buffer?(state, buffer)
+        end)
+      end)
+
     log_receipt_result(result, state, receipt)
     follow_residence_promotion(state, before_windows, result, receipt)
   end
@@ -124,9 +132,15 @@ defmodule MingaEditor.Handlers.RenderHandler do
   def maybe_trigger_nav_flash(%{workspace: %{buffers: %{active: nil}}} = state), do: state
 
   def maybe_trigger_nav_flash(state) do
-    {current_line, _col} = Buffer.cursor(state.workspace.buffers.active)
-    state = detect_jump(state, current_line)
-    %{state | render: MingaEditor.State.Render.observe_cursor_line(state.render, current_line)}
+    buffer = state.workspace.buffers.active
+
+    if InFileReview.rejecting_buffer?(state, buffer) do
+      state
+    else
+      {current_line, _col} = Buffer.cursor(buffer)
+      state = detect_jump(state, current_line)
+      %{state | render: MingaEditor.State.Render.observe_cursor_line(state.render, current_line)}
+    end
   end
 
   @spec emit_render_done_hop(map()) :: :ok

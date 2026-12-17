@@ -6,13 +6,14 @@ defmodule MingaEditor.VimState.PendingKeep do
   @type continuation ::
           :notice
           | :blocking
-          | :blocking_reject
+          | {:blocking_reject, MingaEditor.Window.id() | nil}
           | {:normal, pos_integer() | nil}
           | {:visual, Minga.Mode.VisualState.t(), Minga.Buffer.position()}
   @type input ::
           {:key, ChangeRecorder.key()}
           | {:command, pid(), Minga.Mode.command()}
           | {:paste, pid(), String.t()}
+          | {:clipboard, pid() | nil, tuple()}
 
   @enforce_keys [:id, :buffer, :count, :continuation, :repeat_revision, :input]
   defstruct @enforce_keys
@@ -41,7 +42,7 @@ defmodule MingaEditor.VimState.PendingKeep do
 
   @doc "Holds dependent keys in input order; ordinary motion can precede the first dependent key."
   @spec hold(t(), ChangeRecorder.key(), Minga.Mode.mode()) :: {:held, t()} | :independent
-  def hold(%__MODULE__{continuation: :blocking_reject} = review, key, _mode),
+  def hold(%__MODULE__{continuation: {:blocking_reject, _pane}} = review, key, _mode),
     do: {:held, enqueue(review, {:key, key})}
 
   def hold(%__MODULE__{} = keep, key, mode) do

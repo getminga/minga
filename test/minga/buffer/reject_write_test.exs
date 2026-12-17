@@ -21,8 +21,12 @@ defmodule Minga.Buffer.RejectWriteTest do
   @task {:minga, "task"}
   @source EditSource.minga("task", "step")
 
-  setup %{tmp_dir: dir} do
-    registry = Module.concat(__MODULE__, "Events#{System.unique_integer([:positive])}")
+  setup %{tmp_dir: root} do
+    # ExUnit repeats in one VM; the exact task/file fences intentionally survive.
+    run = System.unique_integer([:positive])
+    dir = Path.join(root, "run-#{run}")
+    File.mkdir!(dir)
+    registry = Module.concat(__MODULE__, "Events#{run}")
     start_supervised!({Registry, keys: :duplicate, name: registry})
     path = Path.join(dir, "file.txt")
     File.write!(path, "one\ntwo\nthree\n")

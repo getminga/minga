@@ -124,15 +124,20 @@ defmodule MingaEditor.Renderer.WindowObservation do
   @doc "Reads each observed buffer once, retaining the exact handle used for the read."
   @spec read_revisions(
           %{optional(RenderWindow.id()) => t()},
-          %{optional(RenderWindow.id()) => ChangeLog.sequence() | nil}
+          %{optional(RenderWindow.id()) => ChangeLog.sequence() | nil},
+          (pid() -> boolean())
         ) :: revision_reads()
-  def read_revisions(observations, window_anchors \\ %{}) do
+  def read_revisions(observations, window_anchors \\ %{}, readable? \\ fn _buffer -> true end) do
     by_buffer =
       Enum.group_by(observations, fn {_id, %__MODULE__{buffer: buffer}} -> buffer end)
 
     Enum.reduce(by_buffer, %{}, fn {buffer, entries}, revisions ->
-      [{_id, %__MODULE__{revision_handle: handle}} | _] = entries
-      Map.put(revisions, buffer, read_buffer_revision(handle, buffer, entries, window_anchors))
+      if readable?.(buffer) do
+        [{_id, %__MODULE__{revision_handle: handle}} | _] = entries
+        Map.put(revisions, buffer, read_buffer_revision(handle, buffer, entries, window_anchors))
+      else
+        revisions
+      end
     end)
   end
 

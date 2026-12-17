@@ -84,8 +84,11 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
   @first "FIRST\nsecond\nthird"
   @both "FIRST\nsecond\nTHIRD"
 
-  setup %{tmp_dir: dir} do
-    events = :"review_workflow_events_#{System.unique_integer([:positive])}"
+  setup %{tmp_dir: root} do
+    run = System.unique_integer([:positive])
+    dir = Path.join(root, "run-#{run}")
+    File.mkdir!(dir)
+    events = :"review_workflow_events_#{run}"
     start_supervised!({Events, name: events})
     options = start_supervised!({Options, name: nil})
     tasks = start_supervised!({Task.Supervisor, []})

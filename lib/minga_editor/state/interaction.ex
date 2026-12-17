@@ -28,6 +28,11 @@ defmodule MingaEditor.State.Interaction do
           keystroke_history: KeystrokeHistory.t(),
           queued_input_edit: MingaEditor.Agent.QueuedInputEdit.edit() | nil,
           keep_requests: :gen_server.request_id_collection() | nil,
+          review_disk_changes: %{
+            optional(reference()) => [
+              {String.t(), MingaEditor.FileWatcherHelpers.change_source()}
+            ]
+          },
           quickfix: Quickfix.t()
         }
 
@@ -48,6 +53,7 @@ defmodule MingaEditor.State.Interaction do
             keystroke_history: KeystrokeHistory.new(),
             queued_input_edit: nil,
             keep_requests: nil,
+            review_disk_changes: %{},
             quickfix: %Quickfix{}
 
   @doc "Creates interaction state from startup configuration."
@@ -115,6 +121,32 @@ defmodule MingaEditor.State.Interaction do
   @spec put_keep_requests(t(), :gen_server.request_id_collection() | nil) :: t()
   def put_keep_requests(%__MODULE__{} = interaction, requests),
     do: %{interaction | keep_requests: requests}
+
+  @doc "Holds a disk notification until the exact Reject request releases its Buffer."
+  @spec defer_review_disk_change(
+          t(),
+          reference(),
+          String.t(),
+          MingaEditor.FileWatcherHelpers.change_source()
+        ) :: t()
+  def defer_review_disk_change(%__MODULE__{} = interaction, id, path, source) do
+    event = {path, source}
+
+    %{
+      interaction
+      | review_disk_changes:
+          Map.update(interaction.review_disk_changes, id, [event], &[event | &1])
+    }
+  end
+
+  @doc "Takes disk notifications in arrival order after their exact write settles."
+  @spec take_review_disk_changes(t(), reference()) :: {list(), t()}
+  def take_review_disk_changes(%__MODULE__{review_disk_changes: changes} = interaction, id) do
+    case Map.pop(changes, id) do
+      {nil, _} -> {[], interaction}
+      {events, rest} -> {Enum.reverse(events), %{interaction | review_disk_changes: rest}}
+    end
+  end
 
   @doc "Installs the editor's shared list of locations without depending on the producing tab."
   @spec put_quickfix(t(), Quickfix.t()) :: t()

@@ -767,14 +767,17 @@ defmodule MingaEditor do
   end
 
   def handle_call(:api_save, _from, %{workspace: %{buffers: %{active: buf}}} = state) do
-    result = Buffer.save(buf)
+    if InFileReview.rejecting_buffer?(state, buf) do
+      {:reply, {:error, :review_in_progress}, state}
+    else
+      result = Buffer.save(buf)
 
-    if result == :ok do
-      Log.info_recorded(:editor, "Saved: #{Commands.Helpers.buffer_display_name(buf)}")
+      if result == :ok do
+        Log.info_recorded(:editor, "Saved: #{Commands.Helpers.buffer_display_name(buf)}")
+      end
+
+      {:reply, result, Renderer.render_or_async(state)}
     end
-
-    new_state = Renderer.render_or_async(state)
-    {:reply, result, new_state}
   end
 
   def handle_call({:api_execute_command, cmd}, _from, state) do
@@ -1479,11 +1482,11 @@ defmodule MingaEditor do
 
   # ── File watcher notification ──
   def handle_info({:file_changed_on_disk, path, :bulk}, state) do
-    handle_file_changed_on_disk(state, path, :bulk)
+    {:noreply, reconcile_file_change(state, path, :bulk)}
   end
 
   def handle_info({:file_changed_on_disk, path}, state) do
-    handle_file_changed_on_disk(state, path, :native)
+    {:noreply, reconcile_file_change(state, path, :native)}
   end
 
   def handle_info(
@@ -2428,9 +2431,10 @@ defmodule MingaEditor do
         else: Input.CUA.SpaceLeader.clear_held_space(state)
 
     target =
-      if event.event_type == :release and MingaEditor.ResultListWorkflow.focused(state) == nil,
-        do: nil,
-        else: target
+      if rejecting_text_target?(state, target) or
+           (event.event_type == :release and MingaEditor.ResultListWorkflow.focused(state) == nil),
+         do: nil,
+         else: target
 
     snapshot = Input.Router.capture_snapshot(state)
 
@@ -2438,6 +2442,16 @@ defmodule MingaEditor do
     |> MingaEditor.Mouse.handle_text_event(event, target)
     |> Input.Router.post_action_housekeeping(snapshot)
   end
+
+  @spec rejecting_text_target?(state(), MingaEditor.Renderer.TextPresentation.target() | nil) ::
+          boolean()
+  defp rejecting_text_target?(state, {:fold_capsule, target}),
+    do: rejecting_text_target?(state, target)
+
+  defp rejecting_text_target?(state, %{buffer: buffer}),
+    do: InFileReview.rejecting_buffer?(state, buffer)
+
+  defp rejecting_text_target?(_state, _target), do: false
 
   @spec apply_current_scheduler_result(state(), pid(), Outcome.t()) :: {:noreply, state()}
   defp apply_current_scheduler_result(state, scheduler, outcome) do
@@ -3185,10 +3199,18 @@ defmodule MingaEditor do
     state
   end
 
-  defp handle_file_changed_on_disk(state, path, source) do
-    new_state = FileWatcherHelpers.handle_file_change(state, path, source)
-    expanded = Path.expand(path)
-    buffer_source = if BufferRegistry.find_buffer_by_path(state, expanded), do: expanded
+  @doc "Reconciles a watcher notification without sampling a file that an admitted Reject still owns."
+  @spec reconcile_file_change(state(), String.t(), FileWatcherHelpers.change_source()) :: state()
+  def reconcile_file_change(state, path, source) do
+    case InFileReview.defer_disk_change(state, path, source) do
+      {:held, state} -> state
+      :independent -> apply_file_change(state, path, source)
+    end
+  end
+
+  @spec apply_file_change(state(), String.t(), FileWatcherHelpers.change_source()) :: state()
+  defp apply_file_change(state, path, source) do
+    {new_state, buffer_source} = FileWatcherHelpers.reconcile(state, path, source)
 
     new_state =
       MessageLog.log_file(
@@ -3199,7 +3221,7 @@ defmodule MingaEditor do
       )
 
     new_state = FileEventHandler.dispatch(new_state, {:file_changed_on_disk, path})
-    {:noreply, if(buffer_source, do: schedule_render(new_state, 16), else: new_state)}
+    if buffer_source, do: schedule_render(new_state, 16), else: new_state
   end
 
   @spec admit_interaction(EditorState.t()) :: EditorState.t()

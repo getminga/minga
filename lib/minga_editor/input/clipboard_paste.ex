@@ -6,25 +6,47 @@ defmodule MingaEditor.Input.ClipboardPaste do
   alias MingaEditor.Input.Ordered
   alias MingaEditor.Input.Router
   alias MingaEditor.Input.Target
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.State
   alias MingaEditor.State.Interaction
 
   @opaque t :: %__MODULE__{
             ref: reference(),
             request: :gen_server.request_id(),
-            target: tuple() | :unavailable
+            target: tuple() | :unavailable,
+            replay?: boolean()
           }
   @enforce_keys [:ref, :request, :target]
-  defstruct [:ref, :request, :target]
+  defstruct [:ref, :request, :target, replay?: false]
 
   @doc "Begins a nonblocking read for the currently focused paste destination."
   @spec begin(State.t()) :: State.t()
   def begin(state) do
+    buffer = Target.paste_buffer(state)
+
+    if InFileReview.rejecting_buffer?(state, buffer) do
+      {:held, state} =
+        InFileReview.defer_reject_input(state, buffer, {:clipboard, buffer, Target.paste(state)})
+
+      state
+    else
+      read_clipboard(state, false)
+    end
+  end
+
+  @doc "Replays a native paste only in its admitted input surface, sampling the caret at this point in the stream."
+  @spec replay(State.t(), tuple()) :: State.t()
+  def replay(state, source) do
+    if Target.paste(state) == source, do: read_clipboard(state, true), else: state
+  end
+
+  @spec read_clipboard(State.t(), boolean()) :: State.t()
+  defp read_clipboard(state, replay?) do
     request = Minga.Clipboard.request_read(state.interaction.clipboard_server)
     ref = make_ref()
 
     state
-    |> put(%__MODULE__{ref: ref, request: request, target: target(state)})
+    |> put(%__MODULE__{ref: ref, request: request, target: target(state), replay?: replay?})
     |> Ordered.await({:clipboard, ref}, 6_000, fn state, _reason ->
       :gen_server.receive_response(request, 0)
       put(state, nil)
@@ -48,17 +70,25 @@ defmodule MingaEditor.Input.ClipboardPaste do
 
   @spec resolve(State.t(), t(), Minga.Clipboard.read_result()) ::
           {:handled, State.t()} | :unrelated
-  defp resolve(state, %__MODULE__{ref: ref, target: source}, text) do
+  defp resolve(state, %__MODULE__{ref: ref, target: source, replay?: replay?}, text) do
     Ordered.complete(state, {:clipboard, ref}, fn state ->
       state = put(state, nil)
 
       state =
         if is_binary(text) and text != "" and source != :unavailable and source == target(state),
-          do: Router.dispatch_paste(state, text),
+          do: apply_text(state, text, replay?),
           else: state
 
       {:resume, state}
     end)
+  end
+
+  @spec apply_text(State.t(), String.t(), boolean()) :: State.t()
+  defp apply_text(state, text, false), do: Router.dispatch_paste(state, text)
+
+  defp apply_text(state, text, true) do
+    snapshot = Router.capture_snapshot(state)
+    state |> Router.route_replay_paste(text) |> Router.post_action_housekeeping(snapshot)
   end
 
   @spec put(State.t(), t() | nil) :: State.t()
@@ -69,13 +99,14 @@ defmodule MingaEditor.Input.ClipboardPaste do
   defp target(state) do
     # During the read (unlike while queued), the cursor and selection are
     # already established by all preceding input and must still match.
-    cursor =
-      case Target.paste_buffer(state) do
-        buffer when is_pid(buffer) -> Buffer.cursor_context(buffer)
-        nil -> nil
-      end
+    buffer = Target.paste_buffer(state)
 
-    {Target.paste(state), cursor, paste_mode(state.workspace.editing)}
+    if InFileReview.rejecting_buffer?(state, buffer) do
+      :unavailable
+    else
+      cursor = if is_pid(buffer), do: Buffer.cursor_context(buffer)
+      {Target.paste(state), cursor, paste_mode(state.workspace.editing)}
+    end
   catch
     :exit, _reason -> :unavailable
   end

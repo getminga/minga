@@ -330,9 +330,10 @@ defmodule MingaEditor.Commands.FileTreeEditingTest do
 
     for entry <- [:file, :directory] do
       test "rename carries a closed #{entry} review fence to its new location", %{
-        tmp_dir: dir,
+        tmp_dir: root,
         events_registry: events_registry
       } do
+        dir = Path.join(root, "run-#{System.unique_integer([:positive])}")
         old_entry = if unquote(entry) == :directory, do: Path.join(dir, "old"), else: dir
         new_entry = if unquote(entry) == :directory, do: Path.join(dir, "new"), else: dir
         old_name = if unquote(entry) == :directory, do: "target.txt", else: "old"

@@ -7,8 +7,12 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   alias Minga.Keymap
   alias Minga.Keymap.Bindings
   alias Minga.Keymap.Scope
+  alias MingaEditor.FocusOwner
   alias MingaEditor.HighlightSync
+  alias MingaEditor.Input.ClipboardPaste
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.Input.Router
+  alias MingaEditor.Input.Target
   alias MingaEditor.KeyDispatch
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
@@ -16,6 +20,7 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State
+  alias MingaEditor.State.Interaction
   alias MingaEditor.State.Tab
   alias MingaEditor.State.Tab.Context, as: TabContext
   alias MingaEditor.State.TabBar
@@ -276,18 +281,27 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   end
 
   def reject_blocker(state, buffer, target, path),
-    do: request_decision(state, buffer, target, 1, :blocking_reject, path)
+    do:
+      request_decision(
+        state,
+        buffer,
+        target,
+        1,
+        {:blocking_reject, state.workspace.windows.active},
+        path
+      )
 
   @doc "Whether synchronous operations must avoid the buffer while Reject is writing."
   @spec rejecting_buffer?(State.t(), pid() | nil) :: boolean()
-  def rejecting_buffer?(%State{interaction: %{keep_requests: nil}}, _buffer), do: false
-
-  def rejecting_buffer?(%State{interaction: %{keep_requests: requests}}, buffer) do
+  def rejecting_buffer?(%{interaction: %{keep_requests: requests}}, buffer)
+      when is_map(requests) do
     Enum.any?(:gen_server.reqids_to_list(requests), fn
       {_request, {_, _, {:blocker_reject, ^buffer, _, _, _}}} -> true
       _keep_or_other_file -> false
     end)
   end
+
+  def rejecting_buffer?(_state, _buffer), do: false
 
   @doc "Whether preparing a frame would synchronously consult a buffer that is writing a reject."
   @spec rejecting_visible_file?(State.t()) :: boolean()
@@ -301,6 +315,32 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
       _keep ->
         false
     end)
+  end
+
+  @doc "Defers disk reconciliation for an exact file until its monitored Reject settles."
+  @spec defer_disk_change(State.t(), String.t(), MingaEditor.FileWatcherHelpers.change_source()) ::
+          {:held, State.t()} | :independent
+  def defer_disk_change(%State{interaction: %{keep_requests: nil}}, _path, _source),
+    do: :independent
+
+  def defer_disk_change(%State{interaction: %{keep_requests: requests}} = state, path, source) do
+    expanded = Path.expand(path)
+
+    case Enum.find_value(:gen_server.reqids_to_list(requests), fn
+           {_, {_, id, {:blocker_reject, _, ^expanded, _, _}}} -> id
+           _unrelated -> nil
+         end) do
+      nil ->
+        :independent
+
+      id ->
+        {:held,
+         %{
+           state
+           | interaction:
+               Interaction.defer_review_disk_change(state.interaction, id, path, source)
+         }}
+    end
   end
 
   @doc "Applies the exact captured offer; never prepares a new target after selection."
@@ -392,26 +432,44 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   @doc "Queues a dependent file key without holding other editing contexts."
   @spec defer_key(State.t(), non_neg_integer(), non_neg_integer()) ::
           {:held, State.t()} | :independent
-  def defer_key(%State{workspace: %{editing: %{pending_keep: nil}}}, _codepoint, _mods),
-    do: :independent
-
   def defer_key(state, codepoint, modifiers) do
     case VimState.hold_keep_key(
            state.workspace.editing,
            state.workspace.buffers.active,
            {codepoint, modifiers}
          ) do
-      {:held, vim} -> {:held, put_editing(state, vim)}
-      :independent -> :independent
+      {:held, vim} ->
+        {:held, put_editing(state, vim)}
+
+      :independent ->
+        defer_reject_input(state, state.workspace.buffers.active, {:key, {codepoint, modifiers}})
     end
   end
 
   @doc "Holds document paste in the same input sequence as keys while Reject is writing."
   @spec defer_paste(State.t(), String.t()) :: {:held, State.t()} | :independent
   def defer_paste(state, text) do
-    case VimState.hold_reject_paste(state.workspace.editing, state.workspace.buffers.active, text) do
-      {:held, vim} -> {:held, put_editing(state, vim)}
-      :independent -> :independent
+    buffer = state.workspace.buffers.active
+    defer_reject_input(state, buffer, {:paste, buffer, text})
+  end
+
+  @doc "Defers an exact document operation before it consults the writing Buffer."
+  @spec defer_reject_input(State.t(), pid() | nil, PendingKeep.input()) ::
+          {:held, State.t()} | :independent
+  def defer_reject_input(state, buffer, input) do
+    case VimState.hold_reject_input(state.workspace.editing, buffer, input) do
+      {:held, vim} ->
+        {:held, put_editing(state, vim)}
+
+      :independent ->
+        if rejecting_buffer?(state, buffer),
+          do:
+            {:held,
+             NoticeWorkflow.publish(
+               state,
+               "Reject is still writing this file. Try again when it finishes."
+             )},
+          else: :independent
     end
   end
 
@@ -431,31 +489,156 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   end
 
   @doc "Resumes held input only in its original editing context and buffer."
-  @spec resume_ready(State.t(), :keep | :blocking_reject) :: State.t()
-  def resume_ready(state, replay \\ :keep) do
-    case VimState.take_keep_input(state.workspace.editing, state.workspace.buffers.active) do
-      {:ok, input, vim} ->
-        Enum.reduce(input, put_editing(state, vim), fn
-          {:key, {codepoint, modifiers}}, state when replay == :blocking_reject ->
-            Router.route_replay_key(state, codepoint, modifiers)
+  @spec resume_ready(State.t()) :: State.t()
+  def resume_ready(state), do: resume_ready(state, &keep_state/2)
 
-          {:key, {codepoint, modifiers}}, state ->
-            Router.route_key(state, codepoint, modifiers)
+  @spec keep_state(State.t(), Ordered.outcome()) :: State.t()
+  defp keep_state(state, _outcome), do: state
 
-          {:command, buffer, command}, %{workspace: %{buffers: %{active: buffer}}} = state ->
-            KeyDispatch.execute_admitted_command(state, command)
+  @spec resume_ready(State.t(), (State.t(), Ordered.outcome() -> State.t())) :: State.t()
+  defp resume_ready(state, finish) do
+    buffer = state.workspace.buffers.active
 
-          {:paste, buffer, text}, %{workspace: %{buffers: %{active: buffer}}} = state ->
-            Router.route_replay_paste(state, text)
+    case VimState.take_keep_input(state.workspace.editing, buffer) do
+      {:ok, {:blocking_reject, pane}, input, vim} ->
+        source = {active_tab_id(state), pane, buffer}
 
-          {_kind, _closed_or_retargeted, _input}, state ->
-            state
-        end)
+        Ordered.replay(put_editing(state, vim), &replay_document_batch(&1, source, input), finish)
+
+      {:ok, _keep, input, vim} ->
+        state = Enum.reduce(input, put_editing(state, vim), &replay_keep(&2, buffer, &1))
+        finish.(state, :resume)
 
       :none ->
-        state
+        finish.(state, :resume)
     end
   end
+
+  @spec replay_keep(State.t(), pid(), PendingKeep.input()) :: State.t()
+  defp replay_keep(
+         %{workspace: %{buffers: %{active: buffer}}} = state,
+         buffer,
+         {:key, {key, mods}}
+       ),
+       do: Router.route_key(state, key, mods)
+
+  defp replay_keep(state, buffer, input), do: replay_document_input(state, buffer, input)
+
+  @typep replay_source :: {Tab.id() | nil, MingaEditor.Window.id() | nil, pid()}
+
+  @spec replay_document_batch(State.t(), replay_source(), [PendingKeep.input()]) :: State.t()
+  defp replay_document_batch(state, source, input) do
+    if FocusOwner.document_keyboard?(state), do: replay_reject(state, source, input), else: state
+  end
+
+  @spec replay_reject(State.t(), replay_source(), [PendingKeep.input()]) :: State.t()
+  defp replay_reject(state, _source, []), do: state
+
+  defp replay_reject(
+         %{workspace: %{buffers: %{active: buffer}, windows: %{active: pane}}} = state,
+         {tab, pane, buffer} = source,
+         [input | rest]
+       ) do
+    if active_tab_id(state) == tab and replay_document_owner?(state) do
+      case Ordered.replay_step(state, &replay_document_input(&1, buffer, input)) do
+        {:continue, next} -> replay_reject_tail(next, source, rest)
+        {:retired, next} -> next
+      end
+    else
+      state
+    end
+  end
+
+  defp replay_reject(state, _source, _retargeted), do: state
+
+  @spec replay_document_owner?(State.t()) :: boolean()
+  defp replay_document_owner?(state) do
+    FocusOwner.document_keyboard?(state) or
+      inline_document_owner?(Target.replay_owner(state), state)
+  end
+
+  @spec inline_document_owner?(Target.replay_owner(), State.t()) :: boolean()
+  defp inline_document_owner?(
+         %{
+           focus: {_, _, _, _, :editor, %{responder: :editor_view, surface: :editor}},
+           quit_generation: nil,
+           modal: :none
+         },
+         state
+       ),
+       do: Minga.Editing.in_leader?(state) or FocusOwner.buffer_edit_target(state) == :document
+
+  defp inline_document_owner?(
+         %{
+           focus: {_, _, _, _, :editor, %{responder: :editor_view, surface: :search}},
+           quit_generation: nil,
+           modal: :none
+         },
+         _state
+       ),
+       do: true
+
+  # Ex typed by a replayed document key belongs to the same source, unlike
+  # a picker, a conflict, or a drawer that takes focus away from that source.
+  defp inline_document_owner?(
+         %{
+           focus: {_, _, _, _, :editor, %{surface: :prompt}},
+           quit_generation: nil,
+           modal: modal,
+           prompt_mode: :command
+         },
+         _state
+       )
+       when modal in [:none, :command_prompt],
+       do: true
+
+  defp inline_document_owner?(_other, _state), do: false
+
+  @spec replay_reject_tail(State.t(), replay_source(), [PendingKeep.input()]) :: State.t()
+  defp replay_reject_tail(state, _source, []), do: state
+
+  defp replay_reject_tail(state, source, rest) do
+    if Ordered.suspended_replay?(state),
+      do:
+        Ordered.continue_replay(state, fn current, inner ->
+          replay_reject(inner.(current), source, rest)
+        end),
+      else: replay_reject(state, source, rest)
+  end
+
+  @spec replay_document_input(State.t(), pid(), PendingKeep.input()) :: State.t()
+  defp replay_document_input(
+         %{workspace: %{buffers: %{active: buffer}}} = state,
+         buffer,
+         {:key, {key, mods}}
+       ),
+       do: Router.route_replay_key(state, key, mods)
+
+  defp replay_document_input(
+         %{workspace: %{buffers: %{active: buffer}}} = state,
+         buffer,
+         {:command, buffer, command}
+       ),
+       do: KeyDispatch.execute_admitted_command(state, command)
+
+  defp replay_document_input(
+         %{workspace: %{buffers: %{active: buffer}}} = state,
+         buffer,
+         {:paste, buffer, text}
+       ) do
+    if FocusOwner.buffer_edit_target(state) == :document,
+      do: Router.route_replay_paste(state, text),
+      else: state
+  end
+
+  defp replay_document_input(
+         %{workspace: %{buffers: %{active: buffer}}} = state,
+         buffer,
+         {:clipboard, buffer, source}
+       ),
+       do: ClipboardPaste.replay(state, source)
+
+  defp replay_document_input(state, _buffer, _input), do: state
 
   @doc "Claims a monitored Buffer reply and applies it only to the originating context."
   @spec response(State.t(), term()) :: {:handled, State.t()} | :unrelated
@@ -520,6 +703,14 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
           {{:error, reason}, {:error, :buffer_unavailable}}
       end
 
+    {events, interaction} = Interaction.take_review_disk_changes(state.interaction, id)
+
+    state =
+      Enum.reduce(events, %{state | interaction: interaction}, fn {change_path, source},
+                                                                  current ->
+        MingaEditor.reconcile_file_change(current, change_path, source)
+      end)
+
     finish_request(state, tab_id, id, result, {report, buffer, path, origin})
   end
 
@@ -578,7 +769,9 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
     do: report(state, result, keep.count, keep.continuation)
 
   defp report_after_replay(state, tab_id, feedback, _result, _keep) do
-    state |> resume_ready(:blocking_reject) |> report_reject_feedback(tab_id, feedback)
+    resume_ready(state, fn current, _outcome ->
+      report_reject_feedback(current, tab_id, feedback)
+    end)
   end
 
   @spec report_without_replay(State.t(), reject_feedback() | nil) :: State.t()
@@ -593,9 +786,10 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   @spec report_reject_feedback(State.t(), Tab.id() | nil, reject_feedback()) :: State.t()
   defp report_reject_feedback(state, tab_id, {result, buffer, path, origin}) do
     destination =
-      if active_tab_id(state) == tab_id and state.workspace.buffers.active == buffer,
-        do: origin,
-        else: :messages
+      if active_tab_id(state) == tab_id and state.workspace.buffers.active == buffer and
+           FocusOwner.document_keyboard?(state),
+         do: origin,
+         else: :messages
 
     BlockedReviewWorkflow.report_reject(state, result, path, destination)
   end

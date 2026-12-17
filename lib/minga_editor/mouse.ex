@@ -47,6 +47,7 @@ defmodule MingaEditor.Mouse do
   alias MingaEditor.Mouse.TextEvent
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
@@ -1055,6 +1056,9 @@ defmodule MingaEditor.Mouse do
           batch.authoritative_scroll_seq < Window.authoritative_scroll_seq(window) ->
         Window.acknowledge_scroll(window, batch.seq)
 
+      InFileReview.rejecting_buffer?(state, buf) ->
+        Window.force_scroll_resync(window, batch.seq)
+
       true ->
         active? = window.id == state.workspace.windows.active
         window = WindowSync.sync_window(window, active?)
@@ -1118,23 +1122,23 @@ defmodule MingaEditor.Mouse do
 
   @spec apply_scroll_intent(state(), non_neg_integer(), integer(), :down | :up) :: state()
   defp apply_scroll_intent(state, window_id, delta_lines, _direction) do
-    case Map.fetch(state.workspace.windows.map, window_id) do
-      {:ok, %Window{content: {:buffer, buf}} = window} when is_pid(buf) ->
-        now = System.monotonic_time(:millisecond)
-        window = WindowSync.sync_window(window, window.id == state.workspace.windows.active)
-        {scrolled, cursor_pos} = BufferScroll.advance(state, window, buf, delta_lines)
+    with {:ok, %Window{content: {:buffer, buf}} = window} when is_pid(buf) <-
+           Map.fetch(state.workspace.windows.map, window_id),
+         false <- InFileReview.rejecting_buffer?(state, buf) do
+      now = System.monotonic_time(:millisecond)
+      window = WindowSync.sync_window(window, window.id == state.workspace.windows.active)
+      {scrolled, cursor_pos} = BufferScroll.advance(state, window, buf, delta_lines)
 
-        updated =
-          scrolled
-          |> Window.mark_scroll_echo()
-          |> Window.record_scroll_event(now, cursor_pos)
+      updated =
+        scrolled
+        |> Window.mark_scroll_echo()
+        |> Window.record_scroll_event(now, cursor_pos)
 
-        state
-        |> replace_scroll_window(window_id, updated)
-        |> maybe_submit_scroll_intent(window, updated)
-
-      _ ->
-        state
+      state
+      |> replace_scroll_window(window_id, updated)
+      |> maybe_submit_scroll_intent(window, updated)
+    else
+      _unavailable -> state
     end
   end
 
@@ -1706,6 +1710,7 @@ defmodule MingaEditor.Mouse do
   defp scroll_window_horizontal(state, win_id, delta, input_seq \\ 0) do
     with {:ok, %Window{content: {:buffer, buffer}} = window} when is_pid(buffer) <-
            Map.fetch(state.workspace.windows.map, win_id),
+         false <- InFileReview.rejecting_buffer?(state, buffer),
          false <- Buffer.get_option(buffer, :wrap) do
       cursor =
         if state.workspace.windows.active == win_id,
@@ -1726,6 +1731,13 @@ defmodule MingaEditor.Mouse do
   # targeted vertical movement as a scroll batch.
   @spec scroll_active_window_vertical(state(), pid(), integer(), :down | :up) :: state()
   defp scroll_active_window_vertical(state, buf, delta_lines, direction) do
+    if InFileReview.rejecting_buffer?(state, buf),
+      do: state,
+      else: apply_active_wheel(state, buf, delta_lines, direction)
+  end
+
+  @spec apply_active_wheel(state(), pid(), integer(), :down | :up) :: state()
+  defp apply_active_wheel(state, buf, delta_lines, direction) do
     case active_wheel_window(state, buf) do
       {:ok, win_id} ->
         apply_scroll_intent(state, win_id, delta_lines, direction)
@@ -2339,6 +2351,7 @@ defmodule MingaEditor.Mouse do
     case MouseState.active_text_drag(mouse) do
       {:active, _, window_id, buffer, version, sequence, _} ->
         live_text_buffer_owner?(state, window_id, buffer) and
+          not InFileReview.rejecting_buffer?(state, buffer) and
           Buffer.sync_revision(buffer) == {version, sequence}
 
       :idle ->

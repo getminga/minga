@@ -11,7 +11,6 @@ defmodule MingaEditor.RenderPipeline.InputTest do
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Handlers.RenderHandler
   alias MingaEditor.Renderer.BufferChanges
-  alias MingaEditor.Renderer.RenderReceipt
   alias MingaEditor.Renderer.WindowObservation
   alias MingaEditor.Renderer.State, as: RendererState
   alias MingaEditor.Session.State, as: SessionState
@@ -587,7 +586,7 @@ defmodule MingaEditor.RenderPipeline.InputTest do
       assert EditorState.integrate_renderer_receipt(
                changed,
                stale,
-               RenderReceipt.read_buffer_revisions(stale)
+               fn -> flunk("a superseded receipt must not sample live buffers") end
              ) ==
                {changed, {:stale, :superseded_intent}}
     end

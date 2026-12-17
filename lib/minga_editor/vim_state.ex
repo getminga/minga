@@ -27,7 +27,9 @@ defmodule MingaEditor.VimState do
   @typedoc "Stored last find-char motion for ; and , repeat."
   @type last_find_char :: {Minga.Mode.State.find_direction(), String.t()} | nil
 
-  @typep keep_state :: PendingKeep.t() | {:ready, pid(), :queue.queue(PendingKeep.input())}
+  @typep keep_state ::
+           PendingKeep.t()
+           | {:ready, pid(), PendingKeep.continuation(), :queue.queue(PendingKeep.input())}
 
   @type t :: %__MODULE__{
           mode: Mode.mode(),
@@ -240,18 +242,19 @@ defmodule MingaEditor.VimState do
 
   def hold_keep_key(%__MODULE__{}, _buffer, _key), do: :independent
 
-  @doc "Holds document pastes behind a file-backed blocker Reject."
-  @spec hold_reject_paste(t(), pid() | nil, String.t()) :: {:held, t()} | :independent
-  def hold_reject_paste(
+  @doc "Holds an operation that needs a file whose blocker Reject is writing."
+  @spec hold_reject_input(t(), pid() | nil, PendingKeep.input()) :: {:held, t()} | :independent
+  def hold_reject_input(
         %__MODULE__{
-          pending_keep: %PendingKeep{buffer: buffer, continuation: :blocking_reject} = reject
+          pending_keep:
+            %PendingKeep{buffer: buffer, continuation: {:blocking_reject, _pane}} = reject
         } = vim,
         buffer,
-        text
+        input
       ),
-      do: {:held, %{vim | pending_keep: PendingKeep.enqueue(reject, {:paste, buffer, text})}}
+      do: {:held, %{vim | pending_keep: PendingKeep.enqueue(reject, input)}}
 
-  def hold_reject_paste(%__MODULE__{}, _buffer, _text), do: :independent
+  def hold_reject_input(%__MODULE__{}, _buffer, _input), do: :independent
 
   @doc "Holds dependent commands already resolved by their input owner."
   @spec hold_keep_command(t(), pid() | nil, Mode.command()) :: {:held, t()} | :independent
@@ -273,7 +276,7 @@ defmodule MingaEditor.VimState do
   def retire_keep(%__MODULE__{pending_keep: %PendingKeep{buffer: pid}} = vim, pid),
     do: clear_keep(vim)
 
-  def retire_keep(%__MODULE__{pending_keep: {:ready, pid, _}} = vim, pid), do: clear_keep(vim)
+  def retire_keep(%__MODULE__{pending_keep: {:ready, pid, _, _}} = vim, pid), do: clear_keep(vim)
   def retire_keep(%__MODULE__{} = vim, _pid), do: vim
 
   @doc "Applies only the identified Keep result and makes held input ready to replay."
@@ -305,7 +308,7 @@ defmodule MingaEditor.VimState do
 
     pending =
       if outcome != :gone and not :queue.is_empty(keep.input),
-        do: {:ready, keep.buffer, keep.input}
+        do: {:ready, keep.buffer, keep.continuation, keep.input}
 
     {:ok, keep, %{vim | pending_keep: pending}}
   end
@@ -313,9 +316,13 @@ defmodule MingaEditor.VimState do
   def finish_keep(%__MODULE__{}, _id, _success?, _active), do: :stale
 
   @doc "Takes ready input only when its original buffer owns the editing context again."
-  @spec take_keep_input(t(), pid() | nil) :: {:ok, [PendingKeep.input()], t()} | :none
-  def take_keep_input(%__MODULE__{pending_keep: {:ready, buffer, input}} = vim, buffer),
-    do: {:ok, :queue.to_list(input), clear_keep(vim)}
+  @spec take_keep_input(t(), pid() | nil) ::
+          {:ok, PendingKeep.continuation(), [PendingKeep.input()], t()} | :none
+  def take_keep_input(
+        %__MODULE__{pending_keep: {:ready, buffer, continuation, input}} = vim,
+        buffer
+      ),
+      do: {:ok, continuation, :queue.to_list(input), clear_keep(vim)}
 
   def take_keep_input(%__MODULE__{}, _buffer), do: :none
 

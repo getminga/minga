@@ -103,6 +103,27 @@ defmodule MingaEditor.Input.Ordered do
 
   def await(state, _key, _timeout, _abandon), do: state
 
+  @doc "Runs a deferred expansion before later input, including any waits its steps start."
+  @spec replay(State.t(), continuation(), finish()) :: State.t()
+  def replay(%{interaction: %{ordered_input: %{wait: nil}}} = state, expansion, finish) do
+    run(state, fn state ->
+      next = expansion.(state)
+
+      if suspended_replay?(next),
+        do: after_replay(next, finish),
+        else: finish.(next, :resume)
+    end)
+  end
+
+  def replay(state, expansion, finish) do
+    state
+    |> on_settle(fn
+      state, :abort -> finish.(state, :abort)
+      state, :resume -> state
+    end)
+    |> continue_replay(fn state, inner -> replay(inner.(state), expansion, finish) end)
+  end
+
   @doc "Whether no accepted input is executing, suspended, or queued."
   @spec idle?(State.t()) :: boolean()
   def idle?(%{interaction: %{ordered_input: %{dispatching?: false, wait: nil, queue: queue}}}),

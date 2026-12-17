@@ -501,8 +501,11 @@ defmodule MingaEditor.State do
   end
 
   @doc "Atomically integrates a fresh asynchronous receipt or returns its stale reason."
-  @spec integrate_renderer_receipt(t(), RenderReceipt.t(), WindowObservation.revision_reads()) ::
-          {t(), render_receipt_result()}
+  @spec integrate_renderer_receipt(
+          t(),
+          RenderReceipt.t(),
+          WindowObservation.revision_reads() | (-> WindowObservation.revision_reads())
+        ) :: {t(), render_receipt_result()}
   def integrate_renderer_receipt(%__MODULE__{} = state, %RenderReceipt{} = receipt, revisions) do
     case RenderCorrelation.classify_receipt(
            state.render.render_correlation,
@@ -947,11 +950,13 @@ defmodule MingaEditor.State do
   @spec integrate_fresh_renderer_receipt(
           t(),
           RenderReceipt.t(),
-          WindowObservation.revision_reads()
+          WindowObservation.revision_reads() | (-> WindowObservation.revision_reads())
         ) ::
           {t(), render_receipt_result()}
   defp integrate_fresh_renderer_receipt(state, receipt, revisions) do
     if renderer_receipt_shell_current?(state, receipt) do
+      revisions = if is_function(revisions, 0), do: revisions.(), else: revisions
+
       correlation =
         RenderCorrelation.accept_receipt(
           state.render.render_correlation,

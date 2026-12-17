@@ -7,12 +7,20 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   alias Minga.Keymap.Active
   alias Minga.Test.Call
   alias Minga.Test.HeadlessPort
+  alias Minga.Test.ParserQueryFixture
   alias Minga.Test.Storyboard.Registry
   alias Minga.Test.Storyboard.Session
+  alias MingaEditor.Frontend.Protocol.ScrollBatch
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.State.Render, as: RenderState
+  alias MingaEditor.State.RenderCorrelation
+  alias MingaEditor.State.TabBar
+  alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State.Search, as: SearchData
   alias MingaEditor.StatusBar.Data
+  alias MingaEditor.Window
 
   for {scenario, method, chord} <- [
         {"code.actions.none", "textDocument/codeAction", "SPC a ?"},
@@ -458,7 +466,9 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
        %{
          tmp_dir: dir
        } do
-    {editor, path} = blocked_file_editor(dir)
+    clipboard = Minga.Test.ClipboardFixture.start!()
+    Hammox.stub(Minga.Clipboard.Mock, :read, fn -> "native " end)
+    {editor, path} = blocked_file_editor(dir, clipboard_server: clipboard)
     buffer = editor.buffer
     test = self()
 
@@ -491,6 +501,45 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       editor_view = :sys.get_state(editor.editor, 1_000)
       assert editor_view.frontend.terminal_viewport.cols == 64
 
+      Call.replace_state(editor.editor, fn state ->
+        correlation = state.render.render_correlation
+        identity = RenderCorrelation.next_timer_identity(correlation)
+        timer = Process.send_after(self(), {:debounced_render, identity}, 0)
+        {:scheduled, correlation} = RenderCorrelation.schedule(correlation, identity, timer)
+        %{state | render: RenderState.accept_correlation(state.render, correlation)}
+      end)
+
+      wait_until(
+        editor,
+        &(RenderCorrelation.scheduled_identity(&1.render.render_correlation) == nil)
+      )
+
+      window = Map.fetch!(editor_view.workspace.windows.map, editor_view.workspace.windows.active)
+      sequence = Window.authoritative_scroll_seq(window)
+      ack = Window.scroll_ack(window) + 1
+
+      batch = %ScrollBatch{
+        window_id: window.id,
+        delta_rows: 3,
+        seq: ack,
+        authoritative_scroll_seq: sequence,
+        content_epoch: Window.accepted_content_epoch(window),
+        fold_generation: Window.fold_generation(window)
+      }
+
+      send(editor.editor, {:minga_input, {:scroll_batch, batch}})
+      handled = :sys.get_state(editor.editor, 1_000)
+      resynced = Map.fetch!(handled.workspace.windows.map, window.id)
+      assert Window.scroll_ack(resynced) == ack
+      assert Window.authoritative_scroll_seq(resynced) == sequence + 1
+      assert resynced.viewport == window.viewport
+      send(editor.editor, {:file_changed_on_disk, path})
+      send(editor.editor, {:file_changed_on_disk, path <> ".unrelated"})
+      assert {:error, :review_in_progress} = GenServer.call(editor.editor, :api_save, 1_000)
+
+      disk_message = "External change detected: #{Path.basename(path)}"
+      refute Enum.any?(message_store_entries(editor), &(&1.text == disk_message))
+
       [{_request, {_, id, {:blocker_reject, ^buffer, ^path, _timer, _origin}}}] =
         :gen_server.reqids_to_list(editor_view.interaction.keep_requests)
 
@@ -499,6 +548,12 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       assert NoticeWorkflow.message(timed_out) =~ "Could not confirm the Reject write for #{path}"
       send_keys_async(editor, "0")
       send(editor.editor, {:minga_input, {:paste_event, "pasted "}})
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:execute_command, "paste_system_clipboard"}}}
+      )
+
       send_keys_async(editor, "0")
 
       send(editor.editor, {:minga_input, {:ready, 64, 24, 0, :new_connection}})
@@ -512,20 +567,149 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       send(buffer, :continue_local_save_commit)
     end
 
-    settled = wait_until(editor, &is_nil(&1.interaction.keep_requests))
-    assert NoticeWorkflow.message(settled) == "Rejected the blocking Minga change in #{path}."
+    wait_until(
+      editor,
+      &(NoticeWorkflow.message(&1) == "Rejected the blocking Minga change in #{path}.")
+    )
+
     assert File.read!(path) == "hello world"
-    assert buffer_content(editor) == "pasted hello world"
+    assert buffer_content(editor) == "pasted native hello world"
     assert buffer_cursor(editor) == {0, 0}
     assert_receive :reconnect_keyframe
 
+    messages = message_store_entries(editor)
+    assert Enum.any?(messages, &(&1.text == "External change detected: #{Path.basename(path)}"))
+    assert Enum.any?(messages, &(&1.text =~ "Could not confirm the Reject write for #{path}"))
+  end
+
+  for surface <- [:editor, :messages] do
+    @tag :tmp_dir
+    test "Reject settlement preserves newer feedback and the #{surface} owner", %{tmp_dir: dir} do
+      assert_settlement_owner(dir, unquote(surface))
+    end
+  end
+
+  defp assert_settlement_owner(dir, surface) do
+    {editor, path} = blocked_file_editor(dir)
+    buffer = editor.buffer
+    test = self()
+
+    Call.replace_state(buffer, fn state ->
+      put_in(state.local_persistence.file_system_options, controller: test)
+    end)
+
+    open_blocked_picker(editor)
+    action = reject_picker_action(editor)
+    send(editor.editor, {:minga_input, {:gui_action, action}})
+    assert_receive {:local_save_before_commit, ^buffer, _temporary, ^path}
+
+    try do
+      send_keys_async(editor, if(surface == :messages, do: "q", else: "0"))
+      feedback = send_gui_action_sync(editor, {:execute_command, "quickfix_next"})
+      assert NoticeWorkflow.message(feedback) == "The quickfix list is empty"
+
+      if surface == :messages do
+        send_gui_action_sync(editor, {:execute_command, "view_messages"})
+        assert %{title: "Messages", focused: true} = output_drawer(editor)
+      end
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+
+    settled = wait_until(editor, &is_nil(&1.interaction.keep_requests))
+    assert NoticeWorkflow.message(settled) == "The quickfix list is empty"
+    assert File.read!(path) == "hello world"
+
+    if surface == :messages do
+      assert %{title: "Messages", focused: true} = output_drawer(editor)
+    else
+      assert buffer_cursor(editor) == {0, 0}
+    end
+
     assert Enum.any?(message_store_entries(editor), fn row ->
-             row.text =~ "Could not confirm the Reject write for #{path}"
+             row.text == "Rejected the blocking Minga change in #{path}."
            end)
   end
 
   @tag :tmp_dir
-  test "a newer unrelated notice survives replay and the Reject receipt goes to Messages", %{
+  test "a parser motion and its edit replay in order after Reject settles in an inactive tab", %{
+    tmp_dir: dir
+  } do
+    parser =
+      start_supervised!(Supervisor.child_spec({ParserQueryFixture, self()}, id: make_ref()))
+
+    {editor, path} =
+      blocked_file_editor(dir,
+        parser_manager: parser,
+        name: "blocked.ex",
+        content: "(world) tail"
+      )
+
+    source_tab = editor_state(editor).shell_runtime.state.tab_bar.active_id
+    buffer = editor.buffer
+    other = Path.join(Path.dirname(path), "other.ex")
+    File.write!(other, "unrelated")
+
+    Call.replace_state(editor.editor, fn state ->
+      shell = state.shell_runtime.state
+      {tabs, tab} = TabBar.insert(shell.tab_bar, :file, "other.ex")
+
+      runtime =
+        Runtime.install_traditional_state(
+          state.shell_runtime,
+          ShellState.install_tab_bar(shell, tabs)
+        )
+
+      MingaEditor.TabWorkflow.switch(%{state | shell_runtime: runtime}, tab.id)
+    end)
+
+    :ok = MingaEditor.open_file(editor.editor, other)
+    other_buffer = active_buffer(editor)
+    other_tab = editor_state(editor).shell_runtime.state.tab_bar.active_id
+    refute source_tab == other_tab
+    send_gui_action_sync(editor, {:execute_command, "buffer_prev"})
+    assert active_buffer(editor) == buffer
+    send_keys_sync(editor, "u")
+
+    test = self()
+
+    Call.replace_state(buffer, fn state ->
+      put_in(state.local_persistence.file_system_options, controller: test)
+    end)
+
+    open_blocked_picker(editor)
+    action = reject_picker_action(editor)
+    send(editor.editor, {:minga_input, {:gui_action, action}})
+    assert_receive {:local_save_before_commit, ^buffer, _temporary, ^path}
+
+    try do
+      send_keys_async(editor, "0%x:bnext<CR>x")
+      switched = send_gui_action_sync(editor, {:execute_command, "buffer_next"})
+      assert switched.shell_runtime.state.tab_bar.active_id == other_tab
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+
+    wait_until(editor, &is_nil(&1.interaction.keep_requests))
+    refute_received {:parser_query, _, ^buffer, _, _, _}
+    assert File.read!(path) == "(world) tail"
+
+    feedback = send_gui_action_sync(editor, {:execute_command, "quickfix_next"})
+    assert NoticeWorkflow.message(feedback) == "The quickfix list is empty"
+    send_gui_action_sync(editor, {:execute_command, "buffer_prev"})
+
+    assert_receive {:parser_query, reply, ^buffer, _, {:match_item, {0, 0}}, _}
+    assert buffer_content(editor) == "(world) tail"
+    GenServer.reply(reply, {:ok, {0, 6}})
+    await_input(editor)
+    assert buffer_content(editor) == "(world tail"
+    assert active_buffer(editor) == other_buffer
+    assert Buffer.content(other_buffer) == "unrelated"
+    assert NoticeWorkflow.message(editor_state(editor)) == "The quickfix list is empty"
+  end
+
+  @tag :tmp_dir
+  test "global Save waits behind the held Reject and saves the preceding queued edit", %{
     tmp_dir: dir
   } do
     {editor, path} = blocked_file_editor(dir)
@@ -542,21 +726,25 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     assert_receive {:local_save_before_commit, ^buffer, _temporary, ^path}
 
     try do
-      send_keys_async(editor, "0")
-      feedback = send_gui_action_sync(editor, {:execute_command, "quickfix_next"})
-      assert NoticeWorkflow.message(feedback) == "The quickfix list is empty"
+      send(editor.editor, {:minga_input, {:key_press, ?0, 0}})
+      send(editor.editor, {:minga_input, {:paste_event, "saved "}})
+      send(editor.editor, {:minga_input, {:key_press, ?s, 0x02}})
+      _responsive = :sys.get_state(editor.editor, 1_000)
+      assert File.read!(path) == "hello there"
     after
       send(buffer, :continue_local_save_commit)
     end
 
-    settled = wait_until(editor, &is_nil(&1.interaction.keep_requests))
-    assert NoticeWorkflow.message(settled) == "The quickfix list is empty"
-    assert File.read!(path) == "hello world"
-    assert buffer_cursor(editor) == {0, 0}
+    assert_receive {:local_save_before_commit, ^buffer, _temporary, ^path}
 
-    assert Enum.any?(message_store_entries(editor), fn row ->
-             row.text == "Rejected the blocking Minga change in #{path}."
-           end)
+    try do
+      assert File.read!(path) == "hello world"
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+
+    await_input(editor)
+    assert File.read!(path) == "saved hello world"
   end
 
   defp open_blocked_picker(editor) do
@@ -565,8 +753,10 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     send_gui_action(editor, {:hover_open_action, popup.offer_id, {:link, 2}})
   end
 
-  defp blocked_file_editor(dir) do
-    path = Path.join(dir, "blocked.txt")
+  defp blocked_file_editor(root, opts \\ []) do
+    dir = Path.join(root, "run-#{System.unique_integer([:positive])}")
+    File.mkdir!(dir)
+    path = Path.join(dir, Keyword.get(opts, :name, "blocked.txt"))
     File.write!(path, "")
     keymap = start_supervised!({Active, name: nil})
     options = start_supervised!({Minga.Config.Options, name: nil})
@@ -580,7 +770,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       )
 
     assert {:ok, 0} = Buffer.set_option(buffer, :auto_save_delay_ms, 0)
-    assert :ok = Buffer.insert_text(buffer, "hello world")
+    assert :ok = Buffer.insert_text(buffer, Keyword.get(opts, :content, "hello world"))
     assert :ok = Buffer.save(buffer)
     {text, version} = Buffer.content_with_version(buffer)
     identity = {:buffer, path}
@@ -596,12 +786,15 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
              )
 
     editor =
-      start_editor_with_buffer(buffer,
-        keymap_server: keymap,
-        options_server: options,
-        rendering: :enabled,
-        width: 80,
-        height: 24
+      start_editor_with_buffer(
+        buffer,
+        [
+          keymap_server: keymap,
+          options_server: options,
+          rendering: :enabled,
+          width: 80,
+          height: 24
+        ] ++ Keyword.take(opts, [:clipboard_server, :parser_manager, :parser_query_timeout])
       )
 
     send_keys_sync(editor, "u")

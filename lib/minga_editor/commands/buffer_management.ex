@@ -345,15 +345,15 @@ defmodule MingaEditor.Commands.BufferManagement do
       do: state
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :save) do
-    case MingaEditor.Agent.QueuedInputEdit.save_if_active(state) do
-      {:handled, state} ->
-        state
-
-      :not_editing_queued_input ->
-        case Buffer.file_path(buf) do
-          nil -> save_unnamed_buffer(state, buf)
-          _path -> save_named_buffer(state)
-        end
+    with :independent <- InFileReview.defer_reject_input(state, buf, {:command, buf, :save}),
+         :not_editing_queued_input <- MingaEditor.Agent.QueuedInputEdit.save_if_active(state) do
+      case Buffer.file_path(buf) do
+        nil -> save_unnamed_buffer(state, buf)
+        _path -> save_named_buffer(state)
+      end
+    else
+      {:held, state} -> state
+      {:handled, state} -> state
     end
   end
 
@@ -366,22 +366,14 @@ defmodule MingaEditor.Commands.BufferManagement do
   def execute(state, :save_as_dialog), do: NoticeWorkflow.publish(state, "No active buffer")
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :force_save) do
-    case Buffer.force_save(buf) do
-      :ok ->
-        name = Helpers.buffer_display_name(buf)
-        NoticeWorkflow.publish(state, "Wrote #{name} (force)")
-
-      {:error, :no_file_path} ->
-        NoticeWorkflow.publish(
-          state,
-          "No file name — use :w <filename>"
-        )
-
-      {:error, reason} ->
-        NoticeWorkflow.publish(
-          state,
-          "Force save failed: #{inspect(reason)}"
-        )
+    with :independent <- InFileReview.defer_reject_input(state, buf, {:command, buf, :force_save}),
+         :ok <- Buffer.force_save(buf) do
+      name = Helpers.buffer_display_name(buf)
+      NoticeWorkflow.publish(state, "Wrote #{name} (force)")
+    else
+      {:held, state} -> state
+      {:error, :no_file_path} -> NoticeWorkflow.publish(state, "No file name — use :w <filename>")
+      {:error, reason} -> NoticeWorkflow.publish(state, "Force save failed: #{inspect(reason)}")
     end
   end
 

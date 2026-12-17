@@ -9,6 +9,7 @@ defmodule MingaEditor.WindowSync do
   alias Minga.Buffer.ChangeLog
   alias Minga.Buffer.RenderSnapshot
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.State.Windows
   alias MingaEditor.Window
 
@@ -132,19 +133,36 @@ defmodule MingaEditor.WindowSync do
   @doc "Synchronizes the active window inside editor state."
   @spec sync_active_window(map()) :: map()
   def sync_active_window(%{workspace: %SessionState{} = workspace} = state) do
-    synced = sync_workspace_active_window(workspace)
-    if synced == workspace, do: state, else: %{state | workspace: synced}
+    case SessionState.active_window_struct(workspace) do
+      %Window{content: {:buffer, buffer}} ->
+        if InFileReview.rejecting_buffer?(state, buffer),
+          do: state,
+          else: sync_active_workspace(state, workspace)
+
+      _non_buffer ->
+        state
+    end
   end
 
   def sync_active_window(state), do: state
+
+  @spec sync_active_workspace(map(), SessionState.t()) :: map()
+  defp sync_active_workspace(state, workspace) do
+    synced = sync_workspace_active_window(workspace)
+    if synced == workspace, do: state, else: %{state | workspace: synced}
+  end
 
   @doc "Synchronizes every buffer window in the workspace before a layout or resize pass."
   @spec sync_all_windows(map()) :: map()
   def sync_all_windows(%{workspace: %SessionState{windows: windows} = workspace} = state) do
     updated =
       Enum.reduce(windows.map, windows.map, fn
-        {id, %Window{content: {:buffer, _}} = window}, acc ->
-          synced = sync_window(window, id == windows.active)
+        {id, %Window{content: {:buffer, buffer}} = window}, acc ->
+          synced =
+            if InFileReview.rejecting_buffer?(state, buffer),
+              do: window,
+              else: sync_window(window, id == windows.active)
+
           if synced == window, do: acc, else: Map.put(acc, id, synced)
 
         _, acc ->
