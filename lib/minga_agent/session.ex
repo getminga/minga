@@ -668,6 +668,12 @@ defmodule MingaAgent.Session do
   @type editor_arrival :: {editor_snapshot(), editor_arrival_transcript()}
   @typedoc "The first live source ordinal, if any, with the transcript read at the same instant."
   @type editor_arrival_transcript :: {non_neg_integer() | nil, editor_transcript_update()}
+
+  @typedoc "An unconditional transcript snapshot with its live boundary and file counts."
+  @type editor_transcript_snapshot ::
+          {non_neg_integer() | nil,
+           {:replace, :changed, Transcript.Snapshot.t(), %{String.t() => pos_integer()} | nil}}
+
   @typep editor_transcript_update ::
            {:unchanged, Transcript.Cursor.t()}
            | {:changes, Transcript.Changes.t()}
@@ -697,7 +703,8 @@ defmodule MingaAgent.Session do
     do: :gen_server.send_request(session, {:editor_transcript, cursor})
 
   @doc "Synchronously reads the transcript changes since `cursor`."
-  @spec editor_transcript(pid(), :snapshot | Transcript.Cursor.t()) :: editor_arrival_transcript()
+  @spec editor_transcript(pid(), :snapshot) :: editor_transcript_snapshot()
+  @spec editor_transcript(pid(), Transcript.Cursor.t()) :: editor_arrival_transcript()
   def editor_transcript(session, cursor) when is_pid(session) do
     GenServer.call(session, {:editor_transcript, cursor})
   end

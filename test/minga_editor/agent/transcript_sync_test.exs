@@ -13,6 +13,7 @@ defmodule MingaEditor.Agent.TranscriptSyncTest do
   alias MingaAgent.Session
   alias MingaAgent.Session.Transcript.Cursor
   alias MingaEditor.Agent.Arrival
+  alias MingaEditor.Agent.ConversationRestore
   alias MingaEditor.Agent.StatusEventWorkflow
   alias MingaEditor.Agent.StreamEventWorkflow
   alias MingaEditor.Agent.TranscriptSync
@@ -25,6 +26,8 @@ defmodule MingaEditor.Agent.TranscriptSyncTest do
   alias MingaEditor.Shell.Traditional.Workflow, as: TraditionalWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Agent, as: AgentState
+  alias MingaEditor.State.{Conversation, Conversations}
+  alias MingaEditor.State.Conversation.RemoteSession
   alias Minga.Test.ScopedInputHelpers
 
   # Twenty batches together; one that waited on the suspended Session would take its 5 s call timeout.
@@ -229,6 +232,42 @@ defmodule MingaEditor.Agent.TranscriptSyncTest do
              {_, %{name: "read_file", id: "c.ex"}},
              {_, %{name: "read_file", id: "d.ex"}}
            ] = tool_rows(resumed)
+  end
+
+  test "a reconnect with no catch-up events keeps finished reads separate in its first frame" do
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()]
+      )
+
+    assert :ok = Session.send_prompt(session, "Read both files")
+    send_provider_event(session, %Event.AgentStart{})
+    complete_read(session, "a.ex")
+    complete_read(session, "b.ex")
+
+    state = event_state(session)
+    id = Conversations.focused_id(state)
+    disconnected = RemoteSession.new("remote", id, :disconnected, 17)
+    state = Conversations.update(state, id, &Conversation.set_remote_session(&1, disconnected))
+
+    attachment =
+      ConversationRestore.remote_attachment(id, "remote", session, 17, %{
+        transcript: Session.editor_transcript(session, :snapshot),
+        snapshot: Session.editor_snapshot(session),
+        events: [],
+        latest_event_id: 17
+      })
+
+    attached =
+      state
+      |> ConversationRestore.register(attachment)
+      |> ConversationRestore.present(attachment)
+
+    assert [{a, %{id: "a.ex", status: :complete}}, {b, %{id: "b.ex", status: :complete}}] =
+             tool_rows(attached)
+
+    assert a < b
   end
 
   defp complete_read(session, path) do

@@ -28,7 +28,7 @@ defmodule MingaAgent.RemoteAPI do
   alias MingaAgent.ArtifactStore.Fetched
   alias MingaAgent.Tool.Output.{Range, Reference}
 
-  @remote_api_version 1
+  @remote_api_version 2
 
   @typedoc "Remote attachment role."
   @type role :: :driver | :viewer
@@ -615,8 +615,10 @@ defmodule MingaAgent.RemoteAPI do
         info = session_info(session_id, pid, token)
         role = Session.subscriber_role(pid, subscriber_pid) || :viewer
 
+        transcript = Session.editor_transcript(pid, :snapshot)
+
         {:ok,
-         AttachResult.new(info, role, Session.messages(pid), Session.editor_snapshot(pid),
+         AttachResult.new(info, role, transcript, Session.editor_snapshot(pid),
            events: events,
            latest_event_id: latest_event_id
          )}

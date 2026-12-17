@@ -22,8 +22,7 @@ defmodule MingaEditor.AgentLifecycle do
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.Session, as: AgentSession
   alias MingaAgent.Session.ConnectionSnapshot
-  alias MingaAgent.Session.Transcript.{Changes, Cursor, Entry, Snapshot}
-  alias MingaAgent.TranscriptEntry
+  alias MingaAgent.Session.Transcript.{Changes, Cursor, Snapshot}
   alias MingaEditor.Agent.UIState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Agent, as: AgentState
@@ -355,66 +354,23 @@ defmodule MingaEditor.AgentLifecycle do
     state
   end
 
-  @doc "Installs an explicitly supplied remote transcript without using the local cursor contract."
-  @spec cache_messages(state(), [term()]) :: state()
-  def cache_messages(state, messages) do
-    session = MingaEditor.State.Conversations.session(state)
-    replace_remote_messages(state, messages, session)
-  end
-
-  defp replace_remote_messages(state, [], nil) do
-    projection = TranscriptProjection.clear(state.workspace.agent_ui.panel.transcript)
-    install_projection(state, projection, :keep)
-  end
-
-  defp replace_remote_messages(state, messages, session) do
-    panel = state.workspace.agent_ui.panel
-    {entries, pins} = remote_entries(messages, session)
+  @doc "Installs the remote attachment's atomic snapshot before replaying any catch-up events."
+  @spec restore_remote_transcript(state(), AgentSession.editor_transcript_snapshot()) :: state()
+  def restore_remote_transcript(state, {live_from, {:replace, :changed, snapshot, files}}) do
+    state = apply_changed_file_counts(state, files)
 
     projection =
       TranscriptProjection.replace(
-        panel.transcript,
-        entries,
-        pins,
+        state.workspace.agent_ui.panel.transcript,
+        snapshot.entries,
+        snapshot.pinned_ids,
         nil,
-        presentation_context(state)
+        presentation_context(state),
+        live_from
       )
 
     install_projection(state, projection, :keep)
-  catch
-    :exit, _ -> state
   end
-
-  defp remote_entries([], _session), do: {[], MapSet.new()}
-
-  defp remote_entries(messages, session) do
-    {pairs, pins} = remote_transcript_pairs(messages, session)
-
-    entries =
-      Enum.with_index(pairs, fn {id, message}, ordinal ->
-        Entry.new(TranscriptEntry.new(id, message), ordinal, 0)
-      end)
-
-    {entries, pins}
-  end
-
-  defp remote_transcript_pairs(messages, session)
-       when is_pid(session) and node(session) != node() do
-    # minga:allow-blocking — Editor, remote sessions only; no transcript cursor over distribution
-    case AgentSession.messages_with_ids(session) do
-      [] ->
-        numbered_messages(messages)
-
-      pairs ->
-        # minga:allow-blocking — Editor, remote sessions only; pins for the pairs read above
-        {pairs, AgentSession.pinned_ids(session)}
-    end
-  end
-
-  defp remote_transcript_pairs(messages, _session), do: numbered_messages(messages)
-
-  defp numbered_messages(messages),
-    do: {Enum.with_index(messages, fn message, index -> {index + 1, message} end), MapSet.new()}
 
   @spec empty_state_for_panel(Panel.t()) :: Transcript.empty_state()
   defp empty_state_for_panel(%Panel{credential_readiness: :checking}), do: :checking

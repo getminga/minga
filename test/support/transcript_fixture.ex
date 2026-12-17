@@ -5,14 +5,21 @@ defmodule Minga.Test.TranscriptFixture do
   alias MingaAgent.TurnUsage
   alias MingaEditor.Agent.UIState.TranscriptProjection
 
-  @spec projection([term()], keyword()) :: TranscriptProjection.t()
-  def projection(messages, opts \\ []) do
+  @spec capture([MingaAgent.Message.t()], keyword()) ::
+          MingaAgent.Session.editor_transcript_snapshot()
+  def capture(messages, opts \\ []) do
     date = ~U[2026-01-01 00:00:00Z]
     source = Source.new(messages, date, make_ref())
     pins = Keyword.get(opts, :pinned_ids, MapSet.new())
     ids = Keyword.get(opts, :message_ids, []) |> Enum.map(&elem(&1, 0))
     source = Source.restore(source, messages, ids, [], TurnUsage.new(), pins, date)
     {:snapshot, snapshot} = Source.since(source, :snapshot)
+    {nil, {:replace, :changed, snapshot, nil}}
+  end
+
+  @spec projection([term()], keyword()) :: TranscriptProjection.t()
+  def projection(messages, opts \\ []) do
+    {_, {:replace, :changed, snapshot, _}} = capture(messages, opts)
 
     styles =
       snapshot.entries
