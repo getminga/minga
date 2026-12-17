@@ -1830,17 +1830,19 @@ struct AgentChatViewTests {
         #expect(stoppedStrings.contains("Thought for 4 s"))
         #expect(!stoppedStrings.contains("Thinking…"))
 
+        let railState = chatState()
+        railState.setRailFolded(false, firstMessageID: 10, isWorking: false)
+        railState.setRailShowsAllSteps(true, firstMessageID: 10, isWorking: false)
         let rail = AgentActivityRailView(
             entries: [
                 .thinking(id: 10, text: "Checked two edge cases.", collapsed: true, durationMs: 3_100),
                 .toolCall(id: 11, name: "read_file", summary: "a.ex", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 80, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Read a.ex", state: 6))
             ],
+            state: railState,
             isActivePhase: false,
             followedByProse: true,
             animateIncremental: false,
-            sendAction: nil,
-            initialFoldOverride: false,
-            initialShowAllSteps: true
+            sendAction: nil
         )
         let summaryHeader = AgentActivityRailSummary.compute(
             entries: [.thinking(id: 10, text: "Checked two edge cases.", collapsed: true, durationMs: 3_100)],
@@ -2175,6 +2177,118 @@ struct AgentChatViewTests {
 
         #expect(doneStrings.contains("Read 4 files, edited 1 file, searched 2 times"))
         #expect(!doneStrings.contains("Read file_3.ex"))
+    }
+
+    @Test("Manual fold, open, and Show all are restored independently when transcript rails are rebuilt")
+    @MainActor func rebuiltRailsRestoreChoices() throws {
+        let state = chatState(messages: [
+            .user(id: 1, text: "Edit retry.ex"),
+            .toolCall(
+                id: 2, name: "edit_file", summary: "retry.ex", status: 1, isError: false, collapsed: true,
+                autoApprovedScope: 1, durationMs: 100, result: "changed", previewKind: 0, previewLines: [],
+                step: .init(text: "Edited retry.ex", state: 6, diffCounts: .init(added: 2, removed: 1))
+            ),
+            .assistant(id: 3, text: "Updated."),
+            .user(id: 4, text: "Read notes.md"),
+            .thinking(id: 5, text: "Look for open questions.", collapsed: true, durationMs: 200),
+            .toolCall(
+                id: 6, name: "read_file", summary: "notes.md", status: 1, isError: false, collapsed: true,
+                autoApprovedScope: 1, durationMs: 100, result: "notes", previewKind: 0, previewLines: [],
+                step: .init(text: "Read notes.md", state: 6)
+            ),
+            .assistant(id: 7, text: "Summarized.")
+        ])
+
+        func conversation() throws -> InspectableView<ViewType.ClassifiedView> {
+            try AgentConversationList(state: state, sendAction: nil)
+                .environment(\.themeColors, ThemeColors())
+                .inspect()
+        }
+
+        let original = try conversation()
+        let originalCards = try original.findAll(AgentToolCallCard.self).map { try $0.actualView().messageID }
+        #expect(originalCards == [2])
+        for label in ["Edited 1 file", "Thought for <1 s, read 1 file"] {
+            let header = try original.find(ViewType.Button.self) {
+                (try? $0.accessibilityLabel().string()) == label
+            }
+            try header.tap()
+        }
+
+        let reopened = try conversation()
+        let reopenedCards = try reopened.findAll(AgentToolCallCard.self).map { try $0.actualView().messageID }
+        #expect(reopenedCards == [6])
+        try reopened.find(button: "Show all").tap()
+
+        let rebuilt = try conversation()
+        let rebuiltCards = try rebuilt.findAll(AgentToolCallCard.self).map { try $0.actualView().messageID }
+        #expect(rebuiltCards == [6])
+        let texts = rebuilt.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Pin to 5"))
+        #expect(texts.contains { $0.contains("Look for open questions.") })
+    }
+
+    @Test("An unmounted working rail goes back to its default only on clean completion",
+          arguments: ["clean", "edit", "failure", "stop", "folder"])
+    @MainActor func completionReconcilesUnmountedRail(outcome: String) throws {
+        let entries: [ChatMessageEntry] = [
+            .user(id: 1, text: "Check this"),
+            .thinking(id: 2, text: "Check the edge case.", collapsed: true, durationMs: 100)
+        ]
+        let state = chatState(messages: entries)
+        state.status = .thinking
+        state.setRailFolded(false, firstMessageID: 2, isWorking: true)
+        state.setRailShowsAllSteps(true, firstMessageID: 2, isWorking: true)
+
+        var final = entries
+        let step: Wire.ToolStep? = switch outcome {
+        case "edit": .init(text: "Edited notes.md", state: 6, diffCounts: .init(added: 1, removed: 0))
+        case "failure": .init(text: "Tool failed", state: 5)
+        case "stop": .init(text: "Tool stopped", state: 4)
+        case "folder": .init(text: "No working folder", state: 6, folderRecovery: .init(
+            high: 27, low: 41, label: "New conversation in folder…", keyHint: "SPC a f"
+        ))
+        default: nil
+        }
+        if let step {
+            final.append(.toolCall(
+                id: 3, name: "edit_file", summary: "notes.md", status: 1, isError: false, collapsed: true,
+                autoApprovedScope: 1, durationMs: 100, result: "", previewKind: 0, previewLines: [], step: step
+            ))
+        }
+        final.append(.assistant(id: 4, text: "Checked."))
+        state.seed(messages: final)
+        state.status = .idle
+        let messages = state.messages
+        let segmentation = AgentTranscriptSegmentation.build(messages, peekState: nil, showWorkingTail: false)
+        state.reconcileRailChoices(in: segmentation.segments, messages: messages)
+
+        let finished = try AgentConversationList(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let header = try finished.find(ViewType.Button.self) {
+            (try? $0.accessibilityHint().string())?.hasSuffix("activity steps") == true
+        }
+        if outcome != "clean" {
+            let texts = finished.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+            #expect(texts.contains("Pin to 5"))
+            #expect(texts.contains { $0.contains("Check the edge case.") })
+
+            let untouched = try AgentConversationList(state: chatState(messages: final), sendAction: nil)
+                .environment(\.themeColors, ThemeColors())
+                .inspect()
+            #expect(untouched.findAll(AgentToolCallCard.self).count == 1)
+            return
+        }
+
+        #expect(try header.accessibilityHint().string() == "Expands activity steps")
+        try header.tap()
+        let reopened = try AgentConversationList(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let texts = reopened.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Show all"))
+        #expect(!texts.contains { $0.contains("Check the edge case.") })
     }
 
     @Test("The rolling rail keeps one clock and route-verified Stop hint when the executing row falls outside its window",
