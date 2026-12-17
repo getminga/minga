@@ -148,13 +148,11 @@ defmodule Minga.Extension.Git do
   # The source a checkout is verified against: the repository and the pin, one per line.
   @spec source_key(git_opts()) :: String.t()
   defp source_key(%{url: url} = git_opts),
-    do: normalize_url(url) <> "\n" <> (Map.get(git_opts, :ref) || "")
+    do: url <> "\n" <> (Map.get(git_opts, :ref) || "")
 
-  # The locator is compared exactly, apart from surrounding whitespace: `repo` and `repo.git`, or a path with and
-  # without a trailing slash, can name different repositories, so two spellings count as two sources. A config
-  # that switches spelling costs one reclone, never the wrong code.
-  @spec normalize_url(String.t()) :: String.t()
-  defp normalize_url(url), do: String.trim(url)
+  # The locator is compared byte for byte, exactly as it is passed to `git clone`: `repo` and `repo.git`, a path with
+  # and without a trailing slash, or with and without trailing spaces, can name different repositories, so two
+  # spellings count as two sources. A config that switches spelling costs one reclone, never the wrong code.
 
   # Whether an existing checkout is the source `git_opts` names, asking only the local repository: its `origin` is
   # the configured repository and its `HEAD` is the pinned commit.
@@ -166,8 +164,10 @@ defmodule Minga.Extension.Git do
 
   @spec origin?(String.t(), String.t()) :: boolean()
   defp origin?(dest, url) do
-    case git(dest, ["config", "--get", "remote.origin.url"]) do
-      {origin, 0} -> normalize_url(origin) == normalize_url(url)
+    # `--null` ends the value with a NUL instead of a newline, so only Git's terminator is removed and the value
+    # itself is compared as stored.
+    case System.cmd("git", ["config", "--null", "--get", "remote.origin.url"], cd: dest) do
+      {origin, 0} -> String.replace_suffix(origin, <<0>>, "") == url
       _no_origin -> false
     end
   end

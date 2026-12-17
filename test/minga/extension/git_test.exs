@@ -140,13 +140,21 @@ defmodule Minga.Extension.GitTest do
     @describetag :tmp_dir
 
     # Two repositories that each tag a different commit `v1`, named `extension` and `extension.git` side by side, so
-    # their locators differ only by the `.git` suffix.
+    # their locators differ only by the `.git` suffix, plus a third named `extension ` whose locator differs from the
+    # first only by a trailing space.
     setup %{tmp_dir: tmp_dir} do
       identity = ~w(-c user.email=test@example.com -c user.name=Test -c commit.gpgsign=false)
 
       repos =
-        for label <- ["first", "second"], into: %{} do
-          repo = Path.join(tmp_dir, %{"first" => "extension", "second" => "extension.git"}[label])
+        for label <- ["first", "second", "spaced"], into: %{} do
+          repo =
+            Path.join(
+              tmp_dir,
+              %{"first" => "extension", "second" => "extension.git", "spaced" => "extension "}[
+                label
+              ]
+            )
+
           File.mkdir_p!(repo)
 
           git = fn args ->
@@ -194,6 +202,19 @@ defmodule Minga.Extension.GitTest do
       # Switching back to `extension` from `extension.git` checks out the first repository's commit again.
       assert {:ok, ^dest} = ExtGit.ensure_cloned(ctx.name, first, data_dir: ctx.data_dir)
       assert checkout_head(dest) == ctx.repos["first"].commit
+    end
+
+    test "a locator that differs only by trailing whitespace names another repository", ctx do
+      first = source(ctx, "first", "v1")
+      spaced = source(ctx, "spaced", "v1")
+
+      assert {:ok, dest} = ExtGit.ensure_cloned(ctx.name, first, data_dir: ctx.data_dir)
+      assert checkout_head(dest) == ctx.repos["first"].commit
+      refute ExtGit.cloned?(ctx.name, spaced, data_dir: ctx.data_dir)
+
+      assert {:ok, ^dest} = ExtGit.ensure_cloned(ctx.name, spaced, data_dir: ctx.data_dir)
+      assert checkout_head(dest) == ctx.repos["spaced"].commit
+      refute ExtGit.cloned?(ctx.name, first, data_dir: ctx.data_dir)
     end
 
     test "an older checkout that recorded only its pin is checked against the configured repository",
