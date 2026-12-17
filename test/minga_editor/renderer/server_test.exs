@@ -2304,6 +2304,118 @@ defmodule MingaEditor.Renderer.ServerTest do
     end
   end
 
+  describe "a frame that fails to encode" do
+    # The GUI wire carries the tab width as a uint8 while the option accepts any
+    # positive integer, so `:set tab_width=300` makes the adapter raise EncodingError.
+    @unencodable_tab_width 300
+
+    test "releases frame credit at once, so the next intent is sent on the last good base" do
+      %{manager: manager, manager_pid: manager_pid, port: port, renderer: renderer, state: state} =
+        encoding_failure_setup()
+
+      begin_frame = Minga.Protocol.Opcodes.begin_frame()
+      {generation, 1} = RendererServer.acknowledgement_state(renderer)
+
+      send_unencodable_frame(renderer, state, 2)
+      refute_received {:wire_batch, <<^begin_frame, _::binary>>}
+
+      # Nothing reached the frontend, so nothing can acknowledge it.
+      refute RendererServer.rendering?(renderer)
+      assert RendererServer.acknowledgement_state(renderer) == {generation, 1}
+
+      send_fitting_frame(renderer, state, 3)
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = recovered}
+      assert {3, 1, ^generation} = frame_header(recovered)
+      send(manager_pid, {port, {:data, <<0x0A, generation::32, 3::32>>}})
+      assert_receive {:minga_input, {:frame_applied, ^generation, 3} = applied}
+      RendererServer.frame_status(renderer, applied)
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 3}}
+      assert Manager.ready?(manager)
+    end
+
+    test "starts no recovery and burns no generation when the lease deadline would have fired" do
+      %{renderer: renderer, state: state} = encoding_failure_setup()
+      {generation, 1} = RendererServer.acknowledgement_state(renderer)
+
+      send_unencodable_frame(renderer, state, 2)
+
+      # Deliver the deadline a lease for the discarded frame would arm.
+      send(renderer, {:frame_ack_timeout, generation, 2})
+
+      assert RendererServer.acknowledgement_state(renderer) == {generation, 1}
+      refute_received {:live_render_finished, _seq, _admission}
+    end
+
+    defp encoding_failure_setup do
+      {manager, manager_pid, port} = start_readiness_manager(fn _port, _batch, _opts -> true end)
+      send(manager_pid, {port, {:data, ready_packet(80, 24, 1)}})
+      assert Manager.ready?(manager)
+
+      state = build_editor_state(:gtk, nil, "last good")
+      capabilities = Manager.capabilities(manager)
+
+      state = %{
+        state
+        | frontend: %{state.frontend | port_manager: manager, capabilities: capabilities}
+      }
+
+      parent = self()
+
+      renderer =
+        start_ack_renderer(parent,
+          frontend_manager: manager,
+          ack_timeout_ms: 60_000,
+          pipeline: fn input ->
+            output = RenderPipeline.run(input)
+            send(parent, {:live_render_finished, input.frame_seq, output.frame_admission})
+            output
+          end
+        )
+
+      :ok = Manager.subscribe(manager)
+      begin_frame = Minga.Protocol.Opcodes.begin_frame()
+
+      RendererServer.cast_snapshot(renderer, Submission.full(Intent.from_editor_state(state)), 1)
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = good}
+      assert {1, 0, generation} = frame_header(good)
+      send(manager_pid, {port, {:data, <<0x0A, generation::32, 1::32>>}})
+      assert_receive {:minga_input, {:frame_applied, ^generation, 1} = applied}
+      RendererServer.frame_status(renderer, applied)
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 1}}
+      assert_receive {:live_render_finished, 1, :accepted}
+
+      %{manager: manager, manager_pid: manager_pid, port: port, renderer: renderer, state: state}
+    end
+
+    defp send_unencodable_frame(renderer, state, seq) do
+      {:ok, _} =
+        Minga.Buffer.Process.set_option(
+          state.workspace.buffers.active,
+          :tab_width,
+          @unencodable_tab_width
+        )
+
+      RendererServer.cast_snapshot(
+        renderer,
+        Submission.full(Intent.from_editor_state(state)),
+        seq
+      )
+
+      # Emit reports a discarded frame with no admission.
+      assert_receive {:live_render_finished, ^seq, nil}
+    end
+
+    defp send_fitting_frame(renderer, state, seq) do
+      {:ok, _} = Minga.Buffer.Process.set_option(state.workspace.buffers.active, :tab_width, 2)
+
+      RendererServer.cast_snapshot(
+        renderer,
+        Submission.full(Intent.from_editor_state(state)),
+        seq
+      )
+    end
+  end
+
   describe "frontend readiness" do
     test "a frame refused before ready starts no acknowledgement lease and no recovery" do
       {manager, _manager_pid, _port} =
@@ -2495,6 +2607,111 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert_receive {:readiness_frame, recovered_seq, :accepted, 3, true}
       assert_receive {:wire_batch, recovered_batch}
       assert {^recovered_seq, 0, _gen} = frame_header(recovered_batch)
+    end
+
+    test "an in-place reset after a lost result does not resend a terminally rejected intent" do
+      {manager, manager_pid, port} = start_readiness_manager(fn _port, _batch, _opts -> true end)
+      send(manager_pid, {port, {:data, ready_packet(80, 24, 1)}})
+      assert Manager.ready?(manager)
+      :ok = Manager.subscribe(manager)
+      renderer = start_readiness_renderer(manager, ack_timeout_ms: 60_000)
+
+      rejected = revised_intent(1)
+
+      changed = %{
+        rejected
+        | frame: %{
+            rejected.frame
+            | capabilities: %{rejected.frame.capabilities | semantic_ui: true}
+          },
+          revision: 2
+      }
+
+      # The frontend refuses intent A for good.
+      RendererServer.cast_snapshot(renderer, Submission.full(rejected), 10)
+      assert_receive {:readiness_frame, 10, :accepted, 1, true}
+      assert_receive {:wire_batch, first}
+      {10, 0, generation} = frame_header(first)
+      send(manager_pid, {port, {:data, <<0x0B, generation::32, 10::32, 0::32, 15, 4>>}})
+      assert_receive {:minga_input, {:frame_rejected, ^generation, 10, 0, _, _} = terminal}
+      RendererServer.frame_status(renderer, terminal)
+
+      assert %{frame_seq: 10, reason: :resource_policy} =
+               RendererServer.terminal_failure(renderer)
+
+      # The user changes to B, whose frame is written and whose result is lost.
+      RendererServer.cast_snapshot(renderer, Submission.full(changed), 11)
+      assert_receive {:readiness_frame, 11, :accepted, 2, _keyframe?}
+
+      # The user returns to A, which the terminal record blocks.
+      RendererServer.cast_snapshot(renderer, Submission.full(%{rejected | revision: 3}), 12)
+      refute_received {:readiness_frame, 12, _admission, _revision, _keyframe?}
+
+      # B's deadline puts Manager's reset probe due; the recovery keyframe is refused and writes it.
+      send(renderer, {:frame_ack_timeout, generation, 11})
+      assert_receive {:readiness_frame, _seq, {:refused, :not_ready}, 2, true}
+      assert %{pending_probe: :sent, pending_probe_epoch: probe_epoch} = Call.state(manager_pid)
+
+      # The frontend answers the probe in place, and the Editor resets with its current intent, A.
+      send(manager_pid, {port, {:data, ready_packet(80, 24, probe_epoch)}})
+      assert_receive {:minga_input, {:ready, 80, 24, _inset}}
+
+      RendererServer.cast_recovery(
+        renderer,
+        :connection,
+        Submission.full(%{rejected | revision: 4}),
+        20
+      )
+
+      # The first barrier handles the reset, the second the render it schedules.
+      :sys.get_state(renderer)
+      :sys.get_state(renderer)
+
+      refute_received {:readiness_frame, _seq, :accepted, 4, _keyframe?}
+
+      assert %{frame_seq: 10, reason: :resource_policy} =
+               RendererServer.terminal_failure(renderer)
+    end
+
+    test "a due reset probe is written after a lost result even when no later frame reaches Manager" do
+      {manager, manager_pid, port} = start_readiness_manager(fn _port, _batch, _opts -> true end)
+      send(manager_pid, {port, {:data, ready_packet(80, 24, 1)}})
+      assert Manager.ready?(manager)
+      parent = self()
+      writes = readiness_pipeline(manager, parent)
+
+      # The recovery keyframe is refused locally, as Emit refuses a packet over
+      # the frontend's byte limit, so it never reaches Manager.
+      pipeline = fn
+        %Input{frame_seq: 10} = input ->
+          writes.(input)
+
+        input ->
+          send(parent, {:refused_locally, input.frame_seq})
+
+          Input.accept_emit_results(
+            input,
+            input.caches,
+            input.font_registry,
+            {:refused, :frame_byte_limit}
+          )
+      end
+
+      renderer = start_readiness_renderer(manager, ack_timeout_ms: 60_000, pipeline: pipeline)
+
+      RendererServer.cast_snapshot(renderer, Submission.full(revised_intent(1)), 10)
+      assert_receive {:readiness_frame, 10, :accepted, 1, true}
+      assert_receive {:wire_batch, first}
+      {10, 0, generation} = frame_header(first)
+
+      # The frontend's result for frame 10 is lost, so the Renderer's deadline fires.
+      send(renderer, {:frame_ack_timeout, generation, 10})
+      assert_receive {:refused_locally, _seq}
+      refute RendererServer.rendering?(renderer)
+      :sys.get_state(manager_pid)
+
+      # Nothing else will submit a frame to an idle editor, so the probe must not wait for one.
+      assert Call.state(manager_pid).pending_probe == :sent
     end
 
     test "the first frame after ready is one keyframe of the current intent" do
