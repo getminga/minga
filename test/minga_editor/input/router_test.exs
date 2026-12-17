@@ -443,7 +443,8 @@ defmodule MingaEditor.Input.RouterTest do
 
         %{
           input
-          | caches: %{
+          | frame_admission: :accepted,
+            caches: %{
               input.caches
               | last_emitted_frame_seq: input.frame_seq,
                 last_frame_keyframe?: input.caches.last_acknowledged_frame_seq == 0

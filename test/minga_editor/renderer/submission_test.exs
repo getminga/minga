@@ -561,7 +561,11 @@ defmodule MingaEditor.Renderer.SubmissionTest do
          input.intent.frame.force_keyframe?, names}
       )
 
-      %{input | caches: %{input.caches | last_emitted_frame_seq: input.frame_seq}}
+      %{
+        input
+        | frame_admission: :accepted,
+          caches: %{input.caches | last_emitted_frame_seq: input.frame_seq}
+      }
     end
 
     start_supervised!(

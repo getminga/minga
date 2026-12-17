@@ -20,20 +20,21 @@ defmodule MingaEditor.Frontend.Emit do
   @typedoc "Emit context containing only the data emit needs."
   @type ctx :: Context.t()
 
-  @typedoc "Local byte-limit refusal or frontend admission of one frame batch."
+  @typedoc "Local refusal or frontend admission of one frame batch."
   @type frame_admission ::
-          MingaEditor.Frontend.Adapter.frame_admission() | {:refused, :frame_byte_limit}
+          MingaEditor.Frontend.Adapter.frame_admission()
+          | {:refused, :frame_byte_limit | {:encoding_error, Exception.t()}}
 
   @doc """
   Converts the frame to semantic protocol command binaries and sends them to the frontend port.
 
   Also sends title and window background color when they change
   (side-channel writes). Returns updated caches, the renderer-owned font
-  registry, and the frame admission. A packet over the advertised byte limit is
-  refused locally without a write. The admission is `nil` when encoding failed.
+  registry, and the frame admission. An encoding error or a packet over the
+  advertised byte limit is refused locally without a write.
   """
   @spec emit(ComposedFrame.t(), ctx(), Chrome.t() | nil, Caches.t()) ::
-          {Caches.t(), FontRegistry.t(), frame_admission() | nil}
+          {Caches.t(), FontRegistry.t(), frame_admission()}
   def emit(frame, ctx, chrome \\ nil, caches \\ %Caches{}) do
     base =
       frame_base(caches, ctx.intent.frame.force_keyframe?, ctx.acknowledgement_required?, fn id ->
@@ -61,7 +62,7 @@ defmodule MingaEditor.Frontend.Emit do
 
   @doc "Emits a frame with the same base used to build its pane models."
   @spec emit(ComposedFrame.t(), ctx(), Chrome.t() | nil, Caches.t(), non_neg_integer()) ::
-          {Caches.t(), FontRegistry.t(), frame_admission() | nil}
+          {Caches.t(), FontRegistry.t(), frame_admission()}
   def emit(frame, ctx, chrome, caches, base_frame_seq) do
     render_model =
       Telemetry.span([:minga, :render, :ui_model_build], %{}, fn ->
@@ -73,22 +74,28 @@ defmodule MingaEditor.Frontend.Emit do
 
     adapter_caches = if keyframe?, do: AdapterCaches.new(), else: caches.adapter_gui_caches
 
-    case encode_adapter_frame(render_model, adapter_caches) do
+    with {:ok, encoded_frame} <- encode_adapter_frame(render_model, adapter_caches),
+         {:ok, commands} <-
+           encode_frame_commands(
+             encoded_frame,
+             adapter_caches,
+             ctx,
+             frame_seq,
+             base_frame_seq,
+             caches.recovery_generation
+           ) do
+      emit_encoded_frame(
+        commands,
+        encoded_frame.caches,
+        render_model,
+        ctx,
+        caches,
+        frame_seq,
+        keyframe?
+      )
+    else
       {:error, error} ->
-        Minga.Log.warning(:render, "Discarded invalid GUI frame: #{Exception.message(error)}")
-
-        {Caches.reset_frontend_state(caches, caches.recovery_generation), ctx.font_registry, nil}
-
-      {:ok, encoded_frame} ->
-        emit_encoded_frame(
-          encoded_frame,
-          render_model,
-          ctx,
-          caches,
-          frame_seq,
-          base_frame_seq,
-          adapter_caches
-        )
+        {caches, ctx.font_registry, {:refused, {:encoding_error, error}}}
     end
   end
 
@@ -106,41 +113,65 @@ defmodule MingaEditor.Frontend.Emit do
     end)
   end
 
-  @spec emit_encoded_frame(
+  @spec encode_frame_commands(
           Minga.Frontend.Adapter.GUI.EncodedFrame.t(),
-          Minga.RenderModel.t(),
+          AdapterCaches.t(),
           ctx(),
-          Caches.t(),
           non_neg_integer(),
           non_neg_integer(),
-          AdapterCaches.t()
-        ) :: {Caches.t(), FontRegistry.t(), frame_admission() | nil}
-  defp emit_encoded_frame(
+          non_neg_integer()
+        ) :: {:ok, [binary()]} | {:error, Exception.t()}
+  defp encode_frame_commands(
          encoded_frame,
-         render_model,
+         adapter_caches,
          ctx,
-         caches,
          frame_seq,
          base_frame_seq,
-         adapter_caches
+         generation
        ) do
     {focus_commands, chrome_commands} = focus_owner_commands(encoded_frame, adapter_caches)
-    input_seq = ctx.intent.frame.last_input_seq
-    keyframe? = base_frame_seq == 0
 
     surface_layout_command =
       Minga.Frontend.Adapter.GUI.SurfaceLayoutEncoder.encode_command(ctx.surface_placements)
 
     commands =
-      [Protocol.encode_begin_frame(frame_seq, base_frame_seq, caches.recovery_generation)] ++
+      [Protocol.encode_begin_frame(frame_seq, base_frame_seq, generation)] ++
         presentation_target_commands(ctx) ++
         font_registration_commands(ctx.font_registry) ++
         focus_commands ++
         encoded_frame.metal_commands ++
         chrome_commands ++
-        [surface_layout_command, Protocol.encode_commit_frame(frame_seq, input_seq)]
+        [
+          surface_layout_command,
+          Protocol.encode_commit_frame(frame_seq, ctx.intent.frame.last_input_seq)
+        ]
 
+    {:ok, commands}
+  rescue
+    error in [Minga.Protocol.EncodingError, Minga.Frontend.Adapter.GUI.EncodingError] ->
+      {:error, error}
+  end
+
+  @spec emit_encoded_frame(
+          [binary()],
+          AdapterCaches.t(),
+          Minga.RenderModel.t(),
+          ctx(),
+          Caches.t(),
+          non_neg_integer(),
+          boolean()
+        ) :: {Caches.t(), FontRegistry.t(), frame_admission()}
+  defp emit_encoded_frame(
+         commands,
+         adapter_caches,
+         render_model,
+         ctx,
+         caches,
+         frame_seq,
+         keyframe?
+       ) do
     byte_count = IO.iodata_length(commands)
+    input_seq = ctx.intent.frame.last_input_seq
     policy = ctx.intent.frame.capabilities.resource_policy
 
     Telemetry.span(
@@ -152,7 +183,7 @@ defmodule MingaEditor.Frontend.Emit do
         else
           port_manager = ctx.intent.frame.port_manager
           admission = MingaEditor.Frontend.send_render_commands(port_manager, commands)
-          caches = record_emitted_frame(caches, encoded_frame.caches, ctx, frame_seq, keyframe?)
+          caches = record_emitted_frame(caches, adapter_caches, ctx, frame_seq, keyframe?)
           badges = FileTreeBuilder.diagnostic_badges(render_model.ui.file_tree)
           caches = Caches.record_file_tree_diagnostic_badges(caches, badges)
           caches = send_title(render_model, port_manager, caches)
@@ -162,11 +193,6 @@ defmodule MingaEditor.Frontend.Emit do
         end
       end
     )
-  rescue
-    error in [Minga.Protocol.EncodingError, Minga.Frontend.Adapter.GUI.EncodingError] ->
-      Minga.Log.warning(:render, "Discarded invalid GUI frame: #{Exception.message(error)}")
-
-      {Caches.reset_frontend_state(caches, caches.recovery_generation), ctx.font_registry, nil}
   end
 
   @spec record_emitted_frame(Caches.t(), AdapterCaches.t(), ctx(), non_neg_integer(), boolean()) ::
