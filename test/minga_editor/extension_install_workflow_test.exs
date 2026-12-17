@@ -10,9 +10,11 @@ defmodule MingaEditor.ExtensionInstallWorkflowTest do
   alias MingaEditor.Handlers.Notifications
   alias MingaEditor.RenderModel.UI.NotificationsBuilder
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.InstallOutputDrawer
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State.Feedback
+  alias MingaEditor.UI.Panel.MessageStore
   alias MingaEditor.UI.Picker.ExtensionListSource
 
   # One installer's identity, the same on every call.
@@ -161,6 +163,31 @@ defmodule MingaEditor.ExtensionInstallWorkflowTest do
 
     # The same failure published again (another subscriber's event, say) does not stack a second card.
     assert [_one] = publish(ctx, failed, [failed]).feedback.notifications.items
+  end
+
+  test "a click on the failed install card, the view_messages command a chip card sends, opens Messages on its error" do
+    ctx = start_editor("hello")
+    entry = "minga_org failed to install: no matching version"
+
+    # The card's entry reaches *Messages* through the log stream; seeding it keeps the test off that timing.
+    Call.replace_state(ctx.editor, fn state ->
+      update_in(state.render.message_store, &MessageStore.append(&1, entry, :error))
+    end)
+
+    failed = job(:minga_org, :failed, 1, "no matching version")
+    publish(ctx, failed, [failed])
+
+    # GTK and macOS send this for a click on a chip card's body, since the card has no Messages action on the wire.
+    send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "view_messages"}}})
+    opened = editor_state(ctx)
+    shell = opened.shell_runtime.state
+
+    row = MessageStore.newest_matching(opened.render.message_store, :error, entry)
+
+    assert is_integer(row)
+    assert Drawers.showing?(TraditionalState.drawers(shell), :output)
+    assert %{preset: :messages, selected_id: ^row} = shell.output
+    assert opened.feedback.notifications.items == []
   end
 
   test "a retry that fails again shows the card with x2, and one that succeeds says so in the echo line" do

@@ -6,6 +6,8 @@ pub const DISMISSIBLE: u8 = 0x01;
 pub const CHIP_ACTIONS: u8 = 0x02;
 /// The action id that opens Messages on the card's entry.
 pub const MESSAGES_ACTION: &[u8] = b"messages";
+/// The editor command that opens Messages on the newest card's entry (`SPC b m`), which macOS also sends for a click on a chip card.
+pub const VIEW_MESSAGES_COMMAND: &[u8] = b"view_messages";
 
 /// The fixed sizes the stack is placed with, in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +69,17 @@ pub enum Footer {
     Chips,
 }
 
+/// What a click on the body of a card asks the editor for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardClick {
+    /// Nothing: the card does not open Messages.
+    None,
+    /// The card's own Messages action, the same request as its Messages button.
+    MessagesAction,
+    /// The editor command with this name. A chip card has no Messages action on the wire, and the BEAM ignores an action a card does not carry, so its click runs `view_messages` as on macOS.
+    Command(&'static [u8]),
+}
+
 /// The parts a card shows, from its flags and actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CardShape {
@@ -75,8 +88,8 @@ pub struct CardShape {
     /// The body sits in the title's column, as the reason line under it, rather than full width under the header.
     pub body_beside_title: bool,
     pub footer: Footer,
-    /// A click on the card opens Messages on its entry.
-    pub opens_messages: bool,
+    /// What a click on the card asks for.
+    pub click: CardClick,
     pub dismissible: bool,
 }
 
@@ -100,7 +113,11 @@ pub fn card_shape<'a>(flags: u8, action_ids: impl IntoIterator<Item = &'a [u8]>)
         metadata: !chips,
         body_beside_title: chips,
         footer,
-        opens_messages: chips || has_messages,
+        click: match (has_messages, chips) {
+            (true, _) => CardClick::MessagesAction,
+            (false, true) => CardClick::Command(VIEW_MESSAGES_COMMAND),
+            (false, false) => CardClick::None,
+        },
         dismissible: flags & DISMISSIBLE != 0,
     }
 }
@@ -178,12 +195,19 @@ mod tests {
                 metadata: false,
                 body_beside_title: true,
                 footer: Footer::Chips,
-                opens_messages: true,
+                click: CardClick::Command(b"view_messages"),
                 dismissible: true,
             }
         );
     }
 
+    #[test]
+    fn a_click_on_a_chip_card_with_no_actions_still_runs_view_messages() {
+        assert_eq!(
+            card_shape(CHIP_ACTIONS, []).click,
+            CardClick::Command(b"view_messages")
+        );
+    }
     #[test]
     fn an_older_card_keeps_its_metadata_and_flowing_buttons() {
         let shape = card_shape(DISMISSIBLE, [&b"restart"[..], MESSAGES_ACTION]);
@@ -193,7 +217,7 @@ mod tests {
                 metadata: true,
                 body_beside_title: false,
                 footer: Footer::Flow,
-                opens_messages: true,
+                click: CardClick::MessagesAction,
                 dismissible: true,
             }
         );
@@ -202,7 +226,7 @@ mod tests {
     #[test]
     fn an_older_card_without_a_messages_action_does_not_open_messages() {
         let shape = card_shape(0, [&b"restart"[..]]);
-        assert!(!shape.opens_messages);
+        assert_eq!(shape.click, CardClick::None);
         assert!(!shape.dismissible);
     }
 

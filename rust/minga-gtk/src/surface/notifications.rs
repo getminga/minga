@@ -14,7 +14,8 @@ use minga_wire::outbound::GuiAction;
 
 use super::agent::pane_label::{MARK_SIZE_PX, build_state_mark};
 use super::notification_layout::{
-    Footer, MESSAGES_ACTION, StackMetrics, card_shape, stack_frame, stack_width,
+    CardClick, Footer, MESSAGES_ACTION, StackMetrics, VIEW_MESSAGES_COMMAND, card_shape,
+    stack_frame, stack_width,
 };
 use super::popups::close_button;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
@@ -88,7 +89,7 @@ impl NotificationStack {
             let sink = sink.clone();
             move |_| {
                 sink.action(GuiAction::ExecuteCommand {
-                    name: b"view_messages".to_vec(),
+                    name: VIEW_MESSAGES_COMMAND.to_vec(),
                 });
             }
         });
@@ -317,11 +318,10 @@ fn build_card(notice: &NotificationCard, sink: &IntentSink, animate: bool) -> Ca
         Footer::Chips => card.append(&chip_footer(notice, sink)),
         Footer::Flow => card.append(&flow_actions(&card, notice, sink)),
     }
-    if shape.opens_messages && notice.actions.iter().all(|a| a.id != MESSAGES_ACTION) {
-        // A chip card has no Messages action on the wire; a click on it still opens Messages on its entry.
-        let request = GuiAction::NotificationAction {
-            id: notice.id.clone(),
-            action_id: MESSAGES_ACTION.to_vec(),
+    // A card with a Messages action opens it from its footer button; `flow_actions` wires that click.
+    if let CardClick::Command(name) = shape.click {
+        let request = GuiAction::ExecuteCommand {
+            name: name.to_vec(),
         };
         let sink = sink.clone();
         connect_open_messages(&card, b"", move || {
