@@ -164,6 +164,7 @@ defmodule Minga.Test.ProtocolGolden.Messages do
   A `gui_action` fixture for a spec that lands before the BEAM decodes its kind. The production decoder must read `beam` from the bytes, or refuse them with `{:error, :malformed}`, which is how the BEAM answers a kind it does not decode yet. The fixture records which it was in `beam_decoded`, which the JSON leaves out, and `frontend_to_beam/0` requires every fixture of one kind to agree, so a decoder that reads only some of a kind's fixtures, or reads any of them as another term, fails.
 
   The PR that writes the BEAM decoder for a kind must switch that kind's fixtures from this function to `gui_action/5`, so from then on a missing decoder fails instead of passing as not decoded yet.
+  The same PR, when it empties `NOT_ENCODED_YET` in `rust/minga-wire/src/golden_tests.rs` for the install output drawer action, must also add that action's arm in `rust/minga-wire/src/outbound/golden.rs`.
   """
   @spec documented_gui_action(
           String.t(),

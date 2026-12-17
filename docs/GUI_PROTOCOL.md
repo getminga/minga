@@ -727,7 +727,7 @@ Otherwise the text is the bytes the installer wrote and may not be valid UTF-8; 
 
 **Not a text buffer.** The drawer is not a text buffer. `y` copies the selected line through the BEAM's clipboard path, as other copies do. There is no search. Frontends turn native text selection off in the drawer.
 
-The macOS and Linux GTK frontends draw this drawer; there is no terminal placement, because the Go TUI was removed in #5639. Until they draw it, the Swift decoder skips the command by its `len32` framing (the schema's `skip` list), and the Rust crate decodes it without a surface that draws it.
+The macOS and Linux GTK frontends draw this drawer; there is no terminal placement, because the Go TUI was removed in #5639. A frontend that does not draw the drawer skips the command by its `len32` framing and goes on decoding the rest of the frame; the schema's `consumers` and `skip` entries say which frontends draw it.
 
 ### 0xAC: gui_tasks_drawer
 
