@@ -15,6 +15,7 @@ defmodule MingaEditor.Commands.ParserOrderTest do
   alias MingaEditor.Input.Ordered
   alias MingaEditor.Quickfix
   alias MingaEditor.State
+  alias MingaEditor.Shell.Traditional.{ActMenu, ActMenuWorkflow}
 
   test "a semantic native structural motion applies before a queued physical edit" do
     ctx = with_parser("old\nnext")
@@ -768,6 +769,69 @@ defmodule MingaEditor.Commands.ParserOrderTest do
     end
 
     assert_receive {:DOWN, ^worker_ref, :process, ^worker, _}
+  end
+
+  describe "reindenting a line range with parser replies" do
+    # The parser answers level 0 for row 0 and level 1 for row 1, so every path should produce the same text.
+    @levels %{0 => 0, 1 => 1}
+    @reindented {[0, 1], "first\n  second"}
+
+    test "the 2== operator applies the parser's indent levels" do
+      {ctx, parser} = with_held_parser("  first\nsecond")
+      send_keys_sync(ctx, "2==")
+
+      assert {answer_indents(ctx, parser), buffer_content(ctx)} == @reindented
+    end
+
+    test "visual = applies the parser's indent levels like the 2== operator" do
+      {ctx, parser} = with_held_parser("  first\nsecond")
+      send_keys_sync(ctx, "Vj=")
+
+      assert {answer_indents(ctx, parser), buffer_content(ctx)} == @reindented
+    end
+
+    test "the act menu's Format selection row applies the parser's indent levels by key" do
+      {ctx, parser} = with_held_parser("  first\nsecond")
+      send_keys_sync(ctx, "Vjg.f")
+
+      assert {answer_indents(ctx, parser), buffer_content(ctx)} == @reindented
+    end
+
+    test "the act menu's Format selection row applies the parser's indent levels by pointer" do
+      {ctx, parser} = with_held_parser("  first\nsecond")
+      state = send_keys_sync(ctx, "Vjg.")
+      model = state |> ActMenuWorkflow.current() |> ActMenu.model()
+      row = Enum.find(model.rows, &(&1.label == "Format selection"))
+      send_gui_action_sync(ctx, {:act_menu_action, model.id, row.id})
+
+      assert {answer_indents(ctx, parser), buffer_content(ctx)} == @reindented
+    end
+  end
+
+  defp with_held_parser(text) do
+    parser =
+      start_supervised!(Supervisor.child_spec({ParserQueryFixture, self()}, id: make_ref()))
+
+    {start_editor(text, parser_manager: parser, parser_query_timeout: deadline()), parser}
+  end
+
+  # Answers every indent query the editor sends until it stops asking, and returns the rows it asked
+  # about. The editor barrier lets it handle the last reply, and the parser barrier lets the fixture
+  # forward any query that reply caused.
+  defp answer_indents(ctx, parser, asked \\ []) do
+    buffer = ctx.buffer
+    _ = :sys.get_state(ctx.editor)
+    _ = :sys.get_state(parser)
+
+    receive do
+      {:parser_query, reply, ^buffer, _, {:indent, row}, _} ->
+        GenServer.reply(reply, {:ok, Map.fetch!(@levels, row)})
+        answer_indents(ctx, parser, [row | asked])
+    after
+      0 ->
+        await_input(ctx)
+        Enum.reverse(asked)
+    end
   end
 
   defp unnamed_register(ctx),

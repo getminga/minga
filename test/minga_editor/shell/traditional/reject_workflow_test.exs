@@ -571,6 +571,53 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert {:error, :stopped} = mutate(buffer, path, {:edit, [{"a", "LATE"}]}, task_id)
       assert File.read!(path) == "a\n"
     end
+
+    test "on clean buffers stops the task's newer turn when the editor still holds the older turn's stop target",
+         ctx do
+      session =
+        start_supervised!(
+          {AgentSession,
+           workdir: ctx.dir,
+           provider: Minga.Test.SessionSlowMockProvider,
+           persist?: false,
+           hooks_enabled?: false,
+           session_start_hook_enabled?: false,
+           recover_interrupted_work?: false},
+          id: make_ref(),
+          restart: :temporary
+        )
+
+      assert :ok = AgentSession.send_prompt(session, "work")
+      task_id = AgentSession.session_id(session)
+      %{stop_target: {^task_id, _} = first} = AgentSession.editor_snapshot(session)
+
+      {path, buffer} = file_buffer(ctx, "clean-stale-target.txt", "a\n")
+      minga_edit(buffer, path, {:edit, [{"a", "A"}]}, task_id)
+      refute Buffer.dirty?(buffer)
+
+      state = state_with([buffer])
+
+      connection =
+        state.agent_connection
+        |> AgentConnection.follow_task(session, 0, session_id: task_id)
+        |> AgentConnection.observe_task_event(session, {:stop_target_changed, first}, 0)
+
+      prompt = open_offer(%{state | agent_connection: connection})
+
+      # The first turn ends and the same task starts another one. The editor has not yet handled the
+      # Session's `:stop_target_changed` broadcasts, so its cached stop target is still the first turn.
+      assert :ok = AgentSession.stop_turn(session, first)
+      assert :ok = AgentSession.send_prompt(session, "more work")
+      assert %{stop_target: {^task_id, _} = second} = AgentSession.editor_snapshot(session)
+      refute second == first
+
+      state = confirm_task(prompt)
+
+      assert NoticeWorkflow.message(state) == "Rejected 1 change"
+      assert {:error, :stopped} = mutate(buffer, path, {:edit, [{"a", "LATE"}]}, task_id)
+      assert File.read!(path) == "a\n"
+      assert AgentSession.status(session) == :stopped
+    end
   end
 
   defp fake_formatting_client(parent) do

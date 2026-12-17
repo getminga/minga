@@ -285,6 +285,69 @@ defmodule MingaAgent.SessionJobOwnerTest do
     end
   end
 
+  describe "conversation replace" do
+    # Issue #5867. Job ids restart with the new conversation's ledger, so a late report from the
+    # reaped owner names a job id that a newer job may already hold.
+    test "a late report from the replaced conversation's owner leaves the new job's caller watched" do
+      session = start_session()
+      parent = self()
+
+      {:ok, %Record{id: "job-1"} = old, old_owner} =
+        Session.admit_job(session, spec("wait", true))
+
+      assert :ok = JobOwner.start_background(old_owner, old, [observer: parent] ++ @backend)
+      assert_receive {:waiting, old_task}
+
+      # The Session is busy replacing the conversation while a tool worker's admission and the
+      # old job's natural end both arrive. Suspending it holds the mailbox in that order.
+      :sys.suspend(session)
+      replace = Task.async(fn -> Session.new_session(session) end)
+      await_queued(session, &match?({:"$gen_call", _from, :new_session}, &1))
+
+      caller =
+        spawn(fn ->
+          send(parent, {:admitted, Session.admit_job(session, spec("x"))})
+
+          receive do
+            :exit -> :ok
+          end
+        end)
+
+      await_queued(session, &match?({:"$gen_call", _from, {:admit_job, _spec}}, &1))
+
+      task_ref = Process.monitor(old_task)
+      send(old_task, :release)
+      assert_receive {:DOWN, ^task_ref, :process, ^old_task, _reason}
+      await_queued(session, &match?({:job_settled, "job-1", _epoch, _outcome, _code, _out}, &1))
+
+      assert [
+               {:"$gen_call", _, :new_session},
+               {:"$gen_call", _, {:admit_job, _}},
+               {:job_settled, "job-1", stale_epoch, _, _, _}
+             ] = Enum.filter(queued(session), &ordering_message?/1)
+
+      assert stale_epoch == old.epoch
+
+      :sys.resume(session)
+      assert :ok = Task.await(replace)
+
+      assert_receive {:admitted, {:ok, %Record{id: "job-1"} = new, new_owner}}
+      assert new.epoch > old.epoch
+      assert new_owner != old_owner
+
+      # The caller of the new job-1 exits before starting it, which must cancel the new job.
+      caller_ref = Process.monitor(caller)
+      Process.exit(caller, :kill)
+      assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}
+
+      assert await_job(
+               session,
+               "job-1",
+               &match?({:ok, %Record{status: {:terminal, :cancelled, nil}}}, &1)
+             )
+    end
+  end
+
   describe "teardown" do
     test "session stops its JobOwner when it terminates" do
       session = start_session()
@@ -312,5 +375,29 @@ defmodule MingaAgent.SessionJobOwnerTest do
           boolean()
   defp await_job(session, id, fun) do
     HandledObserver.await_any([session], fn -> fun.(Session.job(session, id)) end)
+  end
+
+  @spec ordering_message?(term()) :: boolean()
+  defp ordering_message?({:"$gen_call", _from, :new_session}), do: true
+  defp ordering_message?({:"$gen_call", _from, {:admit_job, _spec}}), do: true
+  defp ordering_message?({:job_settled, _id, _epoch, _outcome, _code, _output}), do: true
+  defp ordering_message?(_other), do: false
+
+  @spec queued(pid()) :: [term()]
+  defp queued(pid) do
+    {:messages, messages} = Process.info(pid, :messages)
+    messages
+  end
+
+  # Waits until a suspended process holds a matching message. A suspended process handles nothing, so a message
+  # that arrived stays queued; the test timeout bounds the wait if it never arrives.
+  @spec await_queued(pid(), (term() -> boolean())) :: :ok
+  defp await_queued(pid, fun) do
+    if Enum.any?(queued(pid), fun) do
+      :ok
+    else
+      :erlang.yield()
+      await_queued(pid, fun)
+    end
   end
 end

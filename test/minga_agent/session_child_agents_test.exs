@@ -320,6 +320,30 @@ defmodule MingaAgent.SessionChildAgentsTest do
              Session.child(parent, "agent-1")
   end
 
+  test "a new conversation does not inherit the replaced conversation's children", ctx do
+    parent = start_parent(ctx, spawn_call([{"old work", nil}]))
+    assert :ok = Session.send_prompt(parent, "delegate")
+    %{"old work" => turn} = await_children(["old work"])
+    assert_receive {:parent_request, _after_spawn}
+    await_idle(parent)
+
+    assert :ok = Session.new_session(parent)
+
+    # The child of the replaced conversation finishes after the replace.
+    send(turn, {:answer, "result for the old conversation"})
+
+    # Absence is the assertion, so this wait is bounded.
+    receive do
+      {:parent_request, messages} ->
+        notices = for message <- messages, JobNotice.notice?(message), do: notice_text(message)
+        flunk("the new conversation started a turn carrying #{inspect(notices)}")
+    after
+      2_000 -> :ok
+    end
+
+    assert Session.children(parent) == []
+  end
+
   # ── Helpers ────────────────────────────────────────────────────────────────
 
   defp spawn_call(tasks) do

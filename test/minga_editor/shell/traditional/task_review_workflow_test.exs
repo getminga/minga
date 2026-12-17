@@ -5,6 +5,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
   alias Minga.Buffer
   alias Minga.Buffer.FileMutation
+  alias Minga.Buffer.State.MingaWaits
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
   alias Minga.Frontend.Adapter.GUI.StatusBarEncoder
@@ -14,6 +15,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
   alias Minga.Core.Decorations
   alias Minga.Editing.Fold.Range, as: FoldRange
   alias Minga.Events
+  alias Minga.Test.HandledObserver
   alias Minga.Test.ScopedInputHelpers
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
   alias MingaEditor.Agent.{TaskReview, UIState}
@@ -510,6 +512,61 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     state |> decision(:task_review_reject) |> finish(:decide) |> settle()
     assert Buffer.content(second) == "background"
     assert Buffer.content(buffer) == @first
+  end
+
+  describe "Reject in Review on a file with unsaved edits" do
+    # Minga's change is on disk, the user has an unsaved edit in the same file, and the same task has a second
+    # edit parked behind that unsaved edit. ADR-0012 decision 6: reject restores the file, saving unsaved edits first.
+    setup %{state: state, buffer: buffer} do
+      path = Buffer.file_path(buffer)
+      change(buffer, @first, "first")
+      assert File.read!(path) == @first
+      assert :ok = Buffer.move_to(buffer, {2, 5})
+      assert :ok = Buffer.insert_text(buffer, "!")
+      assert Buffer.dirty?(buffer)
+
+      parked =
+        Task.async(fn ->
+          {before, version} = Buffer.content_with_version(buffer)
+          revision = FileMutation.revision(before, version, {:buffer, path})
+          source = {:minga, @task, "parked"}
+
+          Buffer.conditional_mutate(
+            buffer,
+            revision,
+            {:edit, [{"second", "SECOND"}]},
+            {:buffer, path},
+            source
+          )
+        end)
+
+      HandledObserver.await(buffer, &(not MingaWaits.empty?(&1.minga_waits)))
+
+      {state, _review, _window, _source} = open_review(state)
+      rejected = state |> decision(:task_review_reject) |> finish(:decide) |> settle()
+      assert Buffer.content(buffer) == "first\nsecond\nthird!"
+
+      %{path: path, parked: parked, rejected: rejected}
+    end
+
+    test "leaves no rejected change in the file on disk", %{path: path} do
+      refute File.read!(path) =~ "FIRST"
+    end
+
+    test "drops the task's parked edit", %{parked: parked} do
+      assert {:ok, {:error, :stopped_while_waiting}} = Task.yield(parked, wait_timeout())
+    end
+
+    test "a later save does not land the task's parked edit", %{
+      buffer: buffer,
+      path: path,
+      parked: parked
+    } do
+      assert :ok = Buffer.Process.save(buffer)
+      _ = Task.yield(parked, wait_timeout())
+
+      assert File.read!(path) == "first\nsecond\nthird!"
+    end
   end
 
   test "Review fit applies only to the measured pane and current document", %{
@@ -1239,6 +1296,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
       id: id
     )
   end
+
+  # Short on purpose: a dropped edit answers at once, so a long wait only slows the failure down.
+  defp wait_timeout, do: 2_000
 
   defp file_buffer(ctx, name, content) do
     path = Path.join(ctx.dir, name)

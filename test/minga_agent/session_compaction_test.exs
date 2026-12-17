@@ -100,6 +100,37 @@ defmodule MingaAgent.SessionCompactionTest do
            end)
   end
 
+  test "after a stopped overflow retry, the next request's first overflow is compacted and retried",
+       ctx do
+    session = start_session(ctx)
+    for n <- 1..3, do: run_turn(session, "task #{n} #{@padding}", "done #{n} #{@padding}")
+
+    assert :ok = Session.send_prompt(session, "overflowing #{@padding}")
+    assert_receive {:continuation_request, _request}
+    overflow(session)
+
+    assert_receive {:summary_request, _messages}
+    assert_receive {:continuation_request, _retry}
+    flush_summary_requests()
+
+    # The user stops the retried request.
+    assert :ok = Session.abort(session)
+    refute Session.active?(session)
+
+    # A new request overflows for the first time. It gets its own compaction and retry.
+    assert :ok = Session.send_prompt(session, "next #{@padding}")
+    assert_receive {:continuation_request, _next}
+    overflow(session)
+    Call.state(session)
+
+    refute Enum.any?(Session.messages(session), fn
+             {:system, "The conversation still does not fit" <> _rest, :error} -> true
+             _other -> false
+           end)
+
+    assert_receive {:summary_request, _messages}
+  end
+
   test "the hosted gate's single-item refusal is not an overflow, so it is not compacted" do
     refute Compaction.overflow?({:request_admission_refused, {:item_exceeded, %{}}})
   end

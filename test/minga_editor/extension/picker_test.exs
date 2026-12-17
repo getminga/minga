@@ -14,6 +14,7 @@ defmodule MingaEditor.Extension.PickerTest do
   alias MingaEditor.Extension.SourceFinalizer
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.PickerUI
   alias MingaEditor.RenderModel.UI.PickerBuilder
   alias MingaEditor.RenderPipeline.TestHelpers
@@ -125,8 +126,30 @@ defmodule MingaEditor.Extension.PickerTest do
     end
   end
 
+  defmodule UntitledSource do
+    @moduledoc "A picker source whose title callback fails, so the picker cannot open."
+    @behaviour MingaEditor.Extension.Picker.Source
+
+    alias MingaEditor.Extension.Picker.Source
+
+    @spec open(EditorAPI.state(), map()) :: EditorAPI.state()
+    def open(state, args), do: Picker.open(state, __MODULE__, args)
+
+    @impl true
+    @spec title() :: String.t()
+    def title, do: raise("title is unavailable")
+
+    @impl true
+    @spec candidates(map(), Source.page_request()) :: {:ok, [Item.t()], Source.next_page()}
+    def candidates(_args, _page), do: {:ok, [], :done}
+
+    @impl true
+    @spec on_select(EditorAPI.state(), Item.t(), map()) :: EditorAPI.state()
+    def on_select(state, _item, _args), do: state
+  end
+
   setup do
-    :ok = CodeLease.activate_source(@owner, [TestSource])
+    :ok = CodeLease.activate_source(@owner, [TestSource, UntitledSource])
 
     on_exit(fn ->
       {:ok, token} = CodeLease.quiesce_source(@owner)
@@ -423,6 +446,53 @@ defmodule MingaEditor.Extension.PickerTest do
   @spec args(term()) :: map()
   defp args(mode),
     do: %{test_pid: self(), repo: "/original/repo", path: "lib/original.ex", mode: mode}
+
+  @tag capture_log: true
+  test "an extension picker that fails to open retires the keys queued for it",
+       %{
+         state: state
+       } do
+    wait = {:parser, make_ref()}
+    test_pid = self()
+
+    # `w` starts a wait, `p` opens the extension picker, and `x` was typed for that picker.
+    dispatch = fn
+      {:key_press, ?w, 0}, state ->
+        Ordered.await(
+          state,
+          wait,
+          Application.fetch_env!(:ex_unit, :assert_receive_timeout),
+          fn state, _ -> state end
+        )
+
+      {:key_press, ?p, 0}, state ->
+        assert {:ok, %EditorState{} = state} =
+                 CallbackInvoker.invoke(
+                   @owner,
+                   UntitledSource,
+                   :open,
+                   [state, args(:ordinary)],
+                   :command
+                 )
+
+        state
+
+      {:key_press, key, 0}, state ->
+        send(test_pid, {:dispatched_as_editor_key, key})
+        state
+    end
+
+    state =
+      for key <- [?w, ?p, ?x], reduce: state do
+        state -> Ordered.admit(state, {:key_press, key, 0}, dispatch)
+      end
+
+    assert {:handled, state} = Ordered.complete(state, wait, &{:resume, &1})
+    state = Ordered.drain(state, dispatch)
+
+    assert state.shell_runtime.state.modal == :none
+    refute_received {:dispatched_as_editor_key, ?x}
+  end
 
   @spec open(EditorState.t(), map()) :: EditorState.t()
   defp open(state, args) do
