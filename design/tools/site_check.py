@@ -77,7 +77,7 @@ BLOCK_TAGS = {
 }
 
 STATE_WORDS = ("Working", "Needs you", "Waiting", "Stopped", "Failed", "Done")
-ORBIT_GLYPHS = "◐◉○◆●"
+ORBIT_GLYPHS = "◐◉○⊗●"
 WRONG_STATE_WORDS = {
     "running", "pending", "busy", "error", "errored", "complete", "completed", "finished",
     "idle", "active", "paused", "succeeded", "success", "blocked", "in-progress",

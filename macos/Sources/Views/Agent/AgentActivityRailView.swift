@@ -260,11 +260,6 @@ struct AgentActivityRailView: View {
                     .font(Typography.font(.small, weight: .semibold))
                     .foregroundStyle(theme.roleColor(.done).opacity(0.65))
                     .accessibilityLabel(state.accessibilityLabel)
-            } else if state == .failed {
-                Image(systemName: "xmark")
-                    .font(Typography.font(.small, weight: .semibold))
-                    .foregroundStyle(theme.roleColor(.failure))
-                    .accessibilityLabel(state.accessibilityLabel)
             } else {
                 StateMark(state: state)
                     .frame(width: AgentToolCallCard.markSize, height: AgentToolCallCard.markSize)

@@ -19,7 +19,7 @@ def orbit(state, size=13):
         "Working": f'<circle cx="8" cy="8" r="5.5" fill="none" stroke="{P}" stroke-opacity="0.28" stroke-width="1.5"/><path d="M8 2.5 A5.5 5.5 0 0 1 13.5 8" fill="none" stroke="{P}" stroke-width="1.5" stroke-linecap="round"/><circle cx="13.5" cy="8" r="2.1" fill="{P}"/>',
         "Needs you": f'<circle cx="8" cy="8" r="6" fill="{A}" fill-opacity="0.25"/><circle cx="8" cy="8" r="3.4" fill="{A}"/>',
         "Waiting": f'<circle cx="8" cy="8" r="3" fill="none" stroke="{G}" stroke-width="1.6"/>',
-        "Failed": f'<rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.2" fill="{R}" transform="rotate(45 8 8)"/>',
+        "Failed": f'<circle cx="8" cy="8" r="6.4" fill="none" stroke="{R}" stroke-width="1.7"/><path d="M5.9 5.9l4.2 4.2m0-4.2l-4.2 4.2" fill="none" stroke="{R}" stroke-width="1.7" stroke-linecap="round"/>',
         "Done": f'<circle cx="8" cy="8" r="3.4" fill="{D}"/>',
     }[state]
     return f'<svg width="{size}" height="{size}" viewBox="0 0 16 16" aria-label="{state}" style="flex:none;display:block">{body}</svg>'
@@ -151,7 +151,7 @@ def drawer_board():
     blocks.append(tline('<span style="color:#8f8d88">Finished in 0.4 seconds (0.4s async, 0.0s sync)</span>'))
     blocks.append(tline(f'<span style="color:{D}">12 tests, 0 failures</span>'))
     blocks.append(rule())
-    blocks.append(tline(prompt("mix test test/minga_agent/usage_limit_test.exs"), orbit("Failed"), "you", "single", f'<span style="color:{R}">◆ exit 2</span> · 2.3 s', bg="rgba(229,112,122,0.06)"))
+    blocks.append(tline(prompt("mix test test/minga_agent/usage_limit_test.exs"), orbit("Failed"), "you", "single", f'<span style="color:{R}">⊗ exit 2</span> · 2.3 s', bg="rgba(229,112,122,0.06)"))
     out = [
         f'<span style="color:{R}">  1) test usage limit the message names the plan and the reset time</span>',
         '<span style="color:#8f8d88">     (MingaAgent.UsageLimitTest)</span>',
@@ -217,7 +217,7 @@ def minga_board():
     L.append(tline(mprompt("mix compile --warnings-as-errors"), orbit("Done"), "minga", "head", "● exit 0 · 3.1 s", bgcol=sb))
     L.append(tline('<span style="color:#8f8d88">Compiling 2 files (.ex)</span>', who="minga", part="last", bgcol=sb))
     L.append(rule())
-    L.append(tline(mprompt("mix test test/minga_agent/retry_test.exs"), orbit("Failed"), "minga", "head", f'<span style="color:{R}">◆ exit 2</span> · 2.0 s', bg="rgba(229,112,122,0.06)", bgcol=sb))
+    L.append(tline(mprompt("mix test test/minga_agent/retry_test.exs"), orbit("Failed"), "minga", "head", f'<span style="color:{R}">⊗ exit 2</span> · 2.0 s', bg="rgba(229,112,122,0.06)", bgcol=sb))
     L.append(tline(f'<span style="color:{R}">  1) test 5xx errors are retried (MingaAgent.RetryTest)</span>', who="minga", part="body", bgcol=sb))
     L.append(tline('<span style="color:#c9c7c2">     test/minga_agent/retry_test.exs:31</span>', who="minga", part="body", bgcol=sb))
     L.append(tline(f'<span style="color:{R}">12 tests, 1 failure</span>', who="minga", part="last", bgcol=sb))
@@ -329,8 +329,8 @@ def tui_board():
     r("  " + c(YOU, " ") + " " + c("#8f8d88", "12 tests, 0 failures"), "     12 tests, 0 failures")
     sep()
     h, p = pr("mix test test/minga_agent/usage_limit_test.exs")
-    tail = "◆ 2 2.3s"
-    r(c(R, "◆") + " " + c(YOU, "│") + " " + h + " " * (W - 4 - 4 - len(p) - len(tail)) + c(R, tail), "x" * (W - 4), bg="#2a1d22")
+    tail = "⊗ 2 2.3s"
+    r(c(R, "⊗") + " " + c(YOU, "│") + " " + h + " " * (W - 4 - 4 - len(p) - len(tail)) + c(R, tail), "x" * (W - 4), bg="#2a1d22")
     r("    " + c(R, "1) test the message names the plan and the reset time"), "    1) test the message names the plan and the reset time")
     r("       " + LK("#c9c7c2", "test/minga_agent/usage_limit_test.exs:25"), "       test/minga_agent/usage_limit_test.exs:25")
     r("       " + c("#c9c7c2", "Assertion with =~ failed"), "       Assertion with =~ failed")
@@ -340,7 +340,7 @@ def tui_board():
     r("    " + h, "    " + p)
     f1 = [boxtop(W, "terminal 1 · ~/code/minga")] + rows + [boxbot(W, help1)]
     ml1 = (bgspan("#7fbf7a", c("#101115", " TERM ")) + " " + c("#ecebe8", "*terminal 1*") + c(dim, " │ ") + "~/code/minga" + c(dim, " │ ") +
-           c(R, "◆ exit 2") + " " + c("#8f8d88", "mix test") + " " * 22 + c("#8f8d88", "zsh 4182"))
+           c(R, "⊗ exit 2") + " " + c("#8f8d88", "mix test") + " " * 22 + c("#8f8d88", "zsh 4182"))
     editor1 = c(dim, "  24 ") + c("#ff7ab2", "test") + c("#a6d189", ' "the message names the plan and the reset time"') + c("#ff7ab2", " do") + "\n" + \
               c(dim, "  25 ") + "    assert UsageLimit.message(error()) =~ " + c("#a6d189", '"resets at"') + "\n" + \
               bgspan("#212227", c(BLUE, " NORMAL ") + " usage_limit_test.exs" + c(dim, " │ ") + "main +11" + " " * 40 + "25:7 ") + "\n"
@@ -365,7 +365,7 @@ def tui_board():
     blockline("●", D, TWH, h, p, "● 0 3.1s", "#8f8d88")
     sep2()
     h, p = mp("mix test test/minga_agent/retry_test.exs")
-    blockline("◆", R, TWH, h, p, "◆ 2 2.0s", R, bg="#2a1d22")
+    blockline("⊗", R, TWH, h, p, "⊗ 2 2.0s", R, bg="#2a1d22")
     r2("  " + TWB + "  " + c(R, "1) test 5xx errors are retried") + "   " + LK("#c9c7c2", "retry_test.exs:31"), "  ┃  1) test 5xx errors are retried   retry_test.exs:31")
     sep2()
     h, p = mp("mix test test/minga_agent/retry_test.exs:31")
@@ -393,7 +393,7 @@ def tui_board():
   <div style="color:#8f8d88;font-size:11px;margin-bottom:6px">Board note: how Lip Gloss draws it</div>
   <div style="margin-bottom:8px"><span style="color:#ecebe8">Drawer</span>: <span class="mono">lipgloss.RoundedBorder()</span> with the title set into the top border and the key help in the bottom border, so no extra hint line sits above the modeline.</div>
   <div style="margin-bottom:8px"><span style="color:#ecebe8">Surfaces</span>: drawer background one step darker than the editor; a failed block gets a faint red row tint, a pending one a faint amber tint.</div>
-  <div style="margin-bottom:8px"><span style="color:#ecebe8">Blocks</span>: separated by a dim rule, not blank lines. Gutter: state glyph (◐ ● ◆ ◉), then authorship: <span style="color:#4f9fe0">│</span> yours, and for Minga's a two-tone cell: <span style="color:#a463e6">▐</span> light over shade on each line, <span style="color:#a463e6">▚</span> on the first line so the strands cross.</div>
+  <div style="margin-bottom:8px"><span style="color:#ecebe8">Blocks</span>: separated by a dim rule, not blank lines. Gutter: state glyph (◐ ● ⊗ ◉), then authorship: <span style="color:#4f9fe0">│</span> yours, and for Minga's a two-tone cell: <span style="color:#a463e6">▐</span> light over shade on each line, <span style="color:#a463e6">▚</span> on the first line so the strands cross.</div>
   <div style="margin-bottom:8px"><span style="color:#ecebe8">Local references (planned)</span>: <span class="mono">file:line</span> targets in test output (#4389) and terminal blocks (#4060/#4061) open the exact location inside Minga through keyboard or pointer actions. The BEAM owns the targets; OSC 8 is not used for local navigation.</div>
   <div style="margin-bottom:8px"><span style="color:#ecebe8">Running</span>: the ◐ is a <span class="mono">bubbles/spinner</span> with frames ◐ ◓ ◑ ◒.</div>
   <div style="margin-bottom:8px"><span style="color:#ecebe8">Modeline</span>: segments are background blocks, not text separated by pipes; the mode pill is the only saturated block.</div>

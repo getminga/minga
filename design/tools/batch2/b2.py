@@ -53,7 +53,7 @@ hdr=f'''<div style="height:30px;flex:none;display:flex;align-items:center;gap:10
 body=f'<div style="flex:1;min-height:0;display:flex;flex-direction:column">{hdr}<div style="flex:1;overflow:hidden;padding-top:6px;font-family:ui-monospace,monospace;font-size:12.5px">{ol}</div></div>'
 mac=macwin(body+modeline(file="*minga-output*",minga=f'{B.st("Failed",12)}<span style="color:#e5707a">1 failed</span>',right="read only",pos="5:4"),title="*minga-output*",path="Run the session test suite")
 g=G.Grid(TW,TH)
-g.box(0,0,18,TW,G.FOCUS,G.BG,title=[("*minga-output*",G.SUB),("  ◆ ",G.RED),("Run the session test suite",G.TXT,"b"),("  Failed · exit 1",G.RED)],bottom=[("r",G.TXT),(" retry  ",G.DIM),("f",G.TXT),(" ask Minga to fix  ",G.DIM),("↩",G.TXT),(" open file:line  ",G.DIM),("q",G.TXT),(" close",G.DIM)],bottom_right=[("11m ago",G.FAINT)])
+g.box(0,0,18,TW,G.FOCUS,G.BG,title=[("*minga-output*",G.SUB),("  ⊗ ",G.RED),("Run the session test suite",G.TXT,"b"),("  Failed · exit 1",G.RED)],bottom=[("r",G.TXT),(" retry  ",G.DIM),("f",G.TXT),(" ask Minga to fix  ",G.DIM),("↩",G.TXT),(" open file:line  ",G.DIM),("q",G.TXT),(" close",G.DIM)],bottom_right=[("11m ago",G.FAINT)])
 RB="#33262a"
 for i,(t,c,bg) in enumerate(out):
     r=1+i; plain=t.replace("<u>","").replace("</u>","")
@@ -65,7 +65,7 @@ for i,(t,c,bg) in enumerate(out):
         x=g.put(r,2,pre,G.CODE,b); x=g.put(r,x,link,G.BLUE,b,"bu"); g.put(r,x,post,G.CODE,b)
     else:
         g.put(r,2,plain[:TW-4],col,b)
-tmode(g,18,parts=[(" *minga-output* ",G.TXT,"#30313a","b"),(" ◆ 1 failed ",G.RED,"#3a2328","b")],right=" 5:4 ")
+tmode(g,18,parts=[(" *minga-output* ",G.TXT,"#30313a","b"),(" ⊗ 1 failed ",G.RED,"#3a2328","b")],right=" 5:4 ")
 write("Batch2_minga_task_output.dc.html",board("Batch 2: a task's output",("o on a failed or waiting row","target: read-only output buffer with highlighted failures and exact local references"),mac,"",tterm(g,"TUI","planned exact in-editor references, independent of OSC 8"),
  [("r","minga.tasks.working (retry the task)"),("f","minga.conversation (asks Minga to fix it, with this output attached)"),("↩ on a file:line","edit.plain (opens the file at that line)"),("]] / [[","next / previous failure"),("q","minga.tasks.list")],
  "Read only: Vim motions, search and yank work, nothing edits the log. A waiting task's output shows the same buffer with the Waiting state and its retry time. Today's Tasks output drawer only opens the first matching reference with Enter. Highlighted failures and exact per-reference navigation are target behavior, not shipped. Runs S1 (#4389) owns the shared output matcher."))

@@ -418,9 +418,9 @@ pub fn visible_drawer_rows(items: &[PickerItem], viewport_y: f64, viewport_heigh
 /// Non-colour glyph representing `status_tone` (`docs/GUI_PROTOCOL.md:493`).
 pub fn status_tone_glyph(tone: PickerStatusTone) -> &'static str {
     match tone {
-        PickerStatusTone::Ready => "\u{25cf}",    // ●
-        PickerStatusTone::Warn => "\u{25b2}",     // ▲
-        PickerStatusTone::Error => "\u{25c6}",    // ◆
+        PickerStatusTone::Ready => "\u{25cf}", // ●
+        PickerStatusTone::Warn => "\u{25b2}",  // ▲
+        PickerStatusTone::Error => SpineState::Failed.token().glyph,
         PickerStatusTone::Checking => "\u{25d0}", // ◐
         PickerStatusTone::Neutral => "\u{25cb}",  // ○
         PickerStatusTone::None => "",
@@ -2877,7 +2877,7 @@ mod tests {
         it.status_tone = PickerStatusTone::Ready;
         assert_eq!(status_tone_glyph(PickerStatusTone::Ready), "\u{25cf}");
         assert_eq!(status_tone_glyph(PickerStatusTone::Warn), "\u{25b2}");
-        assert_eq!(status_tone_glyph(PickerStatusTone::Error), "\u{25c6}");
+        assert_eq!(status_tone_glyph(PickerStatusTone::Error), "⊗");
         assert_eq!(
             row_accessibility_label(&it),
             "Claude Sonnet 5, ready: Ready \u{b7} 45%, ChatGPT"

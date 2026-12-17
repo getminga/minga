@@ -991,7 +991,7 @@ struct StatusBarViewViewTests {
     @Test("An empty state's glyph is drawn in the role of the state whose shape it is")
     @MainActor func emptyStateGlyphRole() {
         #expect(EmptyListHeader.glyphState("●") == .done)
-        #expect(EmptyListHeader.glyphState("◆") == .failed)
+        #expect(EmptyListHeader.glyphState("⊗") == .failed)
         #expect(EmptyListHeader.glyphState("") == nil)
         #expect(EmptyListHeader.glyphState("★") == nil)
     }
@@ -2218,7 +2218,7 @@ struct AgentChatViewTests {
         #expect(texts.filter { $0 == "stop" }.count == (hasStopKey ? 1 : 0))
     }
 
-    @Test("Failed rails stay open by default with failure counts, full details and plain xmark marks")
+    @Test("Failed rails stay open by default with failure counts, details, and failure marks visible")
     @MainActor func failedRailStaysOpen() throws {
         let state = chatState(messages: [
             .user(id: 1, text: "Run tests"),
@@ -2241,9 +2241,8 @@ struct AgentChatViewTests {
         #expect(strings.contains("exit status 1"))
 
         let rail = try body.find(AgentActivityRailView.self)
-        let imageNames = rail.findAll(ViewType.Image.self).compactMap { try? $0.actualImage().name() }
-        #expect(imageNames.filter { $0 == "xmark" }.count == 2)
-        #expect(rail.findAll(StateMark.self).isEmpty)
+        let states = try rail.findAll(StateMark.self).map { try $0.actualView().state }
+        #expect(states == [.failed, .failed])
 
         // Rail body uses asymmetric top (8 pt) and bottom (12 pt) padding for comfortable error box clearance.
         #expect(ConversationMetrics.railBodyPaddingTop == Spacing.md)

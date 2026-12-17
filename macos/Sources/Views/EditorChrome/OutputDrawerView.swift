@@ -367,11 +367,7 @@ private struct OutputDrawerRows: View {
                     send(.select(row.id))
                 } label: {
                     HStack(alignment: .center, spacing: Spacing.lg) {
-                        Image(systemName: severitySymbol(row.level))
-                            .font(Typography.font(.title, weight: .semibold))
-                            .foregroundStyle(levelColor(row.level))
-                            .frame(width: ListDrawerMetrics.iconWidth)
-                            .accessibilityHidden(true)
+                        severityMark(row.level)
                         // A long message wraps within its own column, so every line of it starts under its first word.
                         messageText(text.message)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -482,12 +478,26 @@ private struct OutputDrawerRows: View {
         }
     }
 
+    private func severityMark(_ level: MessageLevel) -> some View {
+        Group {
+            if level == .error {
+                FailureMark(color: levelColor(level))
+                    .frame(width: Typography.Step.title.rawValue, height: Typography.Step.title.rawValue)
+            } else {
+                Image(systemName: severitySymbol(level))
+                    .font(Typography.font(.title, weight: .semibold))
+                    .foregroundStyle(levelColor(level))
+            }
+        }
+        .frame(width: ListDrawerMetrics.iconWidth)
+        .accessibilityHidden(true)
+    }
+
     private func severitySymbol(_ level: MessageLevel) -> String {
         switch level {
         case .debug: "ant"
         case .info: "info.circle"
         case .warning: "exclamationmark.triangle.fill"
-        case .error: "xmark.octagon.fill"
         default: "circle"
         }
     }

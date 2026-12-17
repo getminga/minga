@@ -72,7 +72,7 @@ The orbit appears only while Minga is moving. When Minga stops, the orbit goes a
 | Needs you | dot with a soft halo, needs_you role | "Needs you" | [`state-needs-you.svg`](marks/state-needs-you.svg) | `◉` |
 | Waiting | hollow dot, waiting role | "Waiting", with the reason and time, e.g. "rate limited, retry in 40 s" | [`state-waiting.svg`](marks/state-waiting.svg) | `○` |
 | Stopped | hollow dot, the same shape as Waiting, waiting role | "Stopped". You stopped it; it waits for you to continue, not for anything outside | [`state-waiting.svg`](marks/state-waiting.svg) | `○` |
-| Failed | diamond, failure role | "Failed", with the reason | [`state-failed.svg`](marks/state-failed.svg) | `◆` |
+| Failed | circled X, failure role | "Failed", with the reason | [`state-failed.svg`](marks/state-failed.svg) | `⊗` |
 | Done | solid dot, done role | "Done" ("Passt." once, at completion) | [`state-done.svg`](marks/state-done.svg) | `●` |
 
 ## The gutter
