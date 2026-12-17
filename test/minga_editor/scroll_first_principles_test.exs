@@ -32,6 +32,7 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
   alias MingaEditor.Viewport
   alias MingaEditor.Window
   alias MingaEditor.WindowTree
+  alias Minga.RenderModel.Window.ScrollAuthority
 
   defp build_state(content, opts) do
     id = :erlang.unique_integer([:positive])
@@ -85,6 +86,10 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
   end
 
   defp lines_doc(count), do: Enum.map_join(0..(count - 1), "\n", &"line #{&1}")
+
+  # The token an editor jump issues from `token`: the editor half advances and the renderer half restarts.
+  defp editor_jump_from(token),
+    do: ScrollAuthority.pack(ScrollAuthority.editor_part(token) + 1, 0)
 
   describe "ScrollBatch fencing (JumpWins)" do
     test "stale authoritative_scroll_seq wheel intent is ignored while echoing scroll_ack" do
@@ -172,7 +177,7 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
       assert FoldMap.visible_to_buffer(updated.fold_map, updated.viewport.top) == 20
       assert updated.scroll_ack == 17
       assert updated.scroll_echo_anchor == nil
-      assert Window.authoritative_scroll_seq(updated) == auth_before + 1
+      assert Window.authoritative_scroll_seq(updated) == editor_jump_from(auth_before)
     end
   end
 
@@ -260,7 +265,7 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
       assert updated.viewport.top == win0.viewport.top
       assert updated.scroll_ack == 19
       assert updated.scroll_echo_anchor == nil
-      assert Window.authoritative_scroll_seq(updated) == auth_before + 1
+      assert Window.authoritative_scroll_seq(updated) == editor_jump_from(auth_before)
     end
   end
 
@@ -313,7 +318,7 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
       replaced = Window.apply_buffer_edit(eof_win, nil, :reveal, nil, {9, 4})
       assert replaced.viewport.top == 4
       assert replaced.scroll_echo_anchor == nil
-      assert Window.authoritative_scroll_seq(replaced) == auth_before + 1
+      assert Window.authoritative_scroll_seq(replaced) == editor_jump_from(auth_before)
     end
 
     test "scroll_snapshot clamps rebased anchor to Lines.last_text_line rather than trailing empty line" do
@@ -1254,6 +1259,172 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
                  {[], nil},
                  {snap.change_sequence, true}
                )
+    end
+  end
+
+  describe "one authoritative scroll token, two writers (#5873)" do
+    # The renderer's half of the race: render one frame from the editor's
+    # current state and commit it as an acknowledged frame would be.
+    defp render_frame(renderer_state, state) do
+      revision = state.render.render_correlation.latest_intent_revision
+      intent = MingaEditor.RenderPipeline.Intent.from_editor_state(state, revision)
+      {renderer_state, input} = BufferChanges.prepare(renderer_state, intent)
+      output = RenderPipeline.run(input)
+      renderer_state = BufferChanges.commit(renderer_state, output, intent)
+      {renderer_state, output, RenderReceipt.from_output(output, revision, 0, revision)}
+    end
+
+    defp frame_token(output, win_id), do: output.windows.map[win_id].authoritative_scroll_seq
+    defp frame_top(output, win_id), do: output.windows.map[win_id].viewport.top
+
+    # The view sits at line 20, held there by a wheel detachment at {0, 0}, and
+    # the cursor has moved to {0, 1}, so the next frame follows the cursor and
+    # the renderer re-anchors, issuing authoritative sequence 1.
+    defp detached_state(line_count) do
+      {state, buffer} = build_state(lines_doc(line_count), width: 40, height: 10)
+      win_id = state.workspace.windows.active
+      :ok = BufferProcess.move_to(buffer, {0, 1})
+      window = state.workspace.windows.map[win_id]
+
+      detached = %{
+        window
+        | viewport: Viewport.put_top(window.viewport, 20),
+          scroll_detach_cursor: {0, 0}
+      }
+
+      state = %{state | workspace: SessionState.replace_window(state.workspace, win_id, detached)}
+      {state, _revision} = EditorState.submit_render_intent(state)
+      {state, buffer, win_id}
+    end
+
+    defp wheel(state, buffer, win_id, seq, anchor_line, token) do
+      window = state.workspace.windows.map[win_id]
+
+      %ScrollBatch{
+        window_id: win_id,
+        anchored?: true,
+        delta_rows: 3,
+        direction: :down,
+        seq: seq,
+        anchor_line: anchor_line,
+        anchor_offset: 0,
+        buffer_sequence: BufferProcess.render_snapshot(buffer, 0, 0).change_sequence,
+        authoritative_scroll_seq: token,
+        fold_generation: window.fold_generation,
+        content_epoch: Window.content_epoch(window)
+      }
+    end
+
+    defp run_command(state, command) do
+      case MingaEditor.Commands.execute(state, command) do
+        {state, _action} -> state
+        state -> state
+      end
+    end
+
+    test "a wheel the frontend sent before a jump is not applied when the renderer issued the same number" do
+      {state, buffer, win_id} = detached_state(200)
+
+      {_renderer, frame_a, _receipt_a} = render_frame(RendererState.new([]), state)
+      assert frame_token(frame_a, win_id) == 1
+
+      # Before frame A's receipt is handled, the user pages down.
+      state = run_command(state, :half_page_down)
+      jumped = state.workspace.windows.map[win_id]
+      # The editor's bump is above the token the renderer already issued.
+      assert Window.authoritative_scroll_seq(jumped) > frame_token(frame_a, win_id)
+
+      # The frontend has shown frame A but not the jump, so its wheel carries A's token.
+      batch =
+        wheel(state, buffer, win_id, 7, jumped.viewport.top + 40, frame_token(frame_a, win_id))
+
+      after_wheel = Mouse.handle_scroll_batch(state, batch)
+      final = after_wheel.workspace.windows.map[win_id]
+
+      assert final.scroll_ack == 7
+      assert final.viewport.top == jumped.viewport.top
+    end
+
+    test "the token sent to the frontend does not go backwards after a re-anchor receipt is superseded" do
+      {state, buffer, win_id} = detached_state(200)
+      {renderer, frame_a, receipt_a} = render_frame(RendererState.new([]), state)
+      assert frame_token(frame_a, win_id) == 1
+
+      # A wheel stamped with frame A's token reaches the editor before A's receipt,
+      # and the intent it submits makes that receipt stale.
+      state = Mouse.handle_scroll_batch(state, wheel(state, buffer, win_id, 1, 10, 1))
+      revisions = RenderReceipt.read_buffer_revisions(receipt_a, %{})
+
+      assert {_state, {:stale, :superseded_intent}} =
+               EditorState.integrate_renderer_receipt(state, receipt_a, revisions)
+
+      {_renderer, frame_b, _receipt_b} = render_frame(renderer, state)
+      assert frame_token(frame_b, win_id) >= frame_token(frame_a, win_id)
+    end
+
+    test "a wheel scroll after a superseded re-anchor receipt is not pulled back" do
+      {state, buffer, win_id} = detached_state(200)
+      {renderer, frame_a, _receipt_a} = render_frame(RendererState.new([]), state)
+
+      state =
+        Mouse.handle_scroll_batch(
+          state,
+          wheel(state, buffer, win_id, 1, 10, frame_token(frame_a, win_id))
+        )
+
+      {renderer, frame_b, _receipt_b} = render_frame(renderer, state)
+      assert frame_top(frame_b, win_id) == 10
+
+      # The frontend stamps its next wheel with the token frame B carried.
+      state =
+        Mouse.handle_scroll_batch(
+          state,
+          wheel(state, buffer, win_id, 2, 30, frame_token(frame_b, win_id))
+        )
+
+      assert state.workspace.windows.map[win_id].viewport.top == 30
+
+      {_renderer, frame_c, _receipt_c} = render_frame(renderer, state)
+      assert frame_top(frame_c, win_id) == 30
+    end
+
+    test "a second cursor move made before the first re-anchor receipt is handled is followed" do
+      {state, buffer} = build_state(lines_doc(200), width: 40, height: 10)
+      win_id = state.workspace.windows.active
+
+      :ok = BufferProcess.move_to(buffer, {60, 0})
+      {state, _revision} = EditorState.submit_render_intent(state)
+      {renderer, frame_a, _receipt_a} = render_frame(RendererState.new([]), state)
+      assert frame_token(frame_a, win_id) == 1
+      top_a = frame_top(frame_a, win_id)
+      assert top_a > 0
+
+      # The second motion runs on editor state that has not seen frame A's receipt.
+      :ok = BufferProcess.move_to(buffer, {110, 0})
+      {state, _revision} = EditorState.submit_render_intent(state)
+      {_renderer, frame_b, _receipt_b} = render_frame(renderer, state)
+
+      rendered = frame_b.windows.map[win_id]
+      assert rendered.viewport.top <= 110
+      assert 110 < rendered.viewport.top + rendered.viewport.rows
+    end
+
+    test "a pre-reanchor wheel stays fenced after a renderer-side identity reset" do
+      {state, buffer, win_id} = detached_state(200)
+      {renderer, frame_a, _receipt_a} = render_frame(RendererState.new([]), state)
+      assert frame_token(frame_a, win_id) == 1
+      assert frame_top(frame_a, win_id) == 0
+
+      # A theme change or frame recovery resets the renderer's frontend state.
+      renderer = RendererState.reset_frontend(renderer, 2, :reset_required)
+
+      # A wheel the frontend sent before it saw frame A still carries token 0.
+      state = Mouse.handle_scroll_batch(state, wheel(state, buffer, win_id, 1, 30, 0))
+      assert state.workspace.windows.map[win_id].viewport.top == 30
+
+      {_renderer, frame_b, _receipt_b} = render_frame(renderer, state)
+      assert frame_top(frame_b, win_id) == 0
+      assert frame_b.windows.map[win_id].stale_pre_reanchor?
     end
   end
 end

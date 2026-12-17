@@ -1046,15 +1046,8 @@ mod tests {
             ..OutboundSlots::default()
         };
         let bytes = encoded(&slots);
-        // The token is a u64 from protocol version 117 and a u32 before it, so the checks measure from the end.
-        let token_width = if op::PROTOCOL_VERSION >= 117 { 8 } else { 4 };
-        assert_eq!(bytes.len(), 33 + token_width);
-        assert_eq!(bytes[25 + token_width - 1], 3);
-        assert!(
-            bytes[25..25 + token_width - 1]
-                .iter()
-                .all(|byte| *byte == 0)
-        );
+        assert_eq!(bytes.len(), 41);
+        assert_eq!(&bytes[25..33], &3u64.to_be_bytes());
         assert_eq!(&bytes[bytes.len() - 4..], &9u32.to_be_bytes());
     }
 

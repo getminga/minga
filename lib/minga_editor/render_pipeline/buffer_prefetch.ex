@@ -458,7 +458,14 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
       MingaEditor.Window.fit_content(window, content_width, content_height, label_visible?)
 
     {window, fitted_viewport} =
-      maybe_apply_stale_pre_reanchor(state, window, fitted_viewport, base_snapshot, wrap_on)
+      maybe_apply_stale_pre_reanchor(
+        state,
+        window,
+        {cursor_line, cursor_byte_col},
+        fitted_viewport,
+        base_snapshot,
+        wrap_on
+      )
 
     fold_map = window.fold_map
     viewport = fitted_viewport
@@ -627,9 +634,15 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     :exit, _ -> :reset_required
   end
 
+  # A stale pre-reanchor frame is one the editor submitted before it saw this window's last
+  # re-anchor, drawn under the same pane facts. It keeps the re-anchored view (`t` is the
+  # rebased `lastAnchor`) and carries the last token (`a2 = r.lastAuth`). Any other frame
+  # carries at least the last token (`AuthMax(s.auth, r.lastAuth)`), so the frontend never
+  # sees the window's token go backwards. Follows `RenderStep` in `specs/scroll/Scroll.tla`.
   @spec maybe_apply_stale_pre_reanchor(
           state(),
           Window.t(),
+          Minga.Buffer.position(),
           Viewport.t(),
           RenderSnapshot.t(),
           boolean()
@@ -637,6 +650,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
   defp maybe_apply_stale_pre_reanchor(
          state,
          %Window{} = window,
+         cursor,
          fitted_viewport,
          snapshot,
          wrap_on
@@ -644,50 +658,96 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     cache = window.render_cache
     cache_auth = WindowCache.last_authoritative_seq(cache)
 
-    if stale_pre_reanchor?(window, cache, cache_auth) do
+    stale =
+      pre_last_auth?(window, cache, cache_auth) and
+        stale_pre_reanchor(
+          window,
+          cache,
+          cache_auth,
+          cursor,
+          fitted_viewport,
+          snapshot,
+          wrap_on,
+          state
+        )
+
+    case stale do
+      {:ok, window, viewport} -> {window, viewport}
+      _not_stale -> {Window.adopt_settled_authority(window), fitted_viewport}
+    end
+  end
+
+  @spec stale_pre_reanchor(
+          Window.t(),
+          WindowCache.t(),
+          non_neg_integer(),
+          Minga.Buffer.position(),
+          Viewport.t(),
+          RenderSnapshot.t(),
+          boolean(),
+          state()
+        ) :: {:ok, Window.t(), Viewport.t()} | :no_anchor | false
+  defp stale_pre_reanchor(
+         window,
+         cache,
+         cache_auth,
+         cursor,
+         fitted_viewport,
+         snapshot,
+         wrap_on,
+         state
+       ) do
+    rebase = stale_rebase_inputs(state, window, cache, snapshot)
+
+    same_pane?(window, cache, cursor, snapshot, rebase) and
       rebase_stale_pre_reanchor(
-        state,
         window,
         cache,
         cache_auth,
         fitted_viewport,
         snapshot,
-        wrap_on
+        wrap_on,
+        rebase
       )
-    else
-      {window, fitted_viewport}
-    end
   end
 
-  @spec stale_pre_reanchor?(Window.t(), WindowCache.t(), non_neg_integer()) :: boolean()
-  defp stale_pre_reanchor?(window, cache, cache_auth) do
-    cache_epoch = WindowCache.content_epoch(cache)
-
-    window.editor_content_epoch > 0 and
-      window.editor_content_epoch == cache_epoch and
+  # `preLastAuth`: neither the editor's token nor the token of its latest wheel report has
+  # reached the last token this cache settled, under the same attachment.
+  @spec pre_last_auth?(Window.t(), WindowCache.t(), non_neg_integer()) :: boolean()
+  defp pre_last_auth?(%Window{editor_content_epoch: attachment} = window, cache, cache_auth) do
+    attachment > 0 and
+      match?({^attachment, _geometry, _folds, _cursor}, WindowCache.last_scroll_pane(cache)) and
       window.authoritative_scroll_seq < cache_auth and
       window.last_wheel_auth_seq < cache_auth and
       not is_nil(cache.scroll_seq_last_anchor)
   end
 
-  @spec rebase_stale_pre_reanchor(
-          state(),
+  # The rest of `stalePreReanchor`: the same rows and width, the same fold generation, and the
+  # cursor still where the last frame drew it once that cursor follows the edits since.
+  @spec same_pane?(
           Window.t(),
           WindowCache.t(),
-          non_neg_integer(),
-          Viewport.t(),
+          Minga.Buffer.position(),
           RenderSnapshot.t(),
-          boolean()
-        ) :: {Window.t(), Viewport.t()}
-  defp rebase_stale_pre_reanchor(
-         state,
-         window,
-         cache,
-         cache_auth,
-         fitted_viewport,
-         snapshot,
-         wrap_on
-       ) do
+          {EditHistory.t() | nil, [Minga.Buffer.ChangeLog.bounded_delta()] | nil}
+        ) :: boolean()
+  defp same_pane?(window, cache, cursor, snapshot, {history, fallback_deltas}) do
+    {_attachment, geometry_gen, fold_generation, _cursor} = WindowCache.last_scroll_pane(cache)
+
+    geometry_gen == window.geometry_gen and
+      fold_generation == window.fold_generation and
+      WindowCache.rebased_last_cursor(
+        cache,
+        snapshot.change_sequence,
+        history,
+        fallback_deltas,
+        RenderSnapshot.last_text_line(snapshot)
+      ) == cursor
+  end
+
+  @spec stale_rebase_inputs(state(), Window.t(), WindowCache.t(), RenderSnapshot.t()) ::
+          {EditHistory.t() | nil, [Minga.Buffer.ChangeLog.bounded_delta()] | nil}
+  defp stale_rebase_inputs(state, window, cache, snapshot) do
     buffer = buffer_pid(window)
     history = Map.get(state.edit_histories, buffer)
 
@@ -699,6 +759,27 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         snapshot.change_sequence
       )
 
+    {history, fallback_deltas}
+  end
+
+  @spec rebase_stale_pre_reanchor(
+          Window.t(),
+          WindowCache.t(),
+          non_neg_integer(),
+          Viewport.t(),
+          RenderSnapshot.t(),
+          boolean(),
+          {EditHistory.t() | nil, [Minga.Buffer.ChangeLog.bounded_delta()] | nil}
+        ) :: {:ok, Window.t(), Viewport.t()} | :no_anchor
+  defp rebase_stale_pre_reanchor(
+         window,
+         cache,
+         cache_auth,
+         fitted_viewport,
+         snapshot,
+         wrap_on,
+         {history, fallback_deltas}
+       ) do
     case WindowCache.rebased_last_anchor(
            cache,
            snapshot.change_sequence,
@@ -710,10 +791,10 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
          ) do
       {top, off, left} ->
         vp = viewport_at_anchor(fitted_viewport, top, off, left, wrap_on)
-        {Window.mark_stale_pre_reanchor(window, cache_auth), vp}
+        {:ok, Window.mark_stale_pre_reanchor(window, cache_auth), vp}
 
       nil ->
-        {window, fitted_viewport}
+        :no_anchor
     end
   end
 

@@ -19,6 +19,8 @@ defmodule MingaEditor.Window do
   alias MingaEditor.Viewport
   alias MingaEditor.Window.Content
   alias MingaEditor.Window.RenderCache
+  alias MingaEditor.Renderer.RenderWindow
+  alias Minga.RenderModel.Window.ScrollAuthority
   alias MingaEditor.Window.ScrollVelocity
   alias MingaEditor.UI.Popup.Active, as: PopupActive
 
@@ -214,7 +216,10 @@ defmodule MingaEditor.Window do
 
   def show_buffer(%__MODULE__{} = window, buffer) when is_pid(buffer) do
     epoch = ContentEpoch.next()
-    next_auth = max(window.authoritative_scroll_seq, window.last_wheel_auth_seq) + 1
+
+    next_auth =
+      ScrollAuthority.next_editor(window.authoritative_scroll_seq, window.last_wheel_auth_seq)
+
     next_wheel_gen = window.wheel_gen + 1
 
     %{
@@ -936,14 +941,18 @@ defmodule MingaEditor.Window do
   of failable jumps (search hits, mark jumps, bracket match, LSP goto). The
   `MingaEditor.Commands` `@authoritative_scroll_commands` comment documents the
   policy and is the source of truth for the command set.
-  It is an editor-owned, top-level `Window` field (never in the render cache), a
-  monotonic request counter incremented once per authoritative jump. Like
-  `scroll_echo_anchor`, only the editor writes it, on the live window, so the async
-  render writeback (which copies back only the render cache) cannot clobber it.
+  It is a top-level `Window` field (never in the render cache) holding a
+  `Minga.RenderModel.Window.ScrollAuthority` token. Each authoritative jump issues
+  the editor's next token (`ScrollAuthority.next_editor/2`), which is greater than
+  every token issued before it, including the renderer's cursor-follow tokens
+  (`ScrollAuthority.next_renderer/2`) the editor has not yet heard about. The
+  editor writes only the token's editor half and the renderer only its renderer
+  half, so the two processes never issue the same token. The live window learns
+  the renderer's tokens only by taking the larger token from an accepted receipt.
 
-  `settle_scroll_seq/1` consumes it: the render cache remembers the last request
-  count it settled against and advances `scroll_seq` whenever this counter moved
-  past that baseline. Because the baseline (in the render cache) is overwritten to
+  `settle_scroll_seq/1` consumes it: the render cache remembers the largest token
+  it settled against and advances `scroll_seq` whenever this token moved past
+  that baseline. Because the baseline (in the render cache) is overwritten to
   the observed counter every settle rather than the counter being cleared here, a
   single increment produces exactly one bump per rendered lineage and cannot latch
   (see `MingaEditor.Window.RenderCache.settle_scroll_seq/4`). This closes the
@@ -956,7 +965,7 @@ defmodule MingaEditor.Window do
       ) do
     %{
       window
-      | authoritative_scroll_seq: max(seq, wheel_auth) + 1,
+      | authoritative_scroll_seq: ScrollAuthority.next_editor(seq, wheel_auth),
         scroll_detach_cursor: nil,
         scroll_echo_anchor: nil,
         scroll_velocity: ScrollVelocity.new()
@@ -998,7 +1007,7 @@ defmodule MingaEditor.Window do
   @spec geometry_gen(t()) :: non_neg_integer()
   def geometry_gen(%__MODULE__{geometry_gen: gen}), do: gen
 
-  @doc "Returns the editor-owned authoritative-scroll request counter (#2652)."
+  @doc "Returns the window's authoritative scroll token (`Minga.RenderModel.Window.ScrollAuthority`, #2652, #5873)."
   @spec authoritative_scroll_seq(t()) :: non_neg_integer()
   def authoritative_scroll_seq(%__MODULE__{authoritative_scroll_seq: seq}), do: seq
 
@@ -1028,10 +1037,13 @@ defmodule MingaEditor.Window do
   clears `scroll_echo_anchor`, and acknowledges `seq` so the client settles onto BEAM truth.
   """
   @spec force_scroll_resync(t(), non_neg_integer()) :: t()
-  def force_scroll_resync(%__MODULE__{authoritative_scroll_seq: auth_seq} = window, seq) do
+  def force_scroll_resync(
+        %__MODULE__{authoritative_scroll_seq: auth_seq, last_wheel_auth_seq: wheel_auth} = window,
+        seq
+      ) do
     %{
       window
-      | authoritative_scroll_seq: auth_seq + 1,
+      | authoritative_scroll_seq: ScrollAuthority.next_editor(auth_seq, wheel_auth),
         scroll_echo_anchor: nil
     }
     |> acknowledge_scroll(seq)
@@ -1139,6 +1151,7 @@ defmodule MingaEditor.Window do
            scroll_detach_cursor: detach,
            scroll_echo_anchor: echo,
            authoritative_scroll_seq: auth_seq,
+           last_wheel_auth_seq: wheel_auth,
            fold_generation: fold_gen
          } = window,
          new
@@ -1175,7 +1188,7 @@ defmodule MingaEditor.Window do
         window
         | viewport: Viewport.put_top(viewport, top),
           scroll_echo_anchor: nil,
-          authoritative_scroll_seq: auth_seq + 1
+          authoritative_scroll_seq: ScrollAuthority.next_editor(auth_seq, wheel_auth)
       }
     end
   end
@@ -1450,19 +1463,14 @@ defmodule MingaEditor.Window do
     end
   end
 
-  @spec mark_authoritative_if_window(map()) :: map()
+  # The editor's own window moves under an editor token. A `RenderWindow` steps edits in the
+  # renderer process, so it moves under a renderer token, as `StepRecEdit` does with `isRenderer`.
+  @spec mark_authoritative_if_window(t() | RenderWindow.t()) :: t() | RenderWindow.t()
   defp mark_authoritative_if_window(%__MODULE__{} = window),
     do: mark_authoritative_scroll(window)
 
-  defp mark_authoritative_if_window(%{authoritative_scroll_seq: auth, scroll_velocity: _} = other) do
-    %{
-      other
-      | authoritative_scroll_seq: auth + 1,
-        scroll_detach_cursor: nil,
-        scroll_echo_anchor: nil,
-        scroll_velocity: ScrollVelocity.new()
-    }
-  end
+  defp mark_authoritative_if_window(%RenderWindow{} = window),
+    do: RenderWindow.record_edit_reanchor(window)
 
   @spec fold_tuple(map()) :: {FoldMap.t(), [FoldRange.t()], [FoldRange.t()], non_neg_integer()}
   defp fold_tuple(window) do

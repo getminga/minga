@@ -8,7 +8,9 @@ defmodule MingaEditor.Commands.MatchBracketCommandTest do
   test "a parser match clears the frontend's local scroll offset" do
     ctx = editor_with_reply({0, 2})
     assert buffer_cursor(ctx) == {0, 2}
-    assert authoritative_seq(editor_state(ctx)) == 1
+
+    assert authoritative_seq(editor_state(ctx)) ==
+             Minga.RenderModel.Window.ScrollAuthority.pack(1, 0)
   end
 
   test "a parser miss leaves the frontend's local scroll offset in place" do

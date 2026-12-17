@@ -29,12 +29,11 @@ fn apply_frame(model: &mut Model, frame_seq: u32, base_frame_seq: u32, commands:
     assert!(matches!(status, Some(Status::Applied(_))), "{status:?}");
 }
 
-#[allow(clippy::useless_conversion)]
 fn resident_window(
     lines: &[&str],
     anchor_top: u32,
     buf_seq: u64,
-    auth_seq: u32,
+    auth_seq: u64,
     scroll_ack: u32,
 ) -> NeutralWindow {
     let mut neutral = text_window(1, 1, StoreMode::Resident, lines);
@@ -55,7 +54,7 @@ fn resident_window(
         horizontal_pan_limit: 0,
         scroll_ack,
         // A u32 until protocol version 117 and a u64 after it, so this compiles against both.
-        authoritative_scroll_seq: auth_seq.into(),
+        authoritative_scroll_seq: auth_seq,
         fold_generation: 2,
         buffer_sequence: buf_seq,
     });

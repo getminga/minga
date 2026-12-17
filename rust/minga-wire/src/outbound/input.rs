@@ -328,25 +328,10 @@ impl ScrollBatch {
         write_u32(out, self.anchor_line);
         write_u16(out, self.anchor_offset);
         write_u64(out, self.buffer_sequence);
-        write_authoritative_scroll_seq(out, self.authoritative_scroll_seq);
+        write_u64(out, self.authoritative_scroll_seq);
         write_u32(out, self.fold_generation);
         write_u32(out, self.content_epoch);
         Ok(())
-    }
-}
-
-/// The first protocol version whose `scroll_batch` carries the token as a u64.
-const WIDE_SCROLL_TOKEN_VERSION: u16 = 117;
-
-/// Writes the token at the width the compiled protocol version uses: u64 from version 117, u32 before it. Before 117 the BEAM only issues values that fit u32, and a larger one is written as `u32::MAX` so it can never read as an older token. The generated version constant decides, so the schema change that moves to 117 changes these bytes with no edit here; the narrow branch goes away once 117 has landed.
-fn write_authoritative_scroll_seq(out: &mut Vec<u8>, token: u64) {
-    if crate::generated::opcodes::PROTOCOL_VERSION >= WIDE_SCROLL_TOKEN_VERSION {
-        write_u64(out, token);
-    } else {
-        match u32::try_from(token) {
-            Ok(narrow) => write_u32(out, narrow),
-            Err(_) => write_u32(out, u32::MAX),
-        }
     }
 }
 
