@@ -3583,7 +3583,7 @@ pub fn decode_gui_window_content_scroll_presentation(cursor: &mut Cursor<'_>) ->
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let f_authoritative_scroll_seq = match cursor.read_u32() {
+    let f_authoritative_scroll_seq = match cursor.read_u64() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };

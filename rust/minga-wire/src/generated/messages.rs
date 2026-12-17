@@ -695,7 +695,7 @@ pub struct GuiWindowContentScrollPresentation {
     pub horizontal_pan_ack: u32,
     pub horizontal_pan_limit: u16,
     pub scroll_ack: u32,
-    pub authoritative_scroll_seq: u32,
+    pub authoritative_scroll_seq: u64,
     pub fold_generation: u32,
     pub buffer_sequence: u64,
 }

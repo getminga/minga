@@ -203,7 +203,7 @@ struct ContentViewTests {
         scrollSeq: UInt32 = 0, resident: Bool = true, extraRows: Int = 0,
         windowID: UInt16 = 1, paneCol: UInt16 = 0, paneCols: UInt16 = 80, anchorLeft: UInt16 = 0,
         layoutGeneration: UInt32 = 1, canPanHorizontally: Bool = true, horizontalPanAck: UInt32 = 0,
-        horizontalPanLimit: UInt16 = 24, cursorCol: UInt16 = 0, scrollAck: UInt32 = 0, authoritativeScrollSeq: UInt32 = 1
+        horizontalPanLimit: UInt16 = 24, cursorCol: UInt16 = 0, scrollAck: UInt32 = 0, authoritativeScrollSeq: UInt64 = 1
     ) throws -> GUIWindowContent {
         var rows: [GUIVisualRow] = []
         rows.reserveCapacity(100)
@@ -411,7 +411,7 @@ struct ContentViewTests {
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy, reduceMotionEnabled: true)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         resetHandler = { [weak editor] in editor?.resetScrollPresentation(windowId: $0) }
-        func commit(_ seq: UInt32, left: UInt16, ack: UInt32, scrollSeq: UInt32 = 0, layoutGeneration: UInt32 = 1, authoritativeScrollSeq: UInt32 = 1) throws -> CommittedEditorSnapshot {
+        func commit(_ seq: UInt32, left: UInt16, ack: UInt32, scrollSeq: UInt32 = 0, layoutGeneration: UInt32 = 1, authoritativeScrollSeq: UInt64 = 1) throws -> CommittedEditorSnapshot {
             dispatcher.dispatch(.beginFrame(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1))
             if seq == 1 { dispatcher.dispatch(.guiTheme(slots: completeThemeSlots())) }
             dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(
@@ -3618,7 +3618,7 @@ struct ContentViewTests {
             contentEpoch: UInt32 = 1,
             layoutGen: UInt32 = 1,
             scrollAck: UInt32 = 0,
-            authSeq: UInt32 = 1,
+            authSeq: UInt64 = 1,
             foldGen: UInt32 = 1,
             bufSeq: UInt64 = 10
         ) throws -> GUIWindowContent {
@@ -4022,7 +4022,7 @@ struct ContentViewTests {
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
 
-        let makeBufferContent: (UInt32, UInt32, UInt32, Bool, UInt32) throws -> GUIWindowContent = {
+        let makeBufferContent: (UInt32, UInt32, UInt64, Bool, UInt32) throws -> GUIWindowContent = {
             anchorTop, epoch, authSeq, resetRequired, foldGen in
             let rows = (0..<40).map { idx in
                 GUIVisualRow(

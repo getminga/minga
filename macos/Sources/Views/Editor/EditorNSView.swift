@@ -749,7 +749,7 @@ package final class EditorNSView: MTKView {
         var anchorOffset: UInt16
         var anchorRowID: UInt64
         var bufferSequence: UInt64
-        var authoritativeScrollSeq: UInt32
+        var authoritativeScrollSeq: UInt64
         var foldGeneration: UInt32
         var contentEpoch: UInt32
         /// Unacknowledged `(seq, deltaRows)` batches emitted in windowed fallback mode (`target == nil`).

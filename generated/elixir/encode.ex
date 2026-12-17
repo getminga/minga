@@ -1276,7 +1276,7 @@ defmodule Minga.Protocol.Encode do
       (fn value -> validate_uint!(command, [:horizontal_pan_ack | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :horizontal_pan_ack)),
       (fn value -> validate_uint!(command, [:horizontal_pan_limit | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :horizontal_pan_limit)),
       (fn value -> validate_uint!(command, [:scroll_ack | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :scroll_ack)),
-      (fn value -> validate_uint!(command, [:authoritative_scroll_seq | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :authoritative_scroll_seq)),
+      (fn value -> validate_uint!(command, [:authoritative_scroll_seq | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :authoritative_scroll_seq)),
       (fn value -> validate_uint!(command, [:fold_generation | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :fold_generation)),
       (fn value -> validate_uint!(command, [:buffer_sequence | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :buffer_sequence)),
     ]

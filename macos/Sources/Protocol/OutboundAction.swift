@@ -130,7 +130,8 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
         anchorLine: UInt32 = 0,
         anchorOffset: UInt16 = 0,
         bufferSequence: UInt64 = 0,
-        authoritativeScrollSeq: UInt32 = 0,
+        /// The opaque ordered token from the last committed scroll presentation, echoed unchanged.
+        authoritativeScrollSeq: UInt64 = 0,
         foldGeneration: UInt32 = 0,
         contentEpoch: UInt32 = 0
     )
