@@ -703,6 +703,7 @@ package final class CommandDispatcher {
             committedTranscript: guiState.agentChatState.transcriptSnapshot,
             committedPeek: guiState.subagentPeekState.metadata,
             committedPeekTranscript: guiState.subagentPeekState.transcript.transcriptSnapshot,
+            committedInstallOutput: guiState.installOutputDrawerState.cursor,
             stagingLimit: resourcePolicy.staging.weight,
             residentLimit: resourcePolicy.resident.weightPerWindow
         )

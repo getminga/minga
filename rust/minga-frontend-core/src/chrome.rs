@@ -852,9 +852,11 @@ impl Chrome {
                         .insert(SurfaceKind::OutputDrawer, chrome.output_drawer.is_some());
                 }
                 Command::GuiInstallOutputDrawer(drawer) => {
-                    chrome.install_output_drawer =
-                        InstallOutputDrawer::stage(chrome.install_output_drawer.as_deref(), drawer)
-                            .map(Arc::new);
+                    chrome.install_output_drawer = InstallOutputDrawer::stage(
+                        chrome.install_output_drawer.as_deref(),
+                        drawer,
+                    )?
+                    .map(Arc::new);
                     chrome.open.insert(
                         SurfaceKind::InstallOutputDrawer,
                         chrome.install_output_drawer.is_some(),

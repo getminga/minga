@@ -833,17 +833,6 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
                 other => panic!("unknown quickfix drawer Kind {other}"),
             },
         },
-        "install_output_drawer_action" => GuiAction::InstallOutputDrawerAction {
-            offer: uint(v, "Offer"),
-            command: match uint(v, "Kind") {
-                0 => InstallOutputDrawerCommand::Close,
-                1 => InstallOutputDrawerCommand::Retry,
-                2 => InstallOutputDrawerCommand::Select {
-                    line: u32_of(v, "Line"),
-                },
-                other => panic!("unknown install output drawer Kind {other}"),
-            },
-        },
         "hover_focus" => GuiAction::HoverFocus {
             offer_id: uint(v, "OfferID"),
         },

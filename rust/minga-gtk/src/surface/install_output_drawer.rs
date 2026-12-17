@@ -1,4 +1,4 @@
-//! Show output: one extension's installer output in the split below the editor (`docs/design/surfaces.md`, "Install output"; `docs/GUI_PROTOCOL.md`, `gui_install_output_drawer`). The BEAM owns the lines, the failing line, the cursor and the keys; GTK draws them and sends what a click asks for, echoing the run it shows.
+//! Show output: one extension's installer output in a drawer below the editor (`docs/design/surfaces.md`, "Extensions"; `docs/GUI_PROTOCOL.md`, 0xBA `gui_install_output_drawer`). The BEAM owns the lines, the marked line, the selection and the hints; GTK draws them and sends what a click asks for, echoing the run it shows. The drawer is not a text buffer, so its text cannot be selected.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -9,7 +9,10 @@ use gtk::{glib, pango};
 use gtk4 as gtk;
 use minga_frontend_core::chrome::InstallOutputDrawer as Retained;
 use minga_model::design_tokens::SpineState;
-use minga_wire::generated::messages::{GuiInstallOutputDrawer, InstallOutputLine, TasksDrawerHint};
+use minga_wire::generated::enums::{InstallOutputAction, InstallStage};
+use minga_wire::generated::messages::{
+    GuiInstallOutputDrawer, InstallOutputHint, InstallOutputLine,
+};
 use minga_wire::outbound::{GuiAction, InstallOutputDrawerCommand as Command};
 
 use super::agent_approval_card::state_mark_role_class;
@@ -57,8 +60,11 @@ pub struct InstallOutputDrawer {
     footer: gtk::Label,
     retry: Hint,
     close: Hint,
-    lines: RefCell<Vec<Line>>,
+    /// The drawn lines, consecutive ids in ascending order.
+    lines: RefCell<std::collections::VecDeque<Line>>,
     current: RefCell<Option<Arc<Retained>>>,
+    /// The selected line last brought into view, so an unchanged selection keeps the user's scroll offset.
+    revealed: Cell<u32>,
     actions: Rc<Actions>,
     available: Cell<i32>,
 }
@@ -139,8 +145,9 @@ impl InstallOutputDrawer {
             footer,
             retry,
             close,
-            lines: RefCell::new(Vec::new()),
+            lines: RefCell::new(std::collections::VecDeque::new()),
             current: RefCell::new(None),
+            revealed: Cell::new(0),
             actions,
             available: Cell::new(0),
         }
@@ -182,6 +189,7 @@ impl InstallOutputDrawer {
         self.actions.offer.set(drawer.offer);
         if new_run {
             self.clear_lines();
+            self.revealed.set(0);
         }
         self.present_header(drawer);
         self.present_lines(next);
@@ -197,83 +205,76 @@ impl InstallOutputDrawer {
     }
 
     fn present_header(&self, drawer: &GuiInstallOutputDrawer) {
-        let title = checked_text(&drawer.title);
-        self.title.set_label(&title);
+        let name = checked_text(&drawer.name);
+        self.title.set_label(&name);
         self.root
             .update_property(&[gtk::accessible::Property::Label(&format!(
-                "{title} install output"
+                "{name} install output"
             ))]);
-        let state = SpineState::from_wire(drawer.state);
-        self.mark.set_visible(state.is_some());
-        self.state.set_visible(state.is_some());
+        let (shape, role) = stage_mark(drawer.stage);
         for class in self.mark.css_classes() {
             if class.starts_with("minga-role-") {
                 self.mark.remove_css_class(&class);
             }
         }
+        self.mark.set_label(shape.token().glyph);
+        self.mark.add_css_class(&state_mark_role_class(role));
         let failed = state_mark_role_class(SpineState::Failed);
-        self.state.remove_css_class(&failed);
-        if let Some(state) = state {
-            self.mark.set_label(state.token().glyph);
-            self.mark.add_css_class(&state_mark_role_class(state));
-            if state == SpineState::Failed {
-                self.state.add_css_class(&failed);
-            }
-        }
-        self.state.set_label(&checked_text(&drawer.state_label));
-        self.footer.set_label(&checked_text(&drawer.footer));
-        self.retry.present(hint(drawer, b"r"));
-        self.close.present(hint(drawer, b"q"));
+        toggle_class(&self.state, &failed, drawer.stage == InstallStage::Failed);
+        self.state.set_label(&checked_text(&drawer.stage_label));
+        self.footer.set_label(&checked_text(&drawer.caption));
+        self.retry.present(hint(drawer, InstallOutputAction::Retry));
+        self.close.present(hint(drawer, InstallOutputAction::Close));
     }
 
-    /// Keeps every drawn line whose committed line is unchanged, redraws the ones that changed and appends the rest.
+    /// Drops the drawn lines the drawer no longer retains and appends the new ones. A line's id and text never change
+    /// within a run, so the lines still drawn are a prefix of the committed ones.
     fn present_lines(&self, next: &Retained) {
         let mut lines = self.lines.borrow_mut();
-        while lines.len() > next.lines.len() {
-            if let Some(line) = lines.pop() {
+        let first = next.lines.front().map_or(u32::MAX, |line| line.id);
+        while lines.front().is_some_and(|line| line.line.id < first) {
+            if let Some(line) = lines.pop_front() {
                 self.list.remove(&line.button);
             }
         }
-        for (index, committed) in next.lines.iter().enumerate() {
-            match lines.get_mut(index) {
-                Some(line) if Arc::ptr_eq(&line.line, committed) => {}
-                Some(line) => {
-                    line.label.set_label(&line_text(committed));
-                    line.line = Arc::clone(committed);
-                }
-                None => {
-                    let line = Line::new(committed, &self.actions);
-                    self.list.append(&line.button);
-                    lines.push(line);
-                }
-            }
+        for committed in next.lines.iter().skip(lines.len()) {
+            let line = Line::new(committed, &self.actions);
+            self.list.append(&line.button);
+            lines.push_back(line);
         }
     }
 
     fn present_marks(&self, drawer: &GuiInstallOutputDrawer) {
         for line in self.lines.borrow().iter() {
             let id = line.line.id;
-            let failing = id == drawer.failing_id;
-            let cursor = drawer.focused != 0 && id == drawer.cursor_id && !failing;
-            toggle_class(&line.button, "minga-install-output-failing", failing);
-            toggle_class(&line.button, "minga-install-output-cursor", cursor);
+            let marked = id == drawer.marked_id;
+            let selected = drawer.focused != 0 && id == drawer.selected_id && !marked;
+            toggle_class(&line.button, "minga-install-output-failing", marked);
+            toggle_class(&line.button, "minga-install-output-cursor", selected);
         }
     }
 
-    /// Follows the newest line while the install runs, or brings the cursor line into view.
+    /// While following, brings the newest line into view; otherwise brings the selected line into view when the
+    /// selection changes and keeps the user's own scroll offset when it does not.
     fn reveal(&self, drawer: &GuiInstallOutputDrawer) {
-        let target = if drawer.follow != 0 {
+        let follow = drawer.follow != 0;
+        let moved = drawer.selected_id != self.revealed.replace(drawer.selected_id);
+        if !follow && !moved {
+            return;
+        }
+        let target = if follow {
             None
         } else {
             let lines = self.lines.borrow();
-            lines
-                .iter()
-                .find(|line| line.line.id == drawer.cursor_id)
+            let first = lines.front().map_or(0, |line| line.line.id);
+            drawer
+                .selected_id
+                .checked_sub(first)
+                .and_then(|index| lines.get(index as usize))
                 .map(|line| line.button.clone())
         };
         let scroller = self.scroller.clone();
         let list = self.list.clone();
-        let follow = drawer.follow != 0;
         glib::idle_add_local_once(move || {
             let adjustment = scroller.vadjustment();
             if follow {
@@ -304,6 +305,7 @@ impl Line {
             .label(line_text(committed))
             .xalign(0.0)
             .ellipsize(pango::EllipsizeMode::End)
+            .selectable(false)
             .css_classes(["minga-install-output-text"])
             .build();
         let button = gtk::Button::builder()
@@ -347,7 +349,7 @@ impl Hint {
         Self { button, key, label }
     }
 
-    fn present(&self, hint: Option<&TasksDrawerHint>) {
+    fn present(&self, hint: Option<&InstallOutputHint>) {
         self.button.set_visible(hint.is_some());
         if let Some(hint) = hint {
             let key = checked_text(&hint.key);
@@ -359,9 +361,25 @@ impl Hint {
     }
 }
 
-/// The footer hint the BEAM sent for this key, if it offers it.
-fn hint<'a>(drawer: &'a GuiInstallOutputDrawer, key: &[u8]) -> Option<&'a TasksDrawerHint> {
-    drawer.hints.iter().find(|hint| hint.key == key)
+/// The footer hint the BEAM sent for this action, if it offers it.
+fn hint(
+    drawer: &GuiInstallOutputDrawer,
+    action: InstallOutputAction,
+) -> Option<&InstallOutputHint> {
+    drawer.hints.iter().find(|hint| hint.action == action)
+}
+
+/// The header's mark for a stage, as the extensions list draws it: its shape, then the state whose colour it takes.
+/// A running install is the orbit in the waiting colour.
+fn stage_mark(stage: InstallStage) -> (SpineState, SpineState) {
+    match stage {
+        InstallStage::Waiting => (SpineState::Waiting, SpineState::Waiting),
+        InstallStage::Resolving | InstallStage::Downloading | InstallStage::Compiling => {
+            (SpineState::Working, SpineState::Waiting)
+        }
+        InstallStage::Ready => (SpineState::Done, SpineState::Done),
+        InstallStage::Failed => (SpineState::Failed, SpineState::Failed),
+    }
 }
 
 fn line_text(line: &InstallOutputLine) -> String {

@@ -5,7 +5,9 @@ defmodule MingaEditor.RenderModel.UI.InstallOutputDrawerBuilder do
   alias Minga.RenderModel.UI.InstallOutputDrawer
   alias MingaEditor.Shell.Traditional.InstallOutputDrawer, as: Drawer
 
-  @footer "install output"
+  @caption "install output"
+  @close {:close, "q", "close"}
+  @retry {:retry, "r", "retry"}
 
   @doc "Builds the drawer on screen, or the hidden drawer when it is not showing."
   @spec build(Drawer.t() | nil, InstallJob.t() | nil, boolean()) :: InstallOutputDrawer.t()
@@ -13,45 +15,42 @@ defmodule MingaEditor.RenderModel.UI.InstallOutputDrawerBuilder do
 
   def build(%Drawer{} = drawer, job, focused?) do
     stage = stage(job, drawer)
-    {state, label} = state(stage)
 
     %InstallOutputDrawer{
       offer: drawer.offer,
       focused?: focused?,
-      title: Atom.to_string(drawer.name),
-      state: state,
-      state_label: label,
-      footer: @footer,
+      name: Atom.to_string(drawer.name),
+      stage: stage,
+      stage_label: label(stage),
+      caption: @caption,
       hints: hints(stage),
-      lines: drawer.lines,
-      failing: line_id(drawer.failing),
-      cursor: line_id(drawer.cursor),
-      follow?: drawer.follow?
+      follow?: drawer.follow?,
+      selected: drawer.selected,
+      # The protocol marks a line only while the run shows as failed.
+      marked: if(stage == :failed, do: drawer.marked),
+      first_id: drawer.first_id,
+      count: drawer.count,
+      lines: drawer.lines
     }
   end
 
-  # The drawer's own run decides failure, so the header and the tint agree. A failed job behind a drawer that is not
+  # The drawer's own run decides failure, so the header and the mark agree. A failed job behind a drawer that is not
   # failed is the last run, which a retry has just queued again before the editor hears the installer's change.
-  @spec stage(InstallJob.t() | nil, Drawer.t()) :: InstallJob.stage() | nil
+  @spec stage(InstallJob.t() | nil, Drawer.t()) :: InstallOutputDrawer.stage()
   defp stage(_job, %Drawer{failed?: true}), do: :failed
   defp stage(%InstallJob{stage: :failed}, _drawer), do: :waiting
   defp stage(%InstallJob{stage: stage}, _drawer), do: stage
-  defp stage(nil, _drawer), do: nil
+  defp stage(nil, _drawer), do: :waiting
 
-  @spec state(InstallJob.stage() | nil) :: {Minga.Design.Tokens.state_id() | nil, String.t()}
-  defp state(:waiting), do: {:waiting, "Waiting"}
-  defp state(:resolving), do: {:working, "Resolving"}
-  defp state(:downloading), do: {:working, "Downloading"}
-  defp state(:compiling), do: {:working, "Compiling"}
-  defp state(:ready), do: {:done, "Ready"}
-  defp state(:failed), do: {:failed, "Failed"}
-  defp state(nil), do: {nil, ""}
+  @spec label(InstallOutputDrawer.stage()) :: String.t()
+  defp label(:waiting), do: "Waiting"
+  defp label(:resolving), do: "Resolving"
+  defp label(:downloading), do: "Downloading"
+  defp label(:compiling), do: "Compiling"
+  defp label(:ready), do: "Ready"
+  defp label(:failed), do: "Failed"
 
-  @spec hints(InstallJob.stage() | nil) :: [InstallOutputDrawer.hint()]
-  defp hints(:failed), do: [{"r", "retry"}, {"q", "close"}]
-  defp hints(_stage), do: [{"q", "close"}]
-
-  @spec line_id(non_neg_integer() | nil) :: pos_integer() | nil
-  defp line_id(nil), do: nil
-  defp line_id(index), do: index + 1
+  @spec hints(InstallOutputDrawer.stage()) :: [InstallOutputDrawer.hint()]
+  defp hints(:failed), do: [@retry, @close]
+  defp hints(_stage), do: [@close]
 end

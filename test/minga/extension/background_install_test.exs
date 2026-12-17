@@ -156,14 +156,13 @@ defmodule Minga.Extension.BackgroundInstallTest do
     assert failed.failures == 1
     assert BackgroundInstall.reason_line(failed) == "repo.hex.pm did not answer."
 
-    {:ok, buffer} = BackgroundInstall.output_buffer(server, :minga_org)
-    assert Minga.Buffer.content(buffer) =~ "httpc request failed"
-    assert Minga.Buffer.buffer_name(buffer) == "*install minga_org*"
+    assert {:ok, %{attempt: 1, text: text}} = BackgroundInstall.output(server, :minga_org)
+    assert text =~ "httpc request failed"
 
     assert {:error, :not_failed} = BackgroundInstall.retry(server, :minga_tools)
     assert :ok = BackgroundInstall.retry(server, :minga_org)
     assert_receive {:batch_started, {:hex, [:minga_org]}, retry_worker}
-    assert Minga.Buffer.content(buffer) == ""
+    assert {:ok, %{attempt: 2, seq: 0, text: ""}} = BackgroundInstall.output(server, :minga_org)
 
     send(retry_worker, {:script, [{:output, [:minga_org], "ok\n"}, {:done, :minga_org, :ok}]})
 
@@ -172,7 +171,7 @@ defmodule Minga.Extension.BackgroundInstallTest do
                       job: %InstallJob{name: :minga_org, stage: :ready, failures: 1}
                     }}
 
-    assert Minga.Buffer.content(buffer) == "ok\n"
+    assert {:ok, %{attempt: 2, text: "ok\n"}} = BackgroundInstall.output(server, :minga_org)
   end
 
   test "an install that crashes fails the extensions it had not finished", ctx do
@@ -299,8 +298,10 @@ defmodule Minga.Extension.BackgroundInstallTest do
     assert reason == "fatal: unable to access https://[REDACTED]@example.com/x"
   end
 
-  test "output is kept under one limit, and the open buffer holds the same text, caught up in one go",
+  test "output is kept under one limit whether or not it is shown, and published in numbered chunks",
        ctx do
+    Minga.Events.subscribe(:extension_install_output, registry: ctx.bus)
+
     server =
       start_install(ctx, [:from_git],
         runner: paused_runner(self()),
@@ -312,7 +313,7 @@ defmodule Minga.Extension.BackgroundInstallTest do
     lines = for i <- 1..40, do: "line #{i}\n"
     test_pid = self()
 
-    # Nobody shows the output yet, and it is already capped.
+    # Nobody shows the output, and it is already capped.
     send(
       worker,
       {:script,
@@ -320,13 +321,18 @@ defmodule Minga.Extension.BackgroundInstallTest do
     )
 
     assert_receive :pong
-    {:ok, buffer} = BackgroundInstall.output_buffer(server, :from_git)
-    seeded = Minga.Buffer.content(buffer)
+
+    assert {:ok, %{attempt: 1, seq: seq, text: seeded}} =
+             BackgroundInstall.output(server, :from_git)
+
     assert byte_size(seeded) <= 100
     assert String.ends_with?(seeded, "line 20\n")
     refute seeded =~ "line 1\n"
 
-    Minga.Events.subscribe(:buffer_changed, registry: ctx.bus)
+    # The chunks published up to `seq` are the output the answer already includes.
+    published = receive_output(:from_git, [])
+    assert Enum.map(published, & &1.seq) == Enum.to_list(1..seq)
+
     send(worker, {:script, Enum.map(Enum.drop(lines, 20), &{:output, [:from_git], &1})})
     send(worker, {:script, [{:done, :from_git, :ok}]})
     send(worker, :finish)
@@ -334,25 +340,25 @@ defmodule Minga.Extension.BackgroundInstallTest do
     assert_receive {:minga_event, :extension_install_changed,
                     %InstallChangedEvent{job: %InstallJob{name: :from_git, stage: :ready}}}
 
-    content = Minga.Buffer.content(buffer)
-    assert byte_size(content) <= 100
-    assert String.ends_with?(content, "line 40\n")
-    assert String.starts_with?(content, "line ")
+    # Twenty more lines arrive in far fewer chunks than twenty, numbered on from `seq`, and together they are the
+    # lines after line 20.
+    after_seed = receive_output(:from_git, [])
+    assert Enum.map(after_seed, & &1.seq) == Enum.to_list((seq + 1)..(seq + length(after_seed)))
+    assert length(after_seed) < 5
+    assert Enum.map_join(after_seed, & &1.text) == Enum.join(Enum.drop(lines, 20))
 
-    # Twenty lines reached the buffer in far fewer changes than twenty.
-    changes = count_buffer_changes(buffer)
-    assert changes >= 1 and changes < 5
+    assert {:ok, %{text: kept}} = BackgroundInstall.output(server, :from_git)
+    assert byte_size(kept) <= 100
+    assert String.ends_with?(kept, "line 40\n")
   end
 
-  defp count_buffer_changes(buffer, count \\ 0) do
+  defp receive_output(name, acc) do
     receive do
-      {:minga_event, :buffer_changed, %{buffer: ^buffer}} ->
-        count_buffer_changes(buffer, count + 1)
-
-      {:minga_event, :buffer_changed, _other} ->
-        count_buffer_changes(buffer, count)
+      {:minga_event, :extension_install_output,
+       %Minga.Extension.InstallOutputEvent{name: ^name} = event} ->
+        receive_output(name, [event | acc])
     after
-      100 -> count
+      150 -> Enum.reverse(acc)
     end
   end
 

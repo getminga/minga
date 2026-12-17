@@ -3111,9 +3111,9 @@ status = "designed"
 boards = { macos = "Batch12_errors_extension_install_failed.dc.html" }
 exits = [
   { key = "q", click = "q close in the drawer header", to = "edit.plain" },
-  { key = "r", click = "r retry in the drawer header", to = "settings.extensions.install_output", note = "failed installs only; the buffer clears and follows the new run" },
+  { key = "r", click = "r retry in the drawer header", to = "settings.extensions.install_output", note = "failed installs only; the drawer clears and follows the new run" },
 ]
-notes = "*install <name>*, a read-only buffer in a bottom drawer with Mix's own resolve, fetch and compile output. Live while the install runs; after a failure the failing line is tinted and the cursor starts on it. Copying and search work as in any buffer."
+notes = "One extension's installer output in a bottom drawer: Mix's own resolve, fetch and compile lines. Live while the install runs; after a failure the failing line is tinted and the cursor starts on it. `y` copies the selected line and there is no search."
 
 [[scenario]]
 id = "settings.extensions.install_output_with_card"

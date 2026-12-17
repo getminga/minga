@@ -1436,7 +1436,7 @@ Admission applies to every launch, cached or not:
 - The installer process does not receive Minga's provider keys (`OPENAI_API_KEY` and the other provider variables, `ANTHROPIC_*`, and `MINGA_GATEWAY_TOKEN`), because a package's compile-time code runs there.
 - Loaded extension code stays in memory until Minga exits. If you change an extension's `version:` and reload your config, the reload fails with a message asking you to restart Minga to switch versions.
 
-If the install fails (no network, a compile error, or a module conflict), the failure card and `*install <name>*` show the reason and the installer's output (with credentials in URLs redacted), and `SPC h e l` lists the extension as Failed. To work around a failure, clone the extension and load it with `path:` instead:
+If the install fails (no network, a compile error, or a module conflict), the failure card and its Show output drawer show the reason and the installer's output (with credentials in URLs redacted), and `SPC h e l` lists the extension as Failed. To work around a failure, clone the extension and load it with `path:` instead:
 
 ```elixir
 extension :claude_bridge, path: "~/code/minga-claude-bridge"
@@ -1451,7 +1451,7 @@ When you add a Git or Hex extension that is not on disk yet, Minga does not make
 - The modeline's right side starts with "Installing 2 extensions" (a narrow window shows "Installing 2"). It counts the installs that are waiting or running and goes away when the last one finishes. Click it, or press `SPC h e l`, to see each one.
 - `SPC h e l` lists your extensions in the order your config declares them. An installed extension shows its version; one that is installing shows its stage instead: Waiting, Resolving, Downloading, Compiling, Ready or Failed. The rows change in place while the list is open, and the title counts what is installing and what failed. Press `↩` on an installing row to read the installer's output.
 - When an extension is ready, its commands, keys and panels start working, and `*Messages*` gets one line, such as "minga_org 0.4.2 installed in 8 s."
-- When an install fails, an error card says which extension failed and why in one line, with two actions: Retry (`SPC ! r`) runs that extension's install again, and Show output (`SPC ! o`) opens `*install <name>*`, a read-only buffer with the installer's own output, in a bottom drawer. Clicking the card opens `*Messages*` on its error. A retry that succeeds says "<name> installed" in the echo line; another failure brings the card back with ×2. The failure stays in the list as a Failed row and in `*Messages*` as an Error line after you dismiss the card.
+- When an install fails, an error card says which extension failed and why in one line, with two actions: Retry (`SPC ! r`) runs that extension's install again, and Show output (`SPC ! o`) opens the installer's own output in a bottom drawer, where `j` and `k` move between lines, `y` copies the selected line, `r` retries and `q` closes. Clicking the card opens `*Messages*` on its error. A retry that succeeds says "<name> installed" in the echo line; another failure brings the card back with ×2. The failure stays in the list as a Failed row and in `*Messages*` as an Error line after you dismiss the card.
 
 `SPC !` and a letter always act on the newest error card, using the letters its buttons show.
 

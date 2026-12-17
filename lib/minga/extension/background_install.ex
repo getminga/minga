@@ -8,9 +8,9 @@ defmodule Minga.Extension.BackgroundInstall do
 
   Each try at an install is one attempt (`Minga.Extension.InstallJob`). A running batch remembers the attempts it started, and its reports and its end only ever touch those, so a retry queued while the batch that failed it is still finishing is never mistaken for that batch's work.
 
-  Output is kept under one limit, whether or not anyone shows it: the newest text up to `:max_output_bytes`, older lines dropped first. `*install <name>*` holds the same text, updated at most every `:flush_ms` rather than on every line. Installer output arrives here as whole lines with URL credentials redacted, and every failure reason is redacted again before it is kept; a crash of the install itself becomes a plain sentence, never the crash term.
+  Output is kept under one limit, whether or not anyone shows it: the newest text up to `:max_output_bytes`, older lines dropped first (`Minga.Extension.InstallOutputLines`). Installer output arrives here as whole lines with URL credentials redacted, and every failure reason is redacted again before it is kept; a crash of the install itself becomes a plain sentence, never the crash term. New output is published at most every `:flush_ms` as `:extension_install_output` (`Minga.Extension.InstallOutputEvent`), numbered per install attempt, and `output/2` answers with the output kept so far and the number of the last chunk it includes, so a reader that starts from it and then follows the events never misses or repeats a chunk.
 
-  It owns each install's `Minga.Extension.InstallJob` and the installer's output, and publishes every change as `:extension_install_changed` (`Minga.Extension.InstallChangedEvent`), so the modeline and the extensions list update by identity instead of asking. It also publishes where every install stands when it starts, so after a restart of this process the editor drops installs the old process was running. A finished install adds one line to `*Messages*`; a failed one is presented by the editor, which also records it there. `retry/2` runs a failed extension's install again, and `output_buffer/2` opens a read-only buffer, `*install <name>*`, that shows the installer's output and follows it while it runs.
+  It owns each install's `Minga.Extension.InstallJob` and the installer's output, and publishes every change as `:extension_install_changed` (`Minga.Extension.InstallChangedEvent`), so the modeline and the extensions list update by identity instead of asking. It also publishes where every install stands when it starts, so after a restart of this process the editor drops installs the old process was running. A finished install adds one line to `*Messages*`; a failed one is presented by the editor, which also records it there. `retry/2` runs a failed extension's install again, and `output/2` returns an install's output for the Show output drawer.
 
   The work runs in a supervised task, so a slow network never blocks this process and its callers.
   """
@@ -23,6 +23,7 @@ defmodule Minga.Extension.BackgroundInstall do
   alias Minga.Extension.HexIsolatedInstall
   alias Minga.Extension.InstallChangedEvent
   alias Minga.Extension.InstallJob
+  alias Minga.Extension.InstallOutputEvent
   alias Minga.Extension.InstallProgress
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Extension.Supervisor, as: ExtSupervisor
@@ -52,7 +53,7 @@ defmodule Minga.Extension.BackgroundInstall do
 
   # The output kept per extension; past it, the oldest lines go first, down to three quarters of it, so trimming is
   # occasional rather than on every line.
-  @max_output_bytes 64 * 1024
+  @max_output_bytes Minga.Extension.InstallOutputLines.max_bytes()
   @flush_ms 100
   # The longest line kept waiting for its end while Mix's steps are read.
   @max_partial_bytes 16 * 1024
@@ -68,17 +69,14 @@ defmodule Minga.Extension.BackgroundInstall do
            partial: String.t()
          }
 
-  # What `*install <name>*` still lacks: text to append, or the whole kept text after older lines were dropped.
-  @typep pending_buffer :: {:append, iodata()} | :replace
-
   @typep state :: %{
            jobs: %{atom() => InstallJob.t()},
            order: [atom()],
            queue: :queue.queue(batch()),
            running: running() | nil,
            output: %{atom() => String.t()},
-           buffers: %{atom() => {pid(), reference()}},
-           unflushed: %{atom() => pending_buffer()},
+           published: %{atom() => non_neg_integer()},
+           unpublished: %{atom() => iodata()},
            flush_timer: reference() | nil,
            max_output_bytes: pos_integer(),
            flush_ms: non_neg_integer(),
@@ -94,7 +92,7 @@ defmodule Minga.Extension.BackgroundInstall do
   @doc """
   Starts the background installer.
 
-  Options: `:name`; `:pending`, the extensions to install (default: the config loader's `pending_installs/1`); `:registry` and `:supervisor`, the extension registry and lifecycle supervisor; `:tasks`, the `Task.Supervisor` the work runs under; `:runner`, which replaces the install itself in tests; `:events_registry`; `:clock`, a monotonic millisecond clock; and `:max_output_bytes` and `:flush_ms`, the output limit and how often `*install <name>*` catches up.
+  Options: `:name`; `:pending`, the extensions to install (default: the config loader's `pending_installs/1`); `:registry` and `:supervisor`, the extension registry and lifecycle supervisor; `:tasks`, the `Task.Supervisor` the work runs under; `:runner`, which replaces the install itself in tests; `:events_registry`; `:clock`, a monotonic millisecond clock; and `:max_output_bytes` and `:flush_ms`, the output limit and how often new output is published.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
@@ -115,22 +113,21 @@ defmodule Minga.Extension.BackgroundInstall do
   def retry(server \\ __MODULE__, name) when is_atom(name),
     do: GenServer.call(server, {:retry, name})
 
+  @typedoc "An install's output so far: its attempt, the number of the last published chunk it includes, and the text."
+  @type output :: %{attempt: pos_integer(), seq: non_neg_integer(), text: String.t()}
+
   @doc """
-  Returns the read-only buffer `*install <name>*` with the installer's output for `name`, creating it on first use. It follows the install while it runs.
+  Returns `name`'s install output kept so far, after publishing any output not yet published, so the `:extension_install_output` events that follow carry exactly the chunks after `seq`.
   """
-  @spec output_buffer(GenServer.server(), atom()) :: {:ok, pid()} | {:error, :unknown}
-  def output_buffer(server \\ __MODULE__, name) when is_atom(name),
-    do: GenServer.call(server, {:output_buffer, name})
+  @spec output(GenServer.server(), atom()) :: {:ok, output()} | {:error, :unknown}
+  def output(server \\ __MODULE__, name) when is_atom(name),
+    do: GenServer.call(server, {:output, name})
 
   @doc """
   Which extensions this process owns, for a config reload: `installing`, still waiting or running, which the reload leaves to this process; and `installed`, the Hex extensions started here after an install that finished, which the reload restarts like any installed extension even when the build of the whole Hex list is not on disk (a partial Hex install loads only the build of the extensions that installed). A Git extension needs no such entry: its own verified checkout says whether it is installed, so a changed pin is installed again.
   """
   @spec ownership(GenServer.server()) :: %{installing: [atom()], installed: [atom()]}
   def ownership(server \\ __MODULE__), do: GenServer.call(server, :ownership)
-
-  @doc "The name of the buffer that shows `name`'s install output."
-  @spec buffer_name(atom()) :: String.t()
-  def buffer_name(name) when is_atom(name), do: "*install #{name}*"
 
   @doc """
   The one line a failure card shows for `reason`: the installer's own words, without the output that follows them.
@@ -162,8 +159,8 @@ defmodule Minga.Extension.BackgroundInstall do
       queue: :queue.new(),
       running: nil,
       output: %{},
-      buffers: %{},
-      unflushed: %{},
+      published: %{},
+      unpublished: %{},
       flush_timer: nil,
       max_output_bytes: Keyword.get(opts, :max_output_bytes, @max_output_bytes),
       flush_ms: Keyword.get(opts, :flush_ms, @flush_ms),
@@ -238,11 +235,18 @@ defmodule Minga.Extension.BackgroundInstall do
     end
   end
 
-  def handle_call({:output_buffer, name}, _from, state) do
+  def handle_call({:output, name}, _from, state) do
     case Map.fetch(state.jobs, name) do
-      {:ok, _job} ->
-        {pid, state} = ensure_buffer(state, name)
-        {:reply, {:ok, pid}, state}
+      {:ok, job} ->
+        state = flush_output(state)
+
+        {:reply,
+         {:ok,
+          %{
+            attempt: job.attempt,
+            seq: Map.get(state.published, name, 0),
+            text: Map.get(state.output, name, "")
+          }}, state}
 
       :error ->
         {:reply, {:error, :unknown}, state}
@@ -259,15 +263,6 @@ defmodule Minga.Extension.BackgroundInstall do
     do: {:noreply, state |> finish_batch(:killed) |> run_next()}
 
   def handle_info(:flush_output, state), do: {:noreply, flush_output(%{state | flush_timer: nil})}
-
-  def handle_info({:DOWN, monitor, :process, _pid, _reason}, state) do
-    buffers =
-      state.buffers
-      |> Enum.reject(fn {_name, {_pid, buffer_monitor}} -> buffer_monitor == monitor end)
-      |> Map.new()
-
-    {:noreply, %{state | buffers: buffers}}
-  end
 
   def handle_info(_message, state), do: {:noreply, state}
 
@@ -547,41 +542,27 @@ defmodule Minga.Extension.BackgroundInstall do
 
   @spec append_output(state(), atom(), String.t()) :: state()
   defp append_output(state, name, chunk) do
-    {text, trimmed?} = retain(Map.get(state.output, name, "") <> chunk, state.max_output_bytes)
-    state = put_in(state.output[name], text)
+    text = retain(Map.get(state.output, name, "") <> chunk, state.max_output_bytes)
 
-    case Map.fetch(state.buffers, name) do
-      {:ok, _buffer} -> state |> mark_unflushed(name, chunk, trimmed?) |> schedule_flush()
-      :error -> state
-    end
+    state
+    |> put_in([:output, name], text)
+    |> put_in([:unpublished, name], [Map.get(state.unpublished, name, []), chunk])
+    |> schedule_flush()
   end
 
-  # Keeps the newest text under `max`. Past it, it drops whole lines from the start down to three quarters of `max`.
-  @spec retain(String.t(), pos_integer()) :: {String.t(), boolean()}
-  defp retain(text, max) when byte_size(text) <= max, do: {text, false}
+  # Keeps the newest text under `max`. Past it, it drops whole lines from the start down to three quarters of `max`, so
+  # trimming is occasional rather than on every line.
+  @spec retain(String.t(), pos_integer()) :: String.t()
+  defp retain(text, max) when byte_size(text) <= max, do: text
 
   defp retain(text, max) do
     keep = div(max * 3, 4)
     tail = binary_part(text, byte_size(text) - keep, keep)
 
     case :binary.match(tail, "\n") do
-      {at, 1} -> {binary_part(tail, at + 1, byte_size(tail) - at - 1), true}
-      :nomatch -> {String.replace_invalid(tail), true}
+      {at, 1} -> binary_part(tail, at + 1, byte_size(tail) - at - 1)
+      :nomatch -> String.replace_invalid(tail)
     end
-  end
-
-  @spec mark_unflushed(state(), atom(), String.t(), boolean()) :: state()
-  defp mark_unflushed(state, name, _chunk, true), do: put_in(state.unflushed[name], :replace)
-
-  defp mark_unflushed(state, name, chunk, false) do
-    pending =
-      case Map.get(state.unflushed, name) do
-        :replace -> :replace
-        {:append, text} -> {:append, [text, chunk]}
-        nil -> {:append, chunk}
-      end
-
-    put_in(state.unflushed[name], pending)
   end
 
   @spec schedule_flush(state()) :: state()
@@ -590,67 +571,36 @@ defmodule Minga.Extension.BackgroundInstall do
 
   defp schedule_flush(state), do: state
 
-  # Brings every `*install <name>*` up to the kept output: one append, or one replacement after older lines were
-  # dropped, so the buffer never holds more than the output does.
+  # Publishes each install's output since the last flush as one numbered chunk of its current attempt.
   @spec flush_output(state()) :: state()
   defp flush_output(state) do
-    Enum.each(state.unflushed, fn {name, pending} ->
-      with {pid, _monitor} <- Map.get(state.buffers, name),
-           do: write_buffer(pid, pending, Map.get(state.output, name, ""))
-    end)
+    published =
+      Enum.reduce(state.unpublished, state.published, fn {name, text}, acc ->
+        seq = Map.get(acc, name, 0) + 1
+        publish_output(state, name, seq, IO.iodata_to_binary(text))
+        Map.put(acc, name, seq)
+      end)
 
     if state.flush_timer, do: Process.cancel_timer(state.flush_timer)
-    %{state | unflushed: %{}, flush_timer: nil}
+    %{state | published: published, unpublished: %{}, flush_timer: nil}
   end
 
-  @spec write_buffer(pid(), pending_buffer(), String.t()) :: :ok
-  defp write_buffer(pid, :replace, kept), do: replace_buffer(pid, kept)
+  @spec publish_output(state(), atom(), pos_integer(), String.t()) :: :ok
+  defp publish_output(state, name, seq, text) do
+    %InstallJob{attempt: attempt} = Map.fetch!(state.jobs, name)
+    event = %InstallOutputEvent{name: name, attempt: attempt, seq: seq, text: text}
+    Minga.Events.broadcast(:extension_install_output, event, state.events_registry)
+  end
 
-  defp write_buffer(pid, {:append, text}, _kept),
-    do: append_buffer(pid, IO.iodata_to_binary(text))
-
+  # A new attempt starts its output, and its chunk numbers, over.
   @spec clear_output(state(), atom()) :: state()
   defp clear_output(state, name) do
-    with {pid, _monitor} <- Map.get(state.buffers, name), do: replace_buffer(pid, "")
-    state = %{state | unflushed: Map.delete(state.unflushed, name)}
-    put_in(state.output[name], "")
-  end
-
-  @spec ensure_buffer(state(), atom()) :: {pid(), state()}
-  defp ensure_buffer(state, name) do
-    case Map.fetch(state.buffers, name) do
-      {:ok, {pid, _monitor}} ->
-        {pid, state}
-
-      :error ->
-        {:ok, pid} =
-          DynamicSupervisor.start_child(
-            Minga.Buffer.Supervisor,
-            {Minga.Buffer,
-             buffer_name: buffer_name(name),
-             events_registry: state.events_registry,
-             content: Map.get(state.output, name, ""),
-             read_only: true,
-             unlisted: true,
-             persistent: true}
-          )
-
-        {pid, put_in(state.buffers[name], {pid, Process.monitor(pid)})}
-    end
-  end
-
-  @spec append_buffer(pid(), String.t()) :: :ok
-  defp append_buffer(pid, chunk) do
-    Minga.Buffer.append(pid, chunk)
-  catch
-    :exit, _reason -> :ok
-  end
-
-  @spec replace_buffer(pid(), String.t()) :: :ok
-  defp replace_buffer(pid, text) do
-    Minga.Buffer.replace_generated_content(pid, text)
-  catch
-    :exit, _reason -> :ok
+    %{
+      state
+      | output: Map.put(state.output, name, ""),
+        unpublished: Map.delete(state.unpublished, name),
+        published: Map.delete(state.published, name)
+    }
   end
 
   # ── The default runner ──────────────────────────────────────────────────────

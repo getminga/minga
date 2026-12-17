@@ -2,12 +2,14 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
   @moduledoc """
   Show output: one extension's install output in the bottom drawer, and the drawer's keys and clicks.
 
-  The output is `*install <name>*`, the read-only buffer `Minga.Extension.BackgroundInstall` fills while the install runs. The installer keeps that buffer under its output limit and brings it up to date at most every `:flush_ms`, so copying its lines whenever it changes is bounded work, and the drawer is live while the install runs. A failure tints the line that says why and puts the cursor on it. `r` retries a failed install: the installer clears the buffer and starts the run over, and the drawer shows the new run as a new offer and follows it. A click is addressed by the offer the frontend was shown, so a click on a run that was replaced since does nothing.
+  The drawer starts from the output `Minga.Extension.BackgroundInstall` kept so far (`output/2`) and then follows the `:extension_install_output` events of that install attempt, so it is live while the install runs and costs nothing while it is closed. A failure marks the line that says why and selects it. `r` retries a failed install: the drawer shows the new run as a new offer and follows it. `y` copies the selected line through the clipboard. A retry or a select is addressed by the offer the frontend was shown, so one aimed at a run that was replaced since does nothing; a close is honoured whatever its offer.
   """
 
   alias Minga.Extension.BackgroundInstall
   alias Minga.Extension.InstallJob
+  alias Minga.Extension.InstallOutputEvent
   alias MingaEditor.Commands.Extensions, as: ExtensionCommands
+  alias MingaEditor.Commands.Helpers
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.InstallOutputDrawer
@@ -17,16 +19,16 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Feedback
 
-  @typedoc "A frontend click: close the drawer, retry the failed install, or put the cursor on a line (its index)."
-  @type action :: :close | :retry | {:select, non_neg_integer()}
+  @typedoc "A frontend click: close the drawer, retry the failed install, or select the line with that id."
+  @type action :: :close | :retry | {:select, pos_integer()}
 
   @doc "Opens the drawer on `name`'s install output with the keyboard."
   @spec open(EditorState.t(), atom()) :: EditorState.t()
   def open(%EditorState{} = state, name) when is_atom(name) do
-    case output_buffer(state, name) do
-      {:ok, buffer} ->
-        drawer = InstallOutputDrawer.new(name, buffer, next_offer(), read(buffer))
-        drawer = mark_failure(drawer, Feedback.extension_install(state.feedback, name))
+    case installer_output(state, name) do
+      {:ok, %{attempt: attempt, seq: seq, text: text}} ->
+        drawer = InstallOutputDrawer.new(name, next_offer(), attempt, seq, text)
+        drawer = follow_job(drawer, Feedback.extension_install(state.feedback, name))
         update(state, &TraditionalState.open_install_output_drawer(&1, drawer))
 
       {:error, :unknown} ->
@@ -34,6 +36,20 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
 
       :not_running ->
         NoticeWorkflow.publish(state, "Extension installs are not running")
+    end
+  end
+
+  @doc "Adds new output of the install the drawer shows, on screen or covered, and draws a frame for it."
+  @spec output(EditorState.t(), InstallOutputEvent.t()) :: EditorState.t()
+  def output(%EditorState{} = state, %InstallOutputEvent{name: name} = event) do
+    case kept(state) do
+      %InstallOutputDrawer{name: ^name} = drawer ->
+        state
+        |> replace(InstallOutputDrawer.output(drawer, event.attempt, event.seq, event.text))
+        |> MingaEditor.schedule_render(16)
+
+      _other ->
+        state
     end
   end
 
@@ -53,13 +69,13 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
 
   def close(%EditorState{} = state), do: state
 
-  @doc "Moves the cursor one line."
+  @doc "Moves the selection one line."
   @spec move(EditorState.t(), :next | :previous) :: EditorState.t()
   def move(%EditorState{} = state, direction),
     do: change_shown(state, &InstallOutputDrawer.move(&1, direction))
 
   @doc """
-  Retries the failed install the drawer shows. The buffer clears and the drawer follows the new run; an install that has not failed is left alone.
+  Retries the failed install the drawer shows; the drawer shows the new run as a new offer and follows it. An install that has not failed is left alone.
   """
   @spec retry(EditorState.t()) :: EditorState.t()
   def retry(%EditorState{} = state) do
@@ -72,8 +88,27 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
     end
   end
 
-  @doc "Applies a click only to the run the frontend showed, while the drawer is on screen."
-  @spec click(EditorState.t(), pos_integer(), action()) :: EditorState.t()
+  @doc "Copies the selected line through the clipboard; with nothing selected, nothing is copied."
+  @spec copy(EditorState.t()) :: EditorState.t()
+  def copy(%EditorState{} = state) do
+    with %InstallOutputDrawer{selected: id} = drawer when is_integer(id) <- shown(state),
+         text when is_binary(text) <- InstallOutputDrawer.line(drawer, id) do
+      state
+      |> Helpers.force_clipboard_sync(text)
+      |> NoticeWorkflow.publish("Copied the line")
+    else
+      _nothing -> state
+    end
+  end
+
+  @doc """
+  Applies a click from the frontend. A close is honoured whatever its offer; a retry or a select only for the run on screen.
+  """
+  @spec click(EditorState.t(), non_neg_integer(), action()) :: EditorState.t()
+  def click(%EditorState{} = state, _offer, :close) do
+    if shown(state), do: close(state), else: state
+  end
+
   def click(%EditorState{} = state, offer, action) do
     case shown(state) do
       %InstallOutputDrawer{offer: ^offer} -> apply_click(state, action)
@@ -82,21 +117,7 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
   end
 
   @doc """
-  Copies the lines again when `buffer` is the output the drawer shows. Returns whether the drawer changed, so the caller can draw a frame.
-  """
-  @spec buffer_changed(EditorState.t(), pid()) :: {EditorState.t(), boolean()}
-  def buffer_changed(%EditorState{} = state, buffer) when is_pid(buffer) do
-    case kept(state) do
-      %InstallOutputDrawer{buffer: ^buffer} = drawer ->
-        {replace(state, InstallOutputDrawer.refresh(drawer, read(buffer), next_offer())), true}
-
-      _other ->
-        {state, false}
-    end
-  end
-
-  @doc """
-  Follows an install change for the extension the drawer shows: a failure tints its line, and a run started elsewhere, such as `SPC ! r`, starts the drawer over.
+  Follows an install change for the extension the drawer shows: a failure marks its line, a finished run shows its last line, and a new attempt started elsewhere, such as `SPC ! r`, starts the drawer over.
   """
   @spec install_changed(EditorState.t(), InstallJob.t()) :: EditorState.t()
   def install_changed(%EditorState{} = state, %InstallJob{name: name} = job) do
@@ -106,35 +127,38 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
     end
   end
 
-  @spec follow_job(InstallOutputDrawer.t(), InstallJob.t()) :: InstallOutputDrawer.t()
-  defp follow_job(drawer, %InstallJob{stage: :failed} = job) do
-    if InstallOutputDrawer.failed?(drawer),
-      do: drawer,
-      else:
-        drawer
-        |> InstallOutputDrawer.refresh(read(drawer.buffer), next_offer())
-        |> mark_failure(job)
-  end
-
-  defp follow_job(drawer, %InstallJob{} = job) do
-    if InstallOutputDrawer.failed?(drawer) and InstallJob.active?(job),
-      do: InstallOutputDrawer.restart(drawer, next_offer(), read(drawer.buffer)),
+  @spec follow_job(InstallOutputDrawer.t(), InstallJob.t() | nil) :: InstallOutputDrawer.t()
+  defp follow_job(
+         %InstallOutputDrawer{attempt: shown} = drawer,
+         %InstallJob{attempt: attempt} = job
+       )
+       when attempt > shown do
+    if InstallJob.active?(job),
+      do: InstallOutputDrawer.restart(drawer, next_offer(), attempt),
       else: drawer
   end
 
-  @spec apply_click(EditorState.t(), action()) :: EditorState.t()
-  defp apply_click(state, :close), do: close(state)
+  defp follow_job(drawer, %InstallJob{stage: :failed} = job) do
+    if InstallOutputDrawer.failed?(drawer),
+      do: drawer,
+      else: InstallOutputDrawer.failed(drawer, BackgroundInstall.reason_line(job))
+  end
+
+  defp follow_job(drawer, %InstallJob{stage: :ready}), do: InstallOutputDrawer.finish(drawer)
+  defp follow_job(drawer, _job), do: drawer
+
+  @spec apply_click(EditorState.t(), :retry | {:select, pos_integer()}) :: EditorState.t()
   defp apply_click(state, :retry), do: retry(state)
 
-  defp apply_click(state, {:select, index}),
-    do: change_shown(state, &InstallOutputDrawer.select(&1, index))
+  defp apply_click(state, {:select, id}),
+    do: change_shown(state, &InstallOutputDrawer.select(&1, id))
 
   @spec retry_shown(EditorState.t(), InstallOutputDrawer.t(), atom()) :: EditorState.t()
   defp retry_shown(state, drawer, name) do
     case ExtensionCommands.request_retry(state, name) do
-      # The installer has cleared the output by the time retry answers; its change event follows.
+      # The installer has started the next attempt by the time retry answers; its change event follows.
       {:ok, state} ->
-        replace(state, InstallOutputDrawer.restart(drawer, next_offer(), read(drawer.buffer)))
+        replace(state, InstallOutputDrawer.restart(drawer, next_offer(), drawer.attempt + 1))
 
       {:error, state} ->
         state
@@ -147,25 +171,13 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
       match?(%InstallJob{stage: :failed}, Feedback.extension_install(state.feedback, drawer.name))
   end
 
-  @spec mark_failure(InstallOutputDrawer.t(), InstallJob.t() | nil) :: InstallOutputDrawer.t()
-  defp mark_failure(drawer, %InstallJob{stage: :failed} = job),
-    do: InstallOutputDrawer.failed(drawer, BackgroundInstall.reason_line(job))
-
-  defp mark_failure(drawer, _job), do: drawer
-
-  @spec read(pid()) :: String.t()
-  defp read(buffer) do
-    Minga.Buffer.content(buffer)
-  catch
-    :exit, _gone -> ""
-  end
-
   @spec next_offer() :: pos_integer()
   defp next_offer, do: System.unique_integer([:positive, :monotonic])
 
-  @spec output_buffer(EditorState.t(), atom()) :: {:ok, pid()} | {:error, :unknown} | :not_running
-  defp output_buffer(state, name) do
-    BackgroundInstall.output_buffer(state.extension_surfaces.extension_installer, name)
+  @spec installer_output(EditorState.t(), atom()) ::
+          {:ok, BackgroundInstall.output()} | {:error, :unknown} | :not_running
+  defp installer_output(state, name) do
+    BackgroundInstall.output(state.extension_surfaces.extension_installer, name)
   catch
     :exit, _not_running -> :not_running
   end

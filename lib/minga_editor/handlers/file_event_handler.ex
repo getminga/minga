@@ -27,7 +27,6 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   alias MingaEditor.PickerUI
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
-  alias MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
@@ -390,10 +389,7 @@ defmodule MingaEditor.Handlers.FileEventHandler do
     {state, fold_ranges_moved?} = move_line_highlights(state, event)
     state = TaskReviewWorkflow.source_edited(state, event)
 
-    {state, install_output_changed?} = InstallOutputDrawerWorkflow.buffer_changed(state, buffer)
-
-    if window_anchors_moved? or fold_ranges_moved? or install_output_changed? or
-         redraw_shown_buffer?(state, event) or
+    if window_anchors_moved? or fold_ranges_moved? or redraw_shown_buffer?(state, event) or
          FileTreeFreshness.buffer_under_tree?(state, buffer) do
       {state, [{:render, 16}]}
     else

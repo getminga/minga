@@ -425,6 +425,7 @@ defmodule MingaEditor do
     EventBus.subscribe(:option_changed, events_registry)
     EventBus.subscribe(:extension_updates_available, events_registry)
     EventBus.subscribe(:extension_install_changed, events_registry)
+    EventBus.subscribe(:extension_install_output, events_registry)
     state = MingaEditor.ExtensionInstallWorkflow.load(state)
     EventBus.subscribe(:inference_route_status_changed, events_registry)
     EventBus.subscribe(:agent_provider_status_changed, events_registry)

@@ -540,48 +540,74 @@ public enum Wire {
         }
     }
 
-    /// One committed Show output drawer update (`gui_install_output_drawer`). The offer names one run of one install,
-    /// so a retry is a new offer. Without `replaceLines` the lines are the run's newest: a line whose id the frontend
-    /// already holds replaces it, the rest append.
+    /// One committed Show output drawer update (`gui_install_output_drawer`, docs/GUI_PROTOCOL.md 0xBA). The offer names
+    /// one run of one install, so a retry is a new offer. With `replaceLines` the lines are every line the BEAM retains;
+    /// without it the frontend drops its lines below `firstRetainedID` and appends `lines`.
     public struct InstallOutputDrawer: Equatable, Sendable {
+        /// The install's stage (`install_stage`).
+        public enum Stage: UInt8, Sendable { case waiting = 0, resolving, downloading, compiling, ready, failed }
+
+        /// A footer hint and the action a click on it sends.
+        public struct Hint: Equatable, Sendable {
+            public enum Action: UInt8, Sendable { case close = 0, retry = 1 }
+
+            public let action: Action
+            public let key: String
+            public let label: String
+
+            public init(action: Action, key: String, label: String) {
+                self.action = action
+                self.key = key
+                self.label = label
+            }
+        }
+
         public let offer: UInt64
         public let focused: Bool
-        public let title: String
-        /// The design-token state byte (`SpineState(wire:)`), 0 for none.
-        public let state: UInt8
-        public let stateLabel: String
-        public let footer: String
-        public let hints: [TasksDrawer.Hint]
-        public let failingID: UInt32
-        public let cursorID: UInt32
+        public let name: String
+        public let stage: Stage
+        public let stageLabel: String
+        public let caption: String
+        public let hints: [Hint]
         public let follow: Bool
+        public let selectedID: UInt32
+        public let markedID: UInt32
         public let replaceLines: Bool
-        public var lines: [InstallOutputLine]
+        public let firstRetainedID: UInt32
+        public let lines: [InstallOutputLine]
 
         public init(
-            offer: UInt64, focused: Bool, title: String, state: UInt8, stateLabel: String, footer: String,
-            hints: [TasksDrawer.Hint], failingID: UInt32, cursorID: UInt32, follow: Bool,
-            replaceLines: Bool, lines: [InstallOutputLine]
+            offer: UInt64, focused: Bool, name: String, stage: Stage, stageLabel: String,
+            caption: String, hints: [Hint], follow: Bool, selectedID: UInt32, markedID: UInt32, replaceLines: Bool,
+            firstRetainedID: UInt32, lines: [InstallOutputLine]
         ) {
             self.offer = offer
             self.focused = focused
-            self.title = title
-            self.state = state
-            self.stateLabel = stateLabel
-            self.footer = footer
+            self.name = name
+            self.stage = stage
+            self.stageLabel = stageLabel
+            self.caption = caption
             self.hints = hints
-            self.failingID = failingID
-            self.cursorID = cursorID
             self.follow = follow
+            self.selectedID = selectedID
+            self.markedID = markedID
             self.replaceLines = replaceLines
+            self.firstRetainedID = firstRetainedID
             self.lines = lines
         }
 
-        /// A hidden drawer that retains no lines.
+        /// The hidden drawer: offer 0, `replaceLines`, every other field empty.
         public static let hidden = InstallOutputDrawer(
-            offer: 0, focused: false, title: "", state: 0, stateLabel: "", footer: "", hints: [],
-            failingID: 0, cursorID: 0, follow: true, replaceLines: true, lines: []
+            offer: 0, focused: false, name: "", stage: .waiting, stageLabel: "", caption: "", hints: [],
+            follow: false, selectedID: 0, markedID: 0, replaceLines: true, firstRetainedID: 0, lines: []
         )
+
+        /// The id the first line of the next append must carry, given the lines a frontend holds after this update:
+        /// one past the newest, or `firstRetainedID` when it holds none.
+        public func nextLineID(after held: UInt32?) -> UInt32 {
+            guard let held, held >= firstRetainedID else { return firstRetainedID }
+            return held &+ 1
+        }
     }
 
     /// Rendered log text and row identity; source authority never leaves the editor.

@@ -522,6 +522,19 @@ Git and tests read the agent's finished writes right away. Use [agent review](#i
 
 If you used a build that kept old edits staged, `*Messages*` names the directory where they remain. Minga does not apply or delete them. [Buffer-Aware Agents](BUFFER-AWARE-AGENTS.md) explains how the live write works.
 
+## In the Show output drawer
+
+You are here after Show output on a failed install's card (`SPC ! o`), or `↩` on an extension in `SPC h e l`. The drawer at the bottom of the window shows that extension's installer output, live while the install runs. It is not a text buffer: single letters act on the drawer, leader keys still work, and there is no search.
+
+| Keys | Action |
+|------|--------|
+| `j` / `k` or the arrows | Move the selection between lines |
+| `y` | Copy the selected line |
+| `r` | Retry a failed install; the output clears and follows the new run |
+| `q` or `esc` | Close the drawer |
+
+Click a line to select it.
+
 ## In the agents drawer
 
 You are here after `SPC a l`, or after clicking the modeline's needs-you segment. The drawer at the bottom of the window lists every agent Minga is running, needs-you first, with subagents beneath the agent that started them, followed by the shell jobs and services that agent runs. A drawer that opens while an agent needs you starts on that agent, so its keys answer it at once. Nothing in the drawer takes typed text, so single letters act on the selected agent, and leader keys still work.

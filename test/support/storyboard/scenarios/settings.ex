@@ -78,26 +78,27 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
         recognize: &install_output?/1,
         checks: [
           Check.new(
-            "the header names the extension and its failed state, and the footer offers r retry and q close",
+            "the header names the extension and its failed stage, and the footer offers r retry and q close",
             fn model ->
               drawer = model.ui.install_output_drawer
-              assert drawer.title == "minga_knowledge_graph"
-              assert {drawer.state, drawer.state_label} == {:failed, "Failed"}
-              assert drawer.footer == "install output"
-              assert drawer.hints == [{"r", "retry"}, {"q", "close"}]
+              assert drawer.name == "minga_knowledge_graph"
+              assert {drawer.stage, drawer.stage_label} == {:failed, "Failed"}
+              assert drawer.caption == "install output"
+              assert drawer.hints == [{:retry, "r", "retry"}, {:close, "q", "close"}]
               assert match?(%{surface: :install_output}, model.focus)
               model
             end
           ),
           Check.new(
-            "the installer's own lines, with the failing line tinted and the cursor starting on it",
+            "the installer's own lines from id 1, with the failing line marked and selected",
             fn model ->
               drawer = model.ui.install_output_drawer
-              lines = Tuple.to_list(drawer.lines)
+              lines = :queue.to_list(drawer.lines)
+              assert drawer.first_id == 1
               assert hd(lines) == "Resolving Hex dependencies..."
-              assert drawer.failing != nil
-              assert Enum.at(lines, drawer.failing - 1) =~ "** (Mix) httpc request failed"
-              assert drawer.cursor == drawer.failing
+              assert drawer.marked != nil
+              assert Enum.at(lines, drawer.marked - 1) =~ "** (Mix) httpc request failed"
+              assert drawer.selected == drawer.marked
               refute drawer.follow?
               model
             end
@@ -120,8 +121,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
             "the drawer shows minga_org's output while minga_knowledge_graph's card stays open with its own Retry and Show output",
             fn model ->
               drawer = model.ui.install_output_drawer
-              assert drawer.title == "minga_org"
-              assert drawer.hints == [{"r", "retry"}, {"q", "close"}]
+              assert drawer.name == "minga_org"
+              assert drawer.hints == [{:retry, "r", "retry"}, {:close, "q", "close"}]
 
               assert [card] = failure_cards(model)
               assert card.title == "minga_knowledge_graph failed to install"
@@ -179,7 +180,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
   defp extensions_list?(%Model{}), do: false
 
   @spec install_output?(Model.t()) :: boolean()
-  defp install_output?(%Model{ui: %{install_output_drawer: %{offer: offer, title: title}}})
+  defp install_output?(%Model{ui: %{install_output_drawer: %{offer: offer, name: title}}})
        when offer > 0,
        do: title == "minga_knowledge_graph"
 
@@ -187,7 +188,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
 
   @spec install_output_of?(Model.t(), String.t()) :: boolean()
   defp install_output_of?(
-         %Model{ui: %{install_output_drawer: %{offer: offer, title: title}}},
+         %Model{ui: %{install_output_drawer: %{offer: offer, name: title}}},
          name
        )
        when offer > 0,

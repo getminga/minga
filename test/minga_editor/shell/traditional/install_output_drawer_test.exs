@@ -11,91 +11,128 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerTest do
 
   """
 
-  test "follows a running install and copies its lines, keeping a line that is still being written" do
-    drawer = InstallOutputDrawer.new(:minga_org, self(), 1, "Resolving\n==> minga")
-    assert drawer.lines == {"Resolving", "==> minga"}
+  defp texts(drawer), do: drawer |> InstallOutputDrawer.lines() |> Enum.map(&elem(&1, 1))
+
+  test "shows only finished lines, numbered from 1, and a run's end shows the unfinished last line" do
+    drawer = InstallOutputDrawer.new(:minga_org, 1, 1, 0, "Resolving\n==> minga")
+    assert InstallOutputDrawer.lines(drawer) == [{1, "Resolving"}]
     assert drawer.follow?
-    assert drawer.cursor == nil
 
-    drawer = InstallOutputDrawer.refresh(drawer, "Resolving\n==> minga_org\nok\n", 2)
-    assert drawer.lines == {"Resolving", "==> minga_org", "ok"}
-    assert drawer.offer == 1
+    drawer = InstallOutputDrawer.output(drawer, 1, 1, "_org\nok\nCompil")
+
+    assert InstallOutputDrawer.lines(drawer) == [
+             {1, "Resolving"},
+             {2, "==> minga_org"},
+             {3, "ok"}
+           ]
+
+    assert InstallOutputDrawer.lines(InstallOutputDrawer.finish(drawer)) ==
+             [{1, "Resolving"}, {2, "==> minga_org"}, {3, "ok"}, {4, "Compil"}]
   end
 
-  test "output the installer trimmed from the top is a new offer, so the frontend gets every line again" do
-    drawer = InstallOutputDrawer.new(:minga_org, self(), 1, "one\ntwo\nthree\n")
+  test "a chunk of another attempt, or one the drawer already has, is ignored" do
+    drawer = InstallOutputDrawer.new(:minga_org, 1, 2, 3, "a\n")
 
-    # The installer dropped "one" and "two" to stay under its limit; the count grew anyway.
-    drawer = InstallOutputDrawer.refresh(drawer, "three\nfour\nfive\nsix\n", 2)
-    assert drawer.lines == {"three", "four", "five", "six"}
-    assert drawer.offer == 2
-
-    # Identical lines at the same places still continue what the frontend holds.
-    drawer = InstallOutputDrawer.refresh(drawer, "three\nfour\nfive\nsix\nseven\n", 3)
-    assert drawer.offer == 2
+    assert InstallOutputDrawer.output(drawer, 1, 4, "old attempt\n") == drawer
+    assert InstallOutputDrawer.output(drawer, 2, 3, "already in the seed\n") == drawer
+    assert texts(InstallOutputDrawer.output(drawer, 2, 4, "b\n")) == ["a", "b"]
   end
 
-  test "a failure tints the line that carries the reason and puts the cursor on it" do
+  test "lines are cleaned before they are kept" do
+    drawer =
+      InstallOutputDrawer.new(
+        :minga_org,
+        1,
+        1,
+        0,
+        "\e[1;31m** (Mix)\e[0m\tfailed\r to fetch\a\r\n"
+      )
+
+    assert texts(drawer) == ["** (Mix)        failed to fetch"]
+  end
+
+  test "past the byte budget the oldest lines go and the ids of the rest stay" do
+    drawer = InstallOutputDrawer.new(:minga_org, 1, 1, 0, "", max_bytes: 12)
+    drawer = InstallOutputDrawer.output(drawer, 1, 1, "one\ntwo\nthree\nfour\n")
+
+    assert InstallOutputDrawer.lines(drawer) == [{3, "three"}, {4, "four"}]
+    assert drawer.first_id == 3
+
+    # A selected line that is dropped moves to the oldest line kept.
+    drawer = InstallOutputDrawer.select(drawer, 3)
+    drawer = InstallOutputDrawer.output(drawer, 1, 2, "five\n")
+    assert drawer.first_id == 4
+    assert drawer.selected == 4
+  end
+
+  test "keeps at most 10,000 lines" do
+    text = Enum.map_join(1..10_005, &"#{&1}\n")
+    drawer = InstallOutputDrawer.new(:minga_org, 1, 1, 0, text, max_bytes: 1_000_000)
+    assert drawer.count == 10_000
+    assert drawer.first_id == 6
+    assert InstallOutputDrawer.last_id(drawer) == 10_005
+  end
+
+  test "a failure marks and selects the line that carries the reason, and stops following" do
     drawer =
       :minga_knowledge_graph
-      |> InstallOutputDrawer.new(self(), 1, @output)
+      |> InstallOutputDrawer.new(1, 1, 0, @output)
       |> InstallOutputDrawer.failed(
         "** (Mix) httpc request failed: {:failed_connect, repo.hex.pm:443, :timeout}"
       )
 
-    assert drawer.failing == 3
-    assert drawer.cursor == 3
+    assert drawer.marked == 4
+    assert drawer.selected == 4
     refute drawer.follow?
     assert InstallOutputDrawer.failed?(drawer)
   end
 
-  test "a reason no line carries tints the last line that is not blank" do
+  test "a reason no line carries marks the last line that is not blank" do
     drawer =
       :minga_knowledge_graph
-      |> InstallOutputDrawer.new(self(), 1, @output)
+      |> InstallOutputDrawer.new(1, 1, 0, @output)
       |> InstallOutputDrawer.failed("repo.hex.pm did not answer.")
 
-    assert drawer.failing == 3
+    assert drawer.marked == 4
   end
 
-  test "moving the cursor stops following and stays inside the output" do
-    drawer = InstallOutputDrawer.new(:minga_org, self(), 1, "a\nb\nc\n")
+  test "moving starts from the newest line, stays within the lines, and stops following" do
+    drawer = InstallOutputDrawer.new(:minga_org, 1, 1, 0, "a\nb\nc\n")
 
     moved = InstallOutputDrawer.move(drawer, :previous)
-    assert moved.cursor == 1
+    assert moved.selected == 2
     refute moved.follow?
+    assert InstallOutputDrawer.move(moved, :next).selected == 3
 
-    assert InstallOutputDrawer.move(moved, :next).cursor == 2
-
-    assert moved
+    assert drawer
            |> InstallOutputDrawer.move(:next)
            |> InstallOutputDrawer.move(:next)
-           |> Map.get(:cursor) == 2
+           |> Map.get(:selected) == 3
 
-    assert InstallOutputDrawer.select(drawer, 0).cursor == 0
+    assert InstallOutputDrawer.select(drawer, 1).selected == 1
     assert InstallOutputDrawer.select(drawer, 9) == drawer
+    assert InstallOutputDrawer.line(drawer, 2) == "b"
   end
 
-  test "a retry starts a new run: a new offer, no lines, no tint, following again" do
+  test "a new run clears the lines, the mark and the selection and follows again" do
     drawer =
       :minga_knowledge_graph
-      |> InstallOutputDrawer.new(self(), 1, @output)
+      |> InstallOutputDrawer.new(1, 1, 0, @output)
       |> InstallOutputDrawer.failed("** (Mix) httpc request failed")
-      |> InstallOutputDrawer.restart(2, "")
+      |> InstallOutputDrawer.restart(2, 2)
 
-    assert %InstallOutputDrawer{offer: 2, lines: {}, failing: nil, cursor: nil, follow?: true} =
-             drawer
-
+    assert {drawer.offer, drawer.attempt, drawer.count, drawer.first_id} == {2, 2, 0, 1}
+    assert {drawer.marked, drawer.selected, drawer.follow?} == {nil, nil, true}
     refute InstallOutputDrawer.failed?(drawer)
   end
 
-  test "a failed run with no output is still failed, with no line to tint" do
+  test "a failed run with no output is failed with no line to mark" do
     drawer =
-      :minga_knowledge_graph
-      |> InstallOutputDrawer.new(self(), 1, "")
+      :minga_org
+      |> InstallOutputDrawer.new(1, 1, 0, "")
       |> InstallOutputDrawer.failed("repo.hex.pm did not answer.")
 
     assert InstallOutputDrawer.failed?(drawer)
-    assert drawer.failing == nil
+    assert drawer.marked == nil
   end
 end

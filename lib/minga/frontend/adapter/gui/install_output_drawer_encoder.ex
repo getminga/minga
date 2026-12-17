@@ -1,65 +1,88 @@
 defmodule Minga.Frontend.Adapter.GUI.InstallOutputDrawerEncoder do
   @moduledoc """
-  Emits the Show output drawer: all of a run's lines once per offer, then only the lines that arrived since.
+  Emits the Show output drawer (`docs/GUI_PROTOCOL.md`, 0xBA): every kept line once per offer and in every keyframe, then only the lines that arrived since.
 
-  A run's output only grows, and only its last line can still be growing, so within one offer a later frame resends the last line the frontend has and appends the rest. Header, hints, tint and cursor changes travel without lines.
+  The cache holds what the frontend has: the drawer's header and the offer, and the id of the last line it was sent. A new offer, a keyframe (an empty cache), or older lines pruned past what the frontend has replace the lines (`replace_lines = 1`); otherwise a frame appends the lines after the last one sent, or carries the header alone. The hidden drawer is offer 0 with every other field empty, sent once when it hides and in every keyframe.
   """
 
-  alias Minga.Design.Tokens
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.Wire.Writer
   alias Minga.Protocol.{Encode, Opcodes}
   alias Minga.RenderModel.UI.InstallOutputDrawer
 
-  @typedoc "What the frontend holds: the drawer's metadata, and the offer, count and last line of its lines."
-  @type cursor :: {tuple(), non_neg_integer(), non_neg_integer(), String.t() | nil}
+  @typedoc "What the frontend holds: the drawer's header, its offer, and the id of the last line it was sent (0 for none)."
+  @type cursor :: {tuple(), non_neg_integer(), non_neg_integer()}
 
-  @doc "Encodes a new offer, new lines, or changed metadata; nil when nothing changed."
+  @doc "Encodes a new offer, new lines, or a changed header; nil when nothing changed."
   @spec encode(InstallOutputDrawer.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%InstallOutputDrawer{} = model, %Caches{} = caches) do
     meta =
-      {model.offer, model.focused?, model.title, model.state, model.state_label, model.footer,
-       model.hints, model.failing, model.cursor, model.follow?}
+      {model.focused?, model.name, model.stage, model.stage_label, model.caption, model.hints,
+       model.follow?, model.selected, model.marked}
 
-    count = tuple_size(model.lines)
-    cursor = {meta, model.offer, count, last_line(model.lines)}
+    last = InstallOutputDrawer.last_id(model) || 0
 
-    case caches.last_install_output_drawer do
-      ^cursor ->
+    case {caches.last_install_output_drawer, model.offer} do
+      {{^meta, offer, ^last}, offer} ->
         {nil, caches}
 
-      prior ->
-        {encode_command(model, from(prior, model.offer, count)),
-         %{caches | last_install_output_drawer: cursor}}
+      {prior, offer} ->
+        {encode_command(model, lines_from(prior, model, offer)),
+         %{caches | last_install_output_drawer: {meta, offer, last}}}
     end
   end
 
-  # Where the lines to send start, or :all to replace them. Nil sends none.
-  @spec from(cursor() | nil, non_neg_integer(), non_neg_integer()) ::
-          :all | non_neg_integer() | nil
-  defp from({_meta, offer, held, _last}, offer, count) when count >= held and held > 0,
-    do: held - 1
+  # The id of the first line to send, or :all to replace the lines.
+  @spec lines_from(cursor() | nil, InstallOutputDrawer.t(), non_neg_integer()) ::
+          :all | pos_integer()
+  defp lines_from({_meta, offer, sent}, %InstallOutputDrawer{first_id: first}, offer)
+       when offer != 0 and sent + 1 >= first,
+       do: sent + 1
 
-  defp from({_meta, offer, 0, _last}, offer, 0), do: nil
-  defp from(_prior, _offer, _count), do: :all
+  defp lines_from(_prior, _model, _offer), do: :all
 
-  @spec encode_command(InstallOutputDrawer.t(), :all | non_neg_integer() | nil) :: binary()
-  defp encode_command(model, from) do
+  @spec encode_command(InstallOutputDrawer.t(), :all | pos_integer()) :: binary()
+  defp encode_command(%InstallOutputDrawer{offer: 0}, _from) do
     fields = %{
-      offer: model.offer,
-      focused: if(model.focused?, do: 1, else: 0),
-      title: model.title,
-      state: state_wire(model.state),
-      state_label: model.state_label,
-      footer: model.footer,
-      hints: for({key, label} <- model.hints, do: %{key: key, label: label}),
-      failing_id: model.failing || 0,
-      cursor_id: model.cursor || 0,
-      follow: if(model.follow?, do: 1, else: 0),
-      replace_lines: if(from == :all, do: 1, else: 0),
-      lines: lines(model.lines, from)
+      offer: 0,
+      focused: 0,
+      name: "",
+      stage: :waiting,
+      stage_label: "",
+      caption: "",
+      hints: [],
+      follow: 0,
+      selected_id: 0,
+      marked_id: 0,
+      replace_lines: 1,
+      first_retained_id: 0,
+      lines: []
     }
 
+    write(fields)
+  end
+
+  defp encode_command(model, from) do
+    write(%{
+      offer: model.offer,
+      focused: flag(model.focused?),
+      name: model.name,
+      stage: model.stage,
+      stage_label: model.stage_label,
+      caption: model.caption,
+      hints:
+        for({action, key, label} <- model.hints, do: %{action: action, key: key, label: label}),
+      follow: flag(model.follow?),
+      selected_id: model.selected || 0,
+      marked_id: model.marked || 0,
+      replace_lines: flag(from == :all),
+      first_retained_id: model.first_id,
+      lines: lines(model, from)
+    })
+  end
+
+  @spec write(map()) :: binary()
+  defp write(fields) do
     payload = fields |> Encode.encode_gui_install_output_drawer() |> :erlang.iolist_to_binary()
 
     :gui_install_output_drawer
@@ -69,22 +92,27 @@ defmodule Minga.Frontend.Adapter.GUI.InstallOutputDrawerEncoder do
     |> Writer.finish()
   end
 
-  @spec lines(tuple(), :all | non_neg_integer() | nil) :: [map()]
-  defp lines(_lines, nil), do: []
-  defp lines(lines, :all), do: lines(lines, 0)
+  # The kept lines from `from` on, each with its id.
+  @spec lines(InstallOutputDrawer.t(), :all | pos_integer()) :: [map()]
+  defp lines(%InstallOutputDrawer{count: 0}, _from), do: []
+  defp lines(%InstallOutputDrawer{first_id: first} = model, :all), do: lines(model, first)
 
-  defp lines(lines, from) when from >= tuple_size(lines), do: []
+  defp lines(%InstallOutputDrawer{first_id: first, count: count, lines: queue}, from) do
+    skip = from - first
 
-  defp lines(lines, from) do
-    for index <- from..(tuple_size(lines) - 1)//1,
-        do: %{id: index + 1, text: elem(lines, index)}
+    if skip >= count do
+      []
+    else
+      {_sent, new} = :queue.split(skip, queue)
+
+      new
+      |> :queue.to_list()
+      |> Enum.with_index(from)
+      |> Enum.map(fn {text, id} -> %{id: id, text: text} end)
+    end
   end
 
-  @spec last_line(tuple()) :: String.t() | nil
-  defp last_line({}), do: nil
-  defp last_line(lines), do: elem(lines, tuple_size(lines) - 1)
-
-  @spec state_wire(Tokens.state_id() | nil) :: non_neg_integer()
-  defp state_wire(nil), do: 0
-  defp state_wire(state), do: Tokens.state_wire(state)
+  @spec flag(boolean()) :: 0 | 1
+  defp flag(true), do: 1
+  defp flag(false), do: 0
 end

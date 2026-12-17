@@ -3177,25 +3177,33 @@ struct BackgroundExtensionInstallChromeTests {
         #expect(!plain.opensMessages)
     }
 
-    @Test("Show output keeps its lines across a run, replaces the growing line, and starts over on a new run")
+    @Test("Show output appends a run's lines, drops the ones below first_retained_id, and starts over on a new run")
     func installOutputDrawerRetainsLines() {
-        func drawer(offer: UInt64, replace: Bool, _ lines: [(UInt32, String)]) -> Wire.InstallOutputDrawer {
+        func drawer(offer: UInt64, replace: Bool, first: UInt32 = 1, _ lines: [(UInt32, String)]) -> Wire.InstallOutputDrawer {
             Wire.InstallOutputDrawer(
-                offer: offer, focused: true, title: "minga_org", state: 1, stateLabel: "Compiling",
-                footer: "install output", hints: [], failingID: 0, cursorID: 0, follow: true,
-                replaceLines: replace, lines: lines.map { Wire.InstallOutputLine(id: $0.0, text: $0.1) }
+                offer: offer, focused: true, name: "minga_org", stage: .compiling, stageLabel: "Compiling",
+                caption: "install output", hints: [], follow: true, selectedID: 0, markedID: 0,
+                replaceLines: replace, firstRetainedID: first,
+                lines: lines.map { Wire.InstallOutputLine(id: $0.0, text: $0.1) }
             )
         }
         let state = InstallOutputDrawerState()
 
-        state.update(drawer(offer: 7, replace: true, [(1, "Resolving"), (2, "==> minga")]))
-        state.update(drawer(offer: 7, replace: false, [(2, "==> minga_org"), (3, "Compiling 4 files")]))
-        #expect(state.drawer.lines.map(\.text) == ["Resolving", "==> minga_org", "Compiling 4 files"])
+        state.update(drawer(offer: 7, replace: true, [(1, "Resolving"), (2, "==> minga_org")]))
+        state.update(drawer(offer: 7, replace: false, [(3, "Compiling 4 files")]))
+        #expect(state.lines.map(\.text) == ["Resolving", "==> minga_org", "Compiling 4 files"])
+        #expect(state.cursor == InstallOutputCursor(offer: 7, nextLineID: 4))
 
-        state.update(drawer(offer: 6, replace: false, [(4, "stale")]))
-        #expect(state.drawer.offer == 7)
+        state.update(drawer(offer: 7, replace: false, first: 3, [(4, "Generated minga_org app")]))
+        #expect(state.lines.map(\.id) == [3, 4])
+        #expect(state.drawer.lines.isEmpty)
 
         state.update(drawer(offer: 8, replace: true, []))
-        #expect(state.drawer.lines.isEmpty)
+        #expect(state.lines.isEmpty)
+        #expect(state.cursor == InstallOutputCursor(offer: 8, nextLineID: 1))
+
+        state.hide()
+        #expect(state.drawer == .hidden)
+        #expect(state.cursor == InstallOutputCursor(offer: 0, nextLineID: 0))
     }
 }

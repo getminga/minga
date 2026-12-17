@@ -1,8 +1,8 @@
 defmodule Minga.Keymap.Scope.InstallOutput do
   @moduledoc """
-  Keyboard reading in the focused Show output drawer (`*install <name>*`).
+  Keyboard reading in the focused Show output drawer.
 
-  `j` / `k` and the arrows move the cursor through the installer's output, `r` retries a failed install (the output clears and follows the new run), and `q` or `esc` closes the drawer. `r` does nothing while an install runs or after it finished.
+  `j` / `k` and the arrows move the selection through the installer's output, `y` copies the selected line, `r` retries a failed install (the output clears and follows the new run), and `q` or `esc` closes the drawer. `r` does nothing while an install runs or after it finished. The drawer is not a text buffer, so there is no search.
   """
 
   use Minga.Keymap.Scope.Builder,
@@ -23,6 +23,7 @@ defmodule Minga.Keymap.Scope.InstallOutput do
     |> Bindings.bind([{0xF701, 0}], :install_output_down, "Next line")
     |> Bindings.bind([{57_352, 0}], :install_output_up, "Previous line")
     |> Bindings.bind([{0xF700, 0}], :install_output_up, "Previous line")
+    |> Bindings.bind(~k(y), :install_output_copy, "Copy the line")
     |> Bindings.bind(~k(r), :install_output_retry, "Retry the install")
     |> Bindings.bind(~k(q), :install_output_close, "Close")
     |> Bindings.bind(~k(ESC), :install_output_close, "Close")
@@ -41,6 +42,7 @@ defmodule Minga.Keymap.Scope.InstallOutput do
       {"Install output",
        [
          {"j / k", "Move"},
+         {"y", "Copy the line"},
          {"r", "Retry a failed install"},
          {"q / esc", "Close"}
        ]}

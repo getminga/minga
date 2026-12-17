@@ -1,119 +1,226 @@
 defmodule MingaEditor.Shell.Traditional.InstallOutputDrawer do
   @moduledoc """
-  The Show output drawer's own presentation state: which extension's install it shows, the run it shows, and where the cursor is.
+  The Show output drawer's own state: which extension's install it shows, the run it shows, its lines, the selected line and the failing line.
 
-  The output itself is the read-only buffer `*install <name>*` that `Minga.Extension.BackgroundInstall` fills; the drawer keeps a copy of its lines so a frame never waits on that buffer. `offer` names one run, so a retry, which clears the buffer and starts over, is a new offer. While the install runs the drawer follows the newest line. After a failure it tints the line that says why and puts the cursor on it (`docs/design/surfaces.md`, "Install output"). Moving the cursor stops following until a new run starts.
+  `offer` names one run, so a retry, which starts the output over, is a new offer. Lines are numbered from 1 for each offer, and a line's id and text never change (`docs/GUI_PROTOCOL.md`, 0xBA). The drawer keeps the newest lines under the retention rule of `Minga.Extension.InstallOutputLines`; when it drops older ones, `first_id` moves up and the frontend drops them too. Only finished lines are shown: text after the last line end waits until its line ends or the run ends.
+
+  Output arrives from `Minga.Extension.BackgroundInstall` as numbered chunks of one install attempt (`attempt`, `seq`); a chunk of another attempt, or one already included, is ignored. While the install runs the drawer follows the newest line. A failure marks the line that says why and selects it (`docs/design/surfaces.md`, "Install output"). Moving the selection stops following until a new run starts.
   """
+
+  alias Minga.Extension.InstallOutputLines
+
+  # The protocol's retention cap (`Minga.Extension.InstallOutputLines.max_lines/0`), as a constant for the guard below.
+  @max_lines 10_000
 
   @typedoc "The identity of one shown run of one install."
   @type offer :: pos_integer()
 
+  @typedoc "A line's id within its offer, from 1."
+  @type line_id :: pos_integer()
+
   @type t :: %__MODULE__{
           name: atom(),
-          buffer: pid(),
           offer: offer(),
-          lines: tuple(),
-          cursor: non_neg_integer() | nil,
-          failing: non_neg_integer() | nil,
+          attempt: pos_integer(),
+          seq: non_neg_integer(),
+          first_id: line_id(),
+          lines: :queue.queue(String.t()),
+          count: non_neg_integer(),
+          bytes: non_neg_integer(),
+          rest: binary(),
+          selected: line_id() | nil,
+          marked: line_id() | nil,
           failed?: boolean(),
-          follow?: boolean()
+          follow?: boolean(),
+          max_bytes: pos_integer()
         }
 
-  @enforce_keys [:name, :buffer, :offer]
+  # `lines` has no default: a queue is opaque, so each drawer builds its own at run time.
+  @enforce_keys [:name, :offer, :attempt, :lines]
   defstruct [
     :name,
-    :buffer,
     :offer,
-    lines: {},
-    cursor: nil,
-    failing: nil,
+    :attempt,
+    :lines,
+    seq: 0,
+    first_id: 1,
+    count: 0,
+    bytes: 0,
+    rest: "",
+    selected: nil,
+    marked: nil,
     failed?: false,
-    follow?: true
+    follow?: true,
+    max_bytes: 64 * 1024
   ]
 
-  @doc "A drawer that shows `name`'s run in `buffer`, following its newest line."
-  @spec new(atom(), pid(), offer(), String.t()) :: t()
-  def new(name, buffer, offer, text) when is_atom(name) and is_pid(buffer) and is_integer(offer),
-    do: %__MODULE__{name: name, buffer: buffer, offer: offer, lines: split(text)}
-
   @doc """
-  Replaces the shown lines with the buffer's current text. The cursor stays on its line.
-
-  While output only grows, the drawer keeps its offer, so the frontend gets only the new lines. When the installer dropped older lines to stay under its limit, the shown lines no longer continue the ones the frontend holds, so the drawer takes `offer` and the frontend gets them all again.
+  A drawer that shows `name`'s run `attempt` as offer `offer`, starting from the output kept so far (`text`, which includes the output chunks up to `seq`), following its newest line. `:max_bytes` replaces the byte budget in tests.
   """
-  @spec refresh(t(), String.t(), offer()) :: t()
-  def refresh(%__MODULE__{} = drawer, text, offer) when is_integer(offer) do
-    lines = split(text)
-    offer = if continues?(drawer.lines, lines), do: drawer.offer, else: offer
-    %{drawer | lines: lines, offer: offer, cursor: clamp(drawer.cursor, lines)}
+  @spec new(atom(), offer(), pos_integer(), non_neg_integer(), binary(), keyword()) :: t()
+  def new(name, offer, attempt, seq, text, opts \\ [])
+      when is_atom(name) and is_integer(offer) and offer > 0 and is_integer(attempt) and
+             is_integer(seq) and is_binary(text) do
+    max_bytes = Keyword.get(opts, :max_bytes, InstallOutputLines.max_bytes())
+
+    append(
+      %__MODULE__{
+        name: name,
+        offer: offer,
+        attempt: attempt,
+        seq: seq,
+        lines: :queue.new(),
+        max_bytes: max_bytes
+      },
+      text
+    )
   end
 
-  # Every line but the last, which may still be growing, is where it was.
-  @spec continues?(tuple(), tuple()) :: boolean()
-  defp continues?(old, new) when tuple_size(new) < tuple_size(old), do: false
+  @doc "Adds output chunk `seq` of `attempt`, unless it belongs to another attempt or the drawer already has it."
+  @spec output(t(), pos_integer(), pos_integer(), binary()) :: t()
+  def output(%__MODULE__{attempt: attempt, seq: held} = drawer, attempt, seq, text)
+      when seq > held,
+      do: %{append(drawer, text) | seq: seq}
 
-  defp continues?(old, new),
-    do: Enum.all?(0..(tuple_size(old) - 2)//1, &(elem(old, &1) == elem(new, &1)))
+  def output(%__MODULE__{} = drawer, _attempt, _seq, _text), do: drawer
 
-  @doc "Starts showing a new run: no lines yet, no failing line, following again."
-  @spec restart(t(), offer(), String.t()) :: t()
-  def restart(%__MODULE__{} = drawer, offer, text),
-    do: %{
-      drawer
-      | offer: offer,
-        lines: split(text),
-        cursor: nil,
-        failing: nil,
-        failed?: false,
-        follow?: true
-    }
+  @doc "Starts showing a new run, attempt `attempt`, as `offer`: no lines, no selection or mark, following again."
+  @spec restart(t(), offer(), pos_integer()) :: t()
+  def restart(%__MODULE__{} = drawer, offer, attempt)
+      when is_integer(offer) and offer > 0 and is_integer(attempt),
+      do: %__MODULE__{
+        name: drawer.name,
+        offer: offer,
+        attempt: attempt,
+        lines: :queue.new(),
+        max_bytes: drawer.max_bytes
+      }
+
+  @doc "Ends the run: an unfinished last line becomes a line of its own."
+  @spec finish(t()) :: t()
+  def finish(%__MODULE__{rest: ""} = drawer), do: drawer
+  def finish(%__MODULE__{rest: rest} = drawer), do: push(%{drawer | rest: ""}, [rest])
 
   @doc """
-  Marks the run failed for `reason`: tints the line that says it and puts the cursor there.
+  Marks the run failed for `reason`: marks the line that says it, selects it and stops following.
 
-  The failing line is the last line that carries the reason's words; when no line does, the last line that is not blank. A run with no output is still failed, with no line to tint.
+  The failing line is the last line that carries the reason's words; when no line does, the last line that is not blank. A run with no output is still failed, with no line to mark.
   """
   @spec failed(t(), String.t()) :: t()
   def failed(%__MODULE__{} = drawer, reason) when is_binary(reason) do
-    failing = failing_line(drawer.lines, String.trim(reason))
-    %{drawer | failing: failing, cursor: failing, failed?: true, follow?: failing == nil}
+    drawer = finish(drawer)
+    marked = failing_line(drawer, String.trim(reason))
+    %{drawer | marked: marked, selected: marked, failed?: true, follow?: false}
   end
 
   @doc "True once the drawer shows its run's failure."
   @spec failed?(t()) :: boolean()
   def failed?(%__MODULE__{failed?: failed?}), do: failed?
 
-  @doc "Moves the cursor one line, starting from the newest line when there is no cursor yet. It stops following."
-  @spec move(t(), :next | :previous) :: t()
-  def move(%__MODULE__{lines: {}} = drawer, _direction), do: drawer
+  @doc "The id of the newest line, or nil before the first."
+  @spec last_id(t()) :: line_id() | nil
+  def last_id(%__MODULE__{count: 0}), do: nil
+  def last_id(%__MODULE__{first_id: first, count: count}), do: first + count - 1
 
-  def move(%__MODULE__{} = drawer, direction) do
-    last = tuple_size(drawer.lines) - 1
-    from = drawer.cursor || last
-
-    cursor =
-      case direction do
-        :next -> min(from + 1, last)
-        :previous -> max(from - 1, 0)
-      end
-
-    %{drawer | cursor: cursor, follow?: false}
+  @doc "The kept lines in id order, each with its id."
+  @spec lines(t()) :: [{line_id(), String.t()}]
+  def lines(%__MODULE__{first_id: first, lines: lines}) do
+    lines
+    |> :queue.to_list()
+    |> Enum.with_index(first)
+    |> Enum.map(fn {text, id} -> {id, text} end)
   end
 
-  @doc "Puts the cursor on the line at `index`, when there is one. It stops following."
-  @spec select(t(), non_neg_integer()) :: t()
-  def select(%__MODULE__{lines: lines} = drawer, index)
-      when is_integer(index) and index >= 0 and index < tuple_size(lines),
-      do: %{drawer | cursor: index, follow?: false}
+  @doc "The text of line `id`, or nil when it is not kept."
+  @spec line(t(), line_id()) :: String.t() | nil
+  def line(%__MODULE__{first_id: first, count: count, lines: lines}, id)
+      when is_integer(id) and id >= first and id < first + count,
+      do: lines |> :queue.to_list() |> Enum.at(id - first)
 
-  def select(%__MODULE__{} = drawer, _index), do: drawer
+  def line(%__MODULE__{}, _id), do: nil
 
-  @spec failing_line(tuple(), String.t()) :: non_neg_integer() | nil
-  defp failing_line(lines, reason) do
-    indexes = (tuple_size(lines) - 1)..0//-1
+  @doc "Moves the selection one line, starting from the newest line when nothing is selected. It stops following."
+  @spec move(t(), :next | :previous) :: t()
+  def move(%__MODULE__{count: 0} = drawer, _direction), do: drawer
 
-    Enum.find(indexes, &carries?(elem(lines, &1), reason)) ||
-      Enum.find(indexes, &(String.trim(elem(lines, &1)) != ""))
+  def move(%__MODULE__{} = drawer, direction) do
+    last = last_id(drawer)
+    from = drawer.selected || last
+
+    selected =
+      case direction do
+        :next -> min(from + 1, last)
+        :previous -> max(from - 1, drawer.first_id)
+      end
+
+    %{drawer | selected: selected, follow?: false}
+  end
+
+  @doc "Selects line `id` when the drawer still keeps it. It stops following."
+  @spec select(t(), line_id()) :: t()
+  def select(%__MODULE__{} = drawer, id) when is_integer(id) do
+    case line(drawer, id) do
+      nil -> drawer
+      _text -> %{drawer | selected: id, follow?: false}
+    end
+  end
+
+  @spec append(t(), binary()) :: t()
+  defp append(%__MODULE__{} = drawer, ""), do: drawer
+
+  defp append(%__MODULE__{} = drawer, text) do
+    {finished, rest} = InstallOutputLines.split(drawer.rest <> text)
+    push(%{drawer | rest: rest}, finished)
+  end
+
+  @spec push(t(), [binary()]) :: t()
+  defp push(drawer, []), do: drawer
+
+  defp push(drawer, raw_lines) do
+    raw_lines
+    |> Enum.reduce(drawer, fn raw, acc ->
+      text = InstallOutputLines.clean(raw)
+
+      %{
+        acc
+        | lines: :queue.in(text, acc.lines),
+          count: acc.count + 1,
+          bytes: acc.bytes + byte_size(text) + 1
+      }
+    end)
+    |> prune()
+  end
+
+  # Drops the oldest lines past the line or byte limit, always keeping the newest line.
+  @spec prune(t()) :: t()
+  defp prune(%__MODULE__{count: count, bytes: bytes, max_bytes: max} = drawer)
+       when count > 1 and (count > @max_lines or bytes > max) do
+    {{:value, oldest}, lines} = :queue.out(drawer.lines)
+
+    prune(%{
+      drawer
+      | lines: lines,
+        count: count - 1,
+        bytes: bytes - byte_size(oldest) - 1,
+        first_id: drawer.first_id + 1
+    })
+  end
+
+  defp prune(drawer), do: keep_selection(drawer)
+
+  @spec keep_selection(t()) :: t()
+  defp keep_selection(%__MODULE__{selected: selected, first_id: first} = drawer)
+       when is_integer(selected) and selected < first,
+       do: %{drawer | selected: first}
+
+  defp keep_selection(drawer), do: drawer
+
+  @spec failing_line(t(), String.t()) :: line_id() | nil
+  defp failing_line(drawer, reason) do
+    newest_first = drawer |> lines() |> Enum.reverse()
+
+    Enum.find_value(newest_first, fn {id, text} -> if carries?(text, reason), do: id end) ||
+      Enum.find_value(newest_first, fn {id, text} -> if String.trim(text) != "", do: id end)
   end
 
   @spec carries?(String.t(), String.t()) :: boolean()
@@ -125,22 +232,5 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawer do
     # A short line such as "*" or "ok" sits inside almost any reason, so only a sentence counts that way.
     String.contains?(trimmed, reason) or
       (String.length(trimmed) >= 12 and String.contains?(reason, trimmed))
-  end
-
-  @spec clamp(non_neg_integer() | nil, tuple()) :: non_neg_integer() | nil
-  defp clamp(nil, _lines), do: nil
-  defp clamp(_cursor, {}), do: nil
-  defp clamp(cursor, lines), do: min(cursor, tuple_size(lines) - 1)
-
-  # A run's text ends with a newline after each finished line; the line still being written has none yet.
-  @spec split(String.t()) :: tuple()
-  defp split(""), do: {}
-
-  defp split(text) do
-    text
-    |> String.replace_suffix("\n", "")
-    |> String.replace_suffix("\r", "")
-    |> String.split(["\r\n", "\n"])
-    |> List.to_tuple()
   end
 end

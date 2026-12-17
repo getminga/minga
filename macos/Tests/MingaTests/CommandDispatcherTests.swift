@@ -5532,6 +5532,63 @@ struct CommandDispatcherStagingTests {
         ))
     }
 
+    @Test("A Show output append that does not continue the held lines rejects the frame for a keyframe")
+    @MainActor func installOutputAppendThatDoesNotContinueRejects() throws {
+        func drawer(offer: UInt64, replace: Bool, first: UInt32 = 1, _ lines: [UInt32]) -> RenderCommand {
+            .guiInstallOutputDrawer(Wire.InstallOutputDrawer(
+                offer: offer, focused: true, name: "minga_org", stage: .compiling, stageLabel: "Compiling",
+                caption: "install output", hints: [.init(action: .close, key: "q", label: "close")], follow: true,
+                selectedID: 0, markedID: 0, replaceLines: replace, firstRetainedID: first,
+                lines: lines.map { Wire.InstallOutputLine(id: $0, text: "line \($0)") }
+            ))
+        }
+        let invalid: [RenderCommand] = [
+            drawer(offer: 7, replace: false, [4]),
+            drawer(offer: 7, replace: false, [2]),
+            drawer(offer: 8, replace: false, [3]),
+        ]
+
+        for command in invalid {
+            let (dispatcher, gui) = makeDispatcher()
+            var results: [FrameTransactionResult] = []
+            dispatcher.onTransactionResult = { results.append($0) }
+
+            dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+            dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+            dispatcher.dispatch(drawer(offer: 7, replace: true, [1, 2]))
+            dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+
+            dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+            dispatcher.dispatch(command)
+            dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+
+            #expect(gui.installOutputDrawerState.lines.map(\.id) == [1, 2])
+            #expect(results.last == .rejected(
+                generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
+                reason: GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue,
+                disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
+            ))
+        }
+
+        // Two appends in one frame chain from each other, and pruning past every held line restarts at first_retained_id.
+        let (dispatcher, gui) = makeDispatcher()
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(drawer(offer: 7, replace: true, [1, 2]))
+        dispatcher.dispatch(drawer(offer: 7, replace: false, [3]))
+        dispatcher.dispatch(drawer(offer: 7, replace: false, first: 2, [4, 5]))
+        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        #expect(gui.installOutputDrawerState.lines.map(\.id) == [2, 3, 4, 5])
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.dispatch(drawer(offer: 7, replace: false, first: 9, [9]))
+        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        #expect(results.last == .applied(generation: 1, frameSeq: 2))
+        #expect(gui.installOutputDrawerState.lines.map(\.id) == [9])
+    }
+
     @Test("unregistered font resources reject a prepared frame")
     @MainActor func missingFontResourceRejects() throws {
         let (dispatcher, _) = makeDispatcher()

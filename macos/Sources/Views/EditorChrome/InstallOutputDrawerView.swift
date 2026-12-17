@@ -1,10 +1,10 @@
 import MingaProtocol
 import SwiftUI
 
-/// Show output: `*install <name>*`, one extension's installer output in the split below the editor
-/// (docs/design/surfaces.md, "Install output"). The header names the extension and its state, the body is the
-/// installer's own lines (the failing one tinted), and the footer offers `r retry` on a failed install and `q close`.
-/// Each control echoes the run it displays.
+/// Show output: one extension's installer output in a drawer below the editor (docs/design/surfaces.md, "Extensions";
+/// docs/GUI_PROTOCOL.md 0xBA). The header names the extension and its stage, the body is the installer's own lines (the
+/// failing one marked), and the footer shows the BEAM's caption and hints. Each control echoes the run it displays. The
+/// drawer is not a text buffer: its text cannot be selected, and `y` copies the selected line through the BEAM.
 public struct InstallOutputDrawerView: View {
     public enum Action: Equatable, Sendable {
         case close(offer: UInt64)
@@ -37,15 +37,15 @@ public struct InstallOutputDrawerView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: ListDrawerMetrics.monoRowSpacing) {
-                        ForEach(drawer.lines) { line in
+                        ForEach(state.lines) { line in
                             outputLine(line, drawer: drawer).id(line.id)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, Spacing.sm)
                 }
-                .onAppear { reveal(drawer, proxy) }
-                .onChange(of: RevealKey(drawer)) { reveal(drawer, proxy) }
+                .onAppear { reveal(RevealKey(drawer, newest: state.lines.last?.id), drawer, proxy) }
+                .onChange(of: RevealKey(drawer, newest: state.lines.last?.id)) { _, key in reveal(key, drawer, proxy) }
             }
             Rectangle()
                 .fill(theme.chromeSecondaryFg.opacity(0.2))
@@ -56,46 +56,62 @@ public struct InstallOutputDrawerView: View {
         .background(theme.editorBg)
         .anatomyPart("drawer")
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(drawer.title) install output")
+        .textSelection(.disabled)
+        .accessibilityLabel("\(drawer.name) install output")
     }
 
-    /// What decides where the drawer scrolls: the run, its newest line while following, or the cursor.
+    /// What decides where the drawer scrolls: while following, the newest line (so each append brings it back); otherwise
+    /// the selected line, only when it changes, so the user's own scroll offset stays.
     private struct RevealKey: Equatable {
         let offer: UInt64
         let target: UInt32
 
-        init(_ drawer: Wire.InstallOutputDrawer) {
+        init(_ drawer: Wire.InstallOutputDrawer, newest: UInt32?) {
             offer = drawer.offer
-            target = drawer.follow ? (drawer.lines.last?.id ?? 0) : drawer.cursorID
+            target = drawer.follow ? (newest ?? 0) : drawer.selectedID
         }
     }
 
-    private func reveal(_ drawer: Wire.InstallOutputDrawer, _ proxy: ScrollViewProxy) {
-        let target = RevealKey(drawer).target
-        guard target != 0 else { return }
-        proxy.scrollTo(target, anchor: drawer.follow ? .bottom : .center)
+    private func reveal(_ key: RevealKey, _ drawer: Wire.InstallOutputDrawer, _ proxy: ScrollViewProxy) {
+        guard key.target != 0 else { return }
+        proxy.scrollTo(key.target, anchor: drawer.follow ? .bottom : .center)
+    }
+
+    /// The mark beside the stage word: hollow for waiting, the orbit in the waiting colour while it runs, the done dot
+    /// for ready and the failed mark for failed, as the extensions list draws them.
+    private struct StageMark {
+        let spine: SpineState
+        let running: Bool
+
+        init(_ stage: Wire.InstallOutputDrawer.Stage) {
+            switch stage {
+            case .waiting: spine = .waiting; running = false
+            case .resolving, .downloading, .compiling: spine = .working; running = true
+            case .ready: spine = .done; running = false
+            case .failed: spine = .failed; running = false
+            }
+        }
     }
 
     private func header(_ drawer: Wire.InstallOutputDrawer) -> some View {
         HStack(spacing: ListDrawerMetrics.headerGap) {
-            Text(drawer.title)
+            Text(drawer.name)
                 .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.editorFg)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .anatomyPart("drawer.title", text: drawer.title, font: .emphasis)
-            if let spine = SpineState(wire: drawer.state) {
-                HStack(spacing: Spacing.sm) {
-                    StateMark(state: spine)
-                        .frame(width: Spacing.md, height: Spacing.md)
-                    Text(drawer.stateLabel)
-                        .font(Typography.font(.body))
-                        .foregroundStyle(spine == .failed ? theme.stateColor(spine) : theme.chromeSecondaryFg)
-                        .lineLimit(1)
-                }
-                .anatomyPart("drawer.state", text: drawer.stateLabel)
-                .accessibilityElement(children: .combine)
+                .anatomyPart("drawer.title", text: drawer.name, font: .emphasis)
+            let mark = StageMark(drawer.stage)
+            HStack(spacing: Spacing.sm) {
+                StateMark(state: mark.spine, color: mark.running ? theme.stateColor(.waiting) : nil)
+                    .frame(width: Spacing.md, height: Spacing.md)
+                Text(drawer.stageLabel)
+                    .font(Typography.font(.body))
+                    .foregroundStyle(mark.spine == .failed ? theme.stateColor(.failed) : theme.chromeSecondaryFg)
+                    .lineLimit(1)
             }
+            .anatomyPart("drawer.state", text: drawer.stageLabel)
+            .accessibilityElement(children: .combine)
             Spacer(minLength: Spacing.md)
         }
         .listDrawerHeader(surfaceFg: theme.editorFg)
@@ -103,14 +119,14 @@ public struct InstallOutputDrawerView: View {
 
     private func footer(_ drawer: Wire.InstallOutputDrawer) -> some View {
         HStack(spacing: ListDrawerMetrics.headerGap) {
-            Text(drawer.footer)
+            Text(drawer.caption)
                 .font(Typography.font(.body))
                 .foregroundStyle(theme.chromeSecondaryFg)
                 .lineLimit(1)
-                .anatomyPart("drawer.footer", text: drawer.footer, font: .body)
+                .anatomyPart("drawer.footer", text: drawer.caption, font: .body)
             Spacer(minLength: Spacing.md)
-            ForEach(drawer.hints, id: \.key) { hint in
-                Button { hintAction(hint.key, offer: drawer.offer).map { sendAction?($0) } } label: {
+            ForEach(drawer.hints, id: \.action) { hint in
+                Button { sendAction?(hintAction(hint.action, offer: drawer.offer)) } label: {
                     // The board draws the footer's keys as plain text: the key in the accent, then its word.
                     HStack(spacing: Spacing.xs) {
                         Text(hint.key)
@@ -123,8 +139,8 @@ public struct InstallOutputDrawerView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(hint.key == "r" ? "Retry the install" : "Close install output")
-                .help(hint.key == "r" ? "Retry the install (r)" : "Close install output (q)")
+                .accessibilityLabel(hint.action == .retry ? "Retry the install" : "Close install output")
+                .help(hint.action == .retry ? "Retry the install (\(hint.key))" : "Close install output (\(hint.key))")
             }
             .layoutPriority(1)
         }
@@ -133,17 +149,16 @@ public struct InstallOutputDrawerView: View {
         .anatomyPart("drawer.hints")
     }
 
-    private func hintAction(_ key: String, offer: UInt64) -> Action? {
-        switch key {
-        case "r": .retry(offer: offer)
-        case "q": .close(offer: offer)
-        default: nil
+    private func hintAction(_ action: Wire.InstallOutputDrawer.Hint.Action, offer: UInt64) -> Action {
+        switch action {
+        case .retry: .retry(offer: offer)
+        case .close: .close(offer: offer)
         }
     }
 
     private func outputLine(_ line: Wire.InstallOutputLine, drawer: Wire.InstallOutputDrawer) -> some View {
-        let failing = line.id == drawer.failingID
-        let cursor = drawer.focused && line.id == drawer.cursorID && !failing
+        let failing = line.id == drawer.markedID
+        let cursor = drawer.focused && line.id == drawer.selectedID && !failing
         let failed = theme.stateColor(.failed)
         return Button { sendAction?(.select(offer: drawer.offer, line: line.id)) } label: {
             Text(line.text.isEmpty ? " " : line.text)
@@ -173,6 +188,6 @@ public struct InstallOutputDrawerView: View {
         .anatomyPart("output.body", text: line.text, font: .body)
         .accessibilityLabel(line.text)
         .accessibilityValue(failing ? "failing line" : "")
-        .accessibilityAddTraits(drawer.cursorID == line.id ? .isSelected : [])
+        .accessibilityAddTraits(drawer.selectedID == line.id ? .isSelected : [])
     }
 }

@@ -16,7 +16,8 @@ defmodule MingaEditor.Input.InstallOutputDrawer do
   @impl true
   @spec handle_key(State.t(), non_neg_integer(), non_neg_integer()) :: Input.Handler.result()
   def handle_key(state, cp, mods) do
-    if FocusOwner.derive(state).surface == :install_output and
+    # The cheap check first: with the drawer closed, a key costs nothing more here.
+    if Drawer.focused?(state) and FocusOwner.derive(state).surface == :install_output and
          not Input.key_sequence_pending?(state) do
       mode = Editing.binding_state(state)
       binding_mode = if mode == :cua, do: :cua, else: :normal
@@ -34,7 +35,7 @@ defmodule MingaEditor.Input.InstallOutputDrawer do
   @impl true
   @spec handle_paste(State.t(), String.t()) :: Input.Handler.result()
   def handle_paste(state, _text) do
-    if FocusOwner.derive(state).surface == :install_output,
+    if Drawer.focused?(state) and FocusOwner.derive(state).surface == :install_output,
       do: {:handled, state},
       else: {:passthrough, state}
   end
@@ -52,6 +53,9 @@ defmodule MingaEditor.Input.InstallOutputDrawer do
 
   defp dispatch({:command, :install_output_close}, state, _cp, _mods, _mode),
     do: {:handled, Drawer.close(state)}
+
+  defp dispatch({:command, :install_output_copy}, state, _cp, _mods, _mode),
+    do: {:handled, Drawer.copy(state)}
 
   defp dispatch({:command, command}, state, _cp, _mods, _mode),
     do: {:handled, MingaEditor.Commands.execute(state, command)}

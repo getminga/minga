@@ -970,53 +970,6 @@ struct ProtocolDecoderTests {
         #expect(notifications[0].actions.map(\.key) == ["SPC ! r", "SPC ! o"])
     }
 
-    @Test("A gui_install_output_drawer names the run, its state, the tinted line, the cursor and the lines")
-    func decodeInstallOutputDrawer() throws {
-        var payload = Data()
-        appendConfigStateU64(&payload, 12)
-        payload.append(1)
-        appendConfigStateString16(&payload, "minga_knowledge_graph")
-        payload.append(5)
-        appendConfigStateString16(&payload, "Failed")
-        appendConfigStateString16(&payload, "install output")
-        payload.append(2)
-        payload.append(1)
-        payload.append(contentsOf: Array("r".utf8))
-        appendConfigStateString16(&payload, "retry")
-        payload.append(1)
-        payload.append(contentsOf: Array("q".utf8))
-        appendConfigStateString16(&payload, "close")
-        appendConfigStateU32(&payload, 2)
-        appendConfigStateU32(&payload, 2)
-        payload.append(0)
-        payload.append(1)
-        appendConfigStateU32(&payload, 2)
-        for (id, text) in [(UInt32(1), "Resolving Hex dependencies..."), (UInt32(2), "** (Mix) httpc request failed")] {
-            appendConfigStateU32(&payload, id)
-            appendConfigStateU32(&payload, UInt32(text.utf8.count))
-            payload.append(contentsOf: Array(text.utf8))
-        }
-
-        var encoded = Data([OP_GUI_INSTALL_OUTPUT_DRAWER])
-        appendConfigStateU32(&encoded, UInt32(payload.count))
-        encoded.append(payload)
-
-        let (cmd, size) = try decodeCommand(data: encoded, offset: 0)
-        guard case .guiInstallOutputDrawer(let drawer) = cmd else {
-            Issue.record("Expected .guiInstallOutputDrawer, got \(String(describing: cmd))")
-            return
-        }
-
-        #expect(size == encoded.count)
-        #expect(drawer.offer == 12 && drawer.focused)
-        #expect(drawer.title == "minga_knowledge_graph")
-        #expect(SpineState(wire: drawer.state) == .failed && drawer.stateLabel == "Failed")
-        #expect(drawer.footer == "install output")
-        #expect(drawer.hints.map(\.key) == ["r", "q"])
-        #expect(drawer.failingID == 2 && drawer.cursorID == 2 && !drawer.follow && drawer.replaceLines)
-        #expect(drawer.lines.map(\.text) == ["Resolving Hex dependencies...", "** (Mix) httpc request failed"])
-    }
-
     @Test("Decode multiple commands in one payload")
     func decodeMultipleCommands() throws {
         // Transport survivors only: set_cursor_shape(2) + set_window_bg(4) + commit_frame(9).
