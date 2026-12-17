@@ -121,7 +121,8 @@ jobs:
           for i in 1 2 3 4; do
             mkdir -p "$lynx_work/w$i/mix"
             if [ -d "$HOME/.cache/mix/installs" ]; then
-              cp -a "$HOME/.cache/mix/installs" "$lynx_work/w$i/mix/installs"
+              # Lynx embeds its Lean project path when it compiles. Rebuild the BEAM modules so each worker uses its own Lake project.
+              tar -C "$HOME/.cache/mix" --exclude=_build -cf - installs | tar -C "$lynx_work/w$i/mix" -xf -
             fi
           done
           for i in 1 2 3 4; do
