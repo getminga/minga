@@ -1917,7 +1917,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
            port_mode: :connected,
            port_opener: fake_port_opener(),
            port_commander: commander,
-           output_retry_ms: 20},
+           frame_ack_timeout_ms: 60_000,
+           output_retry_ms: 60_000},
           id: name
         )
         |> then(fn manager_pid ->
@@ -1955,19 +1956,25 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert :unwritable = Manager.send_commands(name, [title])
       assert_receive {:probe_fence_write, false, ^title}
 
+      :erlang.trace(pid, true, [:receive])
       Manager.report_frame_timeout(name, 1, 11)
-      # Open the write gate without submitting a successor frame or another control.
+      assert_receive {:trace, ^pid, :receive, {:write_due_reset_probe, ^initial_epoch, 1, 11}}
+      :erlang.trace(pid, false, [:receive])
+
+      next_state = Call.state(pid)
+      refute next_state.ready
+      assert next_state.pending_probe == :sent
+      probe_epoch = next_state.pending_probe_epoch
+      assert probe_epoch > initial_epoch
+      refute_received {:probe_fence_write, true, ^title}
+
+      # Drain only after the reset has fenced admission and retained both controls.
       Agent.update(writable, fn _ -> true end)
+      send(pid, {:retry_frontend_output, output_retry_token(pid)})
       assert_receive {:probe_fence_write, true, first_write}
       assert first_write == title
       assert_receive {:probe_fence_write, true, second_write}
-      assert <<0x63, probe_epoch::32>> = second_write
-
-      refute Manager.ready?(name)
-      next_state = Call.state(pid)
-      assert next_state.pending_probe == :sent
-      assert next_state.pending_probe_epoch == probe_epoch
-      assert probe_epoch > initial_epoch
+      assert <<0x63, ^probe_epoch::32>> = second_write
 
       # The ordinary recovery frame is fenced, without queuing a second probe.
       assert {:refused, :not_ready} =
