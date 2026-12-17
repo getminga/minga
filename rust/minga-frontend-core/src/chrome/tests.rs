@@ -3589,3 +3589,610 @@ fn signature_help_and_float_popup_replace_per_command_and_clear_on_keyframe() {
         .chrome;
     assert!(cleared.signature_help().is_none() && cleared.float_popup().is_none());
 }
+
+mod sidebar {
+    use minga_wire::generated::enums::{FrameRejectionReason, GitToastAction, GitToastLevel};
+    use minga_wire::generated::messages::{
+        EmptyList, EmptyListAction, GitStatusEntry, GitToast, GuiGitStatus,
+    };
+    use minga_wire::hand::gui_file_tree::{FileTreeRow, GuiFileTree, TreeState};
+    use minga_wire::hand::gui_file_tree_selection::GuiFileTreeSelection;
+    use minga_wire::hand::gui_observatory::{
+        GuiObservatory, ObservatoryHeader, ObservatoryNode, ObservatorySparkline,
+    };
+    use minga_wire::hand::gui_sidebars::{GuiSidebars, Sidebar};
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn tree(generation: u32, state: TreeState, ids: &[&[u8]]) -> GuiFileTree {
+        GuiFileTree {
+            tree_flags: 0x01,
+            tree_state: state,
+            generation,
+            selected_id: ids.first().map_or_else(Vec::new, |id| id.to_vec()),
+            root: b"/project".to_vec(),
+            tree_width: 30,
+            rows: ids
+                .iter()
+                .map(|id| FileTreeRow {
+                    id: id.to_vec(),
+                    name: id.to_vec(),
+                    ..FileTreeRow::default()
+                })
+                .collect(),
+            ..GuiFileTree::default()
+        }
+    }
+
+    fn file_tree(generation: u32, ids: &[&[u8]]) -> Command {
+        Command::GuiFileTree(tree(generation, TreeState::Ready, ids))
+    }
+
+    fn selection(generation: u32, id: &[u8], focused: bool) -> Command {
+        Command::GuiFileTreeSelection(GuiFileTreeSelection {
+            flags: u8::from(focused),
+            generation,
+            selected_id: id.to_vec(),
+        })
+    }
+
+    #[test]
+    fn a_file_tree_selection_lands_only_on_the_tree_of_its_generation() {
+        let mut model = Model::new();
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![resident_window(1), file_tree(5, &[b"a", b"b"])]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(first.is_open(SurfaceKind::FileTree));
+        assert!(!first.same_file_tree_command(&Chrome::default()));
+        assert!(first.same_file_tree_selection_command(&Chrome::default()));
+        let held = first.file_tree().unwrap();
+        assert_eq!(
+            (held.selected_id.as_slice(), held.focused),
+            (&b"a"[..], false)
+        );
+
+        // A selection of the tree's generation for a row it holds moves the selection and focus and keeps the command.
+        let selected = stage(
+            &mut model,
+            &first,
+            &delta(2, vec![selection(5, b"b", true)]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(selected.same_file_tree_command(&first));
+        assert!(!selected.same_file_tree_selection_command(&first));
+        let merged = selected.file_tree().unwrap();
+        assert_eq!(
+            (merged.selected_id.as_slice(), merged.focused),
+            (&b"b"[..], true)
+        );
+        assert!(Arc::ptr_eq(&merged.tree, &held.tree));
+
+        // Another generation leaves the tree as it was; the selection is still held, so the shell discards its local preview.
+        let stale = stage(
+            &mut model,
+            &selected,
+            &delta(3, vec![selection(4, b"a", false)]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(stale.file_tree(), selected.file_tree());
+        assert!(!stale.same_file_tree_selection_command(&selected));
+        assert_eq!(stale.file_tree_selection().unwrap().generation, 4);
+
+        // An id the tree does not hold still moves focus, and keeps the selected row.
+        let unheld = stage(
+            &mut model,
+            &stale,
+            &delta(4, vec![selection(5, b"zz", false)]),
+        )
+        .unwrap()
+        .chrome;
+        let kept = unheld.file_tree().unwrap();
+        assert_eq!(
+            (kept.selected_id.as_slice(), kept.focused),
+            (&b"b"[..], false)
+        );
+        assert!(unheld.same_file_tree_command(&first));
+
+        // A new tree command is a new command and drops the selection, even with the same bytes; a selection after it in the frame lands on it.
+        let resent = stage(
+            &mut model,
+            &unheld,
+            &delta(
+                5,
+                vec![file_tree(6, &[b"a", b"b"]), selection(6, b"b", true)],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!resent.same_file_tree_command(&unheld));
+        assert_eq!(resent.file_tree().unwrap().selected_id, b"b");
+        let plain = stage(
+            &mut model,
+            &resent,
+            &delta(6, vec![file_tree(6, &[b"a", b"b"])]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(plain.file_tree_selection().is_none());
+        assert_eq!(plain.file_tree().unwrap().selected_id, b"a");
+
+        // A hidden tree is held with its root, so the shell keeps the project root; a selection does not land on it.
+        let hidden = stage(
+            &mut model,
+            &plain,
+            &delta(
+                7,
+                vec![
+                    Command::GuiFileTree(tree(0, TreeState::Hidden, &[])),
+                    selection(0, b"", true),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!hidden.is_open(SurfaceKind::FileTree));
+        let hidden_tree = hidden.file_tree().unwrap();
+        assert!(!hidden_tree.visible() && !hidden_tree.focused);
+        assert_eq!(hidden_tree.tree.root, b"/project");
+        assert!(hidden.file_tree_selection().is_some());
+
+        // An empty list on anything but an empty folder refuses the frame.
+        let mut stray = tree(8, TreeState::Ready, &[b"a"]);
+        stray.empty_list = Some(EmptyList::default());
+        assert_eq!(
+            stage(
+                &mut model,
+                &hidden,
+                &delta(8, vec![Command::GuiFileTree(stray)])
+            )
+            .unwrap_err(),
+            FrameRejectionReason::DecodeFailure
+        );
+        let mut empty = tree(8, TreeState::Empty, &[]);
+        empty.empty_list = Some(EmptyList {
+            title: b"notes/ is empty.".to_vec(),
+            ..EmptyList::default()
+        });
+        empty.close_hint = Some(EmptyListAction {
+            id: b"tree_close:8".to_vec(),
+            ..EmptyListAction::default()
+        });
+        let folder = stage(
+            &mut model,
+            &hidden,
+            &delta(8, vec![Command::GuiFileTree(empty)]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(folder.file_tree().unwrap().tree.close_hint.is_some());
+
+        // A keyframe that sends no tree leaves none.
+        let cleared = stage(&mut model, &folder, &keyframe(9, vec![resident_window(1)]))
+            .unwrap()
+            .chrome;
+        assert!(cleared.file_tree().is_none() && cleared.file_tree_selection().is_none());
+    }
+
+    fn git_status(panel_id: u64, sections: &[u8]) -> GuiGitStatus {
+        GuiGitStatus {
+            syncing: 1,
+            branch: b"main".to_vec(),
+            entries: sections
+                .iter()
+                .map(|section| GitStatusEntry {
+                    section: *section,
+                    path: format!("file{section}").into_bytes(),
+                    ..GitStatusEntry::default()
+                })
+                .collect(),
+            toast: GitToast {
+                present: 1,
+                level: GitToastLevel::Error,
+                action: GitToastAction::PullAndRetry,
+                message: b"rejected".to_vec(),
+                id: 9,
+            },
+            panel_id,
+            commit_target_id: panel_id,
+            ..GuiGitStatus::default()
+        }
+    }
+
+    #[test]
+    fn git_status_is_held_shown_or_hidden_by_panel_id_and_warns_for_unknown_sections() {
+        let mut model = Model::new();
+        // A hidden panel still carries its toast and syncing state; it draws no entries, so it warns about none.
+        let hidden = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    Command::GuiGitStatus(git_status(0, &[0, 9])),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        let held = hidden.git_status().unwrap();
+        assert!(!held.visible());
+        assert_eq!((held.status.syncing, held.status.toast.id), (1, 9));
+        assert!(held.warnings.is_empty());
+
+        // A shown panel keeps the entries of sections it draws and warns once for each it drops; a section the frontend does not draw is not refused.
+        let shown = stage(
+            &mut model,
+            &hidden,
+            &delta(
+                2,
+                vec![Command::GuiGitStatus(git_status(4, &[0, 1, 7, 3, 200]))],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        let status = shown.git_status().unwrap();
+        assert!(status.visible() && !shown.same_git_status_command(&hidden));
+        assert_eq!(
+            status
+                .status
+                .entries
+                .iter()
+                .map(|e| e.section)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 3]
+        );
+        assert_eq!(
+            status.warnings,
+            vec![
+                "Invalid git status section: 7".to_string(),
+                "Invalid git status section: 200".to_string()
+            ]
+        );
+        let kept = stage(&mut model, &shown, &delta(3, vec![])).unwrap().chrome;
+        assert!(kept.same_git_status_command(&shown));
+
+        // Display text that is not UTF-8 is held as sent: the branch, the last commit message and the toast message.
+        let mut display = git_status(4, &[1]);
+        display.branch = vec![b'm', 0xFF];
+        display.last_commit_message = b"fix \xc0 it".to_vec();
+        display.toast.present = 1;
+        display.toast.message = vec![0xFE];
+        let shown = stage(
+            &mut model,
+            &kept,
+            &delta(4, vec![Command::GuiGitStatus(display.clone())]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(shown.git_status().unwrap().status, display);
+        let kept = stage(
+            &mut model,
+            &shown,
+            &delta(5, vec![Command::GuiGitStatus(git_status(4, &[]))]),
+        )
+        .unwrap()
+        .chrome;
+
+        // Values only Swift's retired decoder refused are accepted: a syncing byte above 1, a toast present byte above 1 (which carries no toast), and a panel without a commit target or the reverse.
+        let mut syncing = git_status(4, &[]);
+        syncing.syncing = 2;
+        let mut present = git_status(4, &[]);
+        present.toast.present = 2;
+        let mut unpaired = git_status(4, &[]);
+        unpaired.commit_target_id = 0;
+        let mut target_only = git_status(0, &[]);
+        target_only.commit_target_id = 9;
+        let mut held = kept;
+        for (seq, status) in (6..).zip([syncing, present, unpaired, target_only]) {
+            held = stage(
+                &mut model,
+                &held,
+                &delta(seq, vec![Command::GuiGitStatus(status.clone())]),
+            )
+            .unwrap()
+            .chrome;
+            assert_eq!(held.git_status().unwrap().status, status);
+        }
+
+        let cleared = stage(&mut model, &held, &keyframe(10, vec![resident_window(1)]))
+            .unwrap()
+            .chrome;
+        assert!(cleared.git_status().is_none());
+    }
+
+    fn observatory(visible: u8, pids: &[&[u8]], sparklines: &[(&[u8], u16)]) -> GuiObservatory {
+        GuiObservatory {
+            header: Some(ObservatoryHeader {
+                visible,
+                node_count: pids.len() as u16,
+            }),
+            nodes: pids
+                .iter()
+                .map(|pid| ObservatoryNode {
+                    pid: pid.to_vec(),
+                    ..ObservatoryNode::default()
+                })
+                .collect(),
+            sparklines: sparklines
+                .iter()
+                .map(|(pid, sample)| ObservatorySparkline {
+                    pid: pid.to_vec(),
+                    samples: vec![*sample],
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn sidebars_and_the_observatory_are_one_command_until_the_next_and_a_keyframe_clears_them() {
+        let mut model = Model::new();
+        let sidebars = GuiSidebars {
+            active_id: b"git".to_vec(),
+            sidebars: vec![Sidebar {
+                id: b"git".to_vec(),
+                semantic_kind: b"git_status".to_vec(),
+                flags: 0x01,
+                ..Sidebar::default()
+            }],
+        };
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    Command::GuiSidebars(sidebars.clone()),
+                    Command::GuiObservatory(observatory(
+                        1,
+                        &[b"<0.1.0>", b"<0.2.0>"],
+                        &[(b"<0.1.0>", 1), (b"<0.9.0>", 2), (b"<0.1.0>", 3)],
+                    )),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(first.is_open(SurfaceKind::Sidebar));
+        assert_eq!(first.sidebars(), Some(&sidebars));
+        // The last sparkline sent for a pid is its node's; a node with none has no samples.
+        let shown = first.observatory().unwrap();
+        assert_eq!((shown.samples(0), shown.samples(1)), (&[3][..], &[][..]));
+
+        let kept = stage(&mut model, &first, &delta(2, vec![])).unwrap().chrome;
+        assert!(kept.same_sidebars_command(&first) && kept.same_observatory_command(&first));
+        let resent = stage(
+            &mut model,
+            &kept,
+            &delta(3, vec![Command::GuiSidebars(sidebars.clone())]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!resent.same_sidebars_command(&kept) && resent.same_observatory_command(&kept));
+
+        // A hidden Observatory, or one with no header, holds nothing.
+        let mut previous = resent.clone();
+        for (seq, hidden) in [
+            (4, observatory(0, &[], &[])),
+            (5, GuiObservatory::default()),
+        ] {
+            let closed = stage(
+                &mut model,
+                &previous,
+                &delta(seq, vec![Command::GuiObservatory(hidden)]),
+            )
+            .unwrap()
+            .chrome;
+            assert!(closed.observatory().is_none());
+            previous = closed;
+        }
+
+        // A header that counts other than the nodes sent refuses the frame.
+        let mut miscounted = observatory(1, &[b"<0.1.0>"], &[]);
+        miscounted.header.as_mut().unwrap().node_count = 2;
+        assert_eq!(
+            stage(
+                &mut model,
+                &previous,
+                &delta(6, vec![Command::GuiObservatory(miscounted)])
+            )
+            .unwrap_err(),
+            FrameRejectionReason::DecodeFailure
+        );
+
+        let cleared = stage(
+            &mut model,
+            &previous,
+            &keyframe(6, vec![resident_window(1)]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(cleared.sidebars().is_none() && cleared.observatory().is_none());
+        assert!(!cleared.is_open(SurfaceKind::Sidebar));
+    }
+
+    /// Bytes that are not UTF-8.
+    const NOT_UTF8: &[u8] = &[b'a', 0xFF];
+
+    /// Stages a keyframe holding a ready tree of rows `a` and `b` and then `command`, and returns the core's verdict.
+    fn staged_after_a_tree(command: Command) -> Result<Chrome, FrameRejectionReason> {
+        stage(
+            &mut Model::new(),
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![resident_window(1), file_tree(5, &[b"a", b"b"]), command],
+            ),
+        )
+        .map(|staged| staged.chrome)
+    }
+
+    fn refuses(command: Command) {
+        assert_eq!(
+            staged_after_a_tree(command).unwrap_err(),
+            FrameRejectionReason::DecodeFailure
+        );
+    }
+
+    fn tree_with(edit: impl FnOnce(&mut GuiFileTree)) -> Command {
+        let mut tree = tree(6, TreeState::Ready, &[b"a", b"b"]);
+        edit(&mut tree);
+        Command::GuiFileTree(tree)
+    }
+
+    /// Filesystem paths the BEAM sends as the filesystem's bytes, which the core holds as sent so the frame commits.
+    #[test]
+    fn file_tree_paths_that_are_not_utf8_are_held_as_sent() {
+        let tree = tree_with(|tree| {
+            tree.selected_id = NOT_UTF8.to_vec();
+            tree.root = NOT_UTF8.to_vec();
+            tree.rows[1].id = NOT_UTF8.to_vec();
+            tree.rows[1].path = NOT_UTF8.to_vec();
+            tree.rows[1].rel_path = NOT_UTF8.to_vec();
+        });
+        let held = staged_after_a_tree(tree.clone()).unwrap();
+        let Command::GuiFileTree(tree) = tree else {
+            unreachable!()
+        };
+        assert_eq!(*held.file_tree().unwrap().tree, tree);
+        assert_eq!(held.file_tree().unwrap().selected_id, NOT_UTF8);
+    }
+
+    #[test]
+    fn a_file_tree_selection_of_a_row_whose_id_is_not_utf8_lands() {
+        let mut model = Model::new();
+        let shown = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![resident_window(1), file_tree(5, &[b"a", NOT_UTF8])]),
+        )
+        .unwrap()
+        .chrome;
+        let selected = stage(
+            &mut model,
+            &shown,
+            &delta(2, vec![selection(5, NOT_UTF8, true)]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(selected.file_tree().unwrap().selected_id, NOT_UTF8);
+        assert_eq!(
+            selected.file_tree_selection().unwrap().selected_id,
+            NOT_UTF8
+        );
+    }
+
+    #[test]
+    fn git_status_paths_that_are_not_utf8_are_held_as_sent() {
+        let mut status = git_status(4, &[1]);
+        status.entry_base_path = NOT_UTF8.to_vec();
+        status.entries[0].path = NOT_UTF8.to_vec();
+        let held = staged_after_a_tree(Command::GuiGitStatus(status.clone())).unwrap();
+        assert_eq!(held.git_status().unwrap().status, status);
+    }
+
+    #[test]
+    fn a_file_tree_close_hint_id_that_is_not_utf8_refuses_the_frame() {
+        refuses(tree_with(|tree| {
+            tree.close_hint = Some(EmptyListAction {
+                id: NOT_UTF8.to_vec(),
+                key: b"q".to_vec(),
+                label: b"close".to_vec(),
+            });
+        }));
+    }
+
+    fn sidebars_with(edit: impl FnOnce(&mut GuiSidebars)) -> Command {
+        let mut sidebars = GuiSidebars {
+            active_id: b"git".to_vec(),
+            sidebars: vec![Sidebar {
+                id: b"git".to_vec(),
+                semantic_kind: b"git_status".to_vec(),
+                flags: 0x01,
+                ..Sidebar::default()
+            }],
+        };
+        edit(&mut sidebars);
+        Command::GuiSidebars(sidebars)
+    }
+
+    #[test]
+    fn a_sidebar_host_active_id_that_is_not_utf8_refuses_the_frame() {
+        refuses(sidebars_with(|host| host.active_id = NOT_UTF8.to_vec()));
+    }
+
+    #[test]
+    fn a_sidebar_id_that_is_not_utf8_refuses_the_frame() {
+        refuses(sidebars_with(|host| {
+            host.sidebars[0].id = NOT_UTF8.to_vec()
+        }));
+    }
+
+    #[test]
+    fn an_observatory_pid_that_is_not_utf8_refuses_the_frame() {
+        let mut shown = observatory(1, &[b"<0.1.0>"], &[]);
+        shown.nodes[0].pid = NOT_UTF8.to_vec();
+        refuses(Command::GuiObservatory(shown));
+    }
+
+    #[test]
+    fn an_observatory_parent_pid_that_is_not_utf8_refuses_the_frame() {
+        let mut shown = observatory(1, &[b"<0.1.0>"], &[]);
+        shown.nodes[0].parent_pid = NOT_UTF8.to_vec();
+        refuses(Command::GuiObservatory(shown));
+    }
+
+    #[test]
+    fn sidebar_display_text_that_is_not_utf8_is_held_as_sent() {
+        let tree = tree_with(|tree| {
+            tree.rows[1].name = NOT_UTF8.to_vec();
+            tree.rows[1].icon = NOT_UTF8.to_vec();
+            tree.rows[1].editing_text = NOT_UTF8.to_vec();
+            tree.error_reason = NOT_UTF8.to_vec();
+            tree.close_hint = Some(EmptyListAction {
+                id: b"tree_close:6".to_vec(),
+                key: NOT_UTF8.to_vec(),
+                label: NOT_UTF8.to_vec(),
+            });
+        });
+        let host = sidebars_with(|host| {
+            host.sidebars[0].display_name = NOT_UTF8.to_vec();
+            host.sidebars[0].icon = NOT_UTF8.to_vec();
+            host.sidebars[0].semantic_kind = NOT_UTF8.to_vec();
+        });
+        let mut shown = observatory(1, &[b"<0.1.0>"], &[(NOT_UTF8, 4)]);
+        shown.nodes[0].name = NOT_UTF8.to_vec();
+        let held = stage(
+            &mut Model::new(),
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    tree.clone(),
+                    host.clone(),
+                    Command::GuiObservatory(shown.clone()),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        let Command::GuiFileTree(tree) = tree else {
+            unreachable!()
+        };
+        let Command::GuiSidebars(host) = host else {
+            unreachable!()
+        };
+        assert_eq!(*held.file_tree().unwrap().tree, tree);
+        assert_eq!(held.sidebars(), Some(&host));
+        assert_eq!(held.observatory().unwrap().observatory, shown);
+    }
+}

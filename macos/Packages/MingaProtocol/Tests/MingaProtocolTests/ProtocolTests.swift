@@ -814,7 +814,7 @@ struct ProtocolDecoderTests {
         #expect(enabled == false)
     }
 
-    @Test("Decode gui_sidebars command")
+    @Test("gui_sidebars is stepped over by its length; the shared Rust core decodes it")
     func decodeGuiSidebars() throws {
         var payload = Data()
         payload.append(1)
@@ -844,20 +844,7 @@ struct ProtocolDecoderTests {
         encoded.append(payload)
 
         let (cmd, size) = try decodeCommand(data: encoded, offset: 0)
-        #expect(size == encoded.count)
-        guard case .guiSidebars(let version, let activeId, let sidebars) = cmd else {
-            Issue.record("Expected .guiSidebars, got \(String(describing: cmd))")
-            return
-        }
-        #expect(version == 1)
-        #expect(activeId == "file_tree")
-        #expect(sidebars.count == 2)
-        #expect(sidebars[0].id == "file_tree")
-        #expect(sidebars[0].visible)
-        #expect(sidebars[0].focused)
-        #expect(sidebars[0].badgeCount == nil)
-        #expect(sidebars[1].id == "git_status")
-        #expect(sidebars[1].badgeCount == 7)
+        #expect(cmd == nil && size == encoded.count)
     }
 
     @Test("Decode gui_config_state command")

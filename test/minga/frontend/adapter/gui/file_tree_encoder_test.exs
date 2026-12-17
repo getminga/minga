@@ -114,6 +114,42 @@ defmodule Minga.Frontend.Adapter.GUI.FileTreeEncoderTest do
     assert String.ends_with?(payload, <<12, "tree_close:7", 1::16, "x", 5::16, "close">>)
   end
 
+  test "an empty folder carries its next steps after the header, then its separate close hint" do
+    alias Minga.RenderModel.UI.EmptyList
+
+    command =
+      FileTreeEncoder.encode_command(%FileTree{
+        generation: 3,
+        root_path: "/project/notes",
+        tree_width: 30,
+        status: :empty,
+        focused?: true,
+        rows: [],
+        empty: %EmptyList{
+          glyph: "",
+          title: "notes/ is empty.",
+          why: "Make the first file or folder here.",
+          selected: 1,
+          actions: [
+            %EmptyList.Action{id: "tree_new_file", key: "a", label: "New file"},
+            %EmptyList.Action{id: "tree_new_folder", key: "A", label: "New folder"}
+          ]
+        },
+        close_hint: %EmptyList.Action{id: "tree_close:3", key: "q", label: "close"}
+      })
+
+    assert <<@op_gui_file_tree, len::32, payload::binary-size(len)>> = command
+
+    assert <<4::8, _flags::8, 2::8, 3::32, 0::16, 14::16, "/project/notes", 30::16, 0::16, 0::16,
+             tail::binary>> = payload
+
+    assert tail ==
+             <<0::8, 16::16, "notes/ is empty.", 35::16, "Make the first file or folder here.",
+               1::8, 2::8, 13::8, "tree_new_file", 1::16, "a", 8::16, "New file", 15::8,
+               "tree_new_folder", 1::16, "A", 10::16, "New folder", 12::8, "tree_close:3", 1::16,
+               "q", 5::16, "close">>
+  end
+
   describe "encode/2 - ready tree selection path" do
     test "encodes full tree bytes from the canonical render model" do
       model = %FileTree{

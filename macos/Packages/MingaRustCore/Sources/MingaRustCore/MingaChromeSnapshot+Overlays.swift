@@ -196,6 +196,12 @@ enum MingaText {
         return String(decoding: UnsafeBufferPointer(start: pointer, count: bytes.len), as: UTF8.self)
     }
 
+    /// Whether `bytes` are not valid UTF-8, so `string` reads them as "" and `display` shows U+FFFD: either way the text does not stand for the BEAM's bytes.
+    static func isLossy(_ bytes: CMingaMacosCore.MingaBytes) -> Bool {
+        guard bytes.len > 0, let pointer = bytes.ptr else { return false }
+        return String(bytes: UnsafeBufferPointer(start: pointer, count: bytes.len), encoding: .utf8) == nil
+    }
+
     static func positions(_ pointer: UnsafePointer<UInt16>?, _ count: Int) -> [UInt16] {
         guard count > 0, let pointer else { return [] }
         return Array(UnsafeBufferPointer(start: pointer, count: count))
