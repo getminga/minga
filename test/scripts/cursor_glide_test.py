@@ -1,0 +1,79 @@
+"""Offline edge cases for the cursor-glide comparison. No window or input required."""
+
+from pathlib import Path
+import sys
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bench"))
+import cursor_glide_report as glide
+from cursor_glide import check_window
+
+
+def observation(i, y, changed=False, position=False):
+    return dict(id=i, time=1 + .01 * i, box=[2, y, 9, y + 19], changed=changed, position=position, missing=False)
+
+
+def score(frames, direction=(1, 1)):
+    draws = [dict(t=1.001, attempt=1, input=2, row=1, col=0, render_submit=1.002),
+             dict(t=1.003, attempt=2, input=3, row=1, col=0, render_submit=1.004),
+             dict(t=1.015, attempt=3, input=3, row=1, col=0)]
+    return glide.score(frames, 1.0, 1.0, 10, [2, 20, 9, 39], direction, draws, dict(input=3, target=[1, 0]))
+
+
+class CursorGlideTest(unittest.TestCase):
+    def test_covering_cell_centre_is_not_arrival(self):
+        block = np.zeros((46, 16, 3), np.uint8)
+        block[15:35, 2:10] = [0, 122, 255]
+        intermediate = observation(2, 15, True, True)
+        intermediate["box"] = glide.caret_box(block, [0, 122, 255])
+        frames = [observation(-1, 0), observation(1, 0, True), intermediate,
+                  *[observation(i, 20, True, True) for i in range(3, 6)]]
+        row = score(frames)
+        self.assertEqual(row["status"], "matched")
+        self.assertEqual((row["changed_ms"], row["first_motion_ms"], row["arrival_ms"], row["modeline_ms"]), (10, 20, 30, 20))
+        self.assertEqual((row["to_draw_ms"], row["extra_draws"], row["submitted"]), (3, 1, 2))
+
+    def test_motion_toward_old_target_does_not_start_a_reversal(self):
+        frames = [observation(-1, 45), observation(1, 50), observation(2, 40, True, True),
+                  *[observation(i, 20, True, True) for i in range(3, 6)]]
+        row = score(frames, (1, -1))
+        self.assertEqual((row["first_motion_ms"], row["approach_ms"]), (20, 10))
+
+    def test_reappearing_old_caret_cannot_enter_successful_timings(self):
+        frames = [observation(-1, 0), observation(1, 20, True, True), observation(2, 0, True, True),
+                  *[observation(i, 20, True, True) for i in range(3, 6)]]
+        row = score(frames)
+        self.assertEqual(row["status"], "arrival_regressed")
+        self.assertNotIn("arrival_ms", glide.group([dict(row, case="isolated")])["isolated"])
+
+    def test_missing_image_does_not_count_as_blink_or_restoration(self):
+        visible = [2, 20, 9, 39]
+        frames = [dict(time=1.3, missing=False, idle=True, box=visible),
+                  dict(time=1.5, missing=True, idle=False, box=None),
+                  dict(time=1.55, missing=False, idle=False, box=None),
+                  dict(time=2.1, missing=False, idle=False, box=visible)]
+        result = glide.idle_observation(frames, visible, 1, [dict(t=1.01), dict(t=1.54), dict(t=2.09)])
+        self.assertEqual((result["first_hidden_ms"], result["restored_ms"], result["idle_draws"]), (550, 1100, 2))
+
+    def test_pair_does_not_use_an_unmatched_fast_arm_for_the_delta(self):
+        common = dict(case="jump", status="matched", first_motion_ms=10, modeline_ms=10,
+                      changed_ms=10, to_draw_ms=2, extra_draws=0)
+        on = [dict(common, action=1, arrival_ms=60), dict(common, action=2, status="wrong")]
+        off = [dict(common, action=1, arrival_ms=25), dict(common, action=2, arrival_ms=10)]
+        paired = glide.paired(on, off)["jump"]
+        self.assertEqual((paired["matched"], paired["arrival_ms"]["median"]), (1, 35))
+
+    def test_failed_setting_or_different_display_cannot_enter_pair(self):
+        window = dict(display=1, foreground=True, reduceMotion=False, cursorPreference=True, cursorReduceMotion=True,
+                      cursorAnimate=False, width=960, height=680, scale=2, font="Menlo", fontSize=14,
+                      cell=[8, 20], lowPower=False, cursorDuration=.035)
+        with self.assertRaisesRegex(ValueError, "Unexpected effective"):
+            check_window(window, window, "on", window)
+        with self.assertRaisesRegex(ValueError, "Changed display"):
+            check_window(dict(window, display=2), window, "reduced", window)
+
+
+if __name__ == "__main__":
+    unittest.main()
