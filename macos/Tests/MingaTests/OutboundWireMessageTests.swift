@@ -214,6 +214,8 @@ struct OutboundWireMessageTests {
         (.scrollBatch(windowID: 1, flags: 1, deltaLines: 3, direction: 0, seq: 7, anchorLine: 120, anchorOffset: 2, bufferSequence: 42,
                       authoritativeScrollSeq: 3, foldGeneration: 5, contentEpoch: 9), .fixture("scroll_batch.anchored_down")),
         (.scrollBatch(windowID: 65535, deltaLines: Int16.min, direction: 1, seq: 99), .fixture("scroll_batch.unanchored_up_negative_delta")),
+        (.scrollBatch(windowID: 2, flags: 1, deltaLines: -1, direction: 1, seq: UInt32.max, anchorLine: 4, anchorOffset: 0, bufferSequence: UInt64.max,
+                      authoritativeScrollSeq: 0x0000_0001_0000_0002, foldGeneration: UInt32.max, contentEpoch: 1), .fixture("scroll_batch.anchored_token_above_u32")),
         (.horizontalPan(windowID: 1, deltaColumns: -4, inputSeq: 1), .fixture("horizontal_pan.left")),
         (.inputBarrier(sequence: 42), .fixture("input_barrier.typical")),
         (.paste(multibyte), .fixture("paste_event.multibyte")),

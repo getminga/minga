@@ -708,7 +708,7 @@ pub fn golden_gui_window_content_scroll_presentation(value: &GuiWindowContentScr
         ("HorizontalPanAck", GoldenValue::Int(u64::from(value.horizontal_pan_ack))),
         ("HorizontalPanLimit", GoldenValue::Int(u64::from(value.horizontal_pan_limit))),
         ("ScrollAck", GoldenValue::Int(u64::from(value.scroll_ack))),
-        ("AuthoritativeScrollSeq", GoldenValue::Int(u64::from(value.authoritative_scroll_seq))),
+        ("AuthoritativeScrollSeq", GoldenValue::Int(value.authoritative_scroll_seq)),
         ("FoldGeneration", GoldenValue::Int(u64::from(value.fold_generation))),
         ("BufferSequence", GoldenValue::Int(value.buffer_sequence)),
     ])

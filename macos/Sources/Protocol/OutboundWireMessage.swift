@@ -88,7 +88,7 @@ extension OutboundAction {
                 u16s: [windowID, anchorOffset],
                 i32s: [Int32(deltaLines)],
                 u32s: [seq, anchorLine, foldGeneration, contentEpoch],
-                u64s: [bufferSequence, UInt64(authoritativeScrollSeq)]
+                u64s: [bufferSequence, authoritativeScrollSeq]
             )
         case .horizontalPan(let windowID, let deltaColumns, let inputSeq):
             return MingaOutboundMessage(opcode: OP_HORIZONTAL_PAN, u16s: [windowID], i32s: [Int32(deltaColumns)], u32s: [inputSeq])

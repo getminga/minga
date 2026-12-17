@@ -379,7 +379,7 @@ defmodule Minga.Frontend.Adapter.GUITest do
       assert %{metal_commands: [<<0xA2, _count, sections::binary>>]} =
                GUI.encode(render_model(jumped), caches)
 
-      assert <<_::binary-size(35), 1::32, 0::32, 0::16, _scroll_ack::32, _auth_seq::32,
+      assert <<_::binary-size(35), 1::32, 0::32, 0::16, _scroll_ack::32, _auth_seq::64,
                _fold_gen::32, _buf_seq::64>> = section_payload(sections, 0x0A)
     end
 
