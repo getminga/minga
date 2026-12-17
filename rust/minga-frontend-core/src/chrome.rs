@@ -56,7 +56,7 @@ pub use output_drawer::OutputDrawer;
 mod sidebar;
 
 pub use sidebar::{FileTreeChrome, GitStatusChrome, ObservatoryChrome};
-use sidebar::{check_file_tree, check_git_status, check_observatory};
+use sidebar::{check_file_tree, check_observatory, check_sidebars};
 
 const INVALID_ROWS: FrameRejectionReason = FrameRejectionReason::InvalidRetainedRows;
 
@@ -1041,10 +1041,10 @@ impl Chrome {
                     chrome.file_tree_selection = Some(Arc::new(selection.clone()));
                 }
                 Command::GuiGitStatus(status) => {
-                    check_git_status(status)?;
                     chrome.git_status = Some(Arc::new(GitStatusChrome::new(status)));
                 }
                 Command::GuiSidebars(sidebars) => {
+                    check_sidebars(sidebars)?;
                     if let Some((kind, Some(open))) = SurfaceKind::of(command) {
                         chrome.open.insert(kind, open);
                     }

@@ -771,6 +771,40 @@ struct CommandDispatcherRoutingTests {
         #expect(feed.gui.fileTreeState.selectedId == "/project/b")
     }
 
+    @Test("a frame carrying a file tree and a selection merged into it reconciles a pending local preview once, in wire order: a selection that acknowledges the preview clears it, and a new generation discards it")
+    @MainActor func fileTreeTreeAndMergedSelectionInOneFrameReconcileThePreview() throws {
+        let feed = StatusBarFeed()
+        func entries(selected: String) -> [Wire.FileTreeEntry] {
+            ["a", "b", "c"].enumerated().map { index, name in
+                wireFileTreeEntry(pathHash: UInt32(index + 1), isSelected: name == selected, isFocused: true, id: "/project/\(name)", path: "/project/\(name)", name: name, relPath: name)
+            }
+        }
+        func tree(generation: UInt32) -> Data {
+            CoreFrameHarness.fileTree(generation: generation, treeFlags: 0x23, treeState: 3, selectedId: "/project/a", rootPath: "/project", entries: entries(selected: "/project/a"))
+        }
+        feed.send(chrome: tree(generation: 3))
+        #expect(feed.dispatcher.previewFileTreeNavigation(codepoint: 106, modifiers: 0))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/b")
+
+        // The BEAM resends the tree and, in the same frame, the selection the key moved to. The core merges the selection into the tree, so the tree arrives already naming b, and the selection acknowledges the preview.
+        feed.send(chrome: tree(generation: 3) + CoreFrameHarness.fileTreeSelection(generation: 3, selectedId: "/project/b", focused: true))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/b")
+        #expect(feed.gui.fileTreeState.selectedIndex == 1)
+        #expect(feed.gui.fileTreeState.entries.map(\.isSelected) == [false, true, false])
+        // The preview is gone: a later selection of a shows a, which a surviving preview of b would have hidden.
+        feed.send(chrome: CoreFrameHarness.fileTreeSelection(generation: 3, selectedId: "/project/a", focused: true))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/a")
+
+        // A pending preview against a tree the frame replaces with a new generation is discarded, and the merged selection shows.
+        #expect(feed.dispatcher.previewFileTreeNavigation(codepoint: 106, modifiers: 0))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/b")
+        feed.send(chrome: tree(generation: 4) + CoreFrameHarness.fileTreeSelection(generation: 4, selectedId: "/project/c", focused: true))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/c")
+        #expect(feed.gui.fileTreeState.selectedIndex == 2)
+        feed.send(chrome: CoreFrameHarness.fileTreeSelection(generation: 4, selectedId: "/project/a", focused: true))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/a")
+    }
+
     @Test("file tree local navigation preview is disabled without BEAM eligibility flag")
     @MainActor func fileTreeLocalNavigationPreviewRequiresEligibilityFlag() throws {
         let feed = StatusBarFeed()
@@ -898,11 +932,9 @@ struct CommandDispatcherRoutingTests {
         gui.gitStatusState.updateDraft("local draft", for: 41)
         gui.gitStatusState.toggleSection(.staged)
 
-        // A base path that is not UTF-8 is refused, because the panel opens it joined with an entry's path.
-        var refused = CoreFrameHarness.gitStatus(syncing: true, ahead: 9, branchName: "rejected", entryBasePath: "/other-base",
+        // A repo state the schema does not name is refused.
+        let refused = CoreFrameHarness.gitStatus(repoState: 9, syncing: true, ahead: 9, branchName: "rejected", entryBasePath: "/other-base",
                                                  lastCommitMessage: "rejected subject", stashCount: 4, panelID: 42, commitTargetID: 43)
-        let base = try #require(refused.firstRange(of: Data("/other-base".utf8)))
-        refused[base.lowerBound + 1] = 0xFF
         feed.sendRefused(chrome: refused)
 
         #expect(gui.gitStatusState.snapshot.branchName == "last-good")
@@ -911,6 +943,24 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.gitStatusState.snapshot.lastCommitMessage == "last good subject")
         #expect(gui.gitStatusState.session.draft == "local draft")
         #expect(gui.gitStatusState.session.collapsedSections == [.staged])
+    }
+
+    @Test("a git status whose paths are not UTF-8 commits: the paths read as empty as before the core owned git status, and the rest of the panel shows")
+    @MainActor func gitStatusPathsThatAreNotUTF8Commit() throws {
+        let feed = StatusBarFeed()
+        let gui = feed.gui
+        var status = CoreFrameHarness.gitStatus(branchName: "main", entries: [Wire.GitStatusEntry(pathHash: 1, section: 1, status: 1, path: "lib/bad.ex")],
+                                                entryBasePath: "/odd-base", lastCommitMessage: "subject", panelID: 41, commitTargetID: 101)
+        let base = try #require(status.firstRange(of: Data("/odd-base".utf8)))
+        status[base.lowerBound + 1] = 0xFF
+        let path = try #require(status.firstRange(of: Data("lib/bad.ex".utf8)))
+        status[path.lowerBound + 4] = 0xFF
+        feed.send(chrome: status)
+
+        #expect(gui.gitStatusState.snapshot.panelID == 41)
+        #expect(gui.gitStatusState.snapshot.branchName == "main")
+        #expect(gui.gitStatusState.snapshot.entryBasePath == "")
+        #expect(gui.gitStatusState.snapshot.changedEntries.map(\.path) == [""])
     }
 
     @Test("git status hides when no panel token is installed, keeping its syncing state and toast")

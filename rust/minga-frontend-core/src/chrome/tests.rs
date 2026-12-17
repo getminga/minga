@@ -3859,26 +3859,6 @@ mod sidebar {
         let kept = stage(&mut model, &shown, &delta(3, vec![])).unwrap().chrome;
         assert!(kept.same_git_status_command(&shown));
 
-        // A path that is not UTF-8 is refused, because the shell sends it back or opens it.
-        let mut refused = Vec::new();
-        let mut base = git_status(4, &[]);
-        base.entry_base_path = vec![0xFF];
-        refused.push(base);
-        let mut path = git_status(4, &[1]);
-        path.entries[0].path = vec![0xC3];
-        refused.push(path);
-        for status in refused {
-            assert_eq!(
-                stage(
-                    &mut model,
-                    &kept,
-                    &delta(4, vec![Command::GuiGitStatus(status)])
-                )
-                .unwrap_err(),
-                FrameRejectionReason::DecodeFailure
-            );
-        }
-
         // Display text that is not UTF-8 is held as sent: the branch, the last commit message and the toast message.
         let mut display = git_status(4, &[1]);
         display.branch = vec![b'm', 0xFF];
@@ -4037,5 +4017,182 @@ mod sidebar {
         .chrome;
         assert!(cleared.sidebars().is_none() && cleared.observatory().is_none());
         assert!(!cleared.is_open(SurfaceKind::Sidebar));
+    }
+
+    /// Bytes that are not UTF-8.
+    const NOT_UTF8: &[u8] = &[b'a', 0xFF];
+
+    /// Stages a keyframe holding a ready tree of rows `a` and `b` and then `command`, and returns the core's verdict.
+    fn staged_after_a_tree(command: Command) -> Result<Chrome, FrameRejectionReason> {
+        stage(
+            &mut Model::new(),
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![resident_window(1), file_tree(5, &[b"a", b"b"]), command],
+            ),
+        )
+        .map(|staged| staged.chrome)
+    }
+
+    fn refuses(command: Command) {
+        assert_eq!(
+            staged_after_a_tree(command).unwrap_err(),
+            FrameRejectionReason::DecodeFailure
+        );
+    }
+
+    fn tree_with(edit: impl FnOnce(&mut GuiFileTree)) -> Command {
+        let mut tree = tree(6, TreeState::Ready, &[b"a", b"b"]);
+        edit(&mut tree);
+        Command::GuiFileTree(tree)
+    }
+
+    /// Filesystem paths the BEAM sends as the filesystem's bytes, which the core holds as sent so the frame commits.
+    #[test]
+    fn file_tree_paths_that_are_not_utf8_are_held_as_sent() {
+        let tree = tree_with(|tree| {
+            tree.selected_id = NOT_UTF8.to_vec();
+            tree.root = NOT_UTF8.to_vec();
+            tree.rows[1].id = NOT_UTF8.to_vec();
+            tree.rows[1].path = NOT_UTF8.to_vec();
+            tree.rows[1].rel_path = NOT_UTF8.to_vec();
+        });
+        let held = staged_after_a_tree(tree.clone()).unwrap();
+        let Command::GuiFileTree(tree) = tree else {
+            unreachable!()
+        };
+        assert_eq!(*held.file_tree().unwrap().tree, tree);
+        assert_eq!(held.file_tree().unwrap().selected_id, NOT_UTF8);
+    }
+
+    #[test]
+    fn a_file_tree_selection_of_a_row_whose_id_is_not_utf8_lands() {
+        let mut model = Model::new();
+        let shown = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![resident_window(1), file_tree(5, &[b"a", NOT_UTF8])]),
+        )
+        .unwrap()
+        .chrome;
+        let selected = stage(
+            &mut model,
+            &shown,
+            &delta(2, vec![selection(5, NOT_UTF8, true)]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(selected.file_tree().unwrap().selected_id, NOT_UTF8);
+        assert_eq!(
+            selected.file_tree_selection().unwrap().selected_id,
+            NOT_UTF8
+        );
+    }
+
+    #[test]
+    fn git_status_paths_that_are_not_utf8_are_held_as_sent() {
+        let mut status = git_status(4, &[1]);
+        status.entry_base_path = NOT_UTF8.to_vec();
+        status.entries[0].path = NOT_UTF8.to_vec();
+        let held = staged_after_a_tree(Command::GuiGitStatus(status.clone())).unwrap();
+        assert_eq!(held.git_status().unwrap().status, status);
+    }
+
+    #[test]
+    fn a_file_tree_close_hint_id_that_is_not_utf8_refuses_the_frame() {
+        refuses(tree_with(|tree| {
+            tree.close_hint = Some(EmptyListAction {
+                id: NOT_UTF8.to_vec(),
+                key: b"q".to_vec(),
+                label: b"close".to_vec(),
+            });
+        }));
+    }
+
+    fn sidebars_with(edit: impl FnOnce(&mut GuiSidebars)) -> Command {
+        let mut sidebars = GuiSidebars {
+            active_id: b"git".to_vec(),
+            sidebars: vec![Sidebar {
+                id: b"git".to_vec(),
+                semantic_kind: b"git_status".to_vec(),
+                flags: 0x01,
+                ..Sidebar::default()
+            }],
+        };
+        edit(&mut sidebars);
+        Command::GuiSidebars(sidebars)
+    }
+
+    #[test]
+    fn a_sidebar_host_active_id_that_is_not_utf8_refuses_the_frame() {
+        refuses(sidebars_with(|host| host.active_id = NOT_UTF8.to_vec()));
+    }
+
+    #[test]
+    fn a_sidebar_id_that_is_not_utf8_refuses_the_frame() {
+        refuses(sidebars_with(|host| {
+            host.sidebars[0].id = NOT_UTF8.to_vec()
+        }));
+    }
+
+    #[test]
+    fn an_observatory_pid_that_is_not_utf8_refuses_the_frame() {
+        let mut shown = observatory(1, &[b"<0.1.0>"], &[]);
+        shown.nodes[0].pid = NOT_UTF8.to_vec();
+        refuses(Command::GuiObservatory(shown));
+    }
+
+    #[test]
+    fn an_observatory_parent_pid_that_is_not_utf8_refuses_the_frame() {
+        let mut shown = observatory(1, &[b"<0.1.0>"], &[]);
+        shown.nodes[0].parent_pid = NOT_UTF8.to_vec();
+        refuses(Command::GuiObservatory(shown));
+    }
+
+    #[test]
+    fn sidebar_display_text_that_is_not_utf8_is_held_as_sent() {
+        let tree = tree_with(|tree| {
+            tree.rows[1].name = NOT_UTF8.to_vec();
+            tree.rows[1].icon = NOT_UTF8.to_vec();
+            tree.rows[1].editing_text = NOT_UTF8.to_vec();
+            tree.error_reason = NOT_UTF8.to_vec();
+            tree.close_hint = Some(EmptyListAction {
+                id: b"tree_close:6".to_vec(),
+                key: NOT_UTF8.to_vec(),
+                label: NOT_UTF8.to_vec(),
+            });
+        });
+        let host = sidebars_with(|host| {
+            host.sidebars[0].display_name = NOT_UTF8.to_vec();
+            host.sidebars[0].icon = NOT_UTF8.to_vec();
+            host.sidebars[0].semantic_kind = NOT_UTF8.to_vec();
+        });
+        let mut shown = observatory(1, &[b"<0.1.0>"], &[(NOT_UTF8, 4)]);
+        shown.nodes[0].name = NOT_UTF8.to_vec();
+        let held = stage(
+            &mut Model::new(),
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    tree.clone(),
+                    host.clone(),
+                    Command::GuiObservatory(shown.clone()),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        let Command::GuiFileTree(tree) = tree else {
+            unreachable!()
+        };
+        let Command::GuiSidebars(host) = host else {
+            unreachable!()
+        };
+        assert_eq!(*held.file_tree().unwrap().tree, tree);
+        assert_eq!(held.sidebars(), Some(&host));
+        assert_eq!(held.observatory().unwrap().observatory, shown);
     }
 }

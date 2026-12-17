@@ -3,6 +3,8 @@ import Foundation
 
 // The sidebar chrome of a chrome snapshot: the file tree (0x93) with its selection (0x94), git status (0x85), the sidebar host (0x9F) and the Observatory (0x9A).
 //
+// Identifiers the BEAM makes (the close hint's id, the sidebar ids and the Observatory pids) are refused by the core unless they are UTF-8, so they read exactly. Filesystem paths (the file tree's root and selected id, each row's id, path and relative path, a selection's id, and git status's entry paths and base path) are held as the filesystem's bytes, because refusing them would make the BEAM resend a keyframe the core refuses again; they read through `MingaText.string` and so stay "" when they are not UTF-8, as Swift's file tree decoder read them before the core owned these commands (its git status decoder refused the whole frame instead). Display text (row names, icons and rename text, the error reason, the close hint's key and label, sidebar names and icons, process names, and git status's branch, last commit message and toast) reads through `MingaText.display`, which shows each invalid byte as U+FFFD.
+//
 // Each property copies the committed command out of the snapshot into Swift values through the core's indexed child accessors, and is `nil` when no frame since the last keyframe sent it (the Observatory also while it is hidden). The file tree and git status are held hidden too: a hidden tree keeps its project root, and a git status with `panelID` 0 hides the panel while its toast and syncing state still apply. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again; the shell applies a surface only when it does not. A file tree selection merges into the tree of its generation without making a new tree command, and `hasSameFileTreeSelection(as:)` says whether both hold the very selection one frame sent, so the shell reconciles its local navigation preview with each selection once. `nil` for `previous` stands for the empty chrome before any frame.
 
 extension MingaChromeSnapshot {
@@ -22,19 +24,19 @@ extension MingaChromeSnapshot {
                 diagnosticErrorCount: row.diagnostic_error_count, diagnosticWarningCount: row.diagnostic_warning_count,
                 diagnosticInfoCount: row.diagnostic_info_count, diagnosticHintCount: row.diagnostic_hint_count,
                 guides: guides, id: MingaText.string(row.id), path: MingaText.string(row.path),
-                relPath: MingaText.string(row.rel_path), name: MingaText.string(row.name), icon: MingaText.string(row.icon),
-                editingType: row.editing_type, editingToken: row.editing_token, editingText: MingaText.string(row.editing_text),
+                relPath: MingaText.string(row.rel_path), name: MingaText.display(row.name), icon: MingaText.display(row.icon),
+                editingType: row.editing_type, editingToken: row.editing_token, editingText: MingaText.display(row.editing_text),
                 iconColor: row.icon_color, heatLevel: row.heat_level
             )
         }
         var hint = CMingaMacosCore.MingaEmptyListAction()
         let closeHint = minga_chrome_snapshot_file_tree_close_hint(handle, &hint)
-            ? MingaEmptyListAction(id: MingaText.string(hint.id), key: MingaText.string(hint.key), label: MingaText.string(hint.label))
+            ? MingaEmptyListAction(id: MingaText.string(hint.id), key: MingaText.display(hint.key), label: MingaText.display(hint.label))
             : nil
         return MingaFileTree(
             treeFlags: raw.tree_flags, treeState: raw.tree_state, generation: raw.generation,
             selectedID: MingaText.string(raw.selected_id), focused: raw.focused, root: MingaText.string(raw.root),
-            treeWidth: raw.tree_width, errorReason: MingaText.string(raw.error_reason), rows: rows,
+            treeWidth: raw.tree_width, errorReason: MingaText.display(raw.error_reason), rows: rows,
             empty: emptyList(minga_chrome_snapshot_file_tree_empty, action: minga_chrome_snapshot_file_tree_empty_action),
             closeHint: closeHint
         )
@@ -102,8 +104,8 @@ extension MingaChromeSnapshot {
             var sidebar = CMingaMacosCore.MingaSidebar()
             guard minga_chrome_snapshot_sidebar(handle, index, &sidebar) else { return nil }
             return MingaSidebar(
-                id: MingaText.string(sidebar.id), displayName: MingaText.string(sidebar.display_name),
-                semanticKind: MingaText.string(sidebar.semantic_kind), icon: MingaText.string(sidebar.icon),
+                id: MingaText.string(sidebar.id), displayName: MingaText.display(sidebar.display_name),
+                semanticKind: MingaText.string(sidebar.semantic_kind), icon: MingaText.display(sidebar.icon),
                 order: sidebar.order, flags: sidebar.flags, preferredWidth: sidebar.preferred_width, badgeCount: sidebar.badge_count
             )
         }
@@ -125,7 +127,7 @@ extension MingaChromeSnapshot {
             var node = CMingaMacosCore.MingaObservatoryNode()
             guard minga_chrome_snapshot_observatory_node(handle, index, &node) else { return nil }
             return MingaObservatoryNode(
-                pid: MingaText.string(node.pid), parentPID: MingaText.string(node.parent_pid), name: MingaText.string(node.name),
+                pid: MingaText.string(node.pid), parentPID: MingaText.string(node.parent_pid), name: MingaText.display(node.name),
                 processClass: node.process_class, depth: node.depth, memory: node.memory,
                 messageQueueLength: node.message_queue_len, reductions: node.reductions,
                 samples: MingaText.positions(node.samples, node.sample_count)

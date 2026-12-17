@@ -3366,14 +3366,16 @@ extension SwiftRustDifferentialTests {
     }
 
     private static func expectAction(_ action: MingaEmptyListAction?, _ expected: [String: Any], _ label: String) {
-        for (actual, key) in [(action?.id, "ID"), (action?.key, "Key"), (action?.label, "Label")] { expectText(actual ?? "", expected[key], "\(label) action \(key)") }
+        expectText(action?.id ?? "", expected["ID"], "\(label) action ID")
+        for (actual, key) in [(action?.key, "Key"), (action?.label, "Label")] { expectDisplayText(actual ?? "", expected[key], "\(label) action \(key)") }
     }
 
     private static func expectFileTree(_ tree: MingaFileTree?, _ expected: [String: Any], _ label: String) {
         guard let tree else { Issue.record("\(label): tree missing"); return }
         #expect([UInt64(tree.treeFlags), UInt64(tree.treeState), UInt64(tree.generation), UInt64(tree.treeWidth), tree.focused ? 1 : 0]
             == [number(expected["TreeFlags"]), number(expected["TreeState"]), number(expected["Generation"]), number(expected["TreeWidth"]), number(expected["TreeFlags"]) & 0x02 == 0 ? 0 : 1], "\(label) scalars")
-        for (actual, key) in [(tree.selectedID, "SelectedID"), (tree.root, "Root"), (tree.errorReason, "ErrorReason")] { expectText(actual, expected[key], "\(label) \(key)") }
+        for (actual, key) in [(tree.selectedID, "SelectedID"), (tree.root, "Root")] { expectText(actual, expected[key], "\(label) \(key)") }
+        expectDisplayText(tree.errorReason, expected["ErrorReason"], "\(label) ErrorReason")
         let rows = list(expected["Rows"])
         #expect(tree.rows.count == rows.count, "\(label) row count")
         for (row, want) in zip(tree.rows, rows) {
@@ -3382,8 +3384,11 @@ extension SwiftRustDifferentialTests {
                 == [number(want["PathHash"]), number(want["RowFlags"]), number(want["Depth"]), number(want["GitStatus"]), number(want["DiagnosticErrorCount"]), number(want["DiagnosticWarningCount"]),
                     number(want["DiagnosticInfoCount"]), number(want["DiagnosticHintCount"]), number(want["EditingType"]), number(want["EditingToken"]), number(want["IconColor"]), number(want["HeatLevel"])], "\(label) row scalars")
             #expect(row.guides.map(UInt64.init) == (want["Guides"] as? [Any] ?? []).map(number), "\(label) guides")
-            for (actual, key) in [(row.id, "ID"), (row.path, "Path"), (row.relPath, "RelPath"), (row.name, "Name"), (row.icon, "Icon"), (row.editingText, "EditingText")] {
+            for (actual, key) in [(row.id, "ID"), (row.path, "Path"), (row.relPath, "RelPath")] {
                 expectText(actual, want[key], "\(label) row \(key)")
+            }
+            for (actual, key) in [(row.name, "Name"), (row.icon, "Icon"), (row.editingText, "EditingText")] {
+                expectDisplayText(actual, want[key], "\(label) row \(key)")
             }
         }
         expectOptionalEmptyList(tree.empty, object(expected["EmptyList"]), label)
@@ -3419,8 +3424,11 @@ extension SwiftRustDifferentialTests {
         #expect(sidebars.sidebars.map { [UInt64($0.order), UInt64($0.flags), UInt64($0.preferredWidth), UInt64($0.badgeCount)] }
             == items.map { [number($0["Order"]), number($0["Flags"]), number($0["PreferredWidth"]), number($0["BadgeCount"])] }, "\(label) scalars")
         for (sidebar, want) in zip(sidebars.sidebars, items) {
-            for (actual, key) in [(sidebar.id, "ID"), (sidebar.displayName, "DisplayName"), (sidebar.semanticKind, "SemanticKind"), (sidebar.icon, "Icon")] {
+            for (actual, key) in [(sidebar.id, "ID"), (sidebar.semanticKind, "SemanticKind")] {
                 expectText(actual, want[key], "\(label) \(key)")
+            }
+            for (actual, key) in [(sidebar.displayName, "DisplayName"), (sidebar.icon, "Icon")] {
+                expectDisplayText(actual, want[key], "\(label) \(key)")
             }
         }
     }
@@ -3439,7 +3447,8 @@ extension SwiftRustDifferentialTests {
             samples[sparkline["Pid"] as? String ?? ""] = (sparkline["Samples"] as? [Any] ?? []).map(number)
         }
         for (node, item) in zip(nodes, want) {
-            for (actual, key) in [(node.pid, "Pid"), (node.parentPID, "ParentPid"), (node.name, "Name")] { expectText(actual, item[key], "\(label) \(key)") }
+            for (actual, key) in [(node.pid, "Pid"), (node.parentPID, "ParentPid")] { expectText(actual, item[key], "\(label) \(key)") }
+            expectDisplayText(node.name, item["Name"], "\(label) Name")
             #expect(node.samples.map(UInt64.init) == samples[item["Pid"] as? String ?? ""] ?? [], "\(label) samples")
         }
     }
@@ -3592,6 +3601,194 @@ extension SwiftRustDifferentialTests {
         return out
     }
 
+    /// Text fields of one sidebar test command as raw bytes, so a test can send bytes that are not UTF-8.
+    private struct SidebarText {
+        var selectedID = Data("/project/a".utf8)
+        var root = Data("/project".utf8)
+        var errorReason = Data()
+        var rowID = Data("/project/a".utf8)
+        var rowPath = Data("/project/a".utf8)
+        var rowRelPath = Data("a".utf8)
+        var rowName = Data("a".utf8)
+        var rowIcon = Data("i".utf8)
+        var rowEditingText = Data()
+        var closeHint: (id: Data, key: Data, label: Data)? = nil
+        var activeID = Data("git".utf8)
+        var sidebarID = Data("git".utf8)
+        var displayName = Data("Git".utf8)
+        var sidebarIcon = Data("g".utf8)
+        var pid = Data("<0.1.0>".utf8)
+        var parentPID = Data()
+        var processName = Data("Proc".utf8)
+    }
+
+    private static func appendBytes8(_ out: inout Data, _ bytes: Data) {
+        out.append(UInt8(bytes.count))
+        out.append(bytes)
+    }
+
+    private static func appendBytes16(_ out: inout Data, _ bytes: Data) {
+        appendU16(&out, UInt16(bytes.count))
+        out.append(bytes)
+    }
+
+    /// A v4 `gui_file_tree` of generation 5 with one row, and with an empty list and `text.closeHint` when one is given, since only an empty folder carries a close hint.
+    private static func fileTreeCmd(_ text: SidebarText) -> Data {
+        let emptyFolder = text.closeHint != nil
+        var body = Data([4, 0x03, emptyFolder ? 2 : 3])
+        appendU32(&body, 5)
+        appendBytes16(&body, text.selectedID)
+        appendBytes16(&body, text.root)
+        appendU16(&body, 30)
+        appendU16(&body, emptyFolder ? 0 : 1)
+        appendBytes16(&body, text.errorReason)
+        if !emptyFolder {
+            appendU32(&body, 1)
+            appendU16(&body, 0)
+            body.append(contentsOf: [0, 0])
+            for _ in 0..<4 { appendU16(&body, 0) }
+            body.append(0) // guides
+            for bytes in [text.rowID, text.rowPath, text.rowRelPath, text.rowName] { appendBytes16(&body, bytes) }
+            appendBytes8(&body, text.rowIcon)
+            body.append(2) // rename
+            appendU32(&body, 9)
+            appendBytes16(&body, text.rowEditingText)
+            body.append(contentsOf: [0x6D, 0x80, 0x86, 0xFF])
+        }
+        if let hint = text.closeHint {
+            appendString8(&body, "")
+            appendString16(&body, "Empty.")
+            appendString16(&body, "")
+            body.append(contentsOf: [0, 0])
+            appendBytes8(&body, hint.id)
+            appendBytes16(&body, hint.key)
+            appendBytes16(&body, hint.label)
+        }
+        var out = Data([OP_GUI_FILE_TREE])
+        appendU32(&out, UInt32(body.count))
+        out.append(body)
+        return out
+    }
+
+    private static func fileTreeSelectionCmd(generation: UInt32, id: Data) -> Data {
+        var body = Data([1])
+        appendU32(&body, generation)
+        appendBytes16(&body, id)
+        var out = Data([OP_GUI_FILE_TREE_SELECTION])
+        appendU16(&out, UInt16(body.count))
+        out.append(body)
+        return out
+    }
+
+    /// A `gui_sidebars` holding one visible sidebar.
+    private static func sidebarsCmd(_ text: SidebarText) -> Data {
+        var body = Data([1])
+        appendU16(&body, 1)
+        appendBytes16(&body, text.activeID)
+        for bytes in [text.sidebarID, text.displayName, Data("git_status".utf8), text.sidebarIcon] { appendBytes16(&body, bytes) }
+        appendU16(&body, 0)
+        body.append(0x01)
+        appendU16(&body, 280)
+        appendU16(&body, 0xFFFF)
+        var out = Data([OP_GUI_SIDEBARS])
+        appendU32(&out, UInt32(body.count))
+        out.append(body)
+        return out
+    }
+
+    /// A visible `gui_observatory` holding one node.
+    private static func observatoryCmd(_ text: SidebarText) -> Data {
+        func section(_ id: UInt8, _ payload: Data) -> Data {
+            var out = Data([id])
+            appendU16(&out, UInt16(payload.count))
+            out.append(payload)
+            return out
+        }
+        var header = Data([1])
+        appendU16(&header, 1)
+        var node = Data()
+        appendBytes8(&node, text.pid)
+        appendBytes8(&node, text.parentPID)
+        appendBytes16(&node, text.processName)
+        node.append(contentsOf: [0, 0])
+        appendU32(&node, 1)
+        appendU16(&node, 0)
+        appendU32(&node, 1)
+        var body = section(0x01, header)
+        body.append(section(0x02, node))
+        var out = Data([OP_GUI_OBSERVATORY])
+        appendU32(&out, UInt32(body.count))
+        out.append(body)
+        return out
+    }
+
+    @Test("Suite 3g: the core refuses a BEAM-made sidebar identifier that is not UTF-8, holds filesystem paths that are not UTF-8, and sidebar display text that is not UTF-8 reads with U+FFFD")
+    func sidebarTextThatIsNotUTF8() throws {
+        let bad = Data([0x61, 0xFF])
+        var rust = MingaCoreSession()
+        func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+        let valid = SidebarText()
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([
+            Self.fileTreeCmd(valid), Self.sidebarsCmd(valid), Self.observatoryCmd(valid),
+        ]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let before = rust.chromeSnapshot()
+
+        // An identifier the BEAM makes that is not UTF-8 is malformed: the core refuses the frame and keeps what it held.
+        func with(_ edit: (inout SidebarText) -> Void) -> SidebarText {
+            var text = valid
+            edit(&text)
+            return text
+        }
+        let refused: [(String, Data)] = [
+            ("the close hint's id", Self.fileTreeCmd(with { $0.closeHint = (bad, Data("q".utf8), Data("close".utf8)) })),
+            ("the sidebar host's active id", Self.sidebarsCmd(with { $0.activeID = bad })),
+            ("a sidebar's id", Self.sidebarsCmd(with { $0.sidebarID = bad })),
+            ("an Observatory pid", Self.observatoryCmd(with { $0.pid = bad })),
+            ("an Observatory parent pid", Self.observatoryCmd(with { $0.parentPID = bad })),
+        ]
+        for (label, command) in refused {
+            let status = delta(2, [command])
+            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
+            let after = rust.chromeSnapshot()
+            #expect(after.hasSameFileTree(as: before) && after.hasSameFileTreeSelection(as: before) && after.hasSameSidebars(as: before) && after.hasSameObservatory(as: before), "\(label): unchanged")
+        }
+
+        // Filesystem paths are held as the filesystem's bytes and the frame commits; Swift reads each as "", as its file tree decoder did before the core owned the command.
+        let paths = with { $0.selectedID = bad; $0.root = bad; $0.rowID = bad; $0.rowPath = bad; $0.rowRelPath = bad }
+        #expect(delta(2, [Self.fileTreeCmd(paths), Self.fileTreeSelectionCmd(generation: 5, id: bad)]).framesCommitted == 1)
+        let held = rust.chromeSnapshot()
+        let pathRow = try #require(held.fileTree?.rows.first)
+        #expect(pathRow.id == "" && pathRow.path == "" && pathRow.relPath == "" && pathRow.name == "a")
+        #expect(held.fileTree?.root == "" && held.fileTree?.selectedID == "" && held.fileTreeSelection?.selectedID == "")
+
+        // Display text is held as sent and reads with U+FFFD.
+        let lossy = with {
+            $0.rowName = bad; $0.rowIcon = bad; $0.rowEditingText = bad; $0.errorReason = bad
+            $0.displayName = bad; $0.sidebarIcon = bad; $0.processName = bad
+        }
+        #expect(delta(3, [Self.fileTreeCmd(lossy), Self.sidebarsCmd(lossy), Self.observatoryCmd(lossy)]).framesCommitted == 1)
+        let shown = rust.chromeSnapshot()
+        let row = try #require(shown.fileTree?.rows.first)
+        #expect(row.name == "a\u{FFFD}" && row.icon == "a\u{FFFD}" && row.editingText == "a\u{FFFD}")
+        #expect(row.id == "/project/a" && shown.fileTree?.errorReason == "a\u{FFFD}")
+        let sidebar = try #require(shown.sidebars?.sidebars.first)
+        #expect(sidebar.displayName == "a\u{FFFD}" && sidebar.icon == "a\u{FFFD}" && sidebar.id == "git")
+        #expect(shown.observatory?.first?.name == "a\u{FFFD}" && shown.observatory?.first?.pid == "<0.1.0>")
+
+        // The close hint's key and label are display text too.
+        let hinted = with { $0.closeHint = (Data("tree_close:5".utf8), bad, bad) }
+        #expect(delta(4, [Self.fileTreeCmd(hinted)]).framesCommitted == 1)
+        let hint = try #require(rust.chromeSnapshot().fileTree?.closeHint)
+        #expect(hint.id == "tree_close:5" && hint.key == "a\u{FFFD}" && hint.label == "a\u{FFFD}")
+    }
+
     @Test("Suite 3g: a file tree selection lands only on the tree of its generation; git status shows by its panel id; each surface keeps its identity until sent again; a keyframe clears them")
     func sidebarIdentityMergesAndRefusals() throws {
         let goldens = try Self.loadSidebarGoldens()
@@ -3661,7 +3858,6 @@ extension SwiftRustDifferentialTests {
         for (label, bad) in [
             ("an empty list on a ready tree", Self.fileTreeCmd(generation: 8, ids: ["a"], emptyTitle: "Nothing")),
             ("an Observatory count the nodes do not match", Self.observatoryCmd(count: 2, pids: ["<0.1.0>"])),
-            ("a git status base path that is not UTF-8", Self.gitStatusCmd(basePath: Data([0x2F, 0xFF]), panelID: 4, commitTargetID: 5)),
         ] {
             let status = delta(10, [bad])
             #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
@@ -3669,22 +3865,26 @@ extension SwiftRustDifferentialTests {
         }
         #expect(delta(10, [Self.observatoryCmd(count: 1, pids: ["<0.1.0>"])]).framesCommitted == 1, "a matching count is accepted")
 
+        // A git status base path that is not UTF-8 is a filesystem path: it is held as sent and the frame commits.
+        #expect(delta(11, [Self.gitStatusCmd(basePath: Data([0x2F, 0xFF]), panelID: 4, commitTargetID: 5)]).framesCommitted == 1)
+        #expect(rust.chromeSnapshot().gitStatus?.entryBasePath == "")
+
         // Values only Swift's retired decoder refused are accepted: a syncing byte above 1 reads as syncing, and a panel without a commit target shows the panel.
-        #expect(delta(11, [Self.gitStatusCmd(syncing: 2, panelID: 4, commitTargetID: 5)]).framesCommitted == 1)
+        #expect(delta(12, [Self.gitStatusCmd(syncing: 2, panelID: 4, commitTargetID: 5)]).framesCommitted == 1)
         #expect(rust.chromeSnapshot().gitStatus?.syncing == true)
-        #expect(delta(12, [Self.gitStatusCmd(panelID: 4, commitTargetID: 0)]).framesCommitted == 1)
+        #expect(delta(13, [Self.gitStatusCmd(panelID: 4, commitTargetID: 0)]).framesCommitted == 1)
         #expect(rust.chromeSnapshot().gitStatus.map { $0.panelID == 4 && $0.commitTargetID == 0 } == true)
 
         // Display text that is not UTF-8 is held as sent and reads with U+FFFD: the branch, the last commit message and the toast.
         let display = Self.gitStatusCmd(
             branch: Data([0x6D, 0xFF]), toast: Data([0xFE]), lastCommitMessage: Data("fix ".utf8) + Data([0xC0]), panelID: 4, commitTargetID: 5
         )
-        #expect(delta(13, [display]).framesCommitted == 1)
+        #expect(delta(14, [display]).framesCommitted == 1)
         let lossy = try #require(rust.chromeSnapshot().gitStatus)
         #expect(lossy.branch == "m\u{FFFD}" && lossy.lastCommitMessage == "fix \u{FFFD}" && lossy.toast?.message == "\u{FFFD}")
 
         // A keyframe that sends none leaves none; earlier snapshots keep what they held.
-        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 14))).framesCommitted == 1)
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 15))).framesCommitted == 1)
         let cleared = rust.chromeSnapshot()
         #expect(cleared.fileTree == nil && cleared.fileTreeSelection == nil && cleared.gitStatus == nil && cleared.sidebars == nil && cleared.observatory == nil)
         rust = MingaCoreSession()
