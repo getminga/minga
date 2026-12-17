@@ -15,9 +15,13 @@ defmodule MingaEditor.Commands.ParserOrderTest do
   alias MingaEditor.State.Registers
   alias MingaEditor.Input.Ordered
   alias MingaEditor.Quickfix
+  alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.ActMenuWorkflow
+  alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State
+  alias MingaEditor.State.Tab.Context, as: TabContext
+  alias MingaEditor.State.TabBar
 
   @misindented "header\n  one\n two\ntail\n"
 
@@ -377,10 +381,7 @@ defmodule MingaEditor.Commands.ParserOrderTest do
     destination = active_buffer(ctx)
     release_opened_buffer_on_exit(destination)
 
-    assert {:ok, %{grid: grid, height: height}} = HeadlessPort.collect_frame(frame)
-    modeline = grid |> Enum.at(height - 2) |> Enum.map_join(& &1.char)
-    assert modeline =~ "other.txt"
-    assert modeline =~ "NORMAL"
+    assert_normal_frame(frame, "other.txt")
 
     GenServer.reply(reply, {:ok, 2})
     await_input(ctx)
@@ -390,6 +391,73 @@ defmodule MingaEditor.Commands.ParserOrderTest do
     assert Buffer.content(destination) == "elsewhere\n"
     assert Buffer.content(original) == @misindented
     assert editor_mode(ctx) == :normal
+  end
+
+  @tag :tmp_dir
+  test "leaving and returning to the source tab cannot revive its pending Format selection", %{
+    tmp_dir: dir
+  } do
+    source = Path.join(dir, "source.txt")
+    other = Path.join(dir, "other.txt")
+    File.write!(source, @misindented)
+    File.write!(other, @misindented)
+    ctx = with_parser(@misindented, file_path: source)
+    original = ctx.buffer
+
+    :ok = Minga.API.open(other, ctx.editor)
+    destination = active_buffer(ctx)
+    release_opened_buffer_on_exit(destination)
+    %{workspace: workspace} = send_keys_sync(ctx, "jVj")
+    context = TabContext.snapshot(workspace)
+    send_keys_sync(ctx, "<Esc>")
+    :ok = Minga.API.execute(:buffer_prev, ctx.editor)
+    assert active_buffer(ctx) == original
+    {source_tab, other_tab} = insert_background_tab(ctx, "other.txt", context)
+
+    reply = hold_last_indent(ctx, :key)
+
+    :ok = Minga.API.execute(:buffer_next, ctx.editor)
+    assert active_tab_id(ctx) == other_tab
+    assert active_buffer(ctx) == destination
+    assert editor_mode(ctx) == :visual
+
+    :ok = Minga.API.execute(:buffer_prev, ctx.editor)
+    assert active_tab_id(ctx) == source_tab
+
+    assert active_buffer(ctx) == original
+    assert editor_mode(ctx) == :normal
+
+    GenServer.reply(reply, {:ok, 2})
+    await_input(ctx)
+    assert Buffer.content(original) == @misindented
+    assert Buffer.content(destination) == @misindented
+  end
+
+  @tag :tmp_dir
+  test "losing the source buffer during Format selection draws Normal on the replacement frame",
+       %{
+         tmp_dir: dir
+       } do
+    ctx = with_parser(@misindented)
+    original = ctx.buffer
+    path = Path.join(dir, "survivor.txt")
+    File.write!(path, "survivor\n")
+    :ok = Minga.API.open(path, ctx.editor)
+    survivor = active_buffer(ctx)
+    release_opened_buffer_on_exit(survivor)
+    :ok = Minga.API.execute(:buffer_prev, ctx.editor)
+    assert active_buffer(ctx) == original
+    reply = hold_last_indent(ctx, :key)
+
+    assert editor_mode(ctx) == :visual
+    frame = HeadlessPort.prepare_await(ctx.port)
+    :ok = GenServer.stop(original)
+    assert_normal_frame(frame, "survivor.txt")
+
+    GenServer.reply(reply, {:ok, 2})
+    await_input(ctx)
+    assert active_buffer(ctx) == survivor
+    assert Buffer.content(survivor) == "survivor\n"
   end
 
   test "Ctrl-G in either reindent operator phase discards edits and dependent input" do
@@ -756,6 +824,35 @@ defmodule MingaEditor.Commands.ParserOrderTest do
       start_supervised!(Supervisor.child_spec({ParserQueryFixture, self()}, id: make_ref()))
 
     start_editor(text, [parser_manager: parser, parser_query_timeout: deadline()] ++ opts)
+  end
+
+  defp insert_background_tab(ctx, label, context) do
+    %{shell_runtime: runtime} = editor_state(ctx)
+
+    {tab_bar, tab} =
+      runtime |> Runtime.state() |> ShellState.tab_bar() |> TabBar.insert(:file, label)
+
+    tab_bar = TabBar.update_context(tab_bar, tab.id, context)
+
+    Call.replace_state(ctx.editor, fn state ->
+      runtime = state.shell_runtime
+      shell = runtime |> Runtime.state() |> ShellState.install_tab_bar(tab_bar)
+      %{state | shell_runtime: Runtime.install_traditional_state(runtime, shell)}
+    end)
+
+    {tab_bar.active_id, tab.id}
+  end
+
+  defp active_tab_id(ctx) do
+    %{shell_runtime: runtime} = editor_state(ctx)
+    Runtime.active_tab(runtime).id
+  end
+
+  defp assert_normal_frame(frame, filename) do
+    assert {:ok, %{grid: grid, height: height}} = HeadlessPort.collect_frame(frame)
+    modeline = grid |> Enum.at(height - 2) |> Enum.map_join(& &1.char)
+    assert modeline =~ filename
+    assert modeline =~ "NORMAL"
   end
 
   defp hold_last_indent(ctx, route) do

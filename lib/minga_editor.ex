@@ -2524,7 +2524,7 @@ defmodule MingaEditor do
     case classify_down(state, ref, pid, reason) do
       :buffer ->
         state = MingaEditor.Handlers.BufferRegistry.retire_dead_buffer(state, pid)
-        {:noreply, state |> Renderer.render_or_async() |> observe_input_focus()}
+        {:noreply, state |> observe_input_focus() |> Renderer.render_or_async()}
 
       :unknown ->
         language_client_down(state, ref, pid)

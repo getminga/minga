@@ -53,9 +53,13 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.ModalOverlay
   alias MingaEditor.State.Prompt
+  alias MingaEditor.State.Tab
+  alias MingaEditor.State.Tab.Context, as: TabContext
+  alias MingaEditor.State.TabBar
   alias MingaEditor.UI.Picker.DiagnosticAttachmentSource
   alias MingaEditor.UI.Prompt.RejectReviewSelection
   alias MingaEditor.Target
+  alias MingaEditor.VimState
   alias MingaEditor.VimState.PendingKeep
   alias MingaEditor.Window
   alias MingaEditor.WindowFocus
@@ -1421,13 +1425,17 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   defp perform(state, _source, {:command, command}, _snapshot)
        when command in [:comment_visual_selection, :reindent_visual_selection] do
     visual = state.workspace.editing.mode_state
-    state = MingaEditor.dispatch_command(state, command)
+    next = MingaEditor.dispatch_command(state, command)
 
     # Reindent's parser replies must still see the Visual state that issued them.
-    if Ordered.waiting?(state) do
-      Ordered.on_settle(state, fn state, _outcome -> finish_selection_action(state, visual) end)
+    if Ordered.waiting?(next) do
+      tab_id = active_tab_id(state)
+
+      Ordered.on_settle(next, fn state, _outcome ->
+        finish_selection_action(state, tab_id, visual)
+      end)
     else
-      finish_selection_action(state, visual)
+      finish_selection_action(next, visual)
     end
   end
 
@@ -1447,6 +1455,13 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     end
   end
 
+  @spec finish_selection_action(State.t(), Tab.id() | nil, Minga.Mode.state()) :: State.t()
+  defp finish_selection_action(state, tab_id, visual) do
+    if active_tab_id(state) == tab_id,
+      do: finish_selection_action(state, visual),
+      else: finish_saved_selection(state, tab_id, visual)
+  end
+
   @spec finish_selection_action(State.t(), Minga.Mode.state()) :: State.t()
   defp finish_selection_action(
          %{workspace: %{editing: %{mode: :visual, mode_state: visual}} = workspace} = state,
@@ -1455,6 +1470,32 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
        do: %{state | workspace: SessionState.transition_mode(workspace, :normal)}
 
   defp finish_selection_action(state, _visual), do: state
+
+  @spec active_tab_id(State.t()) :: Tab.id() | nil
+  defp active_tab_id(state) do
+    case Runtime.active_tab(state.shell_runtime) do
+      %Tab{id: id} -> id
+      nil -> nil
+    end
+  end
+
+  @spec finish_saved_selection(State.t(), Tab.id() | nil, Minga.Mode.state()) :: State.t()
+  defp finish_saved_selection(state, tab_id, visual) when is_integer(tab_id) do
+    with %ShellState{tab_bar: %TabBar{} = tab_bar} = shell <- Runtime.state(state.shell_runtime),
+         %Tab{
+           context:
+             %TabContext{editing: %VimState{mode: :visual, mode_state: ^visual} = vim} = context
+         } <-
+           TabBar.get(tab_bar, tab_id) do
+      context = TabContext.put_fields(context, editing: VimState.transition(vim, :normal))
+      shell = ShellState.install_tab_bar(shell, TabBar.update_context(tab_bar, tab_id, context))
+      %{state | shell_runtime: Runtime.install_traditional_state(state.shell_runtime, shell)}
+    else
+      _closed_or_changed -> state
+    end
+  end
+
+  defp finish_saved_selection(state, nil, _visual), do: state
 
   @spec review_position(
           ActMenu.file_source(),
