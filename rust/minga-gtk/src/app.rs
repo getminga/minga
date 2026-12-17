@@ -1554,7 +1554,7 @@ fn layout(
                 widget.set_valign(valign);
                 panes.add_overlay(&widget);
                 match kind {
-                    K::DiagnosticsDrawer | K::QuickfixDrawer | K::OutputDrawer => {
+                    K::DiagnosticsDrawer | K::QuickfixDrawer => {
                         overlaid_drawers.push(widget);
                     }
                     K::Notifications => {

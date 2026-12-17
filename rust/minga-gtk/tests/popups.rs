@@ -12,8 +12,9 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 use minga_gtk::style::metrics::spacing;
 use minga_gtk::style::{Stylesheet, bundled_themes};
-use minga_gtk::surface::fallback::Placeholder;
+use minga_gtk::surface::drawers::Drawer;
 use minga_gtk::surface::notifications::{NotificationStack, anchor_stack};
+use minga_gtk::surface::output_drawer::OutputDrawer;
 use minga_gtk::surface::popups::Popup;
 use minga_gtk::surface::tasks_drawer::TasksDrawer;
 use minga_gtk::surface::{Chrome, IntentSink, Presented, Surface, SurfaceKind};
@@ -23,10 +24,11 @@ use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
 use minga_wire::generated::enums::NotificationLevel;
 use minga_wire::generated::messages::{
-    GuiNotifications, GuiOutputDrawer, GuiTasksDrawer, NotificationCard, NotificationCardAction,
+    GuiDiagnosticsDrawer, GuiNotifications, GuiOutputDrawer, GuiTasksDrawer, NotificationCard,
+    NotificationCardAction,
 };
 use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
-use minga_wire::outbound::{GuiAction, Outbound};
+use minga_wire::outbound::{GuiAction, Outbound, OutputDrawerCommand};
 
 const CHILD: &str = "MINGA_POPUPS_TEST_CHILD";
 
@@ -69,16 +71,26 @@ fn dismissal_waits_for_the_committed_frame() {
             let Outbound::GuiAction(action) = message else {
                 panic!("unexpected message: {message:?}");
             };
-            actions.borrow_mut().push(action.clone());
+            if !matches!(
+                action,
+                GuiAction::OutputDrawerAction {
+                    command: OutputDrawerCommand::ObserveViewport { .. },
+                    ..
+                }
+            ) {
+                actions.borrow_mut().push(action.clone());
+            }
             true
         }
     });
     let notices = NotificationStack::new(sink.clone());
     let float = Popup::new(SurfaceKind::FloatPopup, sink.clone());
-    let messages = Placeholder::new(SurfaceKind::OutputDrawer);
+    let diagnostics = Drawer::new(SurfaceKind::DiagnosticsDrawer, sink.clone());
+    let messages = Rc::new(OutputDrawer::new(sink.clone()));
     let tasks = TasksDrawer::new(sink);
     let notices_widget = notices.widget();
     let float_widget = float.widget();
+    let diagnostics_widget = diagnostics.widget();
     let messages_widget = messages.widget();
     let tasks_widget = tasks.widget();
     let dismiss_float = find_button(&float_widget, |btn| {
@@ -94,15 +106,16 @@ fn dismissal_waits_for_the_committed_frame() {
     let entry = gtk::Entry::new();
     editor.append(&entry);
     overlay.set_child(Some(&editor));
-    messages_widget.set_valign(gtk::Align::End);
-    overlay.add_overlay(&messages_widget);
+    diagnostics_widget.set_valign(gtk::Align::End);
+    overlay.add_overlay(&diagnostics_widget);
     float_widget.set_halign(gtk::Align::Center);
     float_widget.set_valign(gtk::Align::Start);
     overlay.add_overlay(&float_widget);
     overlay.add_overlay(&notices_widget);
-    anchor_stack(&overlay, &notices_widget, vec![messages_widget.clone()]);
+    anchor_stack(&overlay, &notices_widget, vec![diagnostics_widget.clone()]);
     let drawers = gtk::Box::new(gtk::Orientation::Vertical, 0);
     drawers.append(&tasks_widget);
+    drawers.append(&messages_widget);
     let split = gtk::Box::new(gtk::Orientation::Vertical, 0);
     split.append(&overlay);
     split.append(&drawers);
@@ -132,6 +145,7 @@ fn dismissal_waits_for_the_committed_frame() {
         };
         notices.present(presented);
         float.present(presented);
+        diagnostics.present(presented);
         messages.present(presented);
         tasks.present(presented);
     };
@@ -255,6 +269,7 @@ fn dismissal_waits_for_the_committed_frame() {
             action_id: b"messages".to_vec(),
         }]
     );
+    messages.set_available_height(split.height());
     present(
         4,
         3,
@@ -265,6 +280,7 @@ fn dismissal_waits_for_the_committed_frame() {
                 stream_instance: 1,
                 replace_rows: 1,
                 title: b"Messages".to_vec(),
+                height_percent: 40,
                 ..GuiOutputDrawer::default()
             }),
         ],
@@ -273,8 +289,8 @@ fn dismissal_waits_for_the_committed_frame() {
     assert!(card_with_title(&notices_widget, "older error").is_none());
     assert!(card_with_title(&notices_widget, "work in progress").is_some());
     assert!(messages_widget.is_mapped());
-    let messages_top = messages_widget.compute_bounds(&overlay).unwrap().y();
-    assert_above(&notices_widget, &overlay, messages_top);
+    let messages_top = messages_widget.compute_bounds(&split).unwrap().y();
+    assert_above(&notices_widget, &split, messages_top);
 
     tasks.set_available_height(split.height());
     present(
@@ -294,9 +310,31 @@ fn dismissal_waits_for_the_committed_frame() {
     let tasks_top = tasks_widget.compute_bounds(&split).unwrap().y();
     assert_above(&notices_widget, &split, tasks_top);
 
-    drawers.set_visible(false);
+    present(
+        6,
+        5,
+        vec![
+            Command::GuiTasksDrawer(GuiTasksDrawer::default()),
+            Command::GuiDiagnosticsDrawer(GuiDiagnosticsDrawer {
+                offer: 1,
+                ..GuiDiagnosticsDrawer::default()
+            }),
+        ],
+    );
     paint(&window);
-    assert!(!tasks_widget.is_mapped());
+    assert!(!tasks_widget.is_mapped() && diagnostics_widget.is_mapped());
+    let diagnostics_top = diagnostics_widget.compute_bounds(&overlay).unwrap().y();
+    assert_above(&notices_widget, &overlay, diagnostics_top);
+
+    present(
+        7,
+        6,
+        vec![Command::GuiDiagnosticsDrawer(
+            GuiDiagnosticsDrawer::default(),
+        )],
+    );
+    paint(&window);
+    assert!(!diagnostics_widget.is_mapped());
     assert_above(&notices_widget, &split, split.height() as f32);
 
     gtk::Settings::default()
@@ -307,16 +345,16 @@ fn dismissal_waits_for_the_committed_frame() {
         notification(b"second warning", true),
         running.clone(),
     ];
-    present(6, 5, vec![notifications(visible_again.clone())]);
+    present(8, 7, vec![notifications(visible_again.clone())]);
     let mut newly_folded = visible_again.clone();
     newly_folded.push(notification(b"new arrival", true));
-    present(7, 6, vec![notifications(newly_folded)]);
+    present(9, 8, vec![notifications(newly_folded)]);
     assert!(card_with_title(&notices_widget, "older error").is_none());
-    present(8, 7, vec![notifications(visible_again)]);
+    present(10, 9, vec![notifications(visible_again)]);
     assert!(card_with_title(&notices_widget, "older error").is_some());
-    present(9, 8, vec![notifications(vec![running])]);
+    present(11, 10, vec![notifications(vec![running])]);
     assert!(notices_widget.is_visible() && close("work in progress").is_none());
-    present(10, 9, vec![notifications(vec![])]);
+    present(12, 11, vec![notifications(vec![])]);
     assert!(!notices_widget.is_visible());
     window.close();
 }
