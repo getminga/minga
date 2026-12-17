@@ -6406,21 +6406,28 @@ defmodule MingaAgent.Session do
   end
 
   def handle_info(:save_session, state) do
-    {persistence, timer_to_cancel} = Persistence.changed(state.persistence)
-
-    cancel_runtime_timer(timer_to_cancel)
-
-    token = make_ref()
-    {:ok, persistence} = Persistence.scheduled(persistence, token, make_ref())
-    handle_info({:save_session, token}, %{state | persistence: persistence})
-  end
-
-  def handle_info({:save_session, token}, state) do
-    case Persistence.save_due(state.persistence, token) do
-      :stale -> {:noreply, state}
-      {:save, persistence} -> save_session(state, persistence)
+    if save_blocked_checkpoint?(state) do
+      {:noreply, state}
+    else
+      {dirty, nil} = Persistence.changed(state.persistence)
+      {:ok, persistence, nil} = Persistence.begin_save(dirty)
+      save_session(state, persistence)
     end
   end
+
+  def handle_info(
+        {:save_session, token},
+        %{persistence: %Persistence{timer: {token, _timer_ref}}} = state
+      ) do
+    if save_blocked_checkpoint?(state) do
+      {:noreply, cancel_save_timer(state)}
+    else
+      {:save, persistence} = Persistence.save_due(state.persistence, token)
+      save_session(state, persistence)
+    end
+  end
+
+  def handle_info({:save_session, _stale_token}, state), do: {:noreply, state}
 
   def handle_info(
         {:prefix_preview_ready, token, reply},
@@ -6469,45 +6476,37 @@ defmodule MingaAgent.Session do
   @spec save_session(state(), Persistence.t()) :: {:noreply, state()}
   defp save_session(state, persistence) do
     state = %{state | persistence: persistence}
+    previous_durable_revision = state.continuation.durable_revision
+    {candidate, recovered_turn?} = recover_durable_retry(state)
+    candidate = durable_save_candidate(candidate)
 
-    if save_blocked_checkpoint?(state) do
-      {:noreply, cancel_save_timer(state)}
-    else
-      previous_durable_revision = state.continuation.durable_revision
-      {candidate, recovered_turn?} = recover_durable_retry(state)
-      candidate = durable_save_candidate(candidate)
+    case save_to_disk(candidate) do
+      :ok ->
+        finish_successful_save(
+          candidate,
+          recovered_turn?,
+          previous_durable_revision,
+          TurnExecution.display_status(state.turn_execution)
+        )
 
-      case save_to_disk(candidate) do
-        :ok ->
-          finish_successful_save(
-            candidate,
-            persistence,
-            recovered_turn?,
-            previous_durable_revision,
-            TurnExecution.display_status(state.turn_execution)
-          )
+      {:error, reason} ->
+        Minga.Log.error(
+          :agent,
+          "[Agent.Session] failed to save session #{state.session_id} to disk: #{inspect(reason)}"
+        )
 
-        {:error, reason} ->
-          Minga.Log.error(
-            :agent,
-            "[Agent.Session] failed to save session #{state.session_id} to disk: #{inspect(reason)}"
-          )
-
-          {:noreply, schedule_save_retry(state)}
-      end
+        {:noreply, schedule_save_retry(state)}
     end
   end
 
   @spec finish_successful_save(
           state(),
-          Persistence.t(),
           boolean(),
           non_neg_integer(),
           TurnExecution.display_status()
         ) :: {:noreply, state()}
   defp finish_successful_save(
          candidate,
-         _persistence,
          recovered_turn?,
          previous_durable_revision,
          previous_display_status
