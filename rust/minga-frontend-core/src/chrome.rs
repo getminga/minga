@@ -59,8 +59,7 @@ mod sidebar;
 
 pub use drawers::{DiagnosticsDrawerChrome, QuickfixDrawerChrome};
 use drawers::{
-    check_diagnostics_drawer, check_output_drawer, check_quickfix_drawer, stage_diagnostics_drawer,
-    stage_quickfix_drawer,
+    check_diagnostics_drawer, check_output_drawer, stage_diagnostics_drawer, stage_quickfix_drawer,
 };
 pub use output_drawer::OutputDrawer;
 pub use sidebar::{FileTreeChrome, GitStatusChrome, ObservatoryChrome};
@@ -1165,7 +1164,6 @@ impl Chrome {
                     chrome.open.insert(SurfaceKind::DiagnosticsDrawer, open);
                 }
                 Command::GuiQuickfixDrawer(drawer) => {
-                    check_quickfix_drawer(drawer)?;
                     chrome.quickfix_drawer =
                         stage_quickfix_drawer(chrome.quickfix_drawer.as_ref(), drawer);
                     let open = chrome

@@ -4579,7 +4579,7 @@ mod drawers {
     }
 
     #[test]
-    fn diagnostics_refuse_what_swift_refused() {
+    fn diagnostics_refuse_only_ids_that_do_not_ascend() {
         let mut model = Model::new();
         let base = stage(
             &mut model,
@@ -4591,39 +4591,64 @@ mod drawers {
         )
         .unwrap()
         .chrome;
-        let refused = |drawer: GuiDiagnosticsDrawer, model: &mut Model| {
-            stage(
-                model,
-                &base,
-                &delta(2, vec![Command::GuiDiagnosticsDrawer(drawer)]),
-            )
-            .unwrap_err()
-        };
         let Command::GuiDiagnosticsDrawer(good) = diagnostics(5, 1, Some(vec![1, 2])) else {
             unreachable!()
         };
-        let mut bad_replace = good.clone();
-        bad_replace.replace_rows = 2;
-        let mut rows_on_update = good.clone();
-        rows_on_update.replace_rows = 0;
+        // Row ids that do not ascend are refused: the protocol gives them in document order.
         let mut unordered = good.clone();
         unordered.rows.reverse();
-        let mut severity = good.clone();
-        severity.rows[1].severity = 5;
-        let mut no_severity = good;
-        no_severity.rows[0].severity = 0;
-        for bad in [
-            bad_replace,
-            rows_on_update,
-            unordered,
-            severity,
-            no_severity,
-        ] {
+        let mut repeated = good.clone();
+        repeated.rows[1].id = 1;
+        for bad in [unordered, repeated] {
             assert_eq!(
-                refused(bad, &mut model),
+                stage(
+                    &mut model,
+                    &base,
+                    &delta(2, vec![Command::GuiDiagnosticsDrawer(bad)])
+                )
+                .unwrap_err(),
                 FrameRejectionReason::DecodeFailure
             );
         }
+
+        // Values only Swift's retired decoder refused are accepted: a replace flag above 1 replaces, rows on a metadata update are ignored, and a severity outside 1 to 4 is held as sent.
+        let mut bad_replace = good.clone();
+        bad_replace.replace_rows = 2;
+        let replaced = stage(
+            &mut model,
+            &base,
+            &delta(2, vec![Command::GuiDiagnosticsDrawer(bad_replace)]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(diagnostic_ids(&replaced), [1, 2]);
+        let mut rows_on_update = good.clone();
+        rows_on_update.replace_rows = 0;
+        rows_on_update.rows = vec![diagnostic(7)];
+        let kept = stage(
+            &mut model,
+            &replaced,
+            &delta(3, vec![Command::GuiDiagnosticsDrawer(rows_on_update)]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(diagnostic_ids(&kept), [1, 2]);
+        assert!(kept.same_diagnostics_drawer_rows(&replaced));
+        let mut severity = good;
+        severity.rows[0].severity = 0;
+        severity.rows[1].severity = 5;
+        let odd = stage(
+            &mut model,
+            &kept,
+            &delta(4, vec![Command::GuiDiagnosticsDrawer(severity)]),
+        )
+        .unwrap()
+        .chrome;
+        let held = odd.diagnostics_drawer().unwrap();
+        assert_eq!(
+            held.rows.iter().map(|row| row.severity).collect::<Vec<_>>(),
+            [0, 5]
+        );
     }
 
     #[test]
@@ -4653,28 +4678,39 @@ mod drawers {
             .chrome;
         assert!(ignored.same_quickfix_drawer_command(&moved));
 
-        // Rows on a metadata update, or a replace flag above 1, refuse the frame.
-        let Command::GuiQuickfixDrawer(mut bad) = quickfix(9, 1, Some(&[b"a"])) else {
+        // Rows on a metadata update are ignored and a replace flag above 1 replaces: only Swift's retired decoder refused them.
+        let Command::GuiQuickfixDrawer(mut on_update) = quickfix(9, 1, Some(&[b"z"])) else {
             unreachable!()
         };
-        bad.replace_rows = 0;
-        let mut flag = bad.clone();
+        on_update.replace_rows = 0;
+        let updated = stage(
+            &mut model,
+            &ignored,
+            &delta(4, vec![Command::GuiQuickfixDrawer(on_update)]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(updated.same_quickfix_drawer_rows(&ignored));
+        let Command::GuiQuickfixDrawer(mut flag) = quickfix(9, 1, Some(&[b"c"])) else {
+            unreachable!()
+        };
         flag.replace_rows = 2;
-        for bad in [bad, flag] {
-            assert_eq!(
-                stage(
-                    &mut model,
-                    &ignored,
-                    &delta(4, vec![Command::GuiQuickfixDrawer(bad)])
-                )
-                .unwrap_err(),
-                FrameRejectionReason::DecodeFailure
-            );
-        }
+        let replaced = stage(
+            &mut model,
+            &updated,
+            &delta(5, vec![Command::GuiQuickfixDrawer(flag)]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(replaced.quickfix_drawer().unwrap().rows.len(), 1);
 
-        let cleared = stage(&mut model, &ignored, &keyframe(4, vec![resident_window(1)]))
-            .unwrap()
-            .chrome;
+        let cleared = stage(
+            &mut model,
+            &replaced,
+            &keyframe(6, vec![resident_window(1)]),
+        )
+        .unwrap()
+        .chrome;
         assert!(cleared.quickfix_drawer().is_none());
         assert!(!cleared.is_open(SurfaceKind::QuickfixDrawer));
     }
@@ -4829,7 +4865,7 @@ mod drawers {
     }
 
     #[test]
-    fn output_refuses_what_swift_refused() {
+    fn output_refuses_only_rows_out_of_id_order() {
         let mut model = Model::new();
         let base = stage(
             &mut model,
@@ -4839,46 +4875,12 @@ mod drawers {
         .unwrap()
         .chrome;
         let good = output(true, 2, &[2, 3]);
-        let mut cases: Vec<GuiOutputDrawer> = Vec::new();
-        for flag in 0..4 {
-            let mut bad = good.clone();
-            match flag {
-                0 => bad.focused = 2,
-                1 => bad.follow = 2,
-                2 => bad.replace_rows = 2,
-                _ => bad.filters_changed = 2,
-            }
-            cases.push(bad);
-        }
-        let mut following_anchor = good.clone();
-        following_anchor.anchor_id = 3;
-        let mut hidden_rows = good.clone();
-        hidden_rows.offer = 0;
-        let hidden_scroll = GuiOutputDrawer {
-            scroll_sequence: 1,
-            ..GuiOutputDrawer::default()
-        };
+        // Rows that do not ascend from the first retained id are refused: the drawer finds, prunes and appends rows by id order.
         let mut unordered = good.clone();
         unordered.rows.reverse();
         let mut evicted_row = good.clone();
         evicted_row.first_retained_id = 3;
-        let mut level = good.clone();
-        level.rows[0].level = 4;
-        let mut subsystem = good.clone();
-        subsystem.rows[0].subsystem = 8;
-        let mut source = good.clone();
-        source.rows[0].has_source = 2;
-        cases.extend([
-            following_anchor,
-            hidden_rows,
-            hidden_scroll,
-            unordered,
-            evicted_row,
-            level,
-            subsystem,
-            source,
-        ]);
-        for bad in cases {
+        for bad in [unordered, evicted_row] {
             assert_eq!(
                 stage(
                     &mut model,
@@ -4890,29 +4892,55 @@ mod drawers {
                 "{bad:?}"
             );
         }
-        // A held anchor at or above the first retained id is accepted.
-        let mut anchored = good.clone();
-        anchored.follow = 0;
-        anchored.anchor_id = 2;
-        let held = stage(
-            &mut model,
-            &base,
-            &delta(2, vec![Command::GuiOutputDrawer(anchored)]),
-        )
-        .unwrap()
-        .chrome;
-        assert_eq!(output_ids(&held), [2, 3]);
-        // So is one whose row has expired below it: the viewport clamps to the next matching row.
-        let mut expired = good;
-        expired.follow = 0;
-        expired.anchor_id = 1;
-        let clamped = stage(
-            &mut model,
-            &held,
-            &delta(3, vec![Command::GuiOutputDrawer(expired)]),
-        )
-        .unwrap()
-        .chrome;
-        assert_eq!(output_ids(&clamped), [2, 3]);
+
+        // Values only Swift's retired decoder refused are accepted and held as sent: flags above 1, an anchor while following, an anchor whose row has expired, and a level, subsystem or source byte the frontend does not know.
+        let mut flags = good.clone();
+        flags.focused = 2;
+        flags.follow = 2;
+        flags.replace_rows = 2;
+        flags.filters_changed = 2;
+        let mut following_anchor = good.clone();
+        following_anchor.anchor_id = 3;
+        let mut expired_anchor = good.clone();
+        expired_anchor.follow = 0;
+        expired_anchor.anchor_id = 1;
+        let mut unknown = good.clone();
+        unknown.rows[0].level = 4;
+        unknown.rows[0].subsystem = 8;
+        unknown.rows[0].has_source = 2;
+        let mut held = base;
+        for (seq, drawer) in (2..).zip([flags, following_anchor, expired_anchor, unknown]) {
+            held = stage(
+                &mut model,
+                &held,
+                &delta(seq, vec![Command::GuiOutputDrawer(drawer.clone())]),
+            )
+            .unwrap()
+            .chrome;
+            let shown = held.output_drawer().unwrap();
+            assert_eq!(output_ids(&held), [2, 3]);
+            assert_eq!(shown.presentation.anchor_id, drawer.anchor_id);
+            assert_eq!(shown.presentation.follow, drawer.follow);
+            assert_eq!(*shown.rows[0], drawer.rows[0]);
+        }
+
+        // A hidden drawer that carries rows or a scroll position hides the drawer.
+        let mut hidden_rows = good.clone();
+        hidden_rows.offer = 0;
+        let hidden_scroll = GuiOutputDrawer {
+            scroll_sequence: 1,
+            ..GuiOutputDrawer::default()
+        };
+        for (seq, drawer) in (6..).zip([hidden_rows, hidden_scroll]) {
+            held = stage(
+                &mut model,
+                &held,
+                &delta(seq, vec![Command::GuiOutputDrawer(drawer)]),
+            )
+            .unwrap()
+            .chrome;
+            assert!(held.output_drawer().is_none());
+            assert!(!held.is_open(SurfaceKind::OutputDrawer));
+        }
     }
 }

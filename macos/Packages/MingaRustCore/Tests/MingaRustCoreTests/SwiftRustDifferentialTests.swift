@@ -4150,19 +4150,11 @@ extension SwiftRustDifferentialTests {
         #expect(sameFrame.diagnosticsDrawer?.offer == 6 && sameFrame.diagnosticsDrawer?.selectedID == 2 && sameFrame.diagnosticsDrawerRows.map(\.id) == [2])
         #expect(sameFrame.outputDrawer?.streamInstance == 8 && ids(sameFrame) == [11, 12])
 
-        // Frames Swift's retired decoders refused: the core refuses each and changes nothing.
+        // Frames the protocol does not allow: rows out of id order, and bytes after the payload. The core refuses each and changes nothing.
         for (label, bad) in [
-            ("diagnostics rows on a metadata update", Self.diagnosticsCmd(offer: 6, replace: 0, rows: [(3, 1)])),
-            ("diagnostics replace flag 2", Self.diagnosticsCmd(offer: 6, replace: 2, rows: [])),
             ("diagnostics ids that do not ascend", Self.diagnosticsCmd(offer: 6, rows: [(3, 1), (3, 1)])),
-            ("diagnostics severity 5", Self.diagnosticsCmd(offer: 6, rows: [(3, 5)])),
-            ("quickfix rows on a metadata update", Self.quickfixCmd(offer: 9, replace: 0, rows: ["x"])),
-            ("output level 4", Self.outputCmd(replace: 1, rows: [1], level: 4)),
-            ("output anchor while following", Self.outputCmd(replace: 1, rows: [1], anchor: 1)),
             ("output row below the first retained id", Self.outputCmd(replace: 1, firstRetained: 2, rows: [1])),
-            ("output filters-changed flag 2", Self.outputCmd(replace: 1, changed: 2)),
             ("output bytes after the payload", Self.outputCmd(replace: 1, trailing: true)),
-            ("hidden output with rows", Self.outputCmd(offer: 0, replace: 1, rows: [1])),
         ] {
             let status = delta(7, [bad])
             #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
@@ -4170,14 +4162,31 @@ extension SwiftRustDifferentialTests {
             #expect(after.hasSameDiagnosticsDrawer(as: sameFrame) && after.hasSameQuickfixDrawer(as: sameFrame) && after.hasSameOutputDrawer(as: sameFrame), "\(label): unchanged")
         }
 
+        // Values only Swift's retired decoders refused are accepted. Rows on a metadata update are ignored, so the drawer keeps its rows.
+        #expect(delta(7, [Self.diagnosticsCmd(offer: 6, replace: 0, rows: [(3, 1)]), Self.quickfixCmd(offer: 9, replace: 0, rows: ["x"])]).framesCommitted == 1)
+        let updated = rust.chromeSnapshot()
+        #expect(updated.hasSameDiagnosticsDrawerRows(as: sameFrame) && updated.diagnosticsDrawerRows.map(\.id) == [2])
+        #expect(updated.hasSameQuickfixDrawerRows(as: sameFrame) && updated.quickfixDrawerRows.map(\.text) == ["a", "b"])
+        // A replace flag above 1 replaces, and a severity outside 1 to 4 is held as sent.
+        #expect(delta(8, [Self.diagnosticsCmd(offer: 6, replace: 2, rows: [(3, 5)])]).framesCommitted == 1)
+        #expect(rust.chromeSnapshot().diagnosticsDrawerRows.map(\.severity) == [5])
+        // An unknown level, a filters-changed flag above 1 and an anchor while following are held as sent; the shell reads a flag above 1 as set.
+        #expect(delta(9, [Self.outputCmd(replace: 1, rows: [1], level: 4, anchor: 1, changed: 2)]).framesCommitted == 1)
+        let odd = rust.chromeSnapshot()
+        #expect(odd.outputDrawerRows.first?.level == 4 && odd.outputDrawer?.anchorID == 1 && odd.outputDrawer?.follow == true)
+        #expect(odd.outputDrawer?.filtersChanged == true)
+        // A hidden output drawer that carries rows hides the drawer.
+        #expect(delta(10, [Self.outputCmd(offer: 0, replace: 1, rows: [1])]).framesCommitted == 1)
+        #expect(rust.chromeSnapshot().outputDrawer == nil)
+
         // Offer 0 hides diagnostics and quickfix but is held; offer 0 hides the output drawer and holds nothing.
-        #expect(delta(7, [Self.diagnosticsCmd(offer: 0, rows: []), Self.quickfixCmd(offer: 0, rows: []), Self.outputCmd(offer: 0, stream: 0, replace: 1)]).framesCommitted == 1)
+        #expect(delta(11, [Self.diagnosticsCmd(offer: 0, rows: []), Self.quickfixCmd(offer: 0, rows: []), Self.outputCmd(offer: 0, stream: 0, replace: 1)]).framesCommitted == 1)
         let hidden = rust.chromeSnapshot()
         #expect(hidden.diagnosticsDrawer?.offer == 0 && hidden.quickfixDrawer?.offer == 0 && hidden.outputDrawer == nil)
         #expect(!rust.chromeSummary.isOpen(.diagnosticsDrawer) && !rust.chromeSummary.isOpen(.quickfixDrawer))
 
         // A keyframe that sends none leaves none; earlier snapshots keep what they held.
-        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 8))).framesCommitted == 1)
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 12))).framesCommitted == 1)
         let cleared = rust.chromeSnapshot()
         #expect(cleared.diagnosticsDrawer == nil && cleared.quickfixDrawer == nil && cleared.outputDrawer == nil)
         rust = MingaCoreSession()
