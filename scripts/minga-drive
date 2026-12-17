@@ -14,6 +14,8 @@ Each instance is a checkout's debug Minga.app, started through `bin/lib/minga-ma
         Checks the editor state of capture NAME. See ASSERTIONS below.
     {"action": "assert", "that": "exited", "message": "..."}
         Holds once the app has quit by itself, such as after a click on a quit prompt's Discard; it waits for the app to exit, up to the run's timeout.
+    {"action": "assert", "that": "focus.committedResponder", "value": "pickerQuery", "message": "..."}
+        Checks the editor core's current responder without capturing the window or its accessibility tree.
     {"action": "assert", "that": "staysBehind", "message": "..."}
         Holds while the instance stays out of the way (#4795): it is neither the active nor the frontmost app, its activation policy keeps it that way, and each of its windows is tucked past a screen corner (at most a tenth of it on a screen), behind every window of the frontmost app and not key. The `placement` action returns the facts it reads.
         It proves the instance is not frontmost, not that the app frontmost at launch still is, so a person switching apps during a run does not fail it.
@@ -511,6 +513,8 @@ def check(action, captures, file_lines):
 def capture_field(snapshot, path):
     if path == "windows":
         return snapshot[path]
+    if path == "focus.committedResponder":
+        return field(snapshot, path)
     return field(snapshot.get("active"), path)
 
 
@@ -945,7 +949,13 @@ class Instance:
             if kind == "assert":
                 self.assertions += 1
                 that = action.get("that")
-                if that == "exited":
+                if that == "focus.committedResponder":
+                    observation = driven.send({"action": "captureSummary"})
+                    if observation.get("ok"):
+                        problem = compare_capture_values(action | {"capture": None}, {None: observation}).get("problem")
+                    else:
+                        problem = f"captureSummary failed: {observation.get('error')}"
+                elif that == "exited":
                     problem = driven.exited()
                 elif that == "staysBehind":
                     problem = stays_behind(driven.send({"action": "placement"}))
