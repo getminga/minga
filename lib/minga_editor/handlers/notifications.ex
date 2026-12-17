@@ -211,6 +211,54 @@ defmodule MingaEditor.Handlers.Notifications do
   end
 
   @doc """
+  Shows the card for an extension whose background install failed: the title names it, one line says why, and Retry (`SPC ! r`) and Show output (`SPC ! o`) act on it. The card uses the chip style, so it has no Messages button; a click on it opens `*Messages*` on its Error line.
+
+  The card's repeat count is how often this extension's install failed, so a failed retry brings the card back with ×2 even after the first card closed.
+  """
+  @spec report_extension_install_failure(state(), Minga.Extension.InstallJob.t()) :: state()
+  def report_extension_install_failure(
+        %EditorState{} = state,
+        %Minga.Extension.InstallJob{name: name} = job
+      ) do
+    notification =
+      Notification.new(
+        id: "extension_install:#{name}",
+        level: :error,
+        title: "#{name} failed to install",
+        body: Minga.Extension.BackgroundInstall.reason_line(job),
+        source: "Extensions",
+        style: :chips,
+        repeat_count: max(job.failures, 1),
+        actions: [
+          card_action(state, "retry", "Retry", "r", {:extension_install_retry, name}),
+          card_action(state, "show_output", "Show output", "o", {:extension_install_output, name})
+        ]
+      )
+
+    put_notification(state, notification, :log, :config)
+  end
+
+  @doc "Retires an extension's install failure card, as a retry that succeeded or started does."
+  @spec retire_extension_install_failure(state(), atom()) :: state()
+  def retire_extension_install_failure(%EditorState{} = state, name) when is_atom(name),
+    do: %{
+      state
+      | feedback: Feedback.dismiss_notification(state.feedback, "extension_install:#{name}")
+    }
+
+  # A card action reached with `SPC !` and its letter; the key shown is the one that is actually bound.
+  @spec card_action(state(), String.t(), String.t(), String.t(), {atom(), term()}) :: map()
+  defp card_action(state, id, label, letter, command) do
+    %{
+      id: id,
+      label: label,
+      letter: letter,
+      key: leader_key(state, MingaEditor.Commands.ErrorCard.command_for(letter)),
+      dispatch: {:command, command}
+    }
+  end
+
+  @doc """
   Opens `*Messages*` on the error entry with `entry`'s text, as `SPC b m` opens it, or on the newest row when the entry is gone.
   """
   @spec open_messages(state(), String.t() | nil) :: state()

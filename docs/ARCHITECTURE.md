@@ -279,6 +279,9 @@ graph TD
     SVC --> SYNC["LSP.SyncServer"]
     SVC --> PROJ["Project"]
     PROJ -. "one per active inventory" .-> DISC["Project.FileFind.Worker<br/><i>monitored, cancellable</i>"]
+    SVC --> BGINSTSUP["Extension.BackgroundInstallSupervisor<br/><i>one_for_all, last child</i>"]
+    BGINSTSUP --> BGTASKS["BackgroundInstall.Tasks<br/><i>Task.Supervisor</i>"]
+    BGINSTSUP --> BGINST["Extension.BackgroundInstall<br/><i>installs missing extensions after the first frame</i>"]
 
     style SVC fill:#6c3483,stroke:#4a235a,color:#fff
     style INDEP fill:#6c3483,stroke:#4a235a,color:#fff
@@ -294,6 +297,8 @@ graph TD
     style TASKSUP fill:#1a5276,stroke:#154360,color:#fff
     style RIXSUP fill:#1a5276,stroke:#154360,color:#fff
     style DISC fill:#1a5276,stroke:#154360,color:#fff
+    style BGINSTSUP fill:#6c3483,stroke:#4a235a,color:#fff
+    style BGTASKS fill:#1a5276,stroke:#154360,color:#fff
     style LSP1 fill:#2471a3,stroke:#1a5276,color:#fff
     style LSP2 fill:#2471a3,stroke:#1a5276,color:#fff
 ```
@@ -478,6 +483,8 @@ Chrome and shared UI (breadcrumbs, file trees, status bars, which-key popups, co
 The [Diagnostics drawer](GUI_PROTOCOL.md#0xb3-gui_diagnostics_drawer) sends one resident row list for a specific pane, buffer version and diagnostic publication. Moving selection updates metadata without resending the rows. A frontend click names the offer and row it displayed; the BEAM checks that source before it moves the cursor.
 
 The [quickfix drawer](GUI_PROTOCOL.md#0xb5-gui_quickfix_drawer) is a view of the editor's one shared quickfix list (`MingaEditor.Quickfix`), never a copy. The list's identity is the drawer's offer, and each row's label is built once when the list is published. Visits go through `MingaEditor.QuickfixWorkflow`, the same path `]q` / `[q` take, so the list keeps working after the drawer closes.
+
+The [Show output drawer](GUI_PROTOCOL.md#0xba-gui_install_output_drawer) is a view of one extension's background install. `Minga.Extension.BackgroundInstall` owns the install and keeps each install's output, capped, which it publishes in numbered chunks as `:extension_install_output`; `MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow` seeds the drawer from `BackgroundInstall.output/2`, applies the chunks after it as cleaned, numbered lines (at most 10,000, oldest dropped first), keeps the failing line and selection in step with the install's state, and a retry gives the drawer a new offer so the next run's output starts on a clean page. The drawer is not a buffer: `y` copies the selected line and there is no search.
 
 Because the model carries character offsets, not pixel positions, the same model drives both monospaced and variable-width font rendering in GUI frontends: a monospaced frontend multiplies by cell width; a proportional frontend measures preceding characters to find the pixel X. The `measure_text` opcode handles the cases where the BEAM needs the frontend to measure precise display widths.
 
@@ -1256,6 +1263,7 @@ The lifecycle order is explicit and owned rather than inferred from registry sna
 | Explicit stop or source disable | `Minga.Extension.Instance` | publish `:stopping`; quiesce and drain leases while Editor effect cancellation runs; run unload callbacks; close unload admission; terminate the runtime child; remove contributions and callback registrations once; publish `:stopped`; acknowledge waiters |
 | Terminal runtime exit | `Minga.Extension.Instance` | interpret the declared restart policy; either start one replacement child and publish it, or run the same quiesce, finalization, cleanup, and terminal publication order with distinct normal-exit or crash diagnostics |
 | Config reload | `MingaEditor.EffectScheduler`, then `Minga.Config.Loader` | serialize one typed reload effect; reject changed user-module or extension source; ask every Instance to stop unless its code is in use, which leaves a busy extension running; reset config-owned registries; re-evaluate data declarations without recompiling resident modules; ask the same Instances to start from admitted artifacts and the busy ones to register their reset commands, keybindings and options again; apply one Editor outcome |
+| Background install | `Minga.Config.Loader`, then `Minga.Extension.BackgroundInstall` | at startup the loader lists the declared extensions that are not on disk yet (`Minga.Extension.InstallPlan`: every Hex extension when Mix's install of the Hex set is missing, a Git extension while its checkout is missing), leaves them declared but not started, and seals the artifact generation with their sources reserved, so the first frame never waits on the network; once the services are up, `BackgroundInstall` installs them one batch at a time (all Hex extensions together, then each Git extension), reads Mix's step lines as stages, keeps each install's output for the Show output drawer, and starts each extension through `Minga.Extension.Supervisor.activate/4` as soon as it is on disk; every change is published as `:extension_install_changed`, which the editor turns into the modeline's Installing chip, the stage rows of `SPC h e l` and a failure card |
 | Git update and rollback | `Minga.Extension.Updater` | stage the accepted checkout for the next OS process; restore the previous checkout if staging fails; emit restart-required state; never stop, compile, or replace the active artifact |
 
 `Minga.Extension.ContributionCleanup` is the only upward-dependency seam for source cleanup. It removes core registries directly and invokes registered higher-layer cleanup callbacks without enumerating extension manifests a second time. `MingaEditor.Extension.SourceFinalizer` is retained only as that layer-safe Editor endpoint adapter. It owns no lifecycle state: the Instance owns correlation and ordering, while the adapter casts a request to the Editor, waits outside the Instance mailbox, and returns the acknowledgement to the Instance-owned bounded transition worker.

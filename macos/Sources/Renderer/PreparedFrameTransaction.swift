@@ -36,7 +36,7 @@ package extension GUIFrameImpact {
         case .guiNotifications, .guiExtensionRuntime, .protocolError:
             return .windowOverlay
 
-        case .guiEditTimeline, .guiDiagnosticsDrawer, .guiQuickfixDrawer:
+        case .guiEditTimeline, .guiDiagnosticsDrawer, .guiQuickfixDrawer, .guiInstallOutputDrawer:
             return .shell
 
         case .guiAgentChat, .guiEmptyState:
@@ -366,6 +366,8 @@ struct PreparedFrameTransactionBuilder {
     private var transcriptAccountingCounters = AgentTranscriptAccountingCounters()
     private var stagingWeight = FrameResourceWeight()
     private var rejection: PreparedFrameRejection?
+    /// The Show output lines the frontend will hold once the commands staged so far apply.
+    private var workingInstallOutput: InstallOutputCursor
     private let stagingLimit: FrameResourceWeight
     private let residentLimit: FrameResourceWeight
 
@@ -382,6 +384,7 @@ struct PreparedFrameTransactionBuilder {
         committedTranscript: AgentTranscriptSnapshot,
         committedPeek: Wire.SubagentPeek = .empty,
         committedPeekTranscript: AgentTranscriptSnapshot = .empty,
+        committedInstallOutput: InstallOutputCursor = .hidden,
         stagingLimit: FrameResourceWeight = FrameResourcePolicy.default.staging.weight,
         residentLimit: FrameResourceWeight = FrameResourcePolicy.default.resident.weightPerWindow
     ) {
@@ -409,6 +412,7 @@ struct PreparedFrameTransactionBuilder {
             self.changedPeek = .empty
             self.changedPeekTranscript = .empty
         }
+        self.workingInstallOutput = committedInstallOutput
         self.stagingLimit = stagingLimit
         self.residentLimit = residentLimit
 
@@ -600,6 +604,15 @@ struct PreparedFrameTransactionBuilder {
                 mode: mode, epoch: epoch, truncated: truncated,
                 trimFront: Int(trimFront), baseCount: Int(baseCount), messages: messages, child: true
             )
+
+        case .guiInstallOutputDrawer(let drawer):
+            // An append for another offer, or one that does not continue the held lines, is malformed (0xBA).
+            guard let next = workingInstallOutput.applying(drawer) else {
+                rejection = .decodeFailure(frameSeq: frameSeq)
+                return
+            }
+            workingInstallOutput = next
+            stageAppending(command, weight: resourceWeight, domain: .chrome)
 
         case .guiOutputDrawer, .guiExtensionRuntime, .guiDiagnosticsDrawer, .guiQuickfixDrawer:
             // Appends, upserts and same-offer retains depend on earlier payloads in the frame.
@@ -1126,6 +1139,7 @@ private extension RenderCommand {
         case .guiFileLocationAction: 73
         case .guiDiagnosticsDrawer: 74
         case .guiQuickfixDrawer: 75
+        case .guiInstallOutputDrawer: 80
         case .guiDropResult: 78
         case .resetProbe: 79
         }

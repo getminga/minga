@@ -261,6 +261,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :gui_config_state,
                :highlighting,
                :home_tasks,
+               :install_output_drawer,
                :keymap_server,
                :last_input_seq,
                :layout,

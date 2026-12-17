@@ -325,6 +325,7 @@ pub enum SegmentIcon {
     Indent,
     MergeConflict,
     Results,
+    Package,
 }
 
 impl SegmentIcon {
@@ -345,6 +346,7 @@ impl SegmentIcon {
             "indent" => Some(SegmentIcon::Indent),
             "merge_conflict" => Some(SegmentIcon::MergeConflict),
             "results" => Some(SegmentIcon::Results),
+            "package" => Some(SegmentIcon::Package),
             _ => None,
         }
     }
@@ -1280,6 +1282,21 @@ fn draw_segment_icon(cr: &cairo::Context, icon: SegmentIcon) {
                 cr.line_to(14.0, y);
                 let _ = cr.stroke();
             }
+        }
+        SegmentIcon::Package => {
+            // A closed box seen from above the front edge: lid, body and the tape across the lid.
+            cr.set_line_width(1.4);
+            cr.move_to(2.0, 5.0);
+            cr.line_to(4.5, 2.0);
+            cr.line_to(11.5, 2.0);
+            cr.line_to(14.0, 5.0);
+            cr.close_path();
+            let _ = cr.stroke();
+            cr.rectangle(2.0, 5.0, 12.0, 9.0);
+            let _ = cr.stroke();
+            cr.move_to(8.0, 2.0);
+            cr.line_to(8.0, 8.0);
+            let _ = cr.stroke();
         }
     }
 }
@@ -2469,7 +2486,7 @@ mod tests {
     }
 
     #[test]
-    fn all_15_icons_resolve_and_color_roles_match_spec() {
+    fn all_16_icons_resolve_and_color_roles_match_spec() {
         let expected = [
             ("file", IconColorKind::Role(ColorRole::TextMuted)),
             ("minga", IconColorKind::Role(ColorRole::TextMuted)),
@@ -2489,6 +2506,7 @@ mod tests {
             ("indent", IconColorKind::Role(ColorRole::TextMuted)),
             ("merge_conflict", IconColorKind::Role(ColorRole::TextMuted)),
             ("results", IconColorKind::Role(ColorRole::TextMuted)),
+            ("package", IconColorKind::Role(ColorRole::TextMuted)),
         ];
         for (name, color) in expected {
             let icon = SegmentIcon::from_name(name).expect("known icon");

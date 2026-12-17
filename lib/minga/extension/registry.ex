@@ -15,8 +15,8 @@ defmodule Minga.Extension.Registry do
   @typedoc "Registry entry for a single extension."
   @type entry :: Entry.t()
 
-  @typedoc "Internal state: extension name → entry."
-  @type state :: %{atom() => entry()}
+  @typedoc "Internal state: extension name to entry, and the names newest first, the reverse of the order the config declared them."
+  @type state :: %{entries: %{atom() => entry()}, order: [atom()]}
 
   # ── Client API ──────────────────────────────────────────────────────────────
 
@@ -24,7 +24,7 @@ defmodule Minga.Extension.Registry do
   @spec start_link(keyword()) :: Agent.on_start()
   def start_link(opts \\ []) do
     {name, _opts} = Keyword.pop(opts, :name, __MODULE__)
-    Agent.start_link(fn -> %{} end, name: name)
+    Agent.start_link(fn -> empty() end, name: name)
   end
 
   @doc """
@@ -40,7 +40,7 @@ defmodule Minga.Extension.Registry do
 
   def register(server, name, path, config)
       when is_atom(name) and is_binary(path) and is_list(config) do
-    Agent.update(server, &Map.put(&1, name, Entry.from_path(path, config)))
+    Agent.update(server, &declare(&1, name, Entry.from_path(path, config)))
   end
 
   @doc """
@@ -56,7 +56,7 @@ defmodule Minga.Extension.Registry do
 
   def register_module(server, name, module, config)
       when is_atom(name) and is_atom(module) and is_list(config) do
-    Agent.update(server, &Map.put(&1, name, Entry.from_module(module, config)))
+    Agent.update(server, &declare(&1, name, Entry.from_module(module, config)))
   end
 
   @doc """
@@ -71,7 +71,7 @@ defmodule Minga.Extension.Registry do
 
   def register_git(server, name, url, opts)
       when is_atom(name) and is_binary(url) and is_list(opts) do
-    Agent.update(server, &Map.put(&1, name, Entry.from_git(url, opts)))
+    Agent.update(server, &declare(&1, name, Entry.from_git(url, opts)))
   end
 
   @doc """
@@ -87,7 +87,7 @@ defmodule Minga.Extension.Registry do
   def register_hex(server, name, package, opts)
       when is_atom(name) and is_binary(package) and is_list(opts) do
     case resolve_hex_app(name, package, opts) do
-      {:ok, app} -> Agent.update(server, &Map.put(&1, name, Entry.from_hex(package, app, opts)))
+      {:ok, app} -> Agent.update(server, &declare(&1, name, Entry.from_hex(package, app, opts)))
       {:error, reason} -> {:error, reason}
     end
   end
@@ -116,7 +116,9 @@ defmodule Minga.Extension.Registry do
   def unregister(name) when is_atom(name), do: unregister(__MODULE__, name)
 
   def unregister(server, name) when is_atom(name) do
-    Agent.update(server, &Map.delete(&1, name))
+    Agent.update(server, fn %{entries: entries, order: order} ->
+      %{entries: Map.delete(entries, name), order: List.delete(order, name)}
+    end)
   end
 
   @doc "Returns all registered extensions as a list of `{name, entry}` tuples."
@@ -125,7 +127,18 @@ defmodule Minga.Extension.Registry do
   def all, do: all(__MODULE__)
 
   def all(server) do
-    Agent.get(server, &Map.to_list(&1))
+    Agent.get(server, &Map.to_list(&1.entries))
+  end
+
+  @doc "Returns all registered extensions as `{name, entry}` tuples in the order the config declared them."
+  @spec in_config_order() :: [{atom(), entry()}]
+  @spec in_config_order(GenServer.server()) :: [{atom(), entry()}]
+  def in_config_order, do: in_config_order(__MODULE__)
+
+  def in_config_order(server) do
+    Agent.get(server, fn %{entries: entries, order: order} ->
+      for name <- Enum.reverse(order), do: {name, Map.fetch!(entries, name)}
+    end)
   end
 
   @doc "Returns the entry for a single extension, or `:error` if not registered."
@@ -134,7 +147,7 @@ defmodule Minga.Extension.Registry do
   def get(name) when is_atom(name), do: get(__MODULE__, name)
 
   def get(server, name) when is_atom(name) do
-    Agent.get(server, &Map.fetch(&1, name))
+    Agent.get(server, &Map.fetch(&1.entries, name))
   end
 
   @doc "Updates an existing declaration or reports that projection authority disappeared."
@@ -158,8 +171,8 @@ defmodule Minga.Extension.Registry do
 
   def update_entry(server, name, fun) when is_atom(name) and is_function(fun, 1) do
     Agent.get_and_update(server, fn state ->
-      case Map.fetch(state, name) do
-        {:ok, entry} -> {:ok, Map.put(state, name, fun.(entry))}
+      case Map.fetch(state.entries, name) do
+        {:ok, entry} -> {:ok, put_in(state.entries[name], fun.(entry))}
         :error -> {{:error, {:extension_not_declared, name}}, state}
       end
     end)
@@ -168,10 +181,10 @@ defmodule Minga.Extension.Registry do
   @spec apply_updates(state(), atom(), keyword()) ::
           {:ok | {:error, {:extension_not_declared, atom()}}, state()}
   defp apply_updates(state, name, updates) do
-    case Map.fetch(state, name) do
+    case Map.fetch(state.entries, name) do
       {:ok, entry} ->
         updated = struct!(entry, updates)
-        {:ok, Map.put(state, name, updated)}
+        {:ok, put_in(state.entries[name], updated)}
 
       :error ->
         {{:error, {:extension_not_declared, name}}, state}
@@ -185,12 +198,24 @@ defmodule Minga.Extension.Registry do
   """
   @spec restore_entries(GenServer.server(), [{atom(), entry()}]) :: :ok
   def restore_entries(server, entries) when is_list(entries) do
-    Agent.update(server, &Map.merge(&1, Map.new(entries)))
+    Agent.update(server, fn state ->
+      Enum.reduce(entries, state, fn {name, entry}, acc -> declare(acc, name, entry) end)
+    end)
   end
 
   @doc "Removes all registered extensions."
   @spec reset() :: :ok
   @spec reset(GenServer.server()) :: :ok
   def reset, do: reset(__MODULE__)
-  def reset(server), do: Agent.update(server, fn _ -> %{} end)
+  def reset(server), do: Agent.update(server, fn _ -> empty() end)
+
+  @spec empty() :: state()
+  defp empty, do: %{entries: %{}, order: []}
+
+  # A name declared again keeps its place; a new name goes last.
+  @spec declare(state(), atom(), entry()) :: state()
+  defp declare(%{entries: entries, order: order}, name, entry) do
+    order = if Map.has_key?(entries, name), do: order, else: [name | order]
+    %{entries: Map.put(entries, name, entry), order: order}
+  end
 end

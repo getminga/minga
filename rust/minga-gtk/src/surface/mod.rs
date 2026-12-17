@@ -14,8 +14,10 @@ pub mod drawers;
 pub mod editor;
 pub mod fallback;
 pub mod file_tree;
+pub mod install_output_drawer;
 pub mod minibuffer;
 pub mod modeline;
+pub mod notification_layout;
 pub mod notifications;
 pub mod output_drawer;
 pub mod pane_header;
@@ -92,7 +94,7 @@ impl SurfacePlacement for SurfaceKind {
             K::AgentChat | K::TaskReview | K::AgentHelp | K::SubagentPeek => over(A::Fill, A::Fill),
             K::AgentQueue | K::Extension => over(A::End, A::Fill),
             K::DiagnosticsDrawer | K::QuickfixDrawer | K::Minibuffer => over(A::Fill, A::End),
-            K::TasksDrawer | K::OutputDrawer => Placement::Drawer,
+            K::TasksDrawer | K::OutputDrawer | K::InstallOutputDrawer => Placement::Drawer,
             // Notifications supply a clamped rectangle to the overlay itself.
             K::Notifications => over(A::Fill, A::Fill),
             K::Hover | K::SignatureHelp | K::FloatPopup | K::Completion => {
@@ -116,6 +118,19 @@ mod tests {
                 valign: gtk::Align::Fill,
             }
         );
+    }
+
+    #[test]
+    fn bottom_drawers_end_the_pane_the_notification_stack_sits_in() {
+        // The stack is an overlay on the editor pane, which a split drawer ends, so an error card stands above an open
+        // install output drawer and never covers its footer.
+        for kind in [
+            SurfaceKind::InstallOutputDrawer,
+            SurfaceKind::OutputDrawer,
+            SurfaceKind::TasksDrawer,
+        ] {
+            assert_eq!(kind.placement(), Placement::Drawer, "{}", kind.name());
+        }
     }
 
     #[test]

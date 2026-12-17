@@ -233,6 +233,11 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
                 return .invalidPayload("Quickfix actions need a displayed list and visits need a row")
             }
             return nil
+        case .installOutputDrawerAction(let offer, let kind, let line):
+            guard offer != 0, kind <= 2, (kind == 2) == (line != 0) else {
+                return .invalidPayload("Show output actions need a displayed run and a line to select")
+            }
+            return nil
         case .outputDrawerAction(let offer, let stream, let intent):
             guard offer != 0, stream != 0 else {
                 return .invalidPayload("Output actions need a displayed offer and stream")

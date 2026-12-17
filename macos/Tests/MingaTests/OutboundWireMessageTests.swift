@@ -23,7 +23,7 @@ struct OutboundWireMessageTests {
         case operationNativeResult, nativePresentationObservation, applicationQuitRequest, applicationQuitDecision, fileDialogResult
         case mouse, editorText, textPresentationState, agentPromptFit, agentPromptScroll, scrollBatch, horizontalPan, inputBarrier
         case paste, textCommit, log, emptyStateActivate, tasksDrawerAction, tasksDrawerKey, taskReviewAction, diagnosticsDrawerAction
-        case quickfixDrawerAction, outputDrawerAction, agentNotificationOpen, hoverOpen, hoverFocus, pickerQueryChanged, pickerItemActivate
+        case quickfixDrawerAction, installOutputDrawerAction, outputDrawerAction, agentNotificationOpen, hoverOpen, hoverFocus, pickerQueryChanged, pickerItemActivate
         case actMenuAction, actMenuKey, actMenuFilterText, actMenuTarget, reviewRibbonAct, pickerFit, fileTreeEditConfirm, fileTreeEditCancel
         case fileTreeDrop, fileTreeCollapseAll, fileTreeRefresh, semanticItemActivate, togglePanel, extensionAction, systemWillSleep
         case systemDidWake, systemWillUnmount, powerThermalState, commandCopy, commandCut, agentToolApproval, agentToolToggle
@@ -69,6 +69,7 @@ struct OutboundWireMessageTests {
             case .taskReviewAction: self = .taskReviewAction
             case .diagnosticsDrawerAction: self = .diagnosticsDrawerAction
             case .quickfixDrawerAction: self = .quickfixDrawerAction
+            case .installOutputDrawerAction: self = .installOutputDrawerAction
             case .outputDrawerAction: self = .outputDrawerAction
             case .agentNotificationOpen: self = .agentNotificationOpen
             case .hoverOpen: self = .hoverOpen
@@ -235,6 +236,9 @@ struct OutboundWireMessageTests {
         (.diagnosticsDrawerAction(offer: 3, kind: 1, row: maxU64), .fixture("gui_action.diagnostics_drawer_action.visit")),
         (.diagnosticsDrawerAction(offer: 3, kind: 4, row: 0), .fixture("gui_action.diagnostics_drawer_action.lsp_info")),
         (.quickfixDrawerAction(offer: 3, kind: 1, row: 1), .fixture("gui_action.quickfix_drawer_action.visit")),
+        (.installOutputDrawerAction(offer: 7, kind: 0, line: 0), .fixture("gui_action.install_output_drawer_action.close")),
+        (.installOutputDrawerAction(offer: 7, kind: 1, line: 0), .fixture("gui_action.install_output_drawer_action.retry")),
+        (.installOutputDrawerAction(offer: 7, kind: 2, line: 4), .fixture("gui_action.install_output_drawer_action.select")),
         (.outputDrawerAction(offer: 9, streamInstance: 2, intent: .close), .fixture("gui_action.output_drawer_action.close")),
         (.outputDrawerAction(offer: 9, streamInstance: 2, intent: .visit(7)), .fixture("gui_action.output_drawer_action.visit")),
         (.outputDrawerAction(offer: 9, streamInstance: 2, intent: .toggleLevel(3)), .fixture("gui_action.output_drawer_action.toggle_level")),

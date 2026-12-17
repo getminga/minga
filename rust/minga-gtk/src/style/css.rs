@@ -58,6 +58,7 @@ pub fn rules() -> String {
     css.push_str(&agent_wave4c());
     css.push_str(&tasks_drawer());
     css.push_str(&output_drawer());
+    css.push_str(&install_output_drawer());
     css.push_str(&task_review());
     css.push_str(&pane_header());
     css.push_str(&act_menu());
@@ -93,8 +94,16 @@ box, grid, overlay, scrolledwindow, viewport {{ background-color: transparent; }
 }
 
 fn notifications() -> String {
-    let (lg, md, xs, hairline) = (spacing::LG, spacing::MD, spacing::XS, spacing::HAIRLINE);
+    let (lg, md, sm, xs, hairline) = (
+        spacing::LG,
+        spacing::MD,
+        spacing::SM,
+        spacing::XS,
+        spacing::HAIRLINE,
+    );
     let (card_radius, action_radius) = (radius::LG, radius::SM);
+    // The error card's button chips are 24 pt tall (docs/design/anatomy.md, "Error card").
+    let chip_height = 24;
     format!(
         "
 .minga-notification {{
@@ -128,6 +137,22 @@ button.minga-notification-action {{
   background: alpha(@minga_focus, 0.14);
 }}
 button.minga-notification-action:hover {{ background: alpha(@minga_focus, 0.24); }}
+.minga-notification-reason {{ color: @minga_text_muted; }}
+separator.minga-notification-rule {{ margin: 0 -{lg}px; background: @minga_border; min-height: 1px; }}
+button.minga-notification-chip {{
+  min-height: {chip_height}px;
+  padding: 0 {sm}px;
+  border-radius: {action_radius}px;
+  background: alpha(@minga_focus, 0.14);
+}}
+button.minga-notification-chip:hover {{ background: alpha(@minga_focus, 0.24); }}
+.minga-notification-chip-label {{ color: @minga_focus; font-weight: 500; }}
+.minga-notification-keycap {{
+  padding: 0 {xs}px;
+  border-radius: {action_radius}px;
+  background: @minga_surface_bar;
+  color: @minga_text_muted;
+}}
 button.minga-notification-more {{
   padding: {xs}px {md}px;
   border: 1px solid @minga_border;
@@ -2798,6 +2823,71 @@ button.minga-output-trace:hover {{ background-color: @minga_surface; }}
         trace_bottom = md + hairline,
         trace_left = xl + drawer::ICON_WIDTH_PX + lg,
         mono_pitch = drawer::MONO_LINE_HEIGHT_PX,
+    )
+}
+
+/// Show output for one extension install (`InstallOutputDrawerView.swift`, `Batch12_errors_extension_install_failed`).
+fn install_output_drawer() -> String {
+    use metrics::list_drawer as drawer;
+
+    let (pixel, xl) = (spacing::PIXEL, spacing::XL);
+    let (body, emphasis) = (TypeStep::Body.px(), TypeStep::Emphasis.px());
+    format!(
+        "
+.minga-install-output-drawer {{ background-color: @minga_surface; box-shadow: inset 0 {pixel}px @minga_border; }}
+.minga-install-output-focused {{ box-shadow: inset 0 {pixel}px @minga_focus; }}
+.minga-install-output-header {{
+  min-height: {header_height}px;
+  padding: 0 {xl}px;
+  background-color: alpha(@minga_text, {header_fill});
+}}
+.minga-install-output-title {{ font-size: {emphasis}px; font-weight: 600; }}
+.minga-install-output-state {{ font-size: {body}px; color: @minga_text_muted; }}
+.minga-install-output-list {{ padding: {pixel}px 0; }}
+button.minga-install-output-line {{
+  min-height: {mono_pitch}px;
+  padding: 0 {xl}px;
+  border-radius: 0;
+  background-color: transparent;
+}}
+button.minga-install-output-line:hover {{ background-color: alpha(@minga_text, {row_fill}); }}
+.minga-install-output-text {{ font-family: monospace; font-size: {body}px; }}
+button.minga-install-output-line.minga-install-output-cursor {{
+  background-color: alpha(@minga_surface_raised, {selected_fill});
+}}
+button.minga-install-output-line.minga-install-output-failing {{
+  background-color: alpha(@minga_failure, {tint_fill});
+  box-shadow: inset {edge}px 0 @minga_failure;
+}}
+.minga-install-output-hints {{
+  min-height: {row_height}px;
+  padding: 0 {xl}px;
+  box-shadow: inset 0 {pixel}px alpha(@minga_text_muted, 0.2);
+}}
+.minga-install-output-footer {{ font-size: {body}px; color: @minga_text_muted; }}
+button.minga-install-output-pill {{
+  min-height: {pill_height}px;
+  padding: 0 {pill_side}px;
+  border-radius: {pill_radius}px;
+  font-size: {body}px;
+  color: @minga_text_muted;
+  background-color: transparent;
+}}
+button.minga-install-output-pill:hover {{ background-color: alpha(@minga_text, {chip_fill}); }}
+.minga-install-output-key {{ font-family: monospace; font-weight: 600; color: @minga_focus; }}
+",
+        header_height = drawer::HEADER_HEIGHT_PX,
+        header_fill = drawer::FILL_HEADER,
+        mono_pitch = drawer::MONO_LINE_HEIGHT_PX,
+        row_height = drawer::ROW_HEIGHT_PX,
+        row_fill = drawer::FILL_ROW,
+        selected_fill = drawer::FILL_SELECTED,
+        tint_fill = drawer::FILL_TINT,
+        edge = drawer::SELECTION_EDGE_WIDTH_PX,
+        pill_height = drawer::PILL_HEIGHT_PX,
+        pill_side = drawer::PILL_SIDE_PX,
+        pill_radius = radius::XL,
+        chip_fill = drawer::FILL_CHIP,
     )
 }
 

@@ -72,6 +72,9 @@
         "quickfix_drawer": {
           "rows": 27
         },
+        "install_output_drawer": {
+          "rows": 27
+        },
         "switcher_drawer": {
           "rows": 27
         },

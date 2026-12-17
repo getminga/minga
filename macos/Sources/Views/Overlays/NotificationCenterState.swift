@@ -22,7 +22,7 @@ public struct EditorNotificationAction: Identifiable, Equatable {
 
 /// Native view model for one editor notification.
 public struct EditorNotification: Identifiable, Equatable {
-    public init(id: String, level: NotificationLevel, dismissable: Bool, createdAt: Date, updatedAt: Date, title: String, body: String, source: String, actions: [EditorNotificationAction], repeatCount: Int = 1) {
+    public init(id: String, level: NotificationLevel, dismissable: Bool, createdAt: Date, updatedAt: Date, title: String, body: String, source: String, actions: [EditorNotificationAction], repeatCount: Int = 1, chipActions: Bool = false) {
         self.id = id
         self.level = level
         self.dismissable = dismissable
@@ -33,6 +33,7 @@ public struct EditorNotification: Identifiable, Equatable {
         self.source = source
         self.actions = actions
         self.repeatCount = repeatCount
+        self.chipActions = chipActions
     }
     public let id: String
     public let level: NotificationLevel
@@ -45,11 +46,13 @@ public struct EditorNotification: Identifiable, Equatable {
     public let actions: [EditorNotificationAction]
     /// How often the same failure was reported while this card showed; shown as "×3" after the title.
     public let repeatCount: Int
+    /// The card draws its actions as button chips with their short keys and has no Messages button; a click on it still opens Messages.
+    public let chipActions: Bool
 
     public var levelName: String { level.name }
 
-    /// Whether a click on the card opens Messages on its entry: only a card with a Messages action.
-    public var opensMessages: Bool { actions.contains { $0.id == EditorNotificationAction.messagesID } }
+    /// Whether a click on the card opens Messages on its entry: a card with a Messages action, or a chip card, whose Messages action the BEAM keeps off the wire.
+    public var opensMessages: Bool { chipActions || actions.contains { $0.id == EditorNotificationAction.messagesID } }
 }
 
 /// Stores the current notification stack sent by the BEAM.
@@ -73,7 +76,8 @@ public final class NotificationCenterState {
                 body: raw.body,
                 source: raw.source,
                 actions: raw.actions.map { EditorNotificationAction(id: $0.id, label: $0.label, key: $0.key) },
-                repeatCount: Int(raw.repeatCount)
+                repeatCount: Int(raw.repeatCount),
+                chipActions: raw.chipActions
             )
         }
     }

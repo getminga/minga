@@ -1375,8 +1375,8 @@ category = "gui_semantic"
 name = "gui_install_output_drawer"
 value = 0xBA
 direction = "beam_to_frontend"
-consumers = ["rust"]
-skip = { swift = "Spec only: the macOS install output drawer is not built yet", go = "The Go TUI was removed in #5639; the install output drawer is a native GUI surface" }
+consumers = ["swift", "rust"]
+skip = { go = "The Go TUI was removed in #5639; the install output drawer is a native GUI surface" }
 framing = "len32"
 
 # Sub-opcodes inside gui_action (0x07).

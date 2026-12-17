@@ -12,13 +12,13 @@ use minga_wire::outbound::{
     ApplicationQuitRequest, ApprovalDecision, ConfigValue, DiagnosticsDrawerCommand, DropTarget,
     EditorTextEvent, EvidenceBoundary, FileDialogOutcome, FontSizeAdjustment, FrameApplied,
     FrameRejected, FrontendForeground, GitFileRef, GitSection, GuiAction, HorizontalPan,
-    InlineObjectOperation, InputBarrier, KeyPress, LogMessage, MouseEvent, NativeOutcome,
-    NativePresentationObservation, OperationNativeResult, Outbound, OutputDrawerCommand,
-    PasteEvent, PresentationLifetime, QuestionActionId, QuestionIndex, QuestionStep, QueueKind,
-    QueueRow, QuickfixDrawerCommand, QuitDecision, Ready, ReadyBody, RequestKeyframe, Resize,
-    RibbonUnitKind, ScrollBatch, ScrollDirection, SemanticActivation, SpaceLeaderGesture,
-    StartRemedy, SubagentPeekAction, TaskReviewCommand, TaskReviewDecision, TasksDrawerInput,
-    TextCommit, TextPosition, TextPresentationState, WindowRefMiss,
+    InlineObjectOperation, InputBarrier, InstallOutputDrawerCommand, KeyPress, LogMessage,
+    MouseEvent, NativeOutcome, NativePresentationObservation, OperationNativeResult, Outbound,
+    OutputDrawerCommand, PasteEvent, PresentationLifetime, QuestionActionId, QuestionIndex,
+    QuestionStep, QueueKind, QueueRow, QuickfixDrawerCommand, QuitDecision, Ready, ReadyBody,
+    RequestKeyframe, Resize, RibbonUnitKind, ScrollBatch, ScrollDirection, SemanticActivation,
+    SpaceLeaderGesture, StartRemedy, SubagentPeekAction, TaskReviewCommand, TaskReviewDecision,
+    TasksDrawerInput, TextCommit, TextPosition, TextPresentationState, WindowRefMiss,
 };
 
 use crate::encode::default_macos_capabilities;
@@ -762,6 +762,16 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             command: match s.kind {
                 0 => QuickfixDrawerCommand::Close,
                 1 => QuickfixDrawerCommand::Visit { row: s.u32s[0] },
+                _ => return None,
+            },
+        },
+        // install_output_drawer_action: u64s[0] offer; kind 0 close, 1 retry, 2 select (u32s[0] line).
+        op::GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION => GuiAction::InstallOutputDrawerAction {
+            offer: s.u64s[0],
+            command: match s.kind {
+                0 => InstallOutputDrawerCommand::Close,
+                1 => InstallOutputDrawerCommand::Retry,
+                2 => InstallOutputDrawerCommand::Select { line: s.u32s[0] },
                 _ => return None,
             },
         },

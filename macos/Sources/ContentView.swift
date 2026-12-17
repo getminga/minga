@@ -564,6 +564,8 @@ public struct ContentView<EditorSurface: View>: View {
     @Environment(\.displayScale) private var displayScale
 
     @State private var rightPaneHeight: CGFloat = 600
+    /// How tall the open bottom drawers and panels stand above the status bar, as laid out, so a notification card sits above them and never covers their footer controls.
+    @State private var bottomDrawerHeight: CGFloat = 0
     @State private var workspaceWidth: CGFloat = 800
     @State private var sidebarWidth: CGFloat = SidebarSizing.defaultWidth
     @Namespace private var frontendExtensionNamespace
@@ -615,17 +617,9 @@ public struct ContentView<EditorSurface: View>: View {
         }
     }
 
+    /// Notification cards stand 18pt above whatever is open at the bottom of the editor column: any drawer (Show output, Tasks, Diagnostics, Quickfix, the picker, the output drawer) and extension bottom panels. The height is measured from layout rather than recomputed per drawer, so a resized drawer or a new one is covered too.
     private func notificationCenterBottomInset(_ input: WindowOverlayHostInput) -> CGFloat {
-        let statusBarHeight = StatusBarView.height
-        let panelHeight: CGFloat
-
-        if let drawer = input.outputDrawerState.presentation {
-            panelHeight = OutputDrawerView.height(percent: drawer.heightPercent, available: rightPaneHeight)
-        } else {
-            panelHeight = 0
-        }
-
-        return statusBarHeight + panelHeight + 18
+        StatusBarView.height + bottomDrawerHeight + 18
     }
 
     public var body: some View {
@@ -818,48 +812,62 @@ public struct ContentView<EditorSurface: View>: View {
                 sendAction: translatedAction(FrontendActionComposition.outbound)
             )
 
-            if input.pickerState.switcherVisible {
-                PickerOverlay(
-                    state: input.pickerState,
-                    sendAction: translatedAction(FrontendActionComposition.outbound),
-                    sendKey: sendPickerKey,
-                    drawerAvailableHeight: rightPaneHeight
-                )
-            } else {
-                if input.tasksDrawerState.visible {
-                    TasksDrawerView(
-                        state: input.tasksDrawerState,
+            // The drawers and bottom panels as one measured stack, so notification cards can stand above it.
+            VStack(spacing: 0) {
+                if input.pickerState.switcherVisible {
+                    PickerOverlay(
+                        state: input.pickerState,
                         sendAction: translatedAction(FrontendActionComposition.outbound),
-                        availableHeight: rightPaneHeight
+                        sendKey: sendPickerKey,
+                        drawerAvailableHeight: rightPaneHeight
                     )
+                } else {
+                    if input.tasksDrawerState.visible {
+                        TasksDrawerView(
+                            state: input.tasksDrawerState,
+                            sendAction: translatedAction(FrontendActionComposition.outbound),
+                            availableHeight: rightPaneHeight
+                        )
+                    }
+
+                    if input.diagnosticsDrawerState.drawer.offer != 0 {
+                        DiagnosticsDrawerView(
+                            state: input.diagnosticsDrawerState,
+                            sendAction: translatedAction(FrontendActionComposition.outbound),
+                            availableHeight: rightPaneHeight
+                        )
+                    }
+
+                    if input.quickfixDrawerState.drawer.offer != 0 {
+                        QuickfixDrawerView(
+                            state: input.quickfixDrawerState,
+                            sendAction: translatedAction(FrontendActionComposition.outbound),
+                            availableHeight: rightPaneHeight
+                        )
+                    }
+
+                    if input.installOutputDrawerState.drawer.offer != 0 {
+                        InstallOutputDrawerView(
+                            state: input.installOutputDrawerState,
+                            sendAction: translatedAction(FrontendActionComposition.outbound),
+                            availableHeight: rightPaneHeight
+                        )
+                    }
+
+                    if input.outputDrawerState.presentation != nil {
+                        OutputDrawerView(
+                            state: input.outputDrawerState,
+                            sendAction: translatedAction(FrontendActionComposition.outbound),
+                            availableHeight: rightPaneHeight
+                        )
+                    }
                 }
 
-                if input.diagnosticsDrawerState.drawer.offer != 0 {
-                    DiagnosticsDrawerView(
-                        state: input.diagnosticsDrawerState,
-                        sendAction: translatedAction(FrontendActionComposition.outbound),
-                        availableHeight: rightPaneHeight
-                    )
-                }
-
-                if input.quickfixDrawerState.drawer.offer != 0 {
-                    QuickfixDrawerView(
-                        state: input.quickfixDrawerState,
-                        sendAction: translatedAction(FrontendActionComposition.outbound),
-                        availableHeight: rightPaneHeight
-                    )
-                }
-
-                if input.outputDrawerState.presentation != nil {
-                    OutputDrawerView(
-                        state: input.outputDrawerState,
-                        sendAction: translatedAction(FrontendActionComposition.outbound),
-                        availableHeight: rightPaneHeight
-                    )
-                }
+                extensionBottomPanels(input)
             }
-
-            extensionBottomPanels(input)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                bottomDrawerHeight = height
+            }
 
             if input.minibufferState.visible {
                 MinibufferView(

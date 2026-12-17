@@ -3144,3 +3144,66 @@ struct AgentToolOutcomeViewTests {
         #expect(setters == captureHosts)
     }
 }
+
+// MARK: - Background extension installs
+
+@Suite("Background extension install chrome")
+@MainActor
+struct BackgroundExtensionInstallChromeTests {
+
+    @Test("The Installing chip draws a package")
+    func installingChipIcon() {
+        #expect(ModelineSegmentView.symbol(for: "package") == "shippingbox")
+    }
+
+    @Test("A chip card opens Messages on a click although it shows no Messages button")
+    func chipCardOpensMessages() {
+        let chips = EditorNotification(
+            id: "extension_install:minga_org", level: .error, dismissable: true,
+            createdAt: Date(), updatedAt: Date(), title: "minga_org failed to install",
+            body: "repo.hex.pm did not answer.", source: "Extensions",
+            actions: [
+                EditorNotificationAction(id: "retry", label: "Retry", key: "SPC ! r"),
+                EditorNotificationAction(id: "show_output", label: "Show output", key: "SPC ! o"),
+            ],
+            chipActions: true
+        )
+        let plain = EditorNotification(
+            id: "info", level: .info, dismissable: true, createdAt: Date(), updatedAt: Date(),
+            title: "Saved", body: "", source: "", actions: []
+        )
+
+        #expect(chips.opensMessages)
+        #expect(!plain.opensMessages)
+    }
+
+    @Test("Show output appends a run's lines, drops the ones below first_retained_id, and starts over on a new run")
+    func installOutputDrawerRetainsLines() {
+        func drawer(offer: UInt64, replace: Bool, first: UInt32 = 1, _ lines: [(UInt32, String)]) -> Wire.InstallOutputDrawer {
+            Wire.InstallOutputDrawer(
+                offer: offer, focused: true, name: "minga_org", stage: .compiling, stageLabel: "Compiling",
+                caption: "install output", hints: [], follow: true, selectedID: 0, markedID: 0,
+                replaceLines: replace, firstRetainedID: first,
+                lines: lines.map { Wire.InstallOutputLine(id: $0.0, text: $0.1) }
+            )
+        }
+        let state = InstallOutputDrawerState()
+
+        state.update(drawer(offer: 7, replace: true, [(1, "Resolving"), (2, "==> minga_org")]))
+        state.update(drawer(offer: 7, replace: false, [(3, "Compiling 4 files")]))
+        #expect(state.lines.map(\.text) == ["Resolving", "==> minga_org", "Compiling 4 files"])
+        #expect(state.cursor == InstallOutputCursor(offer: 7, nextLineID: 4))
+
+        state.update(drawer(offer: 7, replace: false, first: 3, [(4, "Generated minga_org app")]))
+        #expect(state.lines.map(\.id) == [3, 4])
+        #expect(state.drawer.lines.isEmpty)
+
+        state.update(drawer(offer: 8, replace: true, []))
+        #expect(state.lines.isEmpty)
+        #expect(state.cursor == InstallOutputCursor(offer: 8, nextLineID: 1))
+
+        state.hide()
+        #expect(state.drawer == .hidden)
+        #expect(state.cursor == InstallOutputCursor(offer: 0, nextLineID: 0))
+    }
+}

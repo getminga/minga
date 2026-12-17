@@ -98,6 +98,37 @@ defmodule Minga.Frontend.Adapter.GUI.ConfigStateEncoderTest do
     test "nil model emits nothing" do
       assert {nil, _caches} = ConfigStateEncoder.encode(nil, Caches.new())
     end
+
+    # Every frame carries the snapshot to the encoder. A built snapshot carries the fingerprint taken when it was
+    # built, so an unchanged frame compares two integers instead of hashing every option and keybinding again.
+    test "a built snapshot is compared by the fingerprint taken when it was built" do
+      wire = %{options: %{wrap: true}, theme_previews: [], keybindings: @sample.keybindings}
+      built = ConfigStateBuilder.from_wire(wire)
+
+      assert built.settings_fingerprint ==
+               ConfigState.settings_fingerprint(%{built | settings_fingerprint: nil})
+
+      {cmd1, caches} = ConfigStateEncoder.encode(built, Caches.new())
+      assert cmd1 != nil
+
+      # The encoder reads the recorded fingerprint, not the contents, for a snapshot that has one.
+      stale = %{built | keybindings: []}
+      assert {nil, _caches} = ConfigStateEncoder.encode(stale, caches)
+
+      rebuilt = ConfigStateBuilder.from_wire(%{wire | keybindings: []})
+      assert {cmd2, _caches} = ConfigStateEncoder.encode(rebuilt, caches)
+      assert cmd2 != nil
+    end
+
+    test "adding the leader menu records a new menu fingerprint and keeps the settings one" do
+      built = ConfigStateBuilder.from_wire(%{options: %{}, theme_previews: [], keybindings: []})
+      item = %{path: "f", label: "File", section: "", kind: :group, command: "", platform_key: ""}
+      with_menu = ConfigStateBuilder.with_leader_menu(built, [item])
+
+      assert with_menu.settings_fingerprint == built.settings_fingerprint
+      assert with_menu.menu_fingerprint == :erlang.phash2([item])
+      refute with_menu.menu_fingerprint == built.menu_fingerprint
+    end
   end
 
   defp take_options(rest, 0), do: {%{}, rest}

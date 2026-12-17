@@ -11,16 +11,24 @@ defmodule MingaEditor.State.ExtensionSurfaces do
           sidebar_registry: MingaEditor.Extension.Sidebar.table(),
           agent_semantic_ui_registry: MingaEditor.Agent.SemanticUI.Registry.table(),
           extension_panel_registry: Minga.Extension.Panel.table(),
-          extension_overlay_registry: Minga.Extension.Overlay.table()
+          extension_overlay_registry: Minga.Extension.Overlay.table(),
+          extension_registry: GenServer.server(),
+          extension_installer: GenServer.server()
         }
 
   defstruct events_registry: Minga.EventBus,
             sidebar_registry: nil,
             agent_semantic_ui_registry: MingaEditor.Agent.SemanticUI.Registry,
             extension_panel_registry: Minga.Extension.Panel,
-            extension_overlay_registry: Minga.Extension.Overlay
+            extension_overlay_registry: Minga.Extension.Overlay,
+            extension_registry: Minga.Extension.Registry,
+            extension_installer: Minga.Extension.BackgroundInstall
 
-  @doc "Creates extension registry state. Without a sidebar registry, the state has no sidebars."
+  @doc """
+  Creates extension registry state. Without a sidebar registry, the state has no sidebars.
+
+  `:extension_registry` is the `Minga.Extension.Registry` the editor lists your extensions from (`SPC h e l`), and `:extension_installer` the `Minga.Extension.BackgroundInstall` it retries installs and reads their output through; both default to the application's.
+  """
   @spec new(keyword()) :: t()
   def new(opts \\ []) do
     %__MODULE__{
@@ -31,7 +39,10 @@ defmodule MingaEditor.State.ExtensionSurfaces do
       extension_panel_registry:
         Keyword.get(opts, :extension_panel_registry, Minga.Extension.Panel),
       extension_overlay_registry:
-        Keyword.get(opts, :extension_overlay_registry, Minga.Extension.Overlay)
+        Keyword.get(opts, :extension_overlay_registry, Minga.Extension.Overlay),
+      extension_registry: Keyword.get(opts, :extension_registry, Minga.Extension.Registry),
+      extension_installer:
+        Keyword.get(opts, :extension_installer, Minga.Extension.BackgroundInstall)
     }
   end
 

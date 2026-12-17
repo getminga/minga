@@ -20,6 +20,7 @@ defmodule Minga.RenderModel.UI.FocusOwner do
           | :tasks
           | :diagnostics
           | :quickfix
+          | :install_output
           | :output
           | :queue
           | :act_menu

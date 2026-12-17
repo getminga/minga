@@ -358,6 +358,7 @@ public enum MingaSurfaceKind: UInt8, Sendable, Equatable, CaseIterable {
     case picker = 23
     case whichKey = 24
     case minibuffer = 25
+    case installOutputDrawer = 26
 
     public var bitMask: UInt32 {
         UInt32(1) << rawValue

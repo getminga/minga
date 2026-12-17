@@ -213,7 +213,7 @@ Each `task` call in the parent conversation draws one **Started** row ("Started 
 | `SPC h r` | Reload your config |
 | `SPC h t` | Pick a theme |
 | `SPC h T` | Start the interactive tutorial |
-| `SPC h e l` | List extensions |
+| `SPC h e l` | List extensions in config order, with each background install's stage; the modeline's Installing chip opens it too |
 | `SPC h e u` | Update all extensions |
 | `SPC h e U` | Update one extension |
 | `SPC q q` | Quit Minga |
@@ -522,6 +522,19 @@ Git and tests read the agent's finished writes right away. Use [agent review](#i
 
 If you used a build that kept old edits staged, `*Messages*` names the directory where they remain. Minga does not apply or delete them. [Buffer-Aware Agents](BUFFER-AWARE-AGENTS.md) explains how the live write works.
 
+## In the Show output drawer
+
+You are here after Show output on a failed install's card (`SPC ! o`), or `↩` on an extension in `SPC h e l`. The drawer at the bottom of the window shows that extension's installer output, live while the install runs. It is not a text buffer: single letters act on the drawer, leader keys still work, and there is no search.
+
+| Keys | Action |
+|------|--------|
+| `j` / `k` or the arrows | Move the selection between lines |
+| `y` | Copy the selected line |
+| `r` | Retry a failed install; the output clears and follows the new run |
+| `q` or `esc` | Close the drawer |
+
+Click a line to select it.
+
 ## In the agents drawer
 
 You are here after `SPC a l`, or after clicking the modeline's needs-you segment. The drawer at the bottom of the window lists every agent Minga is running, needs-you first, with subagents beneath the agent that started them, followed by the shell jobs and services that agent runs. A drawer that opens while an agent needs you starts on that agent, so its keys answer it at once. Nothing in the drawer takes typed text, so single letters act on the selected agent, and leader keys still work.
@@ -567,8 +580,9 @@ When something you asked for fails, such as a save or a config reload, or someth
 | `esc` in Normal mode | Dismiss the newest card |
 | `SPC b m` | Open Messages on the newest card's error and close the card |
 | The leader key shown on a button | Run that next step, such as `SPC c l r` to restart a language server |
+| `SPC !` then the letter on a button | Run that action of the newest card, such as `SPC ! r` to retry a failed extension install or `SPC ! o` to show its output; a letter the card does not show does nothing |
 
-Click the card, or its Messages button, to open Messages on that error. Click ✕ (`x` in the terminal) to dismiss a card. macOS shows the newest three cards and the terminal shows the newest one; the rest are counted in "+N more", which opens Messages.
+Click the card, or its Messages button, to open Messages on that error. A failed extension install's card has no Messages button; clicking it still opens Messages. Click ✕ (`x` in the terminal) to dismiss a card. macOS shows the newest three cards and the terminal shows the newest one; the rest are counted in "+N more", which opens Messages.
 
 | Keys | Action |
 |------|--------|

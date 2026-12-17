@@ -57,7 +57,7 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilderTest do
     # The git extension owns SPC g, so the default trie may not bind it; declared keys that are unbound are skipped.
     assert core == Enum.filter(~w(a s c g f p), &MapSet.member?(bound, &1))
     assert workspace == Enum.filter(~w(b w o t m), &MapSet.member?(bound, &1))
-    assert often == ["SPC", ",", "/", ":", ";"]
+    assert often == ["SPC", ",", "/", ":", ";", "!"]
     assert pinned_app == Enum.filter(~w(1 2 3 4 h q), &MapSet.member?(bound, &1))
     # Every bound root key is listed exactly once.
     assert Enum.sort(core ++ workspace ++ often ++ pinned_app) ==
