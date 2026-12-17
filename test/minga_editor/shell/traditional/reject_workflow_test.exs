@@ -8,15 +8,20 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   import MingaEditor.CommandStateHelpers
 
   alias Minga.Buffer
+  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.FileMutation
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Config.Options
   alias Minga.Events
   alias Minga.Session.{ReviewIndex, Swap}
   alias Minga.Test.Call
   alias Minga.Test.HandledObserver
+  alias Minga.Test.SessionContinuationProvider
   alias MingaAgent.Session, as: AgentSession
+  alias MingaAgent.SessionManager
   alias MingaAgent.SessionStore
+  alias MingaAgent.Test.ModelSelectionFixture
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Commands.Editing
   alias MingaEditor.Effect.Outcome
@@ -29,6 +34,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.{FileTree, Interaction, Session}
   alias MingaEditor.UI.Prompt.RejectTask
+  alias ReqLLM.Context
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
@@ -495,40 +501,15 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
     end
 
     test "on clean buffers still stops a running task and waits for halt before rejecting", ctx do
-      session =
-        start_supervised!(
-          {AgentSession,
-           workdir: ctx.dir,
-           provider: Minga.Test.SessionSlowMockProvider,
-           persist?: false,
-           hooks_enabled?: false,
-           session_start_hook_enabled?: false,
-           recover_interrupted_work?: false},
-          id: make_ref(),
-          restart: :temporary
-        )
-
+      session = start_slow_agent(ctx)
       assert :ok = AgentSession.send_prompt(session, "work")
-      task_id = AgentSession.session_id(session)
-      snapshot = AgentSession.editor_snapshot(session)
-      assert {^task_id, _req_id} = snapshot.stop_target
+      assert {task_id, _req_id} = turn = AgentSession.editor_snapshot(session).stop_target
 
       {path, buffer} = file_buffer(ctx, "clean.txt", "a\n")
       minga_edit(buffer, path, {:edit, [{"a", "A"}]}, task_id)
       refute Buffer.dirty?(buffer)
 
-      state = state_with([buffer])
-
-      connection =
-        state.agent_connection
-        |> AgentConnection.follow_task(session, 0, session_id: task_id)
-        |> AgentConnection.observe_task_event(
-          session,
-          {:stop_target_changed, snapshot.stop_target},
-          0
-        )
-
-      prompt = open_offer(%{state | agent_connection: connection})
+      prompt = state_with([buffer]) |> cache_turn(session, turn) |> open_offer()
       assert label(prompt) =~ "Reject all 1 change in 1 file"
 
       state = confirm_task(prompt)
@@ -539,21 +520,144 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert File.read!(path) == "a\n"
     end
 
-    test "on clean buffers halts running session even when Tasks.stoppable_task has no stop_target yet",
-         ctx do
-      session =
-        start_supervised!(
-          {AgentSession,
-           workdir: ctx.dir,
-           provider: Minga.Test.SessionSlowMockProvider,
-           persist?: false,
-           hooks_enabled?: false,
-           session_start_hook_enabled?: false,
-           recover_interrupted_work?: false},
-          id: make_ref(),
-          restart: :temporary
+    test "with an old cached turn halts the newer turn before saving and rejecting", ctx do
+      session = start_slow_agent(ctx)
+      assert :ok = AgentSession.send_prompt(session, "First turn")
+      assert {task_id, _req_id} = first_turn = AgentSession.editor_snapshot(session).stop_target
+
+      {path, buffer} = file_buffer(ctx, "stale-turn.txt", "a\nkeep\n")
+      minga_edit(buffer, path, {:edit, [{"a\n", "A\n"}]}, task_id)
+      user_edit(buffer, {1, 0}, "local ")
+      state = state_with([buffer]) |> cache_turn(session, first_turn)
+
+      assert :ok = AgentSession.stop_turn(session, first_turn)
+      assert :ok = AgentSession.send_prompt(session, "Second turn")
+      current_turn = AgentSession.editor_snapshot(session).stop_target
+      assert {^task_id, _req_id} = current_turn
+      assert current_turn != first_turn
+      assert {session, first_turn} == Tasks.stoppable_task(state.agent_connection.tasks, task_id)
+      assert {session, current_turn} == CancellationGate.running_task_turn(task_id)
+
+      prompt = open_offer(state)
+      assert label(prompt) =~ "Save 1 file, then reject"
+      state = confirm_task(prompt)
+
+      assert %{status: :stopped, stop_target: nil, continue_target: ^current_turn} =
+               AgentSession.editor_snapshot(session)
+
+      assert NoticeWorkflow.message(state) == "Rejected 1 change"
+      assert {:error, :stopped} = mutate(buffer, path, {:edit, [{"a\n", "LATE\n"}]}, task_id)
+      assert File.read!(path) == "a\nlocal keep\n"
+    end
+
+    test "refuses to save or reject while compaction holds a queued turn", ctx do
+      options = start_supervised!({Options, name: nil})
+      assert {:ok, 150} = Options.set(options, :agent_compaction_keep_recent_tokens, 150)
+      assert {:ok, 200} = Options.set(options, :agent_compaction_reserve_tokens, 200)
+      supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
+      manager = start_supervised!({SessionManager, name: nil, session_supervisor: supervisor})
+
+      assert {:ok, task_id, session} =
+               SessionManager.start_session(manager,
+                 workdir: ctx.dir,
+                 provider: SessionContinuationProvider,
+                 provider_opts: [test_pid: self(), summary: :hold],
+                 options_server: options,
+                 persist?: false,
+                 hooks_enabled?: false,
+                 session_start_hook_enabled?: false
+               )
+
+      :ok = AgentSession.subscribe(session)
+      provider = AgentSession.get_provider(session)
+      answer = Context.assistant(String.duplicate("context ", 400))
+      assert :ok = AgentSession.send_prompt(session, "Earlier work")
+      assert_receive {:continuation_request, earlier}
+      complete_turn(provider, earlier, answer)
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      assert :ok = AgentSession.send_prompt(session, "Current work")
+      assert_receive {:continuation_request, current}
+      assert {^task_id, _req_id} = turn = AgentSession.editor_snapshot(session).stop_target
+      assert {:queued, :follow_up} = AgentSession.queue_follow_up(session, "Queued work")
+
+      selection =
+        ModelSelectionFixture.selection(
+          limits: %{context: 1_200, input: nil, output: 1_000, request_output: 1_000}
         )
 
+      Call.replace_state(session, &%{&1 | model_selection: selection})
+
+      {path, buffer} = file_buffer(ctx, "compacting-turn.txt", "a\nkeep\n")
+      minga_edit(buffer, path, {:edit, [{"a\n", "A\n"}]}, task_id)
+      user_edit(buffer, {1, 0}, "local ")
+      state = put_in(state_with([buffer]).agent_connection.session_manager, manager)
+      prompt = state |> cache_turn(session, turn) |> open_offer()
+      assert label(prompt) =~ "Save 1 file, then reject"
+
+      complete_turn(provider, current, answer)
+      assert_receive {:summary_held, worker}
+      assert %{stop_target: nil} = AgentSession.editor_snapshot(session)
+      assert CancellationGate.running_task_turn(task_id) == nil
+
+      refused = confirm_task(prompt)
+      assert NoticeWorkflow.message(refused) =~ "Nothing rejected: couldn't confirm"
+      assert File.read!(path) == "A\nkeep\n"
+      assert Buffer.content(buffer) == "A\nlocal keep\n"
+
+      # An editor with no cached target must also refuse while the same session can resume.
+      uncached = put_in(refused.agent_connection.tasks, state.agent_connection.tasks)
+      refused = uncached |> open_offer() |> confirm_task()
+      assert NoticeWorkflow.message(refused) =~ "Nothing rejected: couldn't confirm"
+      assert File.read!(path) == "A\nkeep\n"
+      assert Buffer.dirty?(buffer)
+
+      # Pause between the manager recording shutdown and the supervisor stopping the session.
+      :ok = :sys.suspend(supervisor)
+      stop = Task.async(fn -> SessionManager.stop_session(manager, task_id) end)
+
+      try do
+        HandledObserver.await(manager, &get_in(&1.sessions, [task_id, :stop_pending?]))
+        assert {:error, :not_found} = SessionManager.get_session(manager, task_id)
+
+        pending = refused |> open_offer() |> confirm_task()
+        assert NoticeWorkflow.message(pending) =~ "Nothing rejected: couldn't confirm"
+        assert File.read!(path) == "A\nkeep\n"
+        assert Buffer.dirty?(buffer)
+
+        send(worker, {:release_summary, "Earlier work summarized"})
+        assert_receive {:summary_held, ^worker}
+        send(worker, {:release_summary, "Current turn summarized"})
+        assert_receive {:continuation_request, queued}
+        assert Context.user("Queued work") in queued.messages
+      after
+        :ok = :sys.resume(supervisor)
+      end
+
+      assert :ok = Task.await(stop, wait_timeout())
+    end
+
+    test "rejects normally when the cached turn has already stopped", ctx do
+      session = start_slow_agent(ctx)
+      assert :ok = AgentSession.send_prompt(session, "work")
+      assert {task_id, _req_id} = turn = AgentSession.editor_snapshot(session).stop_target
+
+      {path, buffer} = file_buffer(ctx, "already-stopped.txt", "a\n")
+      minga_edit(buffer, path, {:edit, [{"a", "A"}]}, task_id)
+      prompt = state_with([buffer]) |> cache_turn(session, turn) |> open_offer()
+
+      assert :ok = AgentSession.stop_turn(session, turn)
+      state = confirm_task(prompt)
+
+      assert AgentSession.status(session) == :stopped
+      assert NoticeWorkflow.message(state) == "Rejected 1 change"
+      assert {:error, :stopped} = mutate(buffer, path, {:edit, [{"a", "LATE"}]}, task_id)
+      assert File.read!(path) == "a\n"
+    end
+
+    test "on clean buffers halts running session even when Tasks.stoppable_task has no stop_target yet",
+         ctx do
+      session = start_slow_agent(ctx)
       assert :ok = AgentSession.send_prompt(session, "work")
       task_id = AgentSession.session_id(session)
       {path, buffer} = file_buffer(ctx, "clean-unobserved.txt", "a\n")
@@ -571,6 +675,34 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert {:error, :stopped} = mutate(buffer, path, {:edit, [{"a", "LATE"}]}, task_id)
       assert File.read!(path) == "a\n"
     end
+  end
+
+  defp complete_turn(provider, request, answer) do
+    messages = Enum.concat(request.messages, [answer])
+    assert :ok = SessionContinuationProvider.complete(provider, request, messages)
+  end
+
+  defp start_slow_agent(ctx) do
+    start_supervised!(
+      {AgentSession,
+       workdir: ctx.dir,
+       provider: Minga.Test.SessionSlowMockProvider,
+       persist?: false,
+       hooks_enabled?: false,
+       session_start_hook_enabled?: false,
+       recover_interrupted_work?: false},
+      id: make_ref(),
+      restart: :temporary
+    )
+  end
+
+  defp cache_turn(state, session, {task_id, _} = turn) do
+    connection =
+      state.agent_connection
+      |> AgentConnection.follow_task(session, 0, session_id: task_id)
+      |> AgentConnection.observe_task_event(session, {:stop_target_changed, turn}, 0)
+
+    %{state | agent_connection: connection}
   end
 
   defp fake_formatting_client(parent) do

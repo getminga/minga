@@ -296,6 +296,8 @@ defmodule Minga.Buffer.CancellationGate do
   @spec clear_inactive_turn(pid(), String.t(), turn_target() | nil) :: :ok
   defp clear_inactive_turn(session_pid, session_id, prev_target) do
     :ets.delete(@turn_table, {:session_pid, session_pid})
+    # The stop flag can outlive the turn to refuse late edits, but it is no longer a stop target.
+    :ets.match_delete(@turn_table, {{:task_session, session_id}, {session_pid, :_, :_}})
     clear_turn_target(session_id, prev_target)
   end
 
@@ -322,7 +324,6 @@ defmodule Minga.Buffer.CancellationGate do
     case :ets.lookup(@turn_table, {:task_turn, session_id}) do
       [{{:task_turn, ^session_id}, {^target, _gate}}] ->
         :ets.delete(@turn_table, {:task_turn, session_id})
-        :ets.delete(@turn_table, {:task_session, session_id})
 
       _ ->
         :ok

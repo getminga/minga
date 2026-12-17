@@ -447,6 +447,11 @@ defmodule MingaAgent.Session do
     GenServer.call(session, {:stop_turn, target}, :infinity)
   end
 
+  @doc "Confirms this conversation has neither a running turn nor work that can resume it automatically."
+  @spec halted_for_id?(GenServer.server(), String.t()) :: boolean()
+  def halted_for_id?(session, session_id) when is_binary(session_id),
+    do: GenServer.call(session, {:halted_for_id?, session_id})
+
   @doc "Starts `stop_turn/2` without blocking the caller; the reply is its answer, or the Session's exit."
   @spec request_stop_turn(pid(), {String.t(), String.t()}) :: :gen_server.request_id()
   def request_stop_turn(session, {_, _} = target)
@@ -2644,6 +2649,9 @@ defmodule MingaAgent.Session do
 
   defp session_call({:stop_turn, _target}, _from, state),
     do: {:reply, {:error, :stale_turn}, state}
+
+  defp session_call({:halted_for_id?, session_id}, _from, state),
+    do: {:reply, state.session_id == session_id and not abortable_turn?(state), state}
 
   defp session_call({:continue_stopped, {_, _} = target}, {caller, _tag}, state)
        when node(caller) == node(),

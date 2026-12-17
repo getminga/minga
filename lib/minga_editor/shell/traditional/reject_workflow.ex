@@ -16,6 +16,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   alias Minga.Core.Plural
   alias Minga.Session.ReviewIndex
   alias MingaAgent.Session, as: AgentSession
+  alias MingaAgent.SessionManager
   alias MingaAgent.SessionStore
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Commands.BufferManagement
@@ -334,8 +335,16 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   @spec confirm_task(EditorState.t(), task_context()) :: EditorState.t()
   def confirm_task(state, context) do
     if origin(state) == context.origin and current_offer?(context.offer) do
-      stop_running(state, context.task)
-      save_next(state, context)
+      case stop_running(state, context.task) do
+        :ok ->
+          save_next(state, context)
+
+        {:error, _reason} ->
+          NoticeWorkflow.publish(
+            state,
+            "Nothing rejected: couldn't confirm the agent stopped. Run SPC a u again."
+          )
+      end
     else
       NoticeWorkflow.publish(state, "Nothing rejected: the changes moved; run SPC a u again.")
     end
@@ -469,26 +478,71 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   defp index_files(root) when is_binary(root), do: ReviewIndex.project_files(root)
   defp index_files(nil), do: []
 
-  # The task stops before anything is saved or rejected, so it cannot write a file the reject has already passed.
-  # The stop returns once the turn's tool workers are gone and its parked edits dropped, which is the halt the reject
-  # waits for (ADR-0012, decision 6).
-  @spec stop_running(EditorState.t(), Minga.Buffer.UndoHistory.task()) :: :ok
+  # The task must halt before anything is saved or rejected (ADR-0012, decision 6).
+  @typep halt_result :: :ok | {:error, :stale_turn | :stop_unconfirmed}
+  @spec stop_running(EditorState.t(), Minga.Buffer.UndoHistory.task()) :: halt_result()
   defp stop_running(state, {:minga, id}) when is_binary(id) do
     case Tasks.stoppable_task(state.agent_connection.tasks, id) ||
            CancellationGate.running_task_turn(id) do
-      {session, target} ->
-        # minga:allow-blocking — SPC a u's y must not reject until the task has halted (ADR-0012, decision 6).
-        _stopped = AgentSession.stop_turn(session, target)
-        :ok
+      {session, _} = turn ->
+        case halt_turn(turn) do
+          {:error, :stale_turn} when node(session) == node() -> retry_halt(state, id, session)
+          result -> result
+        end
 
       nil ->
-        :ok
+        confirm_registered_halt(state, id, nil)
     end
   catch
-    :exit, _reason -> :ok
+    :exit, _reason -> {:error, :stop_unconfirmed}
   end
 
   defp stop_running(_state, _untasked), do: :ok
+
+  @spec retry_halt(EditorState.t(), String.t(), pid()) :: halt_result()
+  defp retry_halt(state, id, session) do
+    case CancellationGate.running_task_turn(id) do
+      nil -> confirm_registered_halt(state, id, session)
+      current_turn -> halt_turn(current_turn)
+    end
+  end
+
+  @spec confirm_registered_halt(EditorState.t(), String.t(), pid() | nil) :: halt_result()
+  defp confirm_registered_halt(state, id, previous_session) do
+    # minga:allow-blocking — A turn can lose its target while compaction or shutdown holds unsettled work.
+    case SessionManager.session_for_halt(state.agent_connection.session_manager, id) do
+      {:ok, session} -> confirm_session_halt(session, id)
+      {:error, :not_found} -> confirm_previous_halt(previous_session, id)
+      {:error, :unsettled} -> {:error, :stop_unconfirmed}
+    end
+  end
+
+  @spec confirm_previous_halt(pid() | nil, String.t()) :: halt_result()
+  defp confirm_previous_halt(nil, _id), do: :ok
+
+  defp confirm_previous_halt(session, id) do
+    confirm_session_halt(session, id)
+  catch
+    :exit, {:noproc, _call} -> :ok
+  end
+
+  @spec confirm_session_halt(pid(), String.t()) :: halt_result()
+  defp confirm_session_halt(session, id) do
+    # minga:allow-blocking — Only Session can attest that there is no work waiting to resume.
+    if AgentSession.halted_for_id?(session, id), do: :ok, else: {:error, :stop_unconfirmed}
+  end
+
+  @spec halt_turn({pid(), CancellationGate.turn_target()}) :: halt_result()
+  defp halt_turn({session, target}) do
+    # minga:allow-blocking — Wait for claimed effects and parked edits to settle before saving or rejecting.
+    case AgentSession.stop_turn(session, target) do
+      # The turn has halted and further execution is blocked until reload.
+      {:error, :effect_reconciliation_failed} -> :ok
+      result -> result
+    end
+  catch
+    :exit, {:noproc, _call} -> {:error, :stale_turn}
+  end
 
   @spec task_title(EditorState.t(), Minga.Buffer.UndoHistory.task()) :: String.t() | nil
   defp task_title(state, task) do
