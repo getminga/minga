@@ -39,6 +39,7 @@ defmodule MingaEditor.Input.Ordered do
           focus_epoch: non_neg_integer(),
           focus: Target.focus() | nil,
           dispatching?: boolean(),
+          replaying_document: pid() | nil,
           command_outcome: command_outcome() | nil
         }
   @enforce_keys [:queue]
@@ -49,6 +50,7 @@ defmodule MingaEditor.Input.Ordered do
     focus_epoch: 0,
     focus: nil,
     dispatching?: false,
+    replaying_document: nil,
     command_outcome: nil
   ]
 
@@ -111,6 +113,18 @@ defmodule MingaEditor.Input.Ordered do
   end
 
   @type held_step :: {:stream | :unbound, continuation()}
+
+  @doc "Identifies a released document step to distinguish it from new input."
+  @spec replaying_document?(State.t(), pid() | nil) :: boolean()
+  def replaying_document?(state, buffer),
+    do: is_pid(buffer) and state.interaction.ordered_input.replaying_document == buffer
+
+  @doc "Runs a released document step without treating it as newly admitted input."
+  @spec replay_document(State.t(), pid(), continuation()) :: State.t()
+  def replay_document(%{interaction: %{ordered_input: order}} = state, buffer, step) do
+    next = step.(put(state, %{order | replaying_document: buffer}))
+    put(next, %{next.interaction.ordered_input | replaying_document: order.replaying_document})
+  end
 
   @doc "Prepends admitted physical steps and exact confirmed actions, outside command expansions."
   @spec prepend_held(State.t(), (State.t() -> boolean()), [held_step()], finish()) :: State.t()
@@ -366,6 +380,12 @@ defmodule MingaEditor.Input.Ordered do
     end
   end
 
+  @doc "Retires a closed focus owner before its successor can release parked input."
+  @spec observe_closed_focus(State.t()) :: State.t()
+  def observe_closed_focus(%{interaction: %{ordered_input: order}} = state) do
+    if Target.closed?(order.focus, state), do: observe_focus(state), else: state
+  end
+
   @doc "Runs the eligible tail until empty or another wait starts."
   @spec drain(State.t(), dispatch()) :: State.t()
   def drain(%{interaction: %{ordered_input: %{wait: nil} = order}} = state, dispatch) do
@@ -420,9 +440,11 @@ defmodule MingaEditor.Input.Ordered do
 
     next = put(next, %{current | dispatching?: was_dispatching?})
 
-    if not :queue.is_empty(current.queue) and Target.closed?(order.focus, next),
-      do: retire_epoch(next),
-      else: next
+    # A transition can retire its closed owner before releasing input for the new owner.
+    if current.epoch == order.epoch and not :queue.is_empty(current.queue) and
+         Target.closed?(order.focus, next),
+       do: retire_epoch(next),
+       else: next
   end
 
   @spec record_focus(t(), Target.focus()) :: t()

@@ -4,13 +4,11 @@ defmodule MingaEditor.BufferActivation do
   alias MingaEditor.HighlightSync
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
-  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Workflow, as: ShellWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.BufferLifecycle
   alias MingaEditor.State.Windows
-  alias MingaEditor.Window
 
   @type state :: EditorState.t()
   @type option ::
@@ -55,23 +53,9 @@ defmodule MingaEditor.BufferActivation do
 
     state = HighlightSync.ensure_active_buffer_presentation(state, old_buffer)
 
-    if record_jump?, do: remember_jump(state, old_window, old_buffer), else: state
-  end
-
-  @spec remember_jump(state(), Window.t() | nil, pid() | nil) :: state()
-  defp remember_jump(state, window, buffer) do
-    if InFileReview.rejecting_buffer?(state, buffer) do
-      case window do
-        %Window{content: {:buffer, ^buffer}, cursor: cursor}
-        when state.workspace.buffers.active != buffer ->
-          MingaEditor.Editing.record_jump(state, buffer, cursor)
-
-        _already_there ->
-          state
-      end
-    else
-      MingaEditor.Editing.record_buffer_leave(state, buffer)
-    end
+    if record_jump?,
+      do: MingaEditor.Editing.record_buffer_leave(state, old_window, old_buffer),
+      else: state
   end
 
   @doc "Refreshes shell presentation after the active buffer changes identity in place."

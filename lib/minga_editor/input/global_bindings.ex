@@ -47,6 +47,9 @@ defmodule MingaEditor.Input.GlobalBindings do
 
   def handle_key(state, @escape, 0) do
     case MingaEditor.Commands.Formatting.cancel_pending_format(state) do
+      {:confirmed_save_canceled, state} ->
+        {:handled, MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Format canceled")}
+
       {:canceled, state} ->
         {:passthrough,
          MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Format canceled")}

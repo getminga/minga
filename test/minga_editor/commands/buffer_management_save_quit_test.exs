@@ -313,6 +313,189 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     end
   end
 
+  test "Escape cancels a confirmed Save As formatter without turning older Insert typing into Vim commands",
+       %{tmp_dir: root} do
+    ctx = start_save_as_source(root)
+    send_keys_sync(ctx, "i")
+    {_client, ref, destination} = hold_save_as_format(ctx, root)
+    buffer = ctx.buffer
+
+    send_keys_sync(ctx, "x")
+    assert Buffer.content(buffer) == "original"
+
+    send_keys_sync(ctx, "<Esc>")
+
+    assert_receive {:cancel_request, ^ref}
+    assert Buffer.content(buffer) == "xoriginal"
+    assert editor_mode(ctx) == :insert
+    refute File.exists?(destination)
+
+    # Later Escape is Vim input again, not another formatter cancellation.
+    send_keys_sync(ctx, "<Esc>")
+    assert editor_mode(ctx) == :normal
+  end
+
+  for another_save? <- [false, true] do
+    test "Save As replays the active pane's prefix ahead of its parked sibling (another save: #{another_save?})",
+         %{tmp_dir: root} do
+      ctx = start_save_as_source(root)
+      {first, second} = split_save_source(ctx)
+      {client, ref, destination} = hold_save_as_format(ctx, root)
+      next_destination = Path.join(root, "next.txt")
+
+      if unquote(another_save?), do: confirm_save_destination(ctx, next_destination)
+      send_save_paste(ctx, "first ")
+      assert run_command(ctx, "window_right").workspace.windows.active == second
+      send_save_paste(ctx, "second ")
+      assert run_command(ctx, "window_left").workspace.windows.active == first
+
+      complete_save_as_format(ctx, client, ref)
+
+      assert File.read!(destination) == "original"
+
+      if unquote(another_save?) do
+        assert_receive {:format_request, next_ref, _caller}
+        assert Buffer.content(ctx.buffer) == "original"
+        complete_save_as_format(ctx, client, next_ref)
+        assert File.read!(next_destination) == "original"
+      end
+
+      assert Buffer.content(ctx.buffer) == "first original"
+      assert run_command(ctx, "window_right").workspace.windows.active == second
+      assert Buffer.content(ctx.buffer) == "second first original"
+    end
+  end
+
+  for close <- [:before_settlement, :after_settlement] do
+    test "closing a pane #{close} retires only its physical input and preserves Save As and native Quit",
+         %{tmp_dir: root} do
+      ctx = start_save_as_source(root)
+      {first, second} = split_save_source(ctx)
+      {client, ref, destination} = hold_save_as_format(ctx, root)
+      buffer = ctx.buffer
+      next_destination = Path.join(root, "next.txt")
+      send_save_paste(ctx, "from the closed pane ")
+
+      confirm_save_destination(ctx, next_destination)
+
+      assert {:ok, _} = Buffer.set_option(buffer, :format_on_save, false)
+
+      if unquote(close) == :after_settlement do
+        refute MingaEditor.FocusOwner.document_keyboard?(run_command(ctx, "view_messages"))
+        complete_save_as_format(ctx, client, ref)
+        assert File.read!(destination) == "original"
+      end
+
+      refute File.exists?(next_destination)
+      closed = run_command(ctx, "window_close")
+      refute Map.has_key?(closed.workspace.windows.map, first)
+      assert closed.workspace.windows.active == second
+      assert closed.workspace.buffers.active == buffer
+
+      port = lifecycle_port(self(), [:accepted])
+      Call.replace_state(ctx.editor, &install_lifecycle_port(&1, port))
+      send(ctx.editor, {:minga_input, {:application_quit_request, 526}})
+
+      if unquote(close) == :before_settlement do
+        assert Call.state(ctx.editor).session.application_quit == {:requesting, 526}
+        complete_save_as_format(ctx, client, ref)
+      end
+
+      assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 526::32, 1, _::binary>>}
+      assert File.read!(destination) == "original"
+      assert File.read!(next_destination) == "original"
+      assert Buffer.content(buffer) == "original"
+    end
+  end
+
+  test "closing the tracked pane replays the surviving pane's edit before a confirmed Save As",
+       %{tmp_dir: root} do
+    clipboard = Minga.Test.ClipboardFixture.start!()
+    Mox.stub(Minga.Clipboard.Mock, :read, fn -> "from the closed pane " end)
+    ctx = start_save_as_source(root, clipboard_server: clipboard)
+    {first, second} = split_save_source(ctx)
+    {client, ref, destination} = hold_save_as_format(ctx, root)
+    next_destination = Path.join(root, "next.txt")
+
+    run_command(ctx, "paste_system_clipboard")
+    wait_until(ctx, &is_nil(&1.interaction.clipboard_paste))
+    assert run_command(ctx, "window_right").workspace.windows.active == second
+    send_save_paste(ctx, "from the surviving pane ")
+    assert run_command(ctx, "window_left").workspace.windows.active == first
+    confirm_save_destination(ctx, next_destination)
+    assert {:ok, _} = Buffer.set_option(ctx.buffer, :format_on_save, false)
+
+    refute MingaEditor.FocusOwner.document_keyboard?(run_command(ctx, "view_messages"))
+    complete_save_as_format(ctx, client, ref)
+    assert File.read!(destination) == "original"
+    refute File.exists?(next_destination)
+
+    closed = run_command(ctx, "window_close")
+    refute Map.has_key?(closed.workspace.windows.map, first)
+    assert closed.workspace.windows.active == second
+    assert File.read!(next_destination) == "from the surviving pane original"
+    assert Buffer.content(ctx.buffer) == "from the surviving pane original"
+  end
+
+  defp start_save_as_source(root, opts \\ []) do
+    path = Path.join(root, "source.txt")
+    File.write!(path, "original")
+    ctx = start_editor("original", [file_path: path] ++ opts)
+    assert {:ok, 0} = Buffer.set_option(ctx.buffer, :auto_save_delay_ms, 0)
+    assert {:ok, _} = Buffer.set_option(ctx.buffer, :format_on_save, true)
+    ctx
+  end
+
+  defp hold_save_as_format(ctx, root) do
+    buffer = ctx.buffer
+    client = fake_lsp_client(self())
+    SyncServer.put_clients(buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(buffer) end)
+
+    Call.replace_state(ctx.editor, fn state ->
+      caps = %MingaEditor.Frontend.Capabilities{frontend_type: :native_gui, semantic_ui: true}
+      put_in(state.frontend.capabilities, caps)
+    end)
+
+    destination = Path.join(root, "copy.txt")
+    confirm_save_destination(ctx, destination)
+    assert_receive {:format_request, ref, _caller}
+    {client, ref, destination}
+  end
+
+  defp confirm_save_destination(ctx, destination) do
+    buffer = ctx.buffer
+
+    assert %{frontend: %{file_dialog: {:save_as, id, ^buffer}}} =
+             run_command(ctx, "save_as_dialog")
+
+    send(
+      ctx.editor,
+      {:minga_input, {:gui_action, {:file_dialog_result, id, {:save_as, destination}}}}
+    )
+  end
+
+  defp split_save_source(ctx) do
+    send_ex_sync(ctx, "vsplit")
+    first = active_window_id(ctx)
+
+    [{second, %{content: {:buffer, _}}}] =
+      Enum.reject(editor_state(ctx).workspace.windows.map, fn {id, _} -> id == first end)
+
+    {first, second}
+  end
+
+  defp send_save_paste(ctx, text) do
+    send(ctx.editor, {:minga_input, {:paste_event, text}})
+    Call.state(ctx.editor)
+  end
+
+  defp complete_save_as_format(ctx, client, ref) do
+    admit_format(ctx, ctx.buffer, client, ref)
+    send(ctx.editor, {:lsp_response, ref, {:ok, []}})
+    Call.state(ctx.editor)
+  end
+
   test "failed :wq keeps the window open and preserves the save notice" do
     ctx = start_editor("")
     send_ex_sync(ctx, "new")

@@ -769,6 +769,42 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     end
   end
 
+  for origin <- [:manual, :conversation] do
+    test "Enter keeps #{origin} Review focused while its exact source is writing Reject",
+         %{state: state, buffer: buffer} do
+      state =
+        if unquote(origin) == :conversation do
+          {state, _prompt} = conversation(state, "Review this task")
+          state
+        else
+          state
+        end
+
+      change(buffer, @first, "first")
+      {state, review, _, _} = open_review(state)
+      path = Buffer.file_path(buffer)
+      controller = self()
+
+      Minga.Test.Call.replace_state(
+        buffer,
+        &put_in(&1.local_persistence.file_system_options, controller: controller)
+      )
+
+      deciding = decision(state, :task_review_reject)
+      assert_receive {:local_save_before_commit, ^buffer, _, ^path}
+
+      try do
+        enter = Task.async(fn -> MingaEditor.Input.TaskReview.handle_key(deciding, 13, 0) end)
+        assert {:handled, stayed} = Task.await(enter, 1_000)
+        assert {_, {^review, _, _}} = TaskReviewWorkflow.focused(stayed)
+        assert NoticeWorkflow.message(stayed) == "The review location is unavailable"
+        assert File.read!(path) == @first
+      after
+        send(buffer, :continue_local_save_commit)
+      end
+    end
+  end
+
   test "dismissing Task Review does not wait for a Reject writing the parent Buffer",
        %{state: state, buffer: buffer} do
     change(buffer, @first, "first")

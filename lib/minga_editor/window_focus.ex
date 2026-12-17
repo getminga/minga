@@ -4,6 +4,7 @@ defmodule MingaEditor.WindowFocus do
   alias Minga.Buffer
   alias Minga.Buffer.Cursor
   alias MingaEditor.HighlightSync
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.NativeIPC.NavigationFinalizer
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
@@ -323,6 +324,7 @@ defmodule MingaEditor.WindowFocus do
   @spec focus_surviving_window(state(), Windows.t(), Window.id()) :: state()
   def focus_surviving_window(%EditorState{} = state, %Windows{} = windows, target_id) do
     old_buffer = state.workspace.buffers.active
+    previous_windows = state.workspace.windows
 
     with {:ok, target_window} <- Windows.fetch(windows, target_id),
          :ok <- restore_surviving_cursor(state, target_window) do
@@ -335,6 +337,8 @@ defmodule MingaEditor.WindowFocus do
       state
       |> blur_drawer()
       |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
+      |> Ordered.observe_closed_focus()
+      |> MingaEditor.Shell.Traditional.InFileReview.retire_closed_panes(previous_windows)
       |> present_surviving_window(target_id, old_buffer)
     else
       _failure -> state

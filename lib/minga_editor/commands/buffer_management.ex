@@ -38,6 +38,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias MingaEditor.HighlightSync
   alias MingaEditor.PickerUI
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.BufferLifecycle.FileIdentities
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Frontend, as: FrontendState
   alias MingaEditor.State.QuitPrompt
@@ -1324,13 +1325,16 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec active_buffer_matches_file_ref?(state(), ProjectFileRef.t()) :: boolean()
   defp active_buffer_matches_file_ref?(
-         %{workspace: %{buffers: %{active: active}}},
+         %{workspace: %{buffers: %{active: active}}} = state,
          %ProjectFileRef{} = file_ref
        )
        when is_pid(active) do
-    case buffer_file_ref(active) do
-      %ProjectFileRef{} = active_ref -> ProjectFileRef.equal?(active_ref, file_ref)
-      nil -> false
+    case outgoing_file_path(state, active) do
+      path when is_binary(path) ->
+        ProjectFileRef.equal?(ProjectFileRef.from_file_path(path), file_ref)
+
+      nil ->
+        false
     end
   end
 
@@ -1467,12 +1471,11 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   defp tab_context_active_buffer(_tab), do: nil
 
-  @spec buffer_file_ref(pid()) :: ProjectFileRef.t() | nil
-  defp buffer_file_ref(pid) when is_pid(pid) do
-    case Buffer.file_path(pid) do
-      path when is_binary(path) -> ProjectFileRef.from_file_path(path)
-      _ -> nil
-    end
+  @spec outgoing_file_path(state(), pid()) :: Path.t() | nil
+  defp outgoing_file_path(state, buffer) do
+    if InFileReview.rejecting_buffer?(state, buffer),
+      do: FileIdentities.path(state.buffer_lifecycle.file_identities, buffer),
+      else: Buffer.file_path(buffer)
   catch
     :exit, _ -> nil
   end

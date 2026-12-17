@@ -1435,6 +1435,49 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     assert File.read!(real) == "hello world"
   end
 
+  @tag :tmp_dir
+  test "Quickfix visits an available file without sampling the outgoing Reject writer", %{
+    tmp_dir: dir
+  } do
+    {editor, path} = blocked_file_editor(dir)
+    buffer = editor.buffer
+    other = Path.join(Path.dirname(path), "other.txt")
+    File.write!(other, "unrelated")
+
+    list =
+      MingaEditor.Quickfix.replace(
+        :captured,
+        "locations",
+        [{{other, {0, 5}, :file}, "other"}],
+        nil
+      )
+
+    Call.replace_state(editor.editor, &MingaEditor.State.put_quickfix(&1, list))
+    send_keys_sync(editor, "0lllu")
+    assert Buffer.cursor(buffer) == {0, 3}
+    hold_inspector_reject(editor, path)
+
+    try do
+      send(editor.editor, {:minga_input, {:gui_action, {:execute_command, "quickfix_next"}}})
+
+      state = :sys.get_state(editor.editor, 1_000)
+      visited = state.workspace.buffers.active
+      refute visited == buffer
+      assert Buffer.file_path(visited) == other
+      assert Buffer.cursor(visited) == {0, 5}
+      assert File.read!(path) == "hello there"
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+
+    await_input(editor)
+    assert File.read!(path) == "hello world"
+
+    send_keys_sync(editor, "<C-o>")
+    assert active_buffer(editor) == buffer
+    assert Buffer.cursor(buffer) == {0, 3}
+  end
+
   defp open_in_new_test_tab(editor, path) do
     Call.replace_state(editor.editor, fn state ->
       shell = state.shell_runtime.state

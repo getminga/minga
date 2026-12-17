@@ -1583,11 +1583,25 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
   @spec jump_to_source(State.t(), Window.id(), ConnectionTarget.t(), origin(), TaskReview.entry()) ::
           State.t()
-  defp jump_to_source(state, parent, _target, :manual, {{buffer, unit}, _, _, _, _}) do
+  defp jump_to_source(state, parent, target, origin, {{buffer, _unit}, _, _, _, _} = entry) do
+    if InFileReview.rejecting_buffer?(state, buffer),
+      do: NoticeWorkflow.publish(state, "The review location is unavailable"),
+      else: visit_review_source(state, parent, target, origin, entry)
+  end
+
+  @spec visit_review_source(
+          State.t(),
+          Window.id(),
+          ConnectionTarget.t(),
+          origin(),
+          TaskReview.entry()
+        ) ::
+          State.t()
+  defp visit_review_source(state, parent, _target, :manual, {{buffer, unit}, _, _, _, _}) do
     state |> QuickfixWorkflow.jump_unit(parent, buffer, unit) |> bind_source(buffer)
   end
 
-  defp jump_to_source(state, parent, target, :conversation, {{buffer, unit}, path, _, _, _}) do
+  defp visit_review_source(state, parent, target, :conversation, {{buffer, unit}, path, _, _, _}) do
     case BufferRegistry.present_task_review_source(state, {target, parent}, buffer, path, unit) do
       {:ok, opened} ->
         bind_source(opened, buffer)
