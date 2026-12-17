@@ -999,6 +999,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             os_signpost(.end, log: startupLog, name: "AppStartup")
             recordStartupPhase("first_frame_committed")
             self.editorNSView?.focusPolicy.firstFrameDidRender()
+#if MINGA_VISIBLE_RESPONSE
+            if let editor = self.editorNSView { VisibleResponse.start(editor) }
+#endif
 
             let duration: Double = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.25
             withAnimation(.easeOut(duration: duration), completionCriteria: .removed) {

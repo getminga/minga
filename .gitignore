@@ -100,6 +100,8 @@ go/mcp/minga-mcp
 /bench/*
 !/bench/*.exs
 !/bench/target_discovery.py
+!/bench/visible_response.py
+!/bench/visible_response_report.py
 !/bench/latency_budgets.json
 !/bench/fixtures/
 !/bench/baselines/

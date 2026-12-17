@@ -396,6 +396,9 @@ extension EditorNSView {
         let peekOwnsKeyboard = dispatcher.guiState.subagentPeekState.metadata.pane?.focused == true
         let composerOffer = localEditorKeys && !peekOwnsKeyboard && (codepoint == 13 || codepoint == 102)
             ? dispatcher.guiState.agentChatState.draftAttachmentOffer : 0
+#if MINGA_VISIBLE_RESPONSE
+        VisibleTrace.record(.key(input: seq))
+#endif
         let receipt = encoder.send(.keyPress(codepoint: codepoint, modifiers: modifiers, sequence: seq, composerOffer: composerOffer))
         if receipt.wasAccepted, focusOwner?.ownsPicker == true {
             dispatcher.previewPickerNavigation(codepoint: codepoint, modifiers: modifiers, sequence: seq)

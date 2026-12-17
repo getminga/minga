@@ -1,9 +1,9 @@
-#if DEBUG
+#if DEBUG || MINGA_VISIBLE_RESPONSE
 import Foundation
 
 /// One action of a `minga-drive` script, as the debug control socket receives it (#4656).
 ///
-/// A script is one JSON object per line. The runner (`scripts/minga-drive`) keeps `launch` and `assert` for itself and sends every other line to each instance's socket unchanged, so this parser is the one authority for the actions an instance performs. Only debug and test builds compile it.
+/// A script is one JSON object per line. The runner (`scripts/minga-drive`) keeps `launch` and `assert` for itself and sends every other line to each instance's socket unchanged. The opt-in Release benchmark reuses the parser and event builders, not the socket.
 package enum DriverCommand: Equatable, Sendable {
     /// Presses each key of a Vim-notation sequence, such as `gg`, `<C-u>` or `<Esc>`.
     case key([DriverKey])

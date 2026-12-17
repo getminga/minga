@@ -488,6 +488,9 @@ package final class CoreTextMetalRenderer {
         let presentedSnapshot = snapshot
         let renderSignpostID = OSSignpostID(log: renderLog)
         os_signpost(.begin, log: renderLog, name: "Frame", signpostID: renderSignpostID)
+#if MINGA_VISIBLE_RESPONSE
+        VisibleTrace.draw(snapshot, attempt: generation, offset: scrollOffset.y)
+#endif
         defer {
             os_signpost(.end, log: renderLog, name: "Frame", signpostID: renderSignpostID,
                         "buffer_rows_rasterized=%{public}d buffer_rows_reused=%{public}d other_textures_rasterized=%{public}d other_textures_reused=%{public}d texture_uploads=%{public}d texture_upload_bytes=%{public}d atlas_new_keys=%{public}d atlas_hash_changes=%{public}d atlas_evictions=%{public}d editor_rows_visited=%{public}d decorations_visited=%{public}d resident_rows_visited=%{public}d resident_chunks_touched=%{public}d resident_ids_resolved=%{public}d resident_splices=%{public}d resident_changed_rows=%{public}d resident_locator_nodes_copied=%{public}d resident_full_resets=%{public}d",
@@ -1511,6 +1514,9 @@ package final class CoreTextMetalRenderer {
                 }
                 let recordsStartup = ProcessInfo.processInfo.environment["MINGA_STARTUP_TIMER"] == "1"
                 drawable.addPresentedHandler { shown in
+#if MINGA_VISIBLE_RESPONSE
+                    VisibleTrace.record(.display(attempt: generation, drawable: shown.drawableID, presented: shown.presentedTime))
+#endif
                     if recordsStartup {
                         recordStartupPhase("drawable_presented", frameSequence: presentationFrame.frameSeq,
                                            presentedTime: shown.presentedTime)
@@ -1524,6 +1530,9 @@ package final class CoreTextMetalRenderer {
 
                 do {
                     try self.factories.present(drawable)
+#if MINGA_VISIBLE_RESPONSE
+                    VisibleTrace.record(.present(attempt: generation, drawable: drawable.drawableID))
+#endif
                 } catch {
                     self.recordNativeFailure(NativePresentationFailure(
                         phase: .submission, dimension: .drawable,
@@ -1556,6 +1565,9 @@ package final class CoreTextMetalRenderer {
                             "input=%{public}u", presentationInputSeq)
             }
             presentationSubmitted = true
+#if MINGA_VISIBLE_RESPONSE
+            VisibleTrace.observe(presentationBuffer, attempt: generation, copy: true)
+#endif
             presentationBuffer.commit()
             self.presentationMetrics?.recordMetalSubmission(presentationFrame: presentationFrame)
             os_signpost(.event, log: renderLog, name: "MetalPresentationSubmit", signpostID: renderSignpostID,
@@ -1563,6 +1575,9 @@ package final class CoreTextMetalRenderer {
                         presentationFrame.frameSeq)
         }
         submitted = true
+#if MINGA_VISIBLE_RESPONSE
+        VisibleTrace.observe(cmdBuf, attempt: generation, copy: false)
+#endif
         cmdBuf.commit()
         latencyRecorder?.markSubmitted(seq: presentationInputSeq)
         os_signpost(.event, log: renderLog, name: "MetalSubmit", signpostID: renderSignpostID,
