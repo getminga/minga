@@ -8,6 +8,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   import MingaEditor.CommandStateHelpers
 
   alias Minga.Buffer
+  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.ControllableFileSystem
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.FileMutation
@@ -16,6 +17,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   alias Minga.Events
   alias Minga.Session.{ReviewIndex, Swap}
   alias Minga.Test.Call
+  alias Minga.Test.EditorCase
   alias Minga.Test.HandledObserver
   alias Minga.Test.SessionContinuationProvider
   alias MingaAgent.Session, as: AgentSession
@@ -31,9 +33,11 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   alias MingaEditor.PromptUI
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.RejectWorkflow
+  alias MingaEditor.Shell.Traditional.TaskRejectWrite
   alias MingaEditor.State.AgentConnection
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.{FileTree, Interaction, Session}
+  alias MingaEditor.Target
   alias MingaEditor.UI.Prompt.RejectTask
   alias ReqLLM.Context
 
@@ -671,12 +675,169 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
                AgentSession.send_prompt(replacement, "Still not yet")
 
       {finished, _effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, []}})
-      assert NoticeWorkflow.message(finished) == "Rejected 1 change"
+
+      assert NoticeWorkflow.message(settle_effects(finished, TaskRejectWrite)) ==
+               "Rejected 1 change"
+
       assert File.read!(path) == "a\nlocal keep\n"
 
       assert :ok = AgentSession.send_prompt(replacement, "Start after reject")
       assert_receive {:continuation_request, request}
       assert Context.user("Start after reject") in request.messages
+    end
+
+    test "waits for an actual final write receipt after the Editor can process another call",
+         ctx do
+      {session, task} = current_task(ctx)
+      {pending_path, pending} = paused_reject_file(ctx, "pending.txt", task)
+
+      origin_path = Path.join(ctx.dir, "live-origin.txt")
+      File.write!(origin_path, "a\nb\n")
+
+      %{editor: editor, buffer: origin} =
+        EditorCase.start_editor("a\nb\n", file_path: origin_path, rendering: :disabled)
+
+      minga_edit(origin, origin_path, {:edit, [{"a", "A"}]}, task)
+
+      Call.replace_state(
+        editor,
+        &update_in(&1.workspace.buffers, fn buffers ->
+          Buffers.add_background(buffers, pending)
+        end)
+      )
+
+      assert :ok = GenServer.call(editor, {:api_execute_command, :undo_agent_session})
+      HandledObserver.await(editor, &PromptUI.open?/1)
+
+      {:prompt, %{prompt_ui: %{generation: generation}}} =
+        :sys.get_state(editor).shell_runtime.state.modal
+
+      yes = %Target{
+        surface: :command_completion,
+        intent: :accept,
+        generation: generation,
+        item_id: "Yes"
+      }
+
+      send(editor, {:minga_input, {:gui_action, yes}})
+      assert_receive {:local_save_before_commit, writer, _, ^pending_path}
+
+      hook = HandledObserver.observe(editor)
+
+      try do
+        refute_receive {:handled, ^editor,
+                        {:effect_result, _scheduler,
+                         %Outcome{request: %{handler: TaskRejectWrite}}}, _state},
+                       25
+
+        send(editor, {:minga_input, {:key_press, ?i, 0}})
+        assert :insert = GenServer.call(editor, :api_mode, 1_000)
+        state = :sys.get_state(editor, 1_000)
+        assert %{status: :stopped} = AgentSession.editor_snapshot(session)
+
+        assert {:error, "Not sent: the editor is rejecting this task's changes."} =
+                 AgentSession.send_prompt(session, "Do not overtake the write")
+
+        assert File.read!(pending_path) == "P\n"
+        assert File.read!(origin_path) == "A\nb\n"
+        refute (NoticeWorkflow.message(state) || "") =~ ~r/^Rejected/
+        send(writer, :continue_local_save_commit)
+
+        assert_receive {:handled, ^editor,
+                        {:effect_result, _scheduler,
+                         %Outcome{
+                           request: %{handler: TaskRejectWrite},
+                           value: {:completed, results}
+                         }}, _state}
+
+        assert results == [{pending_path, {:rejected, 1}}, {origin_path, {:rejected, 1}}]
+        assert File.read!(pending_path) == "p\n"
+        assert File.read!(origin_path) == "a\nb\n"
+        assert :ok = AgentSession.send_prompt(session, "Start after the receipt")
+      after
+        send(writer, :continue_local_save_commit)
+        HandledObserver.unobserve(editor, hook)
+      end
+    end
+
+    test "losing the Buffer receipt waits for its real destination writer and retains the origin",
+         ctx do
+      {session, task} = current_task(ctx)
+      {pending_path, pending} = paused_reject_file(ctx, "lost-buffer.txt", task)
+      {origin_path, origin} = file_buffer(ctx, "kept-origin.txt", "a\n")
+      minga_edit(origin, origin_path, {:edit, [{"a", "A"}]}, task)
+      state = state_with([origin, pending]) |> open_offer() |> activate_task()
+      assert_receive {:local_save_before_commit, writer, _, ^pending_path}
+
+      try do
+        monitor = Process.monitor(pending)
+        Process.exit(pending, :kill)
+        assert_receive {:DOWN, ^monitor, :process, ^pending, :killed}
+        scheduler = state.effect_scheduler
+
+        refute_receive {:effect_result, ^scheduler,
+                        %Outcome{request: %{handler: TaskRejectWrite}}},
+                       25
+
+        assert {:error, "Not sent: the editor is rejecting this task's changes."} =
+                 AgentSession.send_prompt(session, "The backend still owns the write")
+
+        assert File.read!(pending_path) == "P\n"
+      after
+        send(writer, :continue_local_save_commit)
+      end
+
+      settled = settle_effects(state, TaskRejectWrite)
+      assert NoticeWorkflow.message(settled) == "Nothing rejected. See *Messages*."
+      assert messages(settled) =~ "lost-buffer.txt (the write could not be confirmed)"
+      assert File.read!(pending_path) == "p\n"
+      assert File.read!(origin_path) == "A\n"
+      assert :ok = AgentSession.send_prompt(session, "The unknown result has settled")
+    end
+
+    for {phase, expected} <- [save: "local P\n", reject: "p\n"] do
+      test "a confirmed #{phase} still excludes another turn or Reject all after both owners die",
+           ctx do
+        {session, task} = current_task(ctx)
+        {path, buffer} = paused_reject_file(ctx, "lost-editor.txt", task)
+        if unquote(phase) == :save, do: user_edit(buffer, {0, 0}, "local ")
+
+        owner = self()
+        tasks = start_supervised!({Task.Supervisor, []})
+        scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+
+        editor =
+          Task.async(fn ->
+            :ok = EffectScheduler.attach(scheduler, self())
+            state = %{state_with([buffer]) | effect_scheduler: scheduler}
+            state |> open_offer() |> activate_task()
+            send(owner, :write_scheduled)
+            receive do: (:finish -> :ok)
+          end)
+
+        assert_receive :write_scheduled
+        assert_receive {:local_save_before_commit, writer, _, ^path}
+        write_monitor = Process.monitor(writer)
+
+        try do
+          assert nil == Task.shutdown(editor, :brutal_kill)
+          monitor = Process.monitor(buffer)
+          Process.exit(buffer, :kill)
+          assert_receive {:DOWN, ^monitor, :process, ^buffer, :killed}
+          assert {:error, :busy} = CancellationGate.begin_task_halt(task)
+
+          assert {:error, "Not sent: the editor is rejecting this task's changes."} =
+                   AgentSession.send_prompt(session, "An authorized write is still pending")
+
+          assert File.read!(path) == "P\n"
+        after
+          send(writer, :continue_local_save_commit)
+        end
+
+        assert_receive {:DOWN, ^write_monitor, :process, ^writer, :normal}
+        assert File.read!(path) == unquote(expected)
+        assert :ok = AgentSession.send_prompt(session, "Start after the last write")
+      end
     end
 
     test "canceling the last pending save releases the task without a late reject", ctx do
@@ -796,6 +957,26 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert {:error, :stopped} = mutate(buffer, path, {:edit, [{"a", "LATE"}]}, task_id)
       assert File.read!(path) == "a\n"
     end
+  end
+
+  defp current_task(ctx) do
+    session = start_slow_agent(ctx)
+    assert :ok = AgentSession.send_prompt(session, "Work on these files")
+    {session, AgentSession.session_id(session)}
+  end
+
+  defp paused_reject_file(ctx, name, task) do
+    {path, buffer} =
+      file_buffer(ctx, name, "p\n",
+        persistence_file_system: ControllableFileSystem,
+        persistence_file_system_options: [controller: self()]
+      )
+
+    initial = Task.async(fn -> mutate(buffer, path, {:edit, [{"p", "P"}]}, task) end)
+    assert_receive {:local_save_before_commit, writer, _, ^path}
+    send(writer, :continue_local_save_commit)
+    assert {:ok, _receipt} = Task.await(initial, wait_timeout())
+    {path, buffer}
   end
 
   defp complete_turn(provider, request, answer) do
@@ -1023,7 +1204,9 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
     state
   end
 
-  defp confirm_task(%{shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: ui}}}}} = state),
+  defp confirm_task(state), do: state |> activate_task() |> settle_effects(TaskRejectWrite)
+
+  defp activate_task(%{shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: ui}}}}} = state),
     do: PromptUI.activate(state, ui.generation, "Yes")
 
   defp messages(state),

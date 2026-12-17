@@ -30,6 +30,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.TaskRejectWrite
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Windows
   alias MingaEditor.UI.Prompt.RejectTask
@@ -337,8 +338,16 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   @spec confirm_task(EditorState.t(), task_context()) :: EditorState.t()
   def confirm_task(state, context) do
     if origin(state) == context.origin and current_offer?(context.offer) do
-      halt = CancellationGate.begin_task_halt(task_id(context.task))
-      confirm_halt(state, %{context | halt: halt})
+      case CancellationGate.begin_task_halt(task_id(context.task)) do
+        {:ok, halt} ->
+          confirm_halt(state, %{context | halt: halt})
+
+        {:error, :busy} ->
+          NoticeWorkflow.publish(
+            state,
+            "Nothing rejected: another task rejection is still writing."
+          )
+      end
     else
       NoticeWorkflow.publish(state, "Nothing rejected: the changes moved; run SPC a u again.")
     end
@@ -409,7 +418,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
           offer,
           then,
           List.wrap(task_id(context.task)),
-          context.halt
+          {:task, context.halt}
         )
     end
   catch
@@ -436,9 +445,54 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
         true -> {Map.get(context.saved, origin.buffer, origin), []}
       end
 
-    results = TaskReject.decide(entries, last, options)
+    finish_or_schedule(state, entries, last, options, held, context)
+  end
+
+  @spec finish_or_schedule(
+          EditorState.t(),
+          [TaskReject.entry()],
+          TaskReject.offer() | nil,
+          [TaskReject.option()],
+          [TaskReject.result()],
+          task_context()
+        ) :: EditorState.t()
+  defp finish_or_schedule(state, [], nil, _options, held, context),
+    do: task_rejected(state, context, held)
+
+  defp finish_or_schedule(state, entries, last, options, held, context) do
+    case TaskRejectWrite.schedule(
+           state,
+           context.halt,
+           {:decide, entries, last, options, held, context}
+         ) do
+      :ok ->
+        state
+
+      {:error, :write_not_started} ->
+        CancellationGate.end_task_halt(context.halt)
+        NoticeWorkflow.publish(state, "Could not start Reject all. Run SPC a u again.")
+
+      {:error, :write_outcome_unconfirmed} ->
+        task_write_lost(state, context.halt)
+    end
+  end
+
+  @doc "Releases the halt only after the last confirmed write produces its exact result."
+  @spec task_rejected(EditorState.t(), task_context(), [TaskReject.result()]) :: EditorState.t()
+  def task_rejected(state, context, results) do
     CancellationGate.end_task_halt(context.halt)
-    report(state, context, results ++ held, not_saved)
+    report(state, context, results, context.not_saved)
+  end
+
+  @doc "Stops the sequence when its worker cannot return a confirmed result."
+  @spec task_write_lost(EditorState.t(), CancellationGate.task_halt() | nil) :: EditorState.t()
+  def task_write_lost(state, halt) do
+    CancellationGate.end_task_halt(halt)
+
+    NoticeWorkflow.publish(
+      state,
+      "Could not confirm the task rejection's writes. Inspect the files before retrying."
+    )
   end
 
   @spec report(EditorState.t(), task_context(), [TaskReject.result()], [{pid(), term()}]) ::
@@ -503,6 +557,11 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   defp why({:blocked, :you}), do: "your edit holds it"
   defp why({:error, :stale_review}), do: "the changes moved; run SPC a u again"
   defp why({:error, :unsaved_edits}), do: "it has unsaved edits"
+  defp why({:error, :write_outcome_unconfirmed}), do: "the write could not be confirmed"
+
+  defp why({:error, :remote_reject_unfenced}),
+    do: "confirmed rejection is unavailable for remote files"
+
   defp why({:error, {:blocked, {:overlaps, _key}}}), do: "a later Minga task rewrote its text"
   defp why({:error, reason}), do: inspect(reason)
 
@@ -511,6 +570,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   defp not_saved_reason(:formatter_failed), do: "was not saved: the formatter failed"
   defp not_saved_reason(:changed_during_format), do: "was not saved: it changed during formatting"
   defp not_saved_reason(:buffer_closed), do: "was not saved: the buffer closed"
+  defp not_saved_reason(:write_outcome_unconfirmed), do: "the save could not be confirmed"
   defp not_saved_reason(reason), do: "was not saved: #{inspect(reason)}"
 
   @spec index_files(Path.t() | nil) :: [String.t()]

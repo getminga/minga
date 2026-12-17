@@ -6,7 +6,7 @@ defmodule Minga.Buffer.Persistence.DestinationCommit do
   @typep result :: :ok | {:error, term()}
 
   @doc "Registers the writer before checking permission, then awaits the backend's reply."
-  @spec run(CancellationGate.file_commit(), (-> result()), (-> result())) :: result()
+  @spec run(CancellationGate.write_participant(), (-> result()), (-> result())) :: result()
   def run(claim, check, commit) do
     owner = self()
     {worker, monitor} = spawn_monitor(fn -> wait_to_commit(owner, claim, commit) end)
@@ -63,7 +63,7 @@ defmodule Minga.Buffer.Persistence.DestinationCommit do
     end
   end
 
-  @spec wait_to_commit(pid(), CancellationGate.file_commit(), (-> result())) :: :ok
+  @spec wait_to_commit(pid(), CancellationGate.write_participant(), (-> result())) :: :ok
   defp wait_to_commit(owner, claim, commit) do
     monitor = Process.monitor(owner)
     :ok = CancellationGate.join_file_commit(claim)

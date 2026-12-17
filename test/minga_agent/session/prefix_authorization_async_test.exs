@@ -1,7 +1,7 @@
 defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
   use MingaAgent.Test.PrefixSessionCase, async: true
 
-  import MingaEditor.CommandStateHelpers, only: [command_state: 1]
+  import MingaEditor.CommandStateHelpers, only: [command_state: 1, settle_effects: 2]
 
   alias Minga.Buffer.ControllableFileSystem
   alias Minga.Buffer.EditSource
@@ -25,7 +25,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
   alias MingaEditor.Effect.Outcome, as: EffectOutcome
   alias MingaEditor.EffectScheduler
   alias MingaEditor.PromptUI
-  alias MingaEditor.Shell.Traditional.{NoticeWorkflow, RejectWorkflow}
+  alias MingaEditor.Shell.Traditional.{NoticeWorkflow, RejectWorkflow, TaskRejectWrite}
   alias ReqLLM.StreamChunk
 
   @source {:extension, :prefix_authority_fixture}
@@ -1348,7 +1348,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
   defp confirm_task_reject(state) do
     %{shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: ui}}}}} = state
-    PromptUI.activate(state, ui.generation, "Yes")
+    state |> PromptUI.activate(ui.generation, "Yes") |> settle_effects(TaskRejectWrite)
   end
 
   test "a lost write owner is unconfirmed, not reported as unwritten", context do

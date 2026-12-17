@@ -19,6 +19,8 @@ defmodule Minga.Buffer.CancellationGate do
   @type reject_token :: {pid(), [Author.id()], reference()}
   @opaque task_halt :: {String.t(), reference()}
   @opaque file_commit :: {String.t(), reference()}
+  @opaque reject_step :: {:reject_step, pid(), task_halt() | nil, reference()}
+  @type write_participant :: file_commit() | reject_step()
 
   @doc "Publishes the calling Session under its durable task ID before it can admit work."
   @spec register_task_session(String.t()) :: :ok
@@ -39,13 +41,24 @@ defmodule Minga.Buffer.CancellationGate do
   end
 
   @doc "Reserves the task until the calling editor finishes rejection or exits."
-  @spec begin_task_halt(String.t() | nil) :: task_halt() | nil
-  def begin_task_halt(nil), do: nil
+  @spec begin_task_halt(String.t() | nil) :: {:ok, task_halt() | nil} | {:error, :busy}
+  def begin_task_halt(nil), do: {:ok, nil}
 
   def begin_task_halt(task_id) do
     ref = make_ref()
+    token = {task_id, ref}
+    owner = self()
     {:ok, _} = Registry.register(@task_registry, task_id, {:halt, ref})
-    {task_id, ref}
+
+    if Enum.any?(Registry.lookup(@task_registry, task_id), fn
+         {^owner, {:halt, ^ref}} -> false
+         entry -> excludes_task?(entry)
+       end) do
+      end_task_halt(token)
+      {:error, :busy}
+    else
+      {:ok, token}
+    end
   end
 
   @doc "Releases only this operation's reservation, owned by the caller."
@@ -59,21 +72,22 @@ defmodule Minga.Buffer.CancellationGate do
   @spec task_halt_current?(task_halt() | nil) :: boolean()
   @spec task_halt_current?(task_halt() | nil, pid()) :: boolean()
   def task_halt_current?(token, owner \\ self())
-  def task_halt_current?(nil, _owner), do: true
+  def task_halt_current?(nil, owner), do: Process.alive?(owner)
 
   def task_halt_current?({task_id, ref}, owner),
-    do: {:halt, ref} in Registry.values(@task_registry, task_id, owner)
+    do: Process.alive?(owner) and {:halt, ref} in Registry.values(@task_registry, task_id, owner)
 
   @doc "Checks task-wide admission before a Session starts a request."
   @spec task_halt_reserved?(String.t() | nil) :: boolean()
   def task_halt_reserved?(nil), do: false
 
-  def task_halt_reserved?(task_id) do
-    Enum.any?(Registry.lookup(@task_registry, task_id), fn
-      {owner, {:halt, _ref}} -> Process.alive?(owner)
-      _session -> false
-    end)
-  end
+  def task_halt_reserved?(task_id),
+    do: Enum.any?(Registry.lookup(@task_registry, task_id), &excludes_task?/1)
+
+  @spec excludes_task?({pid(), term()}) :: boolean()
+  defp excludes_task?({owner, {:halt, _ref}}), do: Process.alive?(owner)
+  defp excludes_task?({owner, {:reject_writer, _, _}}), do: Process.alive?(owner)
+  defp excludes_task?(_entry), do: false
 
   @doc "Identifies the durable task covered by this reservation."
   @spec task_halt_id(task_halt()) :: String.t()
@@ -90,21 +104,59 @@ defmodule Minga.Buffer.CancellationGate do
 
   def begin_file_commit(_source, _admission), do: nil
 
-  @doc "Keeps an authorized native write visible independently of its buffer owner."
-  @spec join_file_commit(file_commit() | nil) :: :ok
+  @doc "Keeps an authorized write visible independently of the process that sent it."
+  @spec join_file_commit(write_participant() | nil) :: :ok
   def join_file_commit(nil), do: :ok
 
-  def join_file_commit({task_id, ref}) do
-    {:ok, _} = Registry.register(@task_registry, task_id, {:file_commit, ref})
+  def join_file_commit(participant) do
+    {key, value} = participant_entry(participant)
+    {:ok, _} = Registry.register(@task_registry, key, value)
     :ok
   end
 
   @doc "Retires the calling writer's participation after it can no longer commit."
-  @spec end_file_commit(file_commit() | nil) :: :ok
+  @spec end_file_commit(write_participant() | nil) :: :ok
   def end_file_commit(nil), do: :ok
 
-  def end_file_commit({task_id, ref}),
-    do: Registry.unregister_match(@task_registry, task_id, {:file_commit, ref})
+  def end_file_commit(participant) do
+    {key, value} = participant_entry(participant)
+    Registry.unregister_match(@task_registry, key, value)
+  end
+
+  @spec participant_entry(write_participant()) :: {term(), term()}
+  defp participant_entry({task_id, ref}), do: {task_id, {:file_commit, ref}}
+
+  defp participant_entry({:reject_step, _, {task_id, halt_ref}, step_ref}),
+    do: {task_id, {:reject_writer, halt_ref, step_ref}}
+
+  defp participant_entry({:reject_step, _, nil, step_ref}),
+    do: {{:untasked_reject, step_ref}, {:reject_writer, nil, step_ref}}
+
+  @doc "Identifies one file decision authorized only by the original editor and its exact halt."
+  @spec reject_step(task_halt() | nil, pid()) :: reject_step()
+  def reject_step(halt, owner), do: {:reject_step, owner, halt, make_ref()}
+
+  @doc "Checks the primary authority, not the writer registrations that only keep the task halted."
+  @spec authorize_reject_step(reject_step()) :: :ok | {:error, :reject_abandoned}
+  def authorize_reject_step({:reject_step, owner, halt, _ref}) do
+    if task_halt_current?(halt, owner), do: :ok, else: {:error, :reject_abandoned}
+  end
+
+  @doc "After losing the Buffer reply, waits for this step's already-authorized workers off the editor."
+  @spec await_reject_writers(reject_step()) :: :ok
+  def await_reject_writers(step) do
+    {key, value} = participant_entry(step)
+
+    for {writer, ^value} <- Registry.lookup(@task_registry, key) do
+      monitor = Process.monitor(writer)
+
+      receive do
+        {:DOWN, ^monitor, :process, ^writer, _reason} -> :ok
+      end
+    end
+
+    :ok
+  end
 
   @doc "Checks for outstanding writers while the editor holds the task halt."
   @spec file_commit_pending?(task_halt() | nil) :: boolean()

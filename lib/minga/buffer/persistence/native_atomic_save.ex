@@ -109,7 +109,7 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
     outcome
   end
 
-  @spec run(pid(), [String.t()], CancellationGate.file_commit() | nil) ::
+  @spec run(pid(), [String.t()], CancellationGate.write_participant() | nil) ::
           {pid(), {:done, result()}}
   defp run(owner, args, commit) do
     # A broken stdin pipe can terminate the Port abnormally. Trap that link here,
@@ -171,7 +171,8 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
   defp send_content(_port, <<>>), do: :ok
   defp send_content(port, bytes), do: send_packet(port, [1, bytes])
 
-  @spec prepared(port(), pid(), reference(), CancellationGate.file_commit() | nil) :: result()
+  @spec prepared(port(), pid(), reference(), CancellationGate.write_participant() | nil) ::
+          result()
   defp prepared(port, owner, owner_ref, commit) do
     :ok = CancellationGate.join_file_commit(commit)
 

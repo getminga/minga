@@ -204,7 +204,7 @@ defmodule Minga.Buffer.GuardedAtomicSaveTest do
       assert_receive {:trace, ^worker, :call,
                       {NativeAtomicSave, :commit_reply, [^port, ^owner_ref]}}
 
-      halt = CancellationGate.begin_task_halt(task_id)
+      assert {:ok, halt} = CancellationGate.begin_task_halt(task_id)
       assert CancellationGate.file_commit_pending?(halt)
       assert File.read!(target) == "original"
 

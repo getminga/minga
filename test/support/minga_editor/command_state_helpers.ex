@@ -6,6 +6,8 @@ defmodule MingaEditor.CommandStateHelpers do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Mode
   alias Minga.Mode.VisualState
+  alias MingaEditor.Effect.Outcome
+  alias MingaEditor.EffectScheduler
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Frontend, as: FrontendState
@@ -40,6 +42,25 @@ defmodule MingaEditor.CommandStateHelpers do
         ),
       workspace: %SessionState{buffers: buffers, editing: editing}
     }
+  end
+
+  @doc "Applies admitted results for a command fixture acting as the scheduler's Editor."
+  @spec settle_effects(state(), module()) :: state()
+  def settle_effects(%{effect_scheduler: scheduler} = state, handler) do
+    if EffectScheduler.active?(scheduler, handler) do
+      receive do
+        {:effect_result, ^scheduler, %Outcome{request: %{handler: ^handler}} = outcome} ->
+          :ok = EffectScheduler.claim(scheduler, outcome)
+          {state, applied} = handler.apply(state, outcome)
+          :ok = EffectScheduler.finalize(scheduler, applied)
+          settle_effects(state, handler)
+      after
+        Application.fetch_env!(:ex_unit, :assert_receive_timeout) ->
+          raise "Timed out waiting for #{inspect(handler)}"
+      end
+    else
+      state
+    end
   end
 
   @spec with_mode(state(), Mode.mode(), Mode.state() | nil) :: state()

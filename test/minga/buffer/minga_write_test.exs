@@ -759,7 +759,7 @@ defmodule Minga.Buffer.MingaWriteTest do
           try do
             Process.exit(buffer, :kill)
             assert_receive {:DOWN, ^buffer_monitor, :process, ^buffer, :killed}
-            halt = CancellationGate.begin_task_halt(task_id)
+            assert {:ok, halt} = CancellationGate.begin_task_halt(task_id)
             assert CancellationGate.file_commit_pending?(halt)
             assert File.read(ctx.path) == before
             halt
@@ -781,7 +781,7 @@ defmodule Minga.Buffer.MingaWriteTest do
       owner = spawn(fn -> receive do: (:finish -> :ok) end)
       admission = EffectAdmission.new(owner, "call", buffer, {:file, ctx.path})
       monitor = Process.monitor(owner)
-      halt = CancellationGate.begin_task_halt(task)
+      assert {:ok, halt} = CancellationGate.begin_task_halt(task)
       send(owner, :finish)
       assert_receive {:DOWN, ^monitor, :process, ^owner, :normal}
       :ok = CancellationGate.end_task_halt(halt)
