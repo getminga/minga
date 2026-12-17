@@ -25,5 +25,7 @@ lib/minga/buffer/task_reject.ex
 lib/minga_editor/commands/buffer_management.ex
 lib/minga_editor/handlers/file_event_handler.ex
 lib/minga_editor/input/conflict_prompt.ex
+lib/minga_editor/shell/traditional/blocked_review_workflow.ex
 lib/minga_editor/shell/traditional/in_file_review.ex
 lib/minga_editor/shell/traditional/reject_workflow.ex
+lib/minga_editor/shell/traditional/task_review_workflow.ex
