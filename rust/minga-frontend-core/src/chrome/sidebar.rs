@@ -158,7 +158,7 @@ pub(super) fn check_file_tree(tree: &GuiFileTree) -> Result<(), FrameRejectionRe
     }
 }
 
-/// Refuses a sidebar host whose `active_id` or any sidebar's `id` is not UTF-8: the shell keys each sidebar by its id as its SwiftUI identity and picks the active sidebar by matching the active id against them, so a lossy decode could merge two sidebars or show the wrong one. A sidebar's `display_name` and `icon` are display text, held as sent even when they are not UTF-8, and its `semantic_kind` is held as sent too, since a kind the shell cannot read falls back to the generic sidebar.
+/// Refuses a sidebar host whose `active_id` or any sidebar's `id` is not UTF-8: the shell keys each sidebar by its id as its SwiftUI identity and picks the active sidebar by matching the active id against them, so a lossy decode could merge two sidebars or show the wrong one. The BEAM's sidebar registry (`MingaEditor.Extension.Sidebar`) refuses an id that is not valid UTF-8 at registration, and the active id is always one of the registered ids, so this refusal only guards against a BEAM bug. A sidebar's `display_name` and `icon` are display text, held as sent even when they are not UTF-8, and its `semantic_kind` is held as sent too, since a kind the shell cannot read falls back to the generic sidebar.
 pub(super) fn check_sidebars(sidebars: &GuiSidebars) -> Result<(), FrameRejectionReason> {
     if is_utf8(&sidebars.active_id) && sidebars.sidebars.iter().all(|sidebar| is_utf8(&sidebar.id))
     {
