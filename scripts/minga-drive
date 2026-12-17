@@ -73,6 +73,10 @@ ASSERTIONS read the active editor pane of a capture's JSON (`editor.active`):
   "that": "fillsViewport"   the pane shows a row on every text-area row, no blank rows past the end
   "that": "showsLastLine"   a visible row shows the file's last line
   "that": "showsEnd"        the pane's bottom row is the buffer's last visual row
+
+To check the captured accessibility tree, use "that": "accessibilityElement" with "value":
+{"role": "AXStaticText", "value": "Expected text"}. Each supplied field must match the same
+element exactly. "op": "!=" asserts no element matches. The tree may include offscreen elements.
 """
 
 
@@ -477,15 +481,35 @@ def stays_behind(report):
     return None
 
 
-def check(action, captures, file_lines):
+def check_accessibility_element(action, elements):
+    """Check exact fields on one element of the captured accessibility tree."""
+    expected = action.get("value")
+    if not isinstance(expected, dict) or not expected:
+        return "accessibilityElement needs a nonempty object of element fields as its value"
+    op = action.get("op", "==")
+    if op not in ("==", "!="):
+        return "accessibilityElement supports only == (present) or != (absent)"
+    found = any(all(key in element and element[key] == value for key, value in expected.items())
+                for element in elements)
+    if found != (op == "=="):
+        return f"accessibility element {expected!r} is {'present' if found else 'absent'}"
+    return None
+
+
+def check(action, captures, file_lines, out_dir):
     """None when the assertion holds, otherwise why it does not."""
     name = action.get("capture")
     if name not in captures:
         return f"no capture named {name!r}"
-    pane = captures[name].get("active")
+    snapshot = captures[name]
+    that = action.get("that")
+    if that == "accessibilityElement":
+        if "elements" not in snapshot:
+            snapshot["elements"] = json.loads((out_dir / f"{name}.json").read_text())["elements"]
+        return check_accessibility_element(action, snapshot["elements"])
+    pane = snapshot.get("active")
     if pane is None:
         return f"capture {name!r} shows no active editor pane"
-    that = action.get("that")
     rows = pane.get("rows", [])
     if that == "rowsMatchFile":
         return rows_match_file(rows, file_lines)
@@ -950,7 +974,7 @@ class Instance:
                 elif that == "staysBehind":
                     problem = stays_behind(driven.send({"action": "placement"}))
                 else:
-                    problem = check(action, captures, file_lines)
+                    problem = check(action, captures, file_lines, driven.out)
                 driven.note({"assert": action, "problem": problem})
                 if problem is None:
                     self.passed += 1
