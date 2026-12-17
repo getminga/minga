@@ -6,7 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+visible-response = ["dep:serde_json"]
+
 [dependencies]
+serde_json = { version = "=1.0.154", optional = true }
 # 4.14 for `GtkAccessibleText`, which the editor widget implements so Orca reads its text and caret (#5483).
 gtk4 = { version = "=0.11.5", features = ["v4_14"] }
 minga-frontend-core = { path = "../minga-frontend-core" }
