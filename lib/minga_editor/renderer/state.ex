@@ -725,16 +725,24 @@ defmodule MingaEditor.Renderer.State do
     }
   end
 
-  @doc "Resets frontend state after the transport connection itself was abandoned."
-  @spec reset_connection(t(), non_neg_integer(), ResidentWindowState.hydration_reason()) :: t()
-  def reset_connection(%__MODULE__{} = state, recovery_generation, reason \\ :reset_required) do
-    state = reset_frontend(state, recovery_generation, reason)
+  @doc "Retires frame credit and bases from before the handshake. Only a fresh connection clears terminal rejection."
+  @spec reset_after_ready(t(), non_neg_integer(), MingaEditor.Frontend.Adapter.ready_origin()) ::
+          t()
+  def reset_after_ready(%__MODULE__{} = state, recovery_generation, origin) do
+    state = reset_frontend(state, recovery_generation, :renderer_restart)
+    state = %{state | frame_credit: :idle, last_rejected_generation: 0}
 
-    %{
-      state
-      | text_presentations: TextPresentations.reset(state.text_presentations),
-        last_rejected_generation: 0
-    }
+    case origin do
+      :new_connection ->
+        %{
+          state
+          | text_presentations: TextPresentations.reset(state.text_presentations),
+            rejection_state: RejectionState.clear(state.rejection_state)
+        }
+
+      :in_place_reset ->
+        state
+    end
   end
 
   @doc "Retains immutable text presentations from one acknowledged frontend frame."

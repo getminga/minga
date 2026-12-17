@@ -23,8 +23,8 @@ editor = Process.whereis(MingaEditor)
 send(startup_watchdog, {:stage, :frontend_handshake, %{editor: editor, renderer: renderer, manager: manager}})
 :ok = MingaEditor.Frontend.Manager.subscribe(manager)
 receive do
-  {:minga_input, {:ready, 160, 50}} -> :ok
-  {:minga_input, {:ready, width, height}} -> raise "unexpected PTY size #{width}x#{height}"
+  {:minga_input, {:ready, 160, 50, _text_inset, _origin}} -> :ok
+  {:minga_input, {:ready, width, height, _text_inset, _origin}} -> raise "unexpected PTY size #{width}x#{height}"
 after
   5000 -> raise "no real frontend ready handshake"
 end

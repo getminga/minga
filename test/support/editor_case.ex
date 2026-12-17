@@ -386,14 +386,14 @@ defmodule Minga.Test.EditorCase do
         ) :: :ok
   defp synchronize_ready(editor, port, {width, height, text_inset}, :enabled) do
     ref = HeadlessPort.prepare_await(port)
-    send(editor, {:minga_input, {:ready, width, height, text_inset}})
+    send(editor, {:minga_input, {:ready, width, height, text_inset, :new_connection}})
     {:ok, snapshot} = HeadlessPort.collect_frame(ref, @sync_timeout)
     Process.put({:last_frame_snapshot, port}, snapshot)
     synchronize_processes(editor, port)
   end
 
   defp synchronize_ready(editor, port, {width, height, text_inset}, :disabled) do
-    send(editor, {:minga_input, {:ready, width, height, text_inset}})
+    send(editor, {:minga_input, {:ready, width, height, text_inset, :new_connection}})
     Process.delete({:last_frame_snapshot, port})
     synchronize_processes(editor, port)
   end

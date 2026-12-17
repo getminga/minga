@@ -351,7 +351,7 @@ defmodule Minga.Bench.FrameStagingCapture do
     {:ok, editor} = MingaEditor.GenerationSupervisor.editor_owner(generation)
     ctx = %{generation: generation, editor: editor, buffer: buffer, port: port, sidebar: sidebar}
     ref = HeadlessPort.prepare_await(port)
-    send(editor, {:minga_input, {:ready, @width, @height}})
+    send(editor, {:minga_input, {:ready, @width, @height, 0, :new_connection}})
     {:ok, _snapshot} = HeadlessPort.collect_frame(ref, 15_000)
     ctx
   end

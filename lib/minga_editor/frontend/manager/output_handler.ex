@@ -275,6 +275,7 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
       state
       | port: nil,
         ready: false,
+        ready_origin: :new_connection,
         pending_probe: :none,
         pending_probe_epoch: nil,
         output_pressure: OutputPressure.new()
@@ -375,6 +376,7 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
     probed_state = %{
       state
       | ready: false,
+        ready_origin: :in_place_reset,
         conn_epoch: epoch,
         pending_probe: :sent,
         pending_probe_epoch: epoch,

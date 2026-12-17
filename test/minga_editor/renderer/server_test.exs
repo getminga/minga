@@ -72,11 +72,12 @@ defmodule MingaEditor.Renderer.ServerTest do
     end
 
     @impl true
-    def handle_info({:minga_input, {:ready, width, height, _text_inset}}, opts) do
+    def handle_info({:minga_input, {:ready, width, height, _text_inset, origin}}, opts) do
       if Agent.get(Keyword.fetch!(opts, :active), & &1) do
         :ok =
-          RendererServer.reset_connection(
+          RendererServer.cast_recovery(
             Keyword.fetch!(opts, :renderer),
+            origin,
             Submission.full(Keyword.fetch!(opts, :intent)),
             Keyword.fetch!(opts, :frame_seq)
           )
@@ -2305,6 +2306,79 @@ defmodule MingaEditor.Renderer.ServerTest do
   end
 
   describe "frontend readiness" do
+    test "an in-place reset does not resend a rejected frame but sends a material successor from base zero" do
+      {_manager, manager_pid, port, _epoch, renderer, editor, rejection} =
+        terminal_readiness_editor()
+
+      %{
+        generation: generation,
+        frame_seq: rejected_seq,
+        last_good_frame_seq: base,
+        intent: intent
+      } =
+        rejection
+
+      # Lose the result for a different intent, leaving the Editor on the rejected material.
+      other = %{intent | frame: %{intent.frame | line_spacing: intent.frame.line_spacing + 0.5}}
+      RendererServer.cast_snapshot(renderer, Submission.full(other), rejected_seq + 1)
+      begin_frame = Minga.Protocol.Opcodes.begin_frame()
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = lost}
+      assert {lost_seq, ^base, ^generation} = frame_header(lost)
+      send(renderer, {:frame_ack_timeout, generation, lost_seq})
+      assert_receive {:wire_reset_probe, reset_epoch}
+
+      send(manager_pid, {port, {:data, ready_packet(80, 24, reset_epoch)}})
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :in_place_reset}} = ready
+      assert {:noreply, editor} = MingaEditor.handle_info(ready, editor)
+
+      refute RendererServer.rendering?(renderer)
+      assert RendererServer.terminal_failure(renderer) == rejection
+      assert {reset_generation, 0} = RendererServer.acknowledgement_state(renderer)
+      assert reset_generation > generation
+      refute_received {:wire_batch, <<^begin_frame, _::binary>>}
+
+      :ok = Minga.Buffer.Process.replace_content(editor.workspace.buffers.active, "new material")
+      _editor = MingaEditor.Renderer.render_or_async(editor)
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = successor}
+      assert {successor_seq, 0, ^reset_generation} = frame_header(successor)
+      assert successor_seq > lost_seq
+      assert successor =~ "new material"
+
+      send(manager_pid, {port, {:data, <<0x0A, reset_generation::32, successor_seq::32>>}})
+      assert_receive {:minga_input, {:frame_applied, ^reset_generation, ^successor_seq} = applied}
+      assert {:noreply, ^editor} = MingaEditor.handle_info({:minga_input, applied}, editor)
+      assert_receive {:render_done, %RenderReceipt{frame_seq: ^successor_seq, keyframe?: true}}
+      assert RendererServer.terminal_failure(renderer) == nil
+    end
+
+    test "a new connected Manager clears the terminal rejection even though its Ready answers a probe" do
+      {manager, first_manager, _port, first_epoch, renderer, editor, rejection} =
+        terminal_readiness_editor()
+
+      Process.exit(first_manager, :kill)
+      assert_receive {:readiness_port, port}
+      assert_receive {:wire_reset_probe, epoch}
+      assert epoch != first_epoch
+      manager_pid = Process.whereis(manager)
+      :ok = Manager.subscribe(manager)
+
+      send(manager_pid, {port, {:data, ready_packet(80, 24, epoch)}})
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}} = ready
+      assert {:noreply, editor} = MingaEditor.handle_info(ready, editor)
+
+      begin_frame = Minga.Protocol.Opcodes.begin_frame()
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = retried}
+      assert {seq, 0, generation} = frame_header(retried)
+      assert seq > rejection.frame_seq
+      assert retried =~ "rejected material"
+      assert RendererServer.terminal_failure(renderer) == nil
+
+      send(manager_pid, {port, {:data, <<0x0A, generation::32, seq::32>>}})
+      assert_receive {:minga_input, {:frame_applied, ^generation, ^seq} = applied}
+      assert {:noreply, ^editor} = MingaEditor.handle_info({:minga_input, applied}, editor)
+      assert_receive {:render_done, %RenderReceipt{frame_seq: ^seq, keyframe?: true}}
+    end
+
     test "a frame refused before ready starts no acknowledgement lease and no recovery" do
       {manager, _manager_pid, _port} =
         start_readiness_manager(fn _port, _batch, _opts -> true end)
@@ -3461,6 +3535,80 @@ defmodule MingaEditor.Renderer.ServerTest do
 
     assert_receive {:readiness_port, port}
     {manager, manager_pid, port}
+  end
+
+  defp terminal_readiness_editor do
+    parent = self()
+    reset_probe = Minga.Protocol.Opcodes.reset_probe()
+    begin_frame = Minga.Protocol.Opcodes.begin_frame()
+
+    commander = fn
+      _port, <<^reset_probe, epoch::32>>, [:nosuspend] ->
+        send(parent, {:wire_reset_probe, epoch})
+        true
+
+      _port, batch, [:nosuspend] ->
+        send(parent, {:wire_batch, batch})
+        true
+    end
+
+    {manager, manager_pid, port} =
+      start_readiness_manager(commander,
+        conn_epoch: 0,
+        port_commander: commander,
+        frame_ack_timeout_ms: 60_000
+      )
+
+    renderer =
+      start_readiness_renderer(manager, ack_timeout_ms: 60_000, pipeline: &RenderPipeline.run/1)
+
+    state = build_editor_state(:tui, renderer)
+
+    editor = %{
+      state
+      | frontend: %{state.frontend | port_manager: manager},
+        session: MingaEditor.State.Session.complete_startup(state.session, state.session)
+    }
+
+    :ok = Manager.subscribe(manager)
+
+    assert_receive {:wire_reset_probe, epoch}
+    send(manager_pid, {port, {:data, ready_packet(80, 24, epoch)}})
+    assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}} = ready
+    assert {:noreply, editor} = MingaEditor.handle_info(ready, editor)
+
+    assert_receive {:wire_batch, <<^begin_frame, _::binary>> = first}
+    assert {base, 0, generation} = frame_header(first)
+    send(manager_pid, {port, {:data, <<0x0A, generation::32, base::32>>}})
+    assert_receive {:minga_input, {:frame_applied, ^generation, ^base} = applied}
+    assert {:noreply, ^editor} = MingaEditor.handle_info({:minga_input, applied}, editor)
+    assert_receive {:render_done, %RenderReceipt{frame_seq: ^base}} = receipt
+    assert {:noreply, editor} = MingaEditor.handle_info(receipt, editor)
+
+    :ok =
+      Minga.Buffer.Process.replace_content(editor.workspace.buffers.active, "rejected material")
+
+    editor = MingaEditor.Renderer.render_or_async(editor)
+    assert_receive {:wire_batch, <<^begin_frame, _::binary>> = rejected}
+    assert {rejected_seq, ^base, ^generation} = frame_header(rejected)
+    assert rejected =~ "rejected material"
+
+    send(
+      manager_pid,
+      {port, {:data, <<0x0B, generation::32, rejected_seq::32, base::32, 15, 4>>}}
+    )
+
+    assert_receive {:minga_input,
+                    {:frame_rejected, ^generation, ^rejected_seq, ^base, :resource_policy,
+                     :terminal_frontend_failure}} =
+                     rejected_event
+
+    assert {:noreply, editor} = MingaEditor.handle_info(rejected_event, editor)
+
+    assert %{frame_seq: ^rejected_seq, reason: :resource_policy} =
+             rejection = RendererServer.terminal_failure(renderer)
+
+    {manager, manager_pid, port, epoch, renderer, editor, rejection}
   end
 
   defp start_readiness_renderer(manager, opts) do

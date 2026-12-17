@@ -222,8 +222,8 @@ defmodule MingaEditor.Renderer.FrameHandler do
        ) do
     # The frontend never received this frame, so no acknowledgement can follow.
     # Discard its output as a rejection would: the acknowledged bases and pending
-    # font registrations stay in state. The frontend's ready handshake resets
-    # the connection and renders a keyframe of the current state.
+    # font registrations stay in state until the ready handshake resets the
+    # frame base. Rendering then resumes with an eligible keyframe.
     Minga.Log.debug(:render, "Frontend not ready; discarded frame #{attempt.seq}")
     advance(state)
   end

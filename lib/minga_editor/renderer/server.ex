@@ -186,13 +186,14 @@ defmodule MingaEditor.Renderer.Server do
   @doc "Queues a recovery frame without making the editor wait for the renderer mailbox."
   @spec cast_recovery(
           GenServer.server(),
-          :connection | :keyframe,
+          MingaEditor.Frontend.Adapter.ready_origin() | :keyframe,
           Submission.t(),
           non_neg_integer()
         ) ::
           :ok
   def cast_recovery(server, kind, %Submission{} = submission, frame_seq)
-      when kind in [:connection, :keyframe] and is_integer(frame_seq) and frame_seq >= 0,
+      when kind in [:new_connection, :in_place_reset, :keyframe] and is_integer(frame_seq) and
+             frame_seq >= 0,
       do: GenServer.cast(server, {:recover, kind, submission, frame_seq, monotonic_now()})
 
   @impl true
@@ -281,7 +282,7 @@ defmodule MingaEditor.Renderer.Server do
 
   def handle_call({:reset_connection, submission, seq, pushed_at}, {caller, _tag}, state) do
     {state, intent, seq} = receive_submission(state, submission, seq, caller)
-    RecoveryHandler.reset(state, intent, seq, pushed_at)
+    RecoveryHandler.reset(state, :new_connection, intent, seq, pushed_at)
   end
 
   def handle_call({:reset_sync, submission, seq, pushed_at}, {caller, _tag}, state) do
@@ -305,8 +306,8 @@ defmodule MingaEditor.Renderer.Server do
 
     {:reply, :ok, state} =
       case kind do
-        :connection -> RecoveryHandler.reset(state, intent, seq, pushed_at)
         :keyframe -> RecoveryHandler.keyframe(state, intent, seq, pushed_at)
+        origin -> RecoveryHandler.reset(state, origin, intent, seq, pushed_at)
       end
 
     {:noreply, state}
