@@ -29,6 +29,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
   alias MingaEditor.RenderPipeline.Content
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.State, as: ShellState
+  alias MingaEditor.StatusBar.Data, as: StatusData
+  alias MingaEditor.UI.Panel.MessageStore
 
   alias MingaEditor.Shell.Traditional.{
     DiagnosticsDrawer,
@@ -717,11 +720,72 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert [_, _] = Quickfix.entries(state.interaction.quickfix)
     decided = state |> QuickfixWorkflow.each("Minga reject") |> finish(:decide) |> settle()
 
-    assert NoticeWorkflow.message(decided) =~ "1 file decisions not confirmed"
-    assert NoticeWorkflow.message(decided) =~ "{:overlaps, :you}"
+    assert NoticeWorkflow.message(decided) ==
+             "Review not confirmed in 1 file."
+
+    assert MessageStore.newest_matching(
+             decided.render.message_store,
+             :warning,
+             "Your edit overlaps a selected change."
+           ) != nil
+
     assert File.read!(Buffer.file_path(buffer)) == "F!RST\nsecond\nthird"
     assert Buffer.content(buffer) == "F!RST\nsecond\nthird"
     assert {[_], _, {0, 1, _}} = Buffer.task_review_entries(buffer, @task)
+  end
+
+  test "quickfix Reject counts unique failed files and includes each file's next action",
+       %{state: state, buffer: buffer} = ctx do
+    dirty = file_buffer(ctx, "z-dirty.ex", "original")
+    change(dirty, "MINGA", "dirty")
+    assert :ok = Buffer.insert_text(dirty, "unsaved ")
+    change(buffer, @first, "first")
+    change(buffer, @both, "third")
+
+    for row <- [0, 2] do
+      assert {:ok, _} =
+               Buffer.replace_byte_range_if_version(
+                 buffer,
+                 Buffer.version(buffer),
+                 {row, 1},
+                 1,
+                 "!"
+               )
+    end
+
+    assert :ok = Buffer.save(buffer)
+
+    state =
+      state
+      |> add_background(dirty)
+      |> TaskReviewWorkflow.open_quickfix()
+      |> finish(:open_with_quickfix)
+      |> QuickfixDrawerWorkflow.close()
+
+    assert [_, _, _] = Quickfix.entries(state.interaction.quickfix)
+    decided = state |> QuickfixWorkflow.each("Minga reject") |> finish(:decide) |> settle()
+
+    assert NoticeWorkflow.message(decided) ==
+             "Review not confirmed in 2 files."
+
+    assert [%{id: action, label: "View Messages"}] = StatusData.notice_actions(decided)
+    opened = GuiActionHandler.dispatch(decided, {:execute_command, action})
+    store = opened.render.message_store
+    assert %{title: "Messages"} = ShellState.output_drawer(opened.shell_runtime.state, store)
+
+    for {id, details} <- [
+          {store.next_id - 2,
+           "#{Buffer.file_path(buffer)}: Your edit overlaps a selected change. Resolve the overlap before retrying."},
+          {store.next_id - 1,
+           "#{Buffer.file_path(dirty)}: The file has unsaved edits. Save the file and try Reject again."}
+        ] do
+      assert {:value, %{text: text}} = MessageStore.row(store, id)
+      assert text == details
+    end
+
+    assert File.read!(Buffer.file_path(buffer)) == "F!RST\nsecond\nT!IRD"
+    assert File.read!(Buffer.file_path(dirty)) == "MINGA"
+    assert Buffer.content(dirty) =~ "unsaved "
   end
 
   test "quickfix Reject refuses a stale batch even when all listed units still exist",
@@ -741,7 +805,15 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
     refused = state |> QuickfixWorkflow.each("Minga reject") |> finish(:decide) |> settle()
 
-    assert NoticeWorkflow.message(refused) =~ "The file or its review changed."
+    assert NoticeWorkflow.message(refused) ==
+             "Review not confirmed in 1 file."
+
+    assert MessageStore.newest_matching(
+             refused.render.message_store,
+             :warning,
+             "The file or its review changed."
+           ) != nil
+
     assert Buffer.content(buffer) == changed
     assert File.read!(Buffer.file_path(buffer)) == changed
     assert {[_, _], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)

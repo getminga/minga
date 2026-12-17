@@ -14,6 +14,7 @@ defmodule MingaEditor.State.Render do
   """
 
   alias MingaEditor.FocusTree
+  alias MingaEditor.Frontend.Adapter
   alias MingaEditor.Layout
   alias MingaEditor.State.RenderCorrelation
   alias MingaEditor.Renderer.Submission
@@ -30,6 +31,7 @@ defmodule MingaEditor.State.Render do
           submitted_highlights: Submission.revisions() | nil,
           submitted_semantic_tokens: Submission.revisions(),
           render_correlation: term(),
+          deferred_ready: Adapter.ready_origin() | nil,
           message_store: MessageStore.t(),
           layout: Layout.t() | nil,
           focus_tree: FocusTree.t() | nil,
@@ -43,6 +45,7 @@ defmodule MingaEditor.State.Render do
             submitted_highlights: nil,
             submitted_semantic_tokens: %{},
             render_correlation: RenderCorrelation.new(),
+            deferred_ready: nil,
             message_store: %MessageStore{},
             layout: nil,
             focus_tree: nil,
@@ -136,6 +139,22 @@ defmodule MingaEditor.State.Render do
          submitted_semantic_tokens: semantic_revisions
      }, Submission.with_peek_transcript(submission, peek_update)}
   end
+
+  @doc """
+  Keeps the Ready recovery until a frame can safely read the visible buffers.
+
+  A connection that has not received its first frame still needs a new
+  connection recovery even if it also reports an in-place reset.
+  """
+  @spec defer_ready(t(), Adapter.ready_origin()) :: t()
+  def defer_ready(%__MODULE__{deferred_ready: :new_connection} = render, _origin), do: render
+  def defer_ready(%__MODULE__{} = render, origin), do: %{render | deferred_ready: origin}
+
+  @doc "Takes the exact pending Ready recovery ahead of normal frame submission."
+  @spec take_deferred_ready(t()) :: {Adapter.ready_origin(), t()}
+  def take_deferred_ready(%__MODULE__{deferred_ready: origin} = render)
+      when origin in [:new_connection, :in_place_reset],
+      do: {origin, %{render | deferred_ready: nil}}
 
   @doc "Commits correlation state produced by a render scheduling transition."
   @spec accept_correlation(t(), RenderCorrelation.t()) :: t()

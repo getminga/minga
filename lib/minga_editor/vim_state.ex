@@ -217,7 +217,7 @@ defmodule MingaEditor.VimState do
     %{vim | change_recorder: recorder}
   end
 
-  @doc "Registers a pending Keep beside the originating Vim repeat recorder."
+  @doc "Registers a pending exact review decision beside the originating Vim repeat recorder."
   @spec begin_keep(t(), reference(), pid(), pos_integer(), PendingKeep.continuation()) :: t()
   def begin_keep(%__MODULE__{pending_keep: nil} = vim, id, buffer, count, continuation) do
     keep = PendingKeep.new(id, buffer, count, continuation, vim.change_recorder)
@@ -239,6 +239,19 @@ defmodule MingaEditor.VimState do
   end
 
   def hold_keep_key(%__MODULE__{}, _buffer, _key), do: :independent
+
+  @doc "Holds document pastes behind a file-backed blocker Reject."
+  @spec hold_reject_paste(t(), pid() | nil, String.t()) :: {:held, t()} | :independent
+  def hold_reject_paste(
+        %__MODULE__{
+          pending_keep: %PendingKeep{buffer: buffer, continuation: :blocking_reject} = reject
+        } = vim,
+        buffer,
+        text
+      ),
+      do: {:held, %{vim | pending_keep: PendingKeep.enqueue(reject, {:paste, buffer, text})}}
+
+  def hold_reject_paste(%__MODULE__{}, _buffer, _text), do: :independent
 
   @doc "Holds dependent commands already resolved by their input owner."
   @spec hold_keep_command(t(), pid() | nil, Mode.command()) :: {:held, t()} | :independent

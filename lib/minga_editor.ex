@@ -1377,19 +1377,7 @@ defmodule MingaEditor do
         else: announce_frontend_foreground(new_state, :unknown)
 
     Startup.send_font_config(new_state)
-    new_state = refresh_gui_config_state(new_state)
-    new_state = Renderer.frontend_ready(new_state, origin)
-    StartupTimer.mark(:first_render_dispatched)
-    StartupTimer.report()
-
-    # A reconnecting frontend keeps the shown buffers' colors; only a buffer with no highlight yet is registered.
-    new_state = HighlightSync.ensure_shown_buffers(new_state)
-
-    # A restarted Editor knows no document its language servers hold; the shown buffers ask for them again.
-    new_state = SemanticTokenSync.buffers_shown(new_state)
-    new_state = Startup.ensure_session_started(new_state)
-
-    {:noreply, new_state}
+    {:noreply, new_state |> Renderer.frontend_ready(origin) |> Startup.ensure_session_started()}
   end
 
   def handle_info({:minga_input, {:capabilities_updated, caps}}, state) do
@@ -2547,6 +2535,16 @@ defmodule MingaEditor do
   @spec classify_down(EditorState.t(), reference(), pid(), term()) :: :buffer | :unknown
   defp classify_down(state, _ref, pid, _reason) do
     if Map.has_key?(state.buffer_lifecycle.buffer_monitors, pid), do: :buffer, else: :unknown
+  end
+
+  @doc "Refreshes language tooling for the visible documents once Ready can submit its frame."
+  @spec finish_frontend_ready(EditorState.t()) :: EditorState.t()
+  def finish_frontend_ready(state) do
+    StartupTimer.mark(:first_render_dispatched)
+    StartupTimer.report()
+
+    # Reconnects keep their colors; a restarted Editor asks for the shown documents again.
+    state |> HighlightSync.ensure_shown_buffers() |> SemanticTokenSync.buffers_shown()
   end
 
   @doc """

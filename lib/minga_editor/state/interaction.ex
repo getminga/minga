@@ -111,7 +111,7 @@ defmodule MingaEditor.State.Interaction do
   def put_queued_input_edit(%__MODULE__{} = interaction, edit),
     do: %{interaction | queued_input_edit: edit}
 
-  @doc "Tracks exact in-file Keep responses across the editor's tabs."
+  @doc "Tracks exact asynchronous file review responses across the editor's tabs."
   @spec put_keep_requests(t(), :gen_server.request_id_collection() | nil) :: t()
   def put_keep_requests(%__MODULE__{} = interaction, requests),
     do: %{interaction | keep_requests: requests}

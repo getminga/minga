@@ -16,6 +16,7 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflowTest do
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.BlockedReviewWorkflow
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.ModelineInspection
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State.Feedback
@@ -307,9 +308,11 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflowTest do
     blocked = BlockedReviewWorkflow.move_history(state, buffer, :undo)
     assert NoticeWorkflow.message(blocked) == "Undo blocked: Minga t/s1"
 
-    refused = blocked |> blocked_inspector() |> keys([9, 13]) |> PickerUI.handle_key(13, 0)
+    awaiting = blocked |> blocked_inspector() |> keys([9, 13]) |> PickerUI.handle_key(13, 0)
+    assert_receive {[:alias | _ref], _reply} = response
+    assert {:handled, refused} = InFileReview.response(awaiting, response)
 
-    assert NoticeWorkflow.message(refused) =~ "Save the file and try undo again"
+    assert NoticeWorkflow.message(refused) =~ "Save the file, then retry the blocked command"
     assert_pending(buffer, "hello there")
     assert File.read!(path) == "hello there!"
     assert Buffer.dirty?(buffer)

@@ -2457,6 +2457,22 @@ defmodule Minga.Buffer.Process do
       when mode in [:reject, :reject_preserving_cursor, :reject_listed],
       do: GenServer.call(server, {:reject_from_review_buffer, target, mode})
 
+  @doc "Sends an exact blocker reject without waiting for its disk write."
+  @spec request_blocker_reject(
+          GenServer.server(),
+          review_target(),
+          term(),
+          :gen_server.request_id_collection()
+        ) :: :gen_server.request_id_collection()
+  def request_blocker_reject(server, target, label, requests) do
+    :gen_server.send_request(
+      server,
+      {:reject_from_review_buffer, target, :reject},
+      label,
+      requests
+    )
+  end
+
   @doc "Compares the exact offered unit's before and after text without mutating the buffer."
   @spec preview_review(GenServer.server(), review_target()) ::
           {:ok, String.t(), String.t()} | UndoHistory.blocked() | {:error, review_error()}

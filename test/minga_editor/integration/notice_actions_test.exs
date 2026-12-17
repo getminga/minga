@@ -3,8 +3,10 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
 
   alias Minga.Buffer
   alias Minga.Buffer.EditSource
+  alias Minga.Buffer.FileMutation
   alias Minga.Keymap.Active
   alias Minga.Test.Call
+  alias Minga.Test.HeadlessPort
   alias Minga.Test.Storyboard.Registry
   alias Minga.Test.Storyboard.Session
   alias MingaEditor.Session.State, as: SessionState
@@ -427,7 +429,189 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     assert :empty = Buffer.prepare_review(editor.buffer, :latest)
   end
 
-  defp click_reject(editor) do
+  @tag :tmp_dir
+  test "the blocked inspector names the file when a Reject commit receipt is lost", %{
+    tmp_dir: dir
+  } do
+    {editor, path} = blocked_file_editor(dir)
+    buffer = editor.buffer
+
+    Call.replace_state(buffer, fn state ->
+      put_in(state.local_persistence.file_system_options, fail_at: :commit_receipt)
+    end)
+
+    open_blocked_picker(editor)
+    send_gui_action_sync(editor, reject_picker_action(editor))
+
+    finished =
+      wait_until(editor, fn state ->
+        state |> NoticeWorkflow.message() |> to_string() |> String.contains?("Could not confirm")
+      end)
+
+    assert NoticeWorkflow.message(finished) =~ path
+    assert NoticeWorkflow.message(finished) =~ "Check the file before retrying"
+    assert File.read!(path) == "hello world"
+  end
+
+  @tag :tmp_dir
+  test "a held inspector Reject defers document paste and a reconnect without blocking the Editor",
+       %{
+         tmp_dir: dir
+       } do
+    {editor, path} = blocked_file_editor(dir)
+    buffer = editor.buffer
+    test = self()
+
+    Call.replace_state(buffer, fn state ->
+      put_in(state.local_persistence.file_system_options, controller: test)
+    end)
+
+    open_blocked_picker(editor)
+    action = reject_picker_action(editor)
+    renderer = editor_state(editor).render.renderer
+    telemetry_id = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        telemetry_id,
+        [:minga, :render, :emit_prepare, :stop],
+        fn _event, _measurements, metadata, {test, renderer} ->
+          if self() == renderer and metadata.keyframe?, do: send(test, :reconnect_keyframe)
+        end,
+        {test, renderer}
+      )
+
+    on_exit(fn -> :telemetry.detach(telemetry_id) end)
+    frames = HeadlessPort.frame_count(editor.port)
+    send(editor.editor, {:minga_input, {:gui_action, action}})
+    assert_receive {:local_save_before_commit, ^buffer, _temporary, ^path}
+
+    try do
+      send(editor.editor, {:minga_input, {:resize, 64, 24}})
+      editor_view = :sys.get_state(editor.editor, 1_000)
+      assert editor_view.frontend.terminal_viewport.cols == 64
+
+      [{_request, {_, id, {:blocker_reject, ^buffer, ^path, _timer, _origin}}}] =
+        :gen_server.reqids_to_list(editor_view.interaction.keep_requests)
+
+      send(editor.editor, {:blocker_reject_deadline, id})
+      timed_out = :sys.get_state(editor.editor, 1_000)
+      assert NoticeWorkflow.message(timed_out) =~ "Could not confirm the Reject write for #{path}"
+      send_keys_async(editor, "0")
+      send(editor.editor, {:minga_input, {:paste_event, "pasted "}})
+      send_keys_async(editor, "0")
+
+      send(editor.editor, {:minga_input, {:ready, 64, 24, 0, :new_connection}})
+      # An in-place reset before the new connection gets its first frame
+      # must not replace the mandatory new-connection recovery.
+      send(editor.editor, {:minga_input, {:ready, 65, 24, 0, :in_place_reset}})
+      assert :sys.get_state(editor.editor, 1_000).frontend.terminal_viewport.cols == 65
+      assert HeadlessPort.frame_count(editor.port) == frames
+      assert File.read!(path) == "hello there"
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+
+    settled = wait_until(editor, &is_nil(&1.interaction.keep_requests))
+    assert NoticeWorkflow.message(settled) == "Rejected the blocking Minga change in #{path}."
+    assert File.read!(path) == "hello world"
+    assert buffer_content(editor) == "pasted hello world"
+    assert buffer_cursor(editor) == {0, 0}
+    assert_receive :reconnect_keyframe
+
+    assert Enum.any?(message_store_entries(editor), fn row ->
+             row.text =~ "Could not confirm the Reject write for #{path}"
+           end)
+  end
+
+  @tag :tmp_dir
+  test "a newer unrelated notice survives replay and the Reject receipt goes to Messages", %{
+    tmp_dir: dir
+  } do
+    {editor, path} = blocked_file_editor(dir)
+    buffer = editor.buffer
+    test = self()
+
+    Call.replace_state(buffer, fn state ->
+      put_in(state.local_persistence.file_system_options, controller: test)
+    end)
+
+    open_blocked_picker(editor)
+    action = reject_picker_action(editor)
+    send(editor.editor, {:minga_input, {:gui_action, action}})
+    assert_receive {:local_save_before_commit, ^buffer, _temporary, ^path}
+
+    try do
+      send_keys_async(editor, "0")
+      feedback = send_gui_action_sync(editor, {:execute_command, "quickfix_next"})
+      assert NoticeWorkflow.message(feedback) == "The quickfix list is empty"
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+
+    settled = wait_until(editor, &is_nil(&1.interaction.keep_requests))
+    assert NoticeWorkflow.message(settled) == "The quickfix list is empty"
+    assert File.read!(path) == "hello world"
+    assert buffer_cursor(editor) == {0, 0}
+
+    assert Enum.any?(message_store_entries(editor), fn row ->
+             row.text == "Rejected the blocking Minga change in #{path}."
+           end)
+  end
+
+  defp open_blocked_picker(editor) do
+    [reject, _keep] = Data.notice_actions(editor_state(editor))
+    popup = open_blocked_inspection(editor, reject.id)
+    send_gui_action(editor, {:hover_open_action, popup.offer_id, {:link, 2}})
+  end
+
+  defp blocked_file_editor(dir) do
+    path = Path.join(dir, "blocked.txt")
+    File.write!(path, "")
+    keymap = start_supervised!({Active, name: nil})
+    options = start_supervised!({Minga.Config.Options, name: nil})
+
+    buffer =
+      start_supervised!(
+        {Buffer,
+         file_path: path,
+         swap_dir: Path.join(dir, "swap"),
+         persistence_file_system: Minga.Buffer.ControllableFileSystem}
+      )
+
+    assert {:ok, 0} = Buffer.set_option(buffer, :auto_save_delay_ms, 0)
+    assert :ok = Buffer.insert_text(buffer, "hello world")
+    assert :ok = Buffer.save(buffer)
+    {text, version} = Buffer.content_with_version(buffer)
+    identity = {:buffer, path}
+    revision = FileMutation.revision(text, version, identity)
+
+    assert {:ok, _} =
+             Buffer.conditional_mutate(
+               buffer,
+               revision,
+               {:edit, [{"world", "there"}]},
+               identity,
+               EditSource.minga("t", "s1")
+             )
+
+    editor =
+      start_editor_with_buffer(buffer,
+        keymap_server: keymap,
+        options_server: options,
+        rendering: :enabled,
+        width: 80,
+        height: 24
+      )
+
+    send_keys_sync(editor, "u")
+    assert NoticeWorkflow.message(editor_state(editor)) == "Undo blocked: Minga t/s1"
+    {editor, path}
+  end
+
+  defp click_reject(editor), do: send_gui_action(editor, reject_picker_action(editor))
+
+  defp reject_picker_action(editor) do
     {:picker, %{picker_ui: %{activation_offer: offer}}} =
       editor_state(editor).shell_runtime.state.modal
 
@@ -436,7 +620,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
         item.label == "Reject"
       end)
 
-    send_gui_action(editor, {:picker_item_activate, offer.generation, id})
+    {:picker_item_activate, offer.generation, id}
   end
 
   defp open_blocked_inspection(editor, action_id) do

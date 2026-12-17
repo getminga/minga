@@ -1,5 +1,5 @@
 defmodule MingaEditor.Shell.Traditional.InFileReview do
-  @moduledoc "Applies exact file review decisions and orders dependent Vim input across asynchronous Keep."
+  @moduledoc "Applies exact file review decisions and orders dependent Vim input across asynchronous requests."
 
   alias Minga.Buffer
   alias Minga.Buffer.Process, as: BufferProcess
@@ -7,10 +7,12 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   alias Minga.Keymap
   alias Minga.Keymap.Bindings
   alias Minga.Keymap.Scope
+  alias MingaEditor.HighlightSync
   alias MingaEditor.Input.Router
   alias MingaEditor.KeyDispatch
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.BlockedReviewWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State
@@ -25,6 +27,8 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
 
   @cmd 0x08
   @ctrl 0x02
+
+  @blocker_reject_timeout 5_000
 
   @doc "The key that reaches a file review command from the active editing model."
   @spec source_key(State.t(), atom()) :: String.t()
@@ -137,7 +141,14 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
            :ok
            | {:ok, [Minga.Buffer.UndoHistory.rejected_unit()]}
            | Minga.Buffer.UndoHistory.blocked()
-           | {:error, BufferProcess.review_error() | :buffer_unavailable}
+           | {:error,
+              BufferProcess.review_error() | :buffer_unavailable | :write_outcome_unconfirmed}
+
+  @typep reject_request ::
+           {:blocker_reject, Buffer.t(), Path.t(), reference(),
+            NoticeWorkflow.publication_origin()}
+  @typep reject_feedback ::
+           {result(), Buffer.t(), Path.t(), NoticeWorkflow.publication_origin()}
 
   @spec decide(
           State.t(),
@@ -254,6 +265,44 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   def keep_blocker(state, buffer, target),
     do: decide_prepared(state, buffer, target, :keep, 1, :blocking)
 
+  @doc "Rejects the exact blocker, waiting for a file-backed write off the Editor's callback."
+  @spec reject_blocker(State.t(), Buffer.t(), BufferProcess.review_target(), Path.t() | nil) ::
+          State.t()
+  def reject_blocker(state, buffer, target, nil) do
+    BlockedReviewWorkflow.report_reject(
+      state,
+      Buffer.reject_from_review_buffer(buffer, target, :reject)
+    )
+  end
+
+  def reject_blocker(state, buffer, target, path),
+    do: request_decision(state, buffer, target, 1, :blocking_reject, path)
+
+  @doc "Whether synchronous operations must avoid the buffer while Reject is writing."
+  @spec rejecting_buffer?(State.t(), pid() | nil) :: boolean()
+  def rejecting_buffer?(%State{interaction: %{keep_requests: nil}}, _buffer), do: false
+
+  def rejecting_buffer?(%State{interaction: %{keep_requests: requests}}, buffer) do
+    Enum.any?(:gen_server.reqids_to_list(requests), fn
+      {_request, {_, _, {:blocker_reject, ^buffer, _, _, _}}} -> true
+      _keep_or_other_file -> false
+    end)
+  end
+
+  @doc "Whether preparing a frame would synchronously consult a buffer that is writing a reject."
+  @spec rejecting_visible_file?(State.t()) :: boolean()
+  def rejecting_visible_file?(%State{interaction: %{keep_requests: nil}}), do: false
+
+  def rejecting_visible_file?(%State{interaction: %{keep_requests: requests}} = state) do
+    Enum.any?(:gen_server.reqids_to_list(requests), fn
+      {_request, {_, _, {:blocker_reject, buffer, _, _, _}}} ->
+        buffer in HighlightSync.shown_buffers(state)
+
+      _keep ->
+        false
+    end)
+  end
+
   @doc "Applies the exact captured offer; never prepares a new target after selection."
   @spec decide_offer(
           State.t(),
@@ -288,37 +337,57 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   defp decide_prepared(state, buffer, target, :keep, count, continuation) do
     case Buffer.file_path(buffer) do
       nil -> decide_now(state, buffer, target, :keep, count, continuation)
-      _file -> request_keep(state, buffer, target, count, continuation)
+      _file -> request_decision(state, buffer, target, count, continuation, nil)
     end
   end
 
   defp decide_prepared(state, buffer, target, :reject, count, continuation),
     do: decide_now(state, buffer, target, :reject, count, continuation)
 
-  @spec request_keep(
+  @spec request_decision(
           State.t(),
           Buffer.t(),
           BufferProcess.review_target(),
           pos_integer(),
-          PendingKeep.continuation()
+          PendingKeep.continuation(),
+          Path.t() | nil
         ) :: State.t()
-  defp request_keep(
+  defp request_decision(
          %State{workspace: %{editing: %{pending_keep: nil}}} = state,
          buffer,
          target,
          count,
-         continuation
+         continuation,
+         path
        ) do
     id = make_ref()
     requests = state.interaction.keep_requests || :gen_server.reqids_new()
-    requests = Buffer.request_keep(buffer, target, {active_tab_id(state), id}, requests)
+    requests = send_decision(state, buffer, target, path, id, requests)
     vim = VimState.begin_keep(state.workspace.editing, id, buffer, count, continuation)
 
     state |> State.put_keep_requests(requests) |> put_editing(vim)
   end
 
-  defp request_keep(state, _buffer, _target, _count, _continuation),
+  defp request_decision(state, _buffer, _target, _count, _continuation, _path),
     do: NoticeWorkflow.publish(state, "A review decision is still pending here")
+
+  @spec send_decision(
+          State.t(),
+          Buffer.t(),
+          BufferProcess.review_target(),
+          Path.t() | nil,
+          reference(),
+          :gen_server.request_id_collection()
+        ) :: :gen_server.request_id_collection()
+  defp send_decision(state, buffer, target, nil, id, requests),
+    do: Buffer.request_keep(buffer, target, {active_tab_id(state), id}, requests)
+
+  defp send_decision(state, buffer, target, path, id, requests) do
+    timer = Process.send_after(self(), {:blocker_reject_deadline, id}, @blocker_reject_timeout)
+    origin = NoticeWorkflow.publication_origin(state, id)
+    label = {active_tab_id(state), id, {:blocker_reject, buffer, path, timer, origin}}
+    BufferProcess.request_blocker_reject(buffer, target, label, requests)
+  end
 
   @doc "Queues a dependent file key without holding other editing contexts."
   @spec defer_key(State.t(), non_neg_integer(), non_neg_integer()) ::
@@ -332,6 +401,15 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
            state.workspace.buffers.active,
            {codepoint, modifiers}
          ) do
+      {:held, vim} -> {:held, put_editing(state, vim)}
+      :independent -> :independent
+    end
+  end
+
+  @doc "Holds document paste in the same input sequence as keys while Reject is writing."
+  @spec defer_paste(State.t(), String.t()) :: {:held, State.t()} | :independent
+  def defer_paste(state, text) do
+    case VimState.hold_reject_paste(state.workspace.editing, state.workspace.buffers.active, text) do
       {:held, vim} -> {:held, put_editing(state, vim)}
       :independent -> :independent
     end
@@ -353,18 +431,24 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   end
 
   @doc "Resumes held input only in its original editing context and buffer."
-  @spec resume_ready(State.t()) :: State.t()
-  def resume_ready(state) do
+  @spec resume_ready(State.t(), :keep | :blocking_reject) :: State.t()
+  def resume_ready(state, replay \\ :keep) do
     case VimState.take_keep_input(state.workspace.editing, state.workspace.buffers.active) do
       {:ok, input, vim} ->
         Enum.reduce(input, put_editing(state, vim), fn
+          {:key, {codepoint, modifiers}}, state when replay == :blocking_reject ->
+            Router.route_replay_key(state, codepoint, modifiers)
+
           {:key, {codepoint, modifiers}}, state ->
             Router.route_key(state, codepoint, modifiers)
 
           {:command, buffer, command}, %{workspace: %{buffers: %{active: buffer}}} = state ->
             KeyDispatch.execute_admitted_command(state, command)
 
-          {:command, _closed_or_retargeted, _command}, state ->
+          {:paste, buffer, text}, %{workspace: %{buffers: %{active: buffer}}} = state ->
+            Router.route_replay_paste(state, text)
+
+          {_kind, _closed_or_retargeted, _input}, state ->
             state
         end)
 
@@ -377,19 +461,73 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   @spec response(State.t(), term()) :: {:handled, State.t()} | :unrelated
   def response(%State{interaction: %{keep_requests: nil}}, _message), do: :unrelated
 
+  def response(
+        %State{interaction: %{keep_requests: requests}} = state,
+        {:blocker_reject_deadline, id}
+      ) do
+    # A deadline is only notice. The Buffer still owns the write, and the
+    # request stays in the same input sequence until its receipt or DOWN.
+    case Enum.find_value(:gen_server.reqids_to_list(requests), fn
+           {_, {tab, ^id, {:blocker_reject, buffer, path, _, origin}}} ->
+             {tab, buffer, path, origin}
+
+           _other ->
+             nil
+         end) do
+      nil ->
+        :unrelated
+
+      {tab, buffer, path, origin} ->
+        feedback = {{:error, :write_outcome_unconfirmed}, buffer, path, origin}
+        {:handled, state |> report_reject_feedback(tab, feedback) |> MingaEditor.do_render()}
+    end
+  end
+
   def response(%State{interaction: %{keep_requests: requests}} = state, message) do
     case :gen_server.check_response(message, requests, true) do
-      {{:reply, result}, {tab_id, id}, rest} ->
-        {:handled, finish_request(store_outstanding_requests(state, rest), tab_id, id, result)}
-
-      {{:error, _gone}, {tab_id, id}, rest} ->
-        state = store_outstanding_requests(state, rest)
-        {:handled, finish_request(state, tab_id, id, {:error, :buffer_unavailable})}
+      {response, label, rest} when is_tuple(response) ->
+        {:handled, finish_response(store_outstanding_requests(state, rest), label, response)}
 
       _unrelated ->
         :unrelated
     end
   end
+
+  @spec finish_response(
+          State.t(),
+          {Tab.id() | nil, reference()}
+          | {Tab.id() | nil, reference(), reject_request()},
+          {:reply, result()} | {:error, term()}
+        ) :: State.t()
+  defp finish_response(
+         state,
+         {tab_id, id, {:blocker_reject, buffer, path, timer, origin}},
+         response
+       ) do
+    Process.cancel_timer(timer, async: true, info: false)
+
+    {report, result} =
+      case response do
+        {:reply, result} ->
+          {result, result}
+
+        {:error, failure} ->
+          reason =
+            if match?({:noproc, _}, failure),
+              do: :buffer_unavailable,
+              else: :write_outcome_unconfirmed
+
+          {{:error, reason}, {:error, :buffer_unavailable}}
+      end
+
+    finish_request(state, tab_id, id, result, {report, buffer, path, origin})
+  end
+
+  defp finish_response(state, {tab_id, id}, {:reply, result}),
+    do: finish_request(state, tab_id, id, result)
+
+  defp finish_response(state, {tab_id, id}, {:error, _gone}),
+    do: finish_request(state, tab_id, id, {:error, :buffer_unavailable})
 
   @spec store_outstanding_requests(State.t(), :gen_server.request_id_collection()) :: State.t()
   defp store_outstanding_requests(state, requests) do
@@ -397,15 +535,19 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
     State.put_keep_requests(state, remaining)
   end
 
-  @spec finish_request(State.t(), Tab.id() | nil, reference(), result()) :: State.t()
-  defp finish_request(state, tab_id, id, result) do
-    if active_tab_id(state) == tab_id,
-      do: finish_active(state, id, result),
-      else: finish_inactive(state, tab_id, id, result)
+  @spec finish_request(State.t(), Tab.id() | nil, reference(), result(), reject_feedback() | nil) ::
+          State.t()
+  defp finish_request(state, tab_id, id, result, feedback \\ nil) do
+    if active_tab_id(state) == tab_id do
+      finish_active(state, tab_id, id, result, feedback)
+    else
+      state |> finish_inactive(tab_id, id, result) |> report_without_replay(feedback)
+    end
   end
 
-  @spec finish_active(State.t(), reference(), result()) :: State.t()
-  defp finish_active(state, id, result) do
+  @spec finish_active(State.t(), Tab.id() | nil, reference(), result(), reject_feedback() | nil) ::
+          State.t()
+  defp finish_active(state, tab_id, id, result, feedback) do
     %{editing: vim, buffers: %{active: buffer}} = state.workspace
 
     selection = current_selection(vim, buffer, result)
@@ -416,12 +558,46 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
 
         state
         |> put_editing(updated)
-        |> report(result, keep.count, keep.continuation)
+        |> report_after_replay(tab_id, feedback, result, keep)
         |> Router.post_action_housekeeping(snapshot)
 
       :stale ->
-        state
+        report_without_replay(state, feedback)
     end
+  end
+
+  @spec report_after_replay(
+          State.t(),
+          Tab.id() | nil,
+          reject_feedback() | nil,
+          result(),
+          PendingKeep.t()
+        ) ::
+          State.t()
+  defp report_after_replay(state, _tab_id, nil, result, keep),
+    do: report(state, result, keep.count, keep.continuation)
+
+  defp report_after_replay(state, tab_id, feedback, _result, _keep) do
+    state |> resume_ready(:blocking_reject) |> report_reject_feedback(tab_id, feedback)
+  end
+
+  @spec report_without_replay(State.t(), reject_feedback() | nil) :: State.t()
+  defp report_without_replay(state, nil), do: state
+
+  defp report_without_replay(state, {result, _buffer, path, _origin}) do
+    state
+    |> BlockedReviewWorkflow.report_reject(result, path, :messages)
+    |> MingaEditor.do_render()
+  end
+
+  @spec report_reject_feedback(State.t(), Tab.id() | nil, reject_feedback()) :: State.t()
+  defp report_reject_feedback(state, tab_id, {result, buffer, path, origin}) do
+    destination =
+      if active_tab_id(state) == tab_id and state.workspace.buffers.active == buffer,
+        do: origin,
+        else: :messages
+
+    BlockedReviewWorkflow.report_reject(state, result, path, destination)
   end
 
   @spec finish_inactive(State.t(), Tab.id() | nil, reference(), result()) :: State.t()
