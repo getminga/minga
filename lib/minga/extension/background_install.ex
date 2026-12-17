@@ -125,7 +125,7 @@ defmodule Minga.Extension.BackgroundInstall do
     do: GenServer.call(server, {:output, name})
 
   @doc """
-  Which extensions this process owns, for a config reload: `installing`, still waiting or running, which the reload leaves to this process; and `installed`, the Hex extensions started here after an install that finished, which the reload restarts like any installed extension even when the build of the whole Hex list is not on disk (a partial Hex install loads only the build of the extensions that installed). A Git extension needs no such entry: its own verified checkout says whether it is installed, so a changed pin is installed again.
+  Which extensions this process owns, for a config reload: `installing`, still waiting or running, which the reload leaves to this process; and `installed`, the Hex extensions started here after an install that finished, which the reload restarts like any installed extension even when the build of the whole Hex list is not on disk (a partial Hex install loads only the build of the extensions that installed). A Git extension needs no such entry: its own verified checkout says whether it is installed, so a changed URL or pin is installed again.
   """
   @spec ownership(GenServer.server()) :: %{installing: [atom()], installed: [atom()]}
   def ownership(server \\ __MODULE__), do: GenServer.call(server, :ownership)

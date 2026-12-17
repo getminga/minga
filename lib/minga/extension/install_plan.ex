@@ -5,7 +5,7 @@ defmodule Minga.Extension.InstallPlan do
   Startup asks this once, before extensions start. When nothing is missing, extensions load before the first frame as they always have. When something is missing, the editor opens first and `Minga.Extension.BackgroundInstall` installs and activates the missing extensions afterwards.
 
   * A Hex extension is missing when the `Mix.install/2` build for the whole Hex dependency list is not on disk (`Minga.Extension.Hex.installed?/1`). Mix installs that list as one unit, so when one Hex extension is new, every Hex extension is installed again with it (Mix answers the already downloaded packages from its cache).
-  * A Git extension is missing until its checkout exists and was verified at the revision the config pins (`Minga.Extension.Git.cloned?/3`), so a failed or stale pin is installed again rather than started.
+  * A Git extension is missing until its checkout exists and was verified against the source the config names, its repository URL and pin (`Minga.Extension.Git.cloned?/3`), so a failed or stale pin, or a checkout of another repository, is installed again rather than started.
   * Path and module extensions never need an install.
 
   Both checks only read the file system, so asking costs no network and no compile.

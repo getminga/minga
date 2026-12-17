@@ -4,7 +4,7 @@ defmodule Minga.Extension.Git do
 
   New `git:` checkouts live under `$XDG_DATA_HOME/minga/extension_sources/`, separate from extension data. Existing checkouts under `extensions/` stay in place. Subsequent boots reuse the checkout without fetching; explicit updates via `SPC h e u` fetch and fast-forward.
 
-  A checkout is published only once it is the revision the config asks for. A clone goes into a private sibling directory, checks out a `ref:` pin there, verifies that `HEAD` is that commit, records the pin it verified, and only then moves into place. A failed clone or a pin that does not resolve leaves nothing behind that counts as installed. A checkout whose recorded pin differs from the config's (or an older checkout that recorded none) is verified again locally, and cloned again when it is not that commit.
+  A checkout is published only once it is the revision the config asks for, from the repository the config names. A clone goes into a private sibling directory, checks out a `ref:` pin there, verifies that `HEAD` is that commit, records the source it verified (the repository URL and the pin), and only then moves into place. A failed clone or a pin that does not resolve leaves nothing behind that counts as installed. A checkout whose recorded source differs from the config's (another URL or another pin, or an older checkout that recorded none) is verified again locally, and cloned again when its `origin` is another repository or its `HEAD` is not that commit. A tag of the same name in another repository is not the same revision.
   """
 
   @typedoc "The `git:` source options of a declaration."
@@ -14,7 +14,8 @@ defmodule Minga.Extension.Git do
           optional(:ref) => String.t() | nil
         }
 
-  # Inside `.git`, so the extension's own files never see it: the pin a published checkout was verified against.
+  # Inside `.git`, so the extension's own files never see it: the source (URL and pin) a published checkout was verified
+  # against.
   @verified_file "minga-verified-ref"
 
   @typedoc "Summary of available updates for a git extension."
@@ -31,28 +32,27 @@ defmodule Minga.Extension.Git do
   @doc """
   Ensures the extension's checkout exists at the revision `git_opts` asks for, and returns its path.
 
-  A checkout already verified against the same pin answers at once, with no network. One that is not (an older checkout, or a pin the config changed) is verified locally and recorded; when it is another commit, the repo is cloned again. A new clone is published only after its pin is verified, so a failure leaves the previous checkout (or none) in place. `opts` takes `:data_dir`.
+  A checkout already verified against the same source, the same repository URL and pin, answers at once, with no network. One that is not (an older checkout, or a URL or pin the config changed) is verified locally and recorded; when its `origin` is another repository or its `HEAD` another commit, the repo is cloned again. A new clone is published only after its pin is verified, so a failure leaves the previous checkout (or none) in place. `opts` takes `:data_dir`.
   """
   @spec ensure_cloned(atom(), git_opts(), keyword()) :: {:ok, String.t()} | {:error, String.t()}
   def ensure_cloned(name, git_opts, opts \\ []) do
     dest = extension_path(name, opts)
-    ref = Map.get(git_opts, :ref)
 
     cond do
-      verified?(dest, ref) -> {:ok, dest}
-      File.dir?(Path.join(dest, ".git")) and at_ref?(dest, ref) -> record_verified(dest, ref)
+      verified?(dest, git_opts) -> {:ok, dest}
+      checkout_of?(dest, git_opts) -> record_verified(dest, git_opts)
       true -> clone_and_publish(name, git_opts, dest)
     end
   end
 
   @doc """
-  Whether the extension's checkout exists and was verified against the pin `git_opts` asks for, so `ensure_cloned/3` would answer without the network or a clone.
+  Whether the extension's checkout exists and was verified against the source `git_opts` names, its repository URL and pin, so `ensure_cloned/3` would answer at once.
 
-  It only reads files. An unpinned checkout counts as soon as it exists.
+  It only reads files. A checkout verified against another URL or pin, or one that recorded no source, does not count, so it goes through `ensure_cloned/3` again.
   """
   @spec cloned?(atom(), git_opts(), keyword()) :: boolean()
   def cloned?(name, git_opts, opts \\ []),
-    do: verified?(extension_path(name, opts), Map.get(git_opts, :ref))
+    do: verified?(extension_path(name, opts), git_opts)
 
   @doc """
   Fetches remote changes and returns update info without applying them.
@@ -135,13 +135,44 @@ defmodule Minga.Extension.Git do
 
   # ── Private ─────────────────────────────────────────────────────────────────
 
-  @spec verified?(String.t(), String.t() | nil) :: boolean()
-  defp verified?(dest, nil), do: File.dir?(Path.join(dest, ".git"))
+  @spec verified?(String.t(), git_opts()) :: boolean()
+  defp verified?(dest, git_opts) do
+    key = source_key(git_opts)
 
-  defp verified?(dest, ref) do
     case File.read(Path.join([dest, ".git", @verified_file])) do
-      {:ok, ^ref} -> true
+      {:ok, ^key} -> true
       _other -> false
+    end
+  end
+
+  # The source a checkout is verified against: the repository and the pin, one per line.
+  @spec source_key(git_opts()) :: String.t()
+  defp source_key(%{url: url} = git_opts),
+    do: normalize_url(url) <> "\n" <> (Map.get(git_opts, :ref) || "")
+
+  # The same repository written with or without a trailing slash or `.git` is one source.
+  @spec normalize_url(String.t()) :: String.t()
+  defp normalize_url(url) do
+    url
+    |> String.trim()
+    |> String.trim_trailing("/")
+    |> String.replace_suffix(".git", "")
+    |> String.trim_trailing("/")
+  end
+
+  # Whether an existing checkout is the source `git_opts` names, asking only the local repository: its `origin` is
+  # the configured repository and its `HEAD` is the pinned commit.
+  @spec checkout_of?(String.t(), git_opts()) :: boolean()
+  defp checkout_of?(dest, %{url: url} = git_opts) do
+    File.dir?(Path.join(dest, ".git")) and origin?(dest, url) and
+      at_ref?(dest, Map.get(git_opts, :ref))
+  end
+
+  @spec origin?(String.t(), String.t()) :: boolean()
+  defp origin?(dest, url) do
+    case git(dest, ["config", "--get", "remote.origin.url"]) do
+      {origin, 0} -> normalize_url(origin) == normalize_url(url)
+      _no_origin -> false
     end
   end
 
@@ -159,9 +190,9 @@ defmodule Minga.Extension.Git do
     end
   end
 
-  @spec record_verified(String.t(), String.t() | nil) :: {:ok, String.t()} | {:error, String.t()}
-  defp record_verified(dest, ref) do
-    case File.write(Path.join([dest, ".git", @verified_file]), ref || "") do
+  @spec record_verified(String.t(), git_opts()) :: {:ok, String.t()} | {:error, String.t()}
+  defp record_verified(dest, git_opts) do
+    case File.write(Path.join([dest, ".git", @verified_file]), source_key(git_opts)) do
       :ok ->
         {:ok, dest}
 
@@ -181,7 +212,7 @@ defmodule Minga.Extension.Git do
       with :ok <- clone(name, git_opts, staging),
            :ok <- checkout_ref(name, git_opts, staging),
            :ok <- verify_ref(name, git_opts, staging),
-           {:ok, _staging} <- record_verified(staging, Map.get(git_opts, :ref)) do
+           {:ok, _staging} <- record_verified(staging, git_opts) do
         publish(staging, dest)
       end
 
