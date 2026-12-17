@@ -3395,7 +3395,8 @@ extension SwiftRustDifferentialTests {
         #expect([UInt64(status.repoState), status.syncing ? 1 : 0, UInt64(status.ahead), UInt64(status.behind), UInt64(status.stashCount), status.panelID, status.commitTargetID]
             == [number(expected["RepoState"]), number(expected["Syncing"]), number(expected["Ahead"]), number(expected["Behind"]), number(expected["StashCount"]),
                 number(expected["PanelID"]), number(expected["CommitTargetID"])], "\(label) scalars")
-        for (actual, key) in [(status.branch, "Branch"), (status.entryBasePath, "EntryBasePath"), (status.lastCommitMessage, "LastCommitMessage")] { expectText(actual, expected[key], "\(label) \(key)") }
+        expectText(status.entryBasePath, expected["EntryBasePath"], "\(label) EntryBasePath")
+        for (actual, key) in [(status.branch, "Branch"), (status.lastCommitMessage, "LastCommitMessage")] { expectDisplayText(actual, expected[key], "\(label) \(key)") }
         let entries = list(expected["Entries"])
         #expect(status.entries.map { [UInt64($0.pathHash), UInt64($0.section), UInt64($0.status)] } == entries.map { [number($0["PathHash"]), number($0["Section"]), number($0["Status"])] }, "\(label) entries")
         for (entry, want) in zip(status.entries, entries) { expectText(entry.path, want["Path"], "\(label) entry path") }
@@ -3403,7 +3404,7 @@ extension SwiftRustDifferentialTests {
         if number(toast["Present"]) == 1 {
             #expect([UInt64(status.toast?.level ?? 9), UInt64(status.toast?.action ?? 9), status.toast?.id ?? 0]
                 == [number(toast["Level"]), number(toast["Action"]), number(toast["ID"])], "\(label) toast")
-            expectText(status.toast?.message ?? "", toast["Message"], "\(label) toast message")
+            expectDisplayText(status.toast?.message ?? "", toast["Message"], "\(label) toast message")
         } else {
             #expect(status.toast == nil, "\(label): no toast")
         }
@@ -3527,11 +3528,18 @@ extension SwiftRustDifferentialTests {
     }
 
     /// A `gui_git_status` with one entry per section, an optional toast, and the given panel and commit target ids.
-    private static func gitStatusCmd(syncing: UInt8 = 0, sections: [UInt8] = [], toast: String? = nil, panelID: UInt64, commitTargetID: UInt64) -> Data {
+    private static func gitStatusCmd(
+        syncing: UInt8 = 0, branch: Data = Data("main".utf8), sections: [UInt8] = [], toast: Data? = nil,
+        basePath: Data = Data("/repo".utf8), lastCommitMessage: Data = Data(), panelID: UInt64, commitTargetID: UInt64
+    ) -> Data {
         var out = Data([OP_GUI_GIT_STATUS, 0, syncing])
+        func appendBytes16(_ bytes: Data) {
+            appendU16(&out, UInt16(bytes.count))
+            out.append(bytes)
+        }
         appendU16(&out, 0)
         appendU16(&out, 0)
-        appendString16(&out, "main")
+        appendBytes16(branch)
         appendU16(&out, UInt16(sections.count))
         for (index, section) in sections.enumerated() {
             appendU32(&out, UInt32(index))
@@ -3540,13 +3548,13 @@ extension SwiftRustDifferentialTests {
         }
         if let toast {
             out.append(contentsOf: [1, 0, 0])
-            appendString16(&out, toast)
+            appendBytes16(toast)
             appendU64(&out, 7)
         } else {
             out.append(0)
         }
-        appendString16(&out, "/repo")
-        appendString16(&out, "")
+        appendBytes16(basePath)
+        appendBytes16(lastCommitMessage)
         appendU16(&out, 0)
         appendU32(&out, 0)
         out.append(0)
@@ -3644,7 +3652,7 @@ extension SwiftRustDifferentialTests {
         #expect(fresh.fileTreeSelection == nil && fresh.fileTree?.generation == 7)
 
         // A git status with panel id 0 is held hidden with its toast and syncing state.
-        #expect(delta(9, [Self.gitStatusCmd(syncing: 1, toast: "Pushed", panelID: 0, commitTargetID: 0)]).framesCommitted == 1)
+        #expect(delta(9, [Self.gitStatusCmd(syncing: 1, toast: Data("Pushed".utf8), panelID: 0, commitTargetID: 0)]).framesCommitted == 1)
         let hidden = try #require(rust.chromeSnapshot().gitStatus)
         #expect(hidden.panelID == 0 && hidden.syncing && hidden.toast?.message == "Pushed")
 
@@ -3653,6 +3661,7 @@ extension SwiftRustDifferentialTests {
         for (label, bad) in [
             ("an empty list on a ready tree", Self.fileTreeCmd(generation: 8, ids: ["a"], emptyTitle: "Nothing")),
             ("an Observatory count the nodes do not match", Self.observatoryCmd(count: 2, pids: ["<0.1.0>"])),
+            ("a git status base path that is not UTF-8", Self.gitStatusCmd(basePath: Data([0x2F, 0xFF]), panelID: 4, commitTargetID: 5)),
         ] {
             let status = delta(10, [bad])
             #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
@@ -3666,8 +3675,16 @@ extension SwiftRustDifferentialTests {
         #expect(delta(12, [Self.gitStatusCmd(panelID: 4, commitTargetID: 0)]).framesCommitted == 1)
         #expect(rust.chromeSnapshot().gitStatus.map { $0.panelID == 4 && $0.commitTargetID == 0 } == true)
 
+        // Display text that is not UTF-8 is held as sent and reads with U+FFFD: the branch, the last commit message and the toast.
+        let display = Self.gitStatusCmd(
+            branch: Data([0x6D, 0xFF]), toast: Data([0xFE]), lastCommitMessage: Data("fix ".utf8) + Data([0xC0]), panelID: 4, commitTargetID: 5
+        )
+        #expect(delta(13, [display]).framesCommitted == 1)
+        let lossy = try #require(rust.chromeSnapshot().gitStatus)
+        #expect(lossy.branch == "m\u{FFFD}" && lossy.lastCommitMessage == "fix \u{FFFD}" && lossy.toast?.message == "\u{FFFD}")
+
         // A keyframe that sends none leaves none; earlier snapshots keep what they held.
-        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 13))).framesCommitted == 1)
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 14))).framesCommitted == 1)
         let cleared = rust.chromeSnapshot()
         #expect(cleared.fileTree == nil && cleared.fileTreeSelection == nil && cleared.gitStatus == nil && cleared.sidebars == nil && cleared.observatory == nil)
         rust = MingaCoreSession()

@@ -147,15 +147,12 @@ pub(super) fn check_file_tree(tree: &GuiFileTree) -> Result<(), FrameRejectionRe
     }
 }
 
-/// Refuses a git status whose text is not UTF-8 (`docs/PROTOCOL.md`: every text field is UTF-8). Every other value is accepted: a `syncing` byte above 1 reads as syncing, a toast `present` byte other than 1 carries no toast (the schema reads the toast's fields only when it is 1), and a panel id without a commit target, or the reverse, is shown as sent; the BEAM validates the ids an action echoes. An entry's section and status, and the toast's level and action, are not refused here.
+/// Refuses a git status whose paths are not UTF-8: the entry base path and each entry's path. The shell sends an entry's path back to the BEAM in its actions and opens the base path joined with it in Finder, so a lossy decode would name another file. The branch, the last commit message and the toast message are display text and are held as sent even when they are not UTF-8; the protocol's UTF-8 rule (`docs/PROTOCOL.md`) binds the sender, and the shell shows each invalid byte as U+FFFD. Every other value is accepted: a `syncing` byte above 1 reads as syncing, a toast `present` byte other than 1 carries no toast (the schema reads the toast's fields only when it is 1), and a panel id without a commit target, or the reverse, is shown as sent; the BEAM validates the ids an action echoes. An entry's section and status, and the toast's level and action, are not refused here.
 pub(super) fn check_git_status(status: &GuiGitStatus) -> Result<(), FrameRejectionReason> {
     let utf8 = |text: &[u8]| std::str::from_utf8(text).is_ok();
-    let named = utf8(&status.branch)
-        && utf8(&status.entry_base_path)
-        && utf8(&status.last_commit_message)
-        && utf8(&status.toast.message)
-        && status.entries.iter().all(|entry| utf8(&entry.path));
-    if named {
+    let paths =
+        utf8(&status.entry_base_path) && status.entries.iter().all(|entry| utf8(&entry.path));
+    if paths {
         Ok(())
     } else {
         Err(FrameRejectionReason::DecodeFailure)

@@ -74,12 +74,12 @@ extension MingaChromeSnapshot {
             return MingaText.string(warning)
         }
         let toast = raw.has_toast
-            ? MingaGitToast(level: raw.toast_level, action: raw.toast_action, message: MingaText.string(raw.toast_message), id: raw.toast_id)
+            ? MingaGitToast(level: raw.toast_level, action: raw.toast_action, message: MingaText.display(raw.toast_message), id: raw.toast_id)
             : nil
         return MingaGitStatus(
             repoState: raw.repo_state, syncing: raw.syncing, ahead: raw.ahead, behind: raw.behind,
-            branch: MingaText.string(raw.branch), entries: entries, toast: toast,
-            entryBasePath: MingaText.string(raw.entry_base_path), lastCommitMessage: MingaText.string(raw.last_commit_message),
+            branch: MingaText.display(raw.branch), entries: entries, toast: toast,
+            entryBasePath: MingaText.string(raw.entry_base_path), lastCommitMessage: MingaText.display(raw.last_commit_message),
             stashCount: raw.stash_count, panelID: raw.panel_id, commitTargetID: raw.commit_target_id,
             empty: emptyList(minga_chrome_snapshot_git_status_empty, action: minga_chrome_snapshot_git_status_empty_action)
                 ?? MingaEmptyList(glyph: "", title: "", why: "", selected: 0, actions: []),
