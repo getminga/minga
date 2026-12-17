@@ -963,6 +963,93 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.gitStatusState.snapshot.changedEntries.map(\.path) == [""])
     }
 
+    /// Replaces the first byte after the first `marker` in `data` with 0xFF, so that text is no longer valid UTF-8.
+    private func corrupting(_ data: Data, after marker: String) throws -> Data {
+        var corrupted = data
+        let range = try #require(corrupted.firstRange(of: Data(marker.utf8)))
+        corrupted[range.upperBound] = 0xFF
+        return corrupted
+    }
+
+    @Test("an inline rename whose prefilled text was not UTF-8 cancels when confirmed unchanged, and sends a name the user changed")
+    @MainActor func lossyRenameTextConfirmedUnchangedCancels() throws {
+        let feed = StatusBarFeed()
+        let editing = wireFileTreeEntry(pathHash: 1, isSelected: true, isFocused: true, isEditing: true, id: "/project/a", path: "/project/a", name: "a",
+                                        relPath: "a", editingType: 2, editingText: "old~name")
+        let plain = wireFileTreeEntry(pathHash: 2, isEditing: true, id: "/project/b", path: "/project/b", name: "b", relPath: "b", editingType: 2, editingText: "b")
+        feed.send(chrome: try corrupting(CoreFrameHarness.fileTree(treeFlags: 0x03, treeState: 3, selectedId: "/project/a", rootPath: "/project", entries: [editing, plain]), after: "old"))
+
+        let lossy = try #require(feed.gui.fileTreeState.entry(withID: "/project/a"))
+        #expect(lossy.editingTextIsLossy && lossy.editingText == "old\u{FFFD}name")
+        #expect(lossy.inlineEditCommit(lossy.editingText) == nil)
+        #expect(lossy.inlineEditCommit("new name") == "new name")
+
+        let healthy = try #require(feed.gui.fileTreeState.entry(withID: "/project/b"))
+        #expect(!healthy.editingTextIsLossy && healthy.inlineEditCommit("b") == "b")
+    }
+
+    @Test("a file tree row whose path is not UTF-8, or that needs a project root that is not UTF-8, has no local URL to drag, and the other rows keep theirs")
+    @MainActor func fileTreeRowWithLossyPathHasNoLocalURL() throws {
+        let feed = StatusBarFeed()
+        let entries = [
+            wireFileTreeEntry(pathHash: 1, id: "/project/odd~", path: "/project/odd~", name: "odd", relPath: "odd~"),
+            wireFileTreeEntry(pathHash: 2, id: "/project/b", path: "/project/b", name: "b", relPath: "b"),
+            wireFileTreeEntry(pathHash: 3, id: "c", path: "", name: "c", relPath: "c"),
+        ]
+        var tree = CoreFrameHarness.fileTree(treeFlags: 0x03, treeState: 3, selectedId: "/project/b", rootPath: "/project", entries: entries)
+        // Corrupt the row's id, path and relative path, which all end in "odd~".
+        while let range = tree.firstRange(of: Data("odd~".utf8)) { tree[range.upperBound - 1] = 0xFF }
+        feed.send(chrome: tree)
+
+        let state = feed.gui.fileTreeState
+        let rows = state.entries
+        #expect(rows.count == 3)
+        #expect(rows[0].pathIsLossy && state.localFileURL(for: rows[0]) == nil)
+        #expect(state.localFileURL(for: rows[1]) == URL(fileURLWithPath: "/project/b"))
+        #expect(state.localFileURL(for: rows[2]) == URL(fileURLWithPath: "/project/c"))
+
+        // A root that is not UTF-8 reads as "", so a row that needs it to name its file has no local URL.
+        feed.send(chrome: try corrupting(CoreFrameHarness.fileTree(generation: 2, treeFlags: 0x03, treeState: 3, selectedId: "c", rootPath: "/proj~", entries: [entries[2]]), after: "/proj"))
+        let rooted = try #require(feed.gui.fileTreeState.entries.first)
+        #expect(feed.gui.fileTreeState.projectRootIsLossy && feed.gui.fileTreeState.localFileURL(for: rooted) == nil)
+    }
+
+    @Test("amend mode leaves the draft empty when the last commit message was not UTF-8, and prefills a message that was")
+    @MainActor func amendDraftSkipsALossyLastCommitMessage() throws {
+        let feed = StatusBarFeed()
+        let gui = feed.gui
+        feed.send(chrome: try corrupting(CoreFrameHarness.gitStatus(branchName: "main", entryBasePath: "/repo", lastCommitMessage: "fix it", panelID: 41, commitTargetID: 101), after: "fix"))
+        #expect(gui.gitStatusState.snapshot.lastCommitMessageIsLossy && gui.gitStatusState.snapshot.lastCommitMessage == "fix\u{FFFD}it")
+        gui.gitStatusState.setAmendMode(true, for: 41)
+        #expect(gui.gitStatusState.session.amendMode && gui.gitStatusState.session.draft == "")
+
+        let fresh = StatusBarFeed()
+        fresh.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", entryBasePath: "/repo", lastCommitMessage: "fix it", panelID: 41, commitTargetID: 101))
+        fresh.gui.gitStatusState.setAmendMode(true, for: 41)
+        #expect(fresh.gui.gitStatusState.session.draft == "fix it")
+    }
+
+    @Test("Reveal in Finder is not offered for a git status entry whose path, or the base path, is not UTF-8, and the rest of the panel keeps working")
+    @MainActor func revealIsWithheldForLossyGitPaths() throws {
+        let feed = StatusBarFeed()
+        let gui = feed.gui
+        let entries = [
+            Wire.GitStatusEntry(pathHash: 1, section: 1, status: 1, path: "lib/odd.ex"),
+            Wire.GitStatusEntry(pathHash: 2, section: 1, status: 1, path: "lib/fine.ex"),
+        ]
+        feed.send(chrome: try corrupting(CoreFrameHarness.gitStatus(branchName: "main", entries: entries, entryBasePath: "/repo", panelID: 41, commitTargetID: 101), after: "lib/odd"))
+        let snapshot = gui.gitStatusState.snapshot
+        let rows = snapshot.changedEntries
+        #expect(snapshot.visible && rows.count == 2)
+        #expect(rows[0].pathIsLossy && snapshot.revealPath(for: rows[0]) == nil)
+        #expect(snapshot.revealPath(for: rows[1]) == "/repo/lib/fine.ex")
+
+        feed.send(chrome: try corrupting(CoreFrameHarness.gitStatus(branchName: "main", entries: [entries[1]], entryBasePath: "/repo", panelID: 42, commitTargetID: 101), after: "/rep"))
+        let based = gui.gitStatusState.snapshot
+        #expect(based.entryBasePathIsLossy && based.changedEntries.count == 1)
+        #expect(based.revealPath(for: based.changedEntries[0]) == nil)
+    }
+
     @Test("git status hides when no panel token is installed, keeping its syncing state and toast")
     @MainActor func guiGitStatusHidesOnClearSignal() throws {
         let feed = StatusBarFeed()

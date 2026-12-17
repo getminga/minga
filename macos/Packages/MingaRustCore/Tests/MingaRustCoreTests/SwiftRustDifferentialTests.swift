@@ -3767,6 +3767,8 @@ extension SwiftRustDifferentialTests {
         let pathRow = try #require(held.fileTree?.rows.first)
         #expect(pathRow.id == "" && pathRow.path == "" && pathRow.relPath == "" && pathRow.name == "a")
         #expect(held.fileTree?.root == "" && held.fileTree?.selectedID == "" && held.fileTreeSelection?.selectedID == "")
+        // Each such path reports that it is lossy, so the shell builds no local URL from it.
+        #expect(pathRow.pathIsLossy && held.fileTree?.rootIsLossy == true && !pathRow.editingTextIsLossy)
 
         // Display text is held as sent and reads with U+FFFD.
         let lossy = with {
@@ -3777,6 +3779,8 @@ extension SwiftRustDifferentialTests {
         let shown = rust.chromeSnapshot()
         let row = try #require(shown.fileTree?.rows.first)
         #expect(row.name == "a\u{FFFD}" && row.icon == "a\u{FFFD}" && row.editingText == "a\u{FFFD}")
+        // Rename text that is not UTF-8 reports that it is lossy, so confirming it unchanged renames nothing.
+        #expect(row.editingTextIsLossy && !row.pathIsLossy && shown.fileTree?.rootIsLossy == false)
         #expect(row.id == "/project/a" && shown.fileTree?.errorReason == "a\u{FFFD}")
         let sidebar = try #require(shown.sidebars?.sidebars.first)
         #expect(sidebar.displayName == "a\u{FFFD}" && sidebar.icon == "a\u{FFFD}" && sidebar.id == "git")
@@ -3867,7 +3871,7 @@ extension SwiftRustDifferentialTests {
 
         // A git status base path that is not UTF-8 is a filesystem path: it is held as sent and the frame commits.
         #expect(delta(11, [Self.gitStatusCmd(basePath: Data([0x2F, 0xFF]), panelID: 4, commitTargetID: 5)]).framesCommitted == 1)
-        #expect(rust.chromeSnapshot().gitStatus?.entryBasePath == "")
+        #expect(rust.chromeSnapshot().gitStatus.map { $0.entryBasePath == "" && $0.entryBasePathIsLossy } == true)
 
         // Values only Swift's retired decoder refused are accepted: a syncing byte above 1 reads as syncing, and a panel without a commit target shows the panel.
         #expect(delta(12, [Self.gitStatusCmd(syncing: 2, panelID: 4, commitTargetID: 5)]).framesCommitted == 1)
@@ -3882,6 +3886,8 @@ extension SwiftRustDifferentialTests {
         #expect(delta(14, [display]).framesCommitted == 1)
         let lossy = try #require(rust.chromeSnapshot().gitStatus)
         #expect(lossy.branch == "m\u{FFFD}" && lossy.lastCommitMessage == "fix \u{FFFD}" && lossy.toast?.message == "\u{FFFD}")
+        // A last commit message that is not UTF-8 reports that it is lossy, so amend mode does not prefill it.
+        #expect(lossy.lastCommitMessageIsLossy && !lossy.entryBasePathIsLossy)
 
         // A keyframe that sends none leaves none; earlier snapshots keep what they held.
         #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 15))).framesCommitted == 1)

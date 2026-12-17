@@ -339,7 +339,7 @@ public struct GitStatusView: View {
             .onTapGesture {
                 perform(.open)
             }
-            .contextMenu { fileContextMenu(entry.section, perform: perform) }
+            .contextMenu { fileContextMenu(entry.section, offersReveal: state.snapshot.revealPath(for: entry) != nil, perform: perform) }
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("git-file-\(entry.id)")
             .accessibilityLabel(accessibilityLbl)
@@ -347,7 +347,7 @@ public struct GitStatusView: View {
             .accessibilityAction {
                 perform(.open)
             }
-            .modifier(GitEntryAccessibilityActions(section: entry.section, perform: perform))
+            .modifier(GitEntryAccessibilityActions(section: entry.section, offersReveal: state.snapshot.revealPath(for: entry) != nil, perform: perform))
     }
 
     @ViewBuilder
@@ -424,7 +424,7 @@ public struct GitStatusView: View {
     }
 
     @ViewBuilder
-    private func fileContextMenu(_ section: GitStatusSection, perform: @escaping (GitEntryAccessibilityAction) -> Void) -> some View {
+    private func fileContextMenu(_ section: GitStatusSection, offersReveal: Bool, perform: @escaping (GitEntryAccessibilityAction) -> Void) -> some View {
         Button("Open File") {
             perform(.open)
         }
@@ -455,8 +455,10 @@ public struct GitStatusView: View {
         Button("Copy Path") {
             perform(.copyPath)
         }
-        Button("Reveal in Finder") {
-            perform(.revealInFinder)
+        if offersReveal {
+            Button("Reveal in Finder") {
+                perform(.revealInFinder)
+            }
         }
     }
 
@@ -504,13 +506,8 @@ public struct GitStatusView: View {
     }
 
     private func revealInFinder(_ entry: GitStatusEntry) {
-        let path = fullPath(for: entry)
+        guard let path = state.snapshot.revealPath(for: entry) else { return }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-    }
-
-    private func fullPath(for entry: GitStatusEntry) -> String {
-        guard !state.snapshot.entryBasePath.isEmpty else { return entry.path }
-        return URL(fileURLWithPath: state.snapshot.entryBasePath).appendingPathComponent(entry.path).path
     }
 
     @ViewBuilder
@@ -811,6 +808,21 @@ private enum GitEntryAccessibilityAction {
     case revealInFinder
 }
 
+/// Reveal in Finder, offered only for an entry with a local path the shell can name.
+private struct RevealAccessibilityAction: ViewModifier {
+    let offered: Bool
+    let perform: (GitEntryAccessibilityAction) -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if offered {
+            content.accessibilityAction(named: Text("Reveal in Finder")) { perform(.revealInFinder) }
+        } else {
+            content
+        }
+    }
+}
+
 private struct GitSectionAccessibilityActions: ViewModifier {
     let section: GitStatusSection
     let perform: () -> Void
@@ -830,6 +842,7 @@ private struct GitSectionAccessibilityActions: ViewModifier {
 
 private struct GitEntryAccessibilityActions: ViewModifier {
     let section: GitStatusSection
+    let offersReveal: Bool
     let perform: (GitEntryAccessibilityAction) -> Void
 
     @ViewBuilder
@@ -837,7 +850,7 @@ private struct GitEntryAccessibilityActions: ViewModifier {
         let commonActions = content
             .accessibilityAction(named: Text("Open Diff")) { perform(.openDiff) }
             .accessibilityAction(named: Text("Copy Path")) { perform(.copyPath) }
-            .accessibilityAction(named: Text("Reveal in Finder")) { perform(.revealInFinder) }
+            .modifier(RevealAccessibilityAction(offered: offersReveal, perform: perform))
 
         switch section {
         case .staged:

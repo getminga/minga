@@ -26,7 +26,9 @@ extension MingaChromeSnapshot {
                 guides: guides, id: MingaText.string(row.id), path: MingaText.string(row.path),
                 relPath: MingaText.string(row.rel_path), name: MingaText.display(row.name), icon: MingaText.display(row.icon),
                 editingType: row.editing_type, editingToken: row.editing_token, editingText: MingaText.display(row.editing_text),
-                iconColor: row.icon_color, heatLevel: row.heat_level
+                iconColor: row.icon_color, heatLevel: row.heat_level,
+                editingTextIsLossy: MingaText.isLossy(row.editing_text),
+                pathIsLossy: MingaText.isLossy(row.path) || MingaText.isLossy(row.rel_path)
             )
         }
         var hint = CMingaMacosCore.MingaEmptyListAction()
@@ -36,7 +38,7 @@ extension MingaChromeSnapshot {
         return MingaFileTree(
             treeFlags: raw.tree_flags, treeState: raw.tree_state, generation: raw.generation,
             selectedID: MingaText.string(raw.selected_id), focused: raw.focused, root: MingaText.string(raw.root),
-            treeWidth: raw.tree_width, errorReason: MingaText.display(raw.error_reason), rows: rows,
+            treeWidth: raw.tree_width, errorReason: MingaText.display(raw.error_reason), rows: rows, rootIsLossy: MingaText.isLossy(raw.root),
             empty: emptyList(minga_chrome_snapshot_file_tree_empty, action: minga_chrome_snapshot_file_tree_empty_action),
             closeHint: closeHint
         )
@@ -68,7 +70,10 @@ extension MingaChromeSnapshot {
         let entries = (0..<raw.entry_count).compactMap { index -> MingaGitStatusEntry? in
             var entry = CMingaMacosCore.MingaGitStatusEntry()
             guard minga_chrome_snapshot_git_status_entry(handle, index, &entry) else { return nil }
-            return MingaGitStatusEntry(pathHash: entry.path_hash, section: entry.section, status: entry.status, path: MingaText.string(entry.path))
+            return MingaGitStatusEntry(
+                pathHash: entry.path_hash, section: entry.section, status: entry.status, path: MingaText.string(entry.path),
+                pathIsLossy: MingaText.isLossy(entry.path)
+            )
         }
         let warnings = (0..<raw.warning_count).compactMap { index -> String? in
             var warning = CMingaMacosCore.MingaBytes()
@@ -81,7 +86,8 @@ extension MingaChromeSnapshot {
         return MingaGitStatus(
             repoState: raw.repo_state, syncing: raw.syncing, ahead: raw.ahead, behind: raw.behind,
             branch: MingaText.display(raw.branch), entries: entries, toast: toast,
-            entryBasePath: MingaText.string(raw.entry_base_path), lastCommitMessage: MingaText.display(raw.last_commit_message),
+            entryBasePath: MingaText.string(raw.entry_base_path), entryBasePathIsLossy: MingaText.isLossy(raw.entry_base_path),
+            lastCommitMessage: MingaText.display(raw.last_commit_message), lastCommitMessageIsLossy: MingaText.isLossy(raw.last_commit_message),
             stashCount: raw.stash_count, panelID: raw.panel_id, commitTargetID: raw.commit_target_id,
             empty: emptyList(minga_chrome_snapshot_git_status_empty, action: minga_chrome_snapshot_git_status_empty_action)
                 ?? MingaEmptyList(glyph: "", title: "", why: "", selected: 0, actions: []),
@@ -162,6 +168,10 @@ public struct MingaFileTreeRow: Sendable, Equatable {
     public let editingText: String
     public let iconColor: UInt32
     public let heatLevel: UInt8
+    /// Whether `editingText` was not valid UTF-8, so it shows U+FFFD and does not stand for the BEAM's bytes.
+    public let editingTextIsLossy: Bool
+    /// Whether `path` or `relPath` was not valid UTF-8, so it reads as "" and does not name the file.
+    public let pathIsLossy: Bool
 }
 
 /// The last file tree command. `treeFlags` and `treeState` are the wire bytes (state 0 is hidden); `selectedID` and `focused` are the command's, replaced by a selection merged since.
@@ -175,6 +185,8 @@ public struct MingaFileTree: Sendable, Equatable {
     public let treeWidth: UInt16
     public let errorReason: String
     public let rows: [MingaFileTreeRow]
+    /// Whether `root` was not valid UTF-8, so it reads as "" and does not name the folder.
+    public let rootIsLossy: Bool
     public let empty: MingaEmptyList?
     public let closeHint: MingaEmptyListAction?
 }
@@ -192,6 +204,8 @@ public struct MingaGitStatusEntry: Sendable, Equatable {
     public let section: UInt8
     public let status: UInt8
     public let path: String
+    /// Whether `path` was not valid UTF-8, so it reads as "" and does not name the file.
+    public let pathIsLossy: Bool
 }
 
 /// A git toast. `level` and `action` are the wire bytes.
@@ -212,7 +226,11 @@ public struct MingaGitStatus: Sendable, Equatable {
     public let entries: [MingaGitStatusEntry]
     public let toast: MingaGitToast?
     public let entryBasePath: String
+    /// Whether `entryBasePath` was not valid UTF-8, so it reads as "" and does not name the folder.
+    public let entryBasePathIsLossy: Bool
     public let lastCommitMessage: String
+    /// Whether `lastCommitMessage` was not valid UTF-8, so it shows U+FFFD and does not stand for the message.
+    public let lastCommitMessageIsLossy: Bool
     public let stashCount: UInt16
     public let panelID: UInt64
     public let commitTargetID: UInt64

@@ -2130,11 +2130,11 @@ extension CommandDispatcher {
             case .shown(let tree):
                 guiState.fileTreeState.update(
                     version: 4, generation: tree.generation, treeFlags: tree.treeFlags, selectedId: tree.selectedID, focused: tree.focused,
-                    treeWidth: tree.treeWidth, rootPath: tree.rootPath, rawEntries: tree.entries,
+                    treeWidth: tree.treeWidth, rootPath: tree.rootPath, rootPathIsLossy: tree.rootPathIsLossy, rawEntries: tree.entries,
                     treeState: tree.treeState, errorReason: tree.errorReason, empty: tree.empty, closeHint: tree.closeHint
                 )
-            case .hidden(let rootPath):
-                guiState.fileTreeState.hide(rootPath: rootPath)
+            case .hidden(let rootPath, let rootPathIsLossy):
+                guiState.fileTreeState.hide(rootPath: rootPath, rootPathIsLossy: rootPathIsLossy)
             }
             impact.formUnion(.shell)
         }
@@ -2149,8 +2149,10 @@ extension CommandDispatcher {
             case .shown(let panel):
                 guiState.gitStatusState.update(
                     repoState: panel.repoState, branchName: panel.branchName, ahead: panel.ahead, behind: panel.behind,
-                    syncing: panel.syncing, entries: panel.entries, toast: panel.toast, entryBasePath: panel.entryBasePath,
-                    lastCommitMessage: panel.lastCommitMessage, stashCount: panel.stashCount, toastID: panel.toastID,
+                    syncing: panel.syncing, entries: panel.entries, toast: panel.toast,
+                    entryBasePath: panel.entryBasePath, entryBasePathIsLossy: panel.entryBasePathIsLossy,
+                    lastCommitMessage: panel.lastCommitMessage, lastCommitMessageIsLossy: panel.lastCommitMessageIsLossy,
+                    stashCount: panel.stashCount, toastID: panel.toastID,
                     panelID: panel.panelID, commitTargetID: panel.commitTargetID, cleanTree: panel.cleanTree
                 )
             case .hidden(let syncing, let toast, let toastID):
@@ -2177,7 +2179,7 @@ extension CommandDispatcher {
 /// The file tree a chrome snapshot holds, as `FileTreeState` takes it: shown, or hidden with the project root a hidden tree keeps.
 enum FileTreeProjection: Sendable {
     case shown(Shown)
-    case hidden(rootPath: String)
+    case hidden(rootPath: String, rootPathIsLossy: Bool)
 
     struct Shown: Sendable {
         let generation: UInt32
@@ -2186,6 +2188,7 @@ enum FileTreeProjection: Sendable {
         let focused: Bool
         let treeWidth: UInt16
         let rootPath: String
+        let rootPathIsLossy: Bool
         let entries: [Wire.FileTreeEntry]
         let treeState: UInt8
         let errorReason: String
@@ -2196,11 +2199,11 @@ enum FileTreeProjection: Sendable {
     /// The tree `chrome` holds; a tree no frame sent, or one in the hidden state, is hidden.
     nonisolated static func projected(from chrome: MingaChromeSnapshot) -> FileTreeProjection {
         guard let tree = chrome.fileTree, tree.treeState != FileTreeVisibilityState.hidden.rawValue else {
-            return .hidden(rootPath: chrome.fileTree?.root ?? "")
+            return .hidden(rootPath: chrome.fileTree?.root ?? "", rootPathIsLossy: chrome.fileTree?.rootIsLossy ?? false)
         }
         return .shown(Shown(
             generation: tree.generation, treeFlags: tree.treeFlags, selectedID: tree.selectedID, focused: tree.focused,
-            treeWidth: tree.treeWidth, rootPath: tree.root, entries: tree.rows.map(Wire.FileTreeEntry.init),
+            treeWidth: tree.treeWidth, rootPath: tree.root, rootPathIsLossy: tree.rootIsLossy, entries: tree.rows.map(Wire.FileTreeEntry.init),
             treeState: tree.treeState, errorReason: tree.errorReason, empty: tree.empty.map(Wire.EmptyList.init),
             closeHint: tree.closeHint.map { Wire.EmptyListAction(id: $0.id, key: $0.key, label: $0.label) }
         ))
@@ -2239,7 +2242,9 @@ struct GitStatusProjection: Sendable {
         let entries: [GitStatusEntry]
         let toast: Toast?
         let entryBasePath: String
+        let entryBasePathIsLossy: Bool
         let lastCommitMessage: String
+        let lastCommitMessageIsLossy: Bool
         let stashCount: UInt16
         let toastID: UInt64
         let panelID: UInt64
@@ -2267,12 +2272,16 @@ struct GitStatusProjection: Sendable {
                 assertionFailure("GitStatusSection has no case for \(raw.section)")
                 return nil
             }
-            return GitStatusEntry(pathHash: raw.pathHash, section: section, status: mapped(raw.status, as: GitFileStatus.self, else: .unknown), path: raw.path)
+            return GitStatusEntry(
+                pathHash: raw.pathHash, section: section, status: mapped(raw.status, as: GitFileStatus.self, else: .unknown), path: raw.path,
+                pathIsLossy: raw.pathIsLossy
+            )
         }
         let shown = Shown(
             repoState: mapped(status.repoState, as: GitRepoState.self, else: .notARepo), branchName: status.branch,
             ahead: status.ahead, behind: status.behind, syncing: status.syncing, entries: entries, toast: toast,
-            entryBasePath: status.entryBasePath, lastCommitMessage: status.lastCommitMessage, stashCount: status.stashCount,
+            entryBasePath: status.entryBasePath, entryBasePathIsLossy: status.entryBasePathIsLossy,
+            lastCommitMessage: status.lastCommitMessage, lastCommitMessageIsLossy: status.lastCommitMessageIsLossy, stashCount: status.stashCount,
             toastID: toastID, panelID: status.panelID, commitTargetID: status.commitTargetID,
             cleanTree: status.empty.title.isEmpty ? nil : Wire.EmptyList(status.empty)
         )
@@ -2322,6 +2331,7 @@ private extension Wire.FileTreeEntry {
             guides: row.guides.map { $0 != 0 }, icon: row.icon,
             iconColorR: UInt8((row.iconColor >> 16) & 0xFF), iconColorG: UInt8((row.iconColor >> 8) & 0xFF), iconColorB: UInt8(row.iconColor & 0xFF),
             name: row.name, relPath: row.relPath, editingType: row.editingType, editingText: row.editingText,
+            editingTextIsLossy: row.editingTextIsLossy, pathIsLossy: row.pathIsLossy,
             editingToken: row.editingToken, heatLevel: row.heatLevel
         )
     }
