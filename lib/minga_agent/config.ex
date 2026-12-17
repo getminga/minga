@@ -60,7 +60,7 @@ defmodule MingaAgent.Config do
     max_cost: nil,
 
     # Tool approval and hooks
-    tool_approval: :destructive,
+    tool_approval: :none,
     destructive_tools: @default_destructive_tools,
     tool_permissions: nil,
     agent_hooks: [],
