@@ -1,3 +1,5 @@
-# The fuzz harness checks every decoder in the wire and parser-core crates, so the code it checks never changes in the same PR as the harness.
+# The harness checks the wire codecs and the shipped parser runtime, so it cannot change with the code it checks.
 rust/minga-wire/src/*.rs
 rust/minga-parser-core/src/*.rs
+rust/minga-parser/src/*.rs
+rust/minga-treesitter-sys/src/*.rs

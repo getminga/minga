@@ -347,7 +347,9 @@ jobs:
 
           # The wire and parser fuzz targets (rust/proofs/fuzz), the crates they fuzz, and the fixtures their seed corpus is built from.
           RUST_FUZZ = [
-              ".github/workflows/ci.yml", "rust/minga-wire/**", "rust/minga-parser-core/**", "rust/proofs/fuzz/**", "rust/proofs/check", "rust/proofs/tools.env",
+              ".github/workflows/ci.yml", "rust/minga-wire/**", "rust/minga-parser-core/**",
+              "rust/minga-parser/**", "rust/minga-treesitter-sys/**",
+              "rust/proofs/fuzz/**", "rust/proofs/check", "rust/proofs/tools.env",
               "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
           ]
 
