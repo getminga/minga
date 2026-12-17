@@ -16,7 +16,7 @@ ProviderRetryDue, ProviderResetRetry,   |
 ProviderStop, ProviderDrainCleanup      |
 PersistChanged, PersistScheduled,       | session/persistence.ex (changed/1, scheduled/3, save_due/2, saved/1,
 PersistSaveDue, PersistSaved,           |   failed/1, cancel/1, restored/1);
-PersistFailed, PersistRestored,         | session.ex (debounce timer lifecycle, reload & job/continuation/queue restore)
+PersistFailed, PersistRestored,         | session.ex (debounce timer lifecycle, install_loaded_session_state/4)
 PersistDrainCleanup                     |
 ConnBegin, ConnRegisterWorker,          | session/connection.ex (begin/5, register_worker/2, authorize/4, match_method/2,
 ConnAuthorize, ConnCancel,              |   cancel/1, committed/2, failed/1, dependency_down/2, invalidate/1,
@@ -37,6 +37,7 @@ ContReconcileSettle, ContReconcileCommit,|
 ContReloadRetained,                     |
 ContCompleteExternal, ContBranchOp,     |
 ContReplaceMessages                     |
+NewConversation                         | session.ex (reset_new_session/2, successful clear_mcp_session_history/1)
 JobAdmit, JobBackground, JobReadiness,  | session/job_ledger.ex (admit/4, mark_background/2, mark_ready/4,
 JobSettle, JobEpochBump,                |   time_out_readiness/3, settle/7, mark_notices_delivered/2, restore/2, decode/1);
 JobDeliverNotice, JobRestore,           | session/job_ledger/record.ex (record validation & readiness rules);
@@ -46,7 +47,9 @@ ChildStartReady, ChildSettle,           |   settle/6-7 with per-run sequence #57
 ChildDeliverNotice, ChildFollowUp,      |   cancel_queued/3, fail_start/4, runner_down/4);
 ChildCancelQueued, ChildFailStart,      | session/child_ledger/record.ex;
 ChildWait, ChildWaitTimeout,            | session/children.ex (child runner spawning, monitor refs, waiter timers)
-ChildRunnerDown, ChildDrainCleanup      |
+ChildRunnerDown, ChildDrainCleanup,     |   and event/5 handling of :steer_missed.
+ChildSteerMissed                        | ChildReplaceEffect specifies #5887: retire runners, timers, monitors, and
+                                        |   waiters in session/children.ex at the conversation installation boundary.
 SubReserveEditor, SubTakeEditorReservation,| session/subscriber_lifecycle.ex (attach, detach, monitor_down,
 SubAttach, SubClaimDriver,              |   schedule_reclaim, reclaim_due, stop);
 SubSetQuestionAccess, SubDetach,        | session/subscriber_attachment.ex (per-client role exclusivity, driver
@@ -63,7 +66,7 @@ TurnBeginCompletion, TurnFinishCompletion,|
 TurnStop, TurnFail, TurnQueueMessage,   |
 TurnEditQueued, TurnDrainQueued,        |
 TurnSendQueuedNow                       |
-SessionStop                             | session.ex (cleanly halts session, cancels active handles, preserves notices & checkpoints)
+SessionStop                             | session.ex (terminate/2); child runners halt on the parent DOWN
 Quiesce                                 | idle or cleanly stopped Session with all enabled ledgers, timers, monitors, and bags drained
 
 This model complements specs/agent-turn/AgentTurn.tla: AgentTurn covers canonical vs display boundary ordering, compaction, and save-candidate boundary validation, while AgentSessionLifecycle models cross-subsystem resource ownership, timer/lease/monitor conservation, connection op_ref/target/epoch fencing, tool-effect admission & branch/compaction safety, turn execution phases & reclaim gating, subscriber role & question-access exclusivity, and job/child ledger uniqueness and fair FIFO scheduling.
@@ -255,6 +258,9 @@ HeldChildWaiterTimers ==
 
 HeldChildResources == HeldChildMonitors \cup HeldChildWaiterTimers
 
+BoundChildRunners ==
+    {child.runner[c] : c \in child_retained} \ {0}
+
 ChildWaitTokens ==
     {0} \cup HeldChildWaiterTimers \cup child.cleanup_bag \cup (IF child.retired_wait_timer # 0 THEN {child.retired_wait_timer} ELSE {})
 
@@ -412,6 +418,7 @@ InitChild ==
       waiters |-> {},
       monitors |-> [c \in ChildSlots |-> 0],
       retired_wait_timer |-> 0,
+      replaced_monitors |-> [c \in ChildSlots |-> 0],
       cleanup_bag |-> {},
       live_resources |-> {},
       next_seq |-> 1,
@@ -853,14 +860,17 @@ PersistCancelEffect ==
                          !.retired_timer = IF pers.timer # 0 THEN pers.timer ELSE @,
                          !.cleanup_bag = @ \cup (IF pers.timer # 0 THEN {pers.timer} ELSE {})]
 
+CancelledContRequest ==
+    [cont EXCEPT !.active_req = 0,
+                 !.retired_req = IF cont.active_req # 0 THEN cont.active_req ELSE @,
+                 !.dispatch = "none",
+                 !.reconcile_staged = FALSE,
+                 !.cleanup_bag = @ \cup HeldContinuationHandles,
+                 !.dispatch_handle = 0,
+                 !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @]
+
 ContCancelRequestEffect ==
-    cont' = [cont EXCEPT !.active_req = 0,
-                         !.retired_req = IF cont.active_req # 0 THEN cont.active_req ELSE @,
-                         !.dispatch = "none",
-                         !.reconcile_staged = FALSE,
-                         !.cleanup_bag = @ \cup HeldContinuationHandles,
-                         !.dispatch_handle = 0,
-                         !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @]
+    cont' = CancelledContRequest
 
 JobCommitInflightNoticesEffect ==
     IF EnableJobLedger
@@ -883,6 +893,32 @@ ChildRevertInflightNoticesEffect ==
                     !.pending_notices = [c \in ChildSlots |-> child.pending_notices[c] + child.inflight_notices[c]],
                     !.inflight_notices = [c \in ChildSlots |-> 0]]
     ELSE UNCHANGED child
+
+\* A committed replacement drops conversation-owned records and notices. Cleanup and
+\* replies are effects of that same commit; simply forgetting a waiter is not a reply.
+\* Keep the model's allocation counters: the next child can reuse a slot, but never
+\* the full report identity (in BEAM, a new runner PID), nor a waiter timeout key.
+ChildReplaceEffect ==
+    IF EnableChildLedger
+    THEN child' = [child EXCEPT
+                    !.status = InitChild.status,
+                    !.seq = InitChild.seq,
+                    !.runner = InitChild.runner,
+                    !.session = InitChild.session,
+                    !.pending_notices = InitChild.pending_notices,
+                    !.inflight_notices = InitChild.inflight_notices,
+                    !.waiters = {},
+                    !.monitors = InitChild.monitors,
+                    !.replaced_monitors = [c \in ChildSlots |->
+                        IF child.monitors[c] # 0 THEN child.monitors[c] ELSE child.replaced_monitors[c]],
+                    !.retired_wait_timer = IF HeldChildWaiterTimers # {}
+                                          THEN CHOOSE t \in HeldChildWaiterTimers : TRUE
+                                          ELSE @,
+                    !.cleanup_bag = @ \cup HeldChildResources]
+    ELSE UNCHANGED child
+
+ChildReplacementEffects ==
+    [halt_runners |-> BoundChildRunners, reply_replaced |-> HeldChildWaiterTimers]
 
 ClearReclaimTimerEffect ==
     IF EnableSubscriberLifecycle /\ sub.reclaim_timer # 0
@@ -910,7 +946,7 @@ PersistRestored ==
                   \/ pers.timer # 0
                   \/ pers.saving
                   \/ (EnableJobLedger /\ (job_running # {} \/ JobHasInflightNotice # {}))
-                  \/ (EnableChildLedger /\ ChildHasInflightNotice)
+                  \/ (EnableChildLedger /\ child_retained # {})
                   \/ (EnableContinuation /\ (cont.active_req # 0 \/ cont.reconcile_failed \/ cont.reconcile_staged))
                   \/ (EnableTurnExecution /\ (turn.phase \notin {"idle", "stopped", "failure"} \/ turn.queue # turn.saved_queue))
                THEN TRUE ELSE FALSE
@@ -924,7 +960,7 @@ PersistRestored ==
             /\ IF EnableJobLedger
                THEN JobRestoreEffect(TRUE, FALSE)
                ELSE UNCHANGED jobs
-            /\ ChildRevertInflightNoticesEffect
+            /\ ChildReplaceEffect
             /\ IF EnableContinuation /\ (cont.active_req # 0 \/ cont.reconcile_failed \/ cont.reconcile_staged \/ cont.checkpoint # cont.saved.checkpoint \/ cont.calls # cont.saved.calls)
                THEN cont' = [cont EXCEPT !.active_req = 0,
                                           !.retired_req = IF cont.active_req # 0 THEN cont.active_req ELSE @,
@@ -950,7 +986,7 @@ PersistRestored ==
                                          !.auto_approve = FALSE,
                                          !.queue = turn.saved_queue]
                ELSE UNCHANGED turn
-            /\ last_event' = [op |-> "persist_restored", res |-> "ok"]
+            /\ last_event' = [op |-> "persist_restored", res |-> "ok", child_effects |-> ChildReplacementEffects]
     /\ UNCHANGED <<prov, conn, sub, session_stopped, session_stops>>
 
 PersistDrainCleanup ==
@@ -1637,6 +1673,7 @@ ContBranchOp ==
             /\ last_event' = [op |-> "cont_branch", res |-> "rejected"]
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, turn, session_stopped, session_stops>>
 
+\* Editing the continuation's messages is not a conversation replacement.
 ContReplaceMessages(non_empty) ==
     /\ EnableContinuation
     /\ ~session_stopped
@@ -1654,6 +1691,37 @@ ContReplaceMessages(non_empty) ==
                                        !.ops = @ + 1]
             /\ last_event' = [op |-> "cont_replace_messages", non_empty |-> non_empty, res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, turn, session_stopped, session_stops>>
+
+\* The child-ownership slice of /new's commit, after identity reservation.
+\* Unlike ContReplaceMessages, /new cancels admission and resets even an active turn.
+\* Only child-bearing conversations are relevant to this slice.
+NewConversation ==
+    /\ EnableContinuation /\ EnableChildLedger /\ child_retained # {}
+    /\ ~session_stopped /\ cont.ops < MaxContOps
+    /\ cont' = [CancelledContRequest EXCEPT
+                  !.checkpoint = 0,
+                  !.call_count = 0,
+                  !.calls = EmptyContCalls,
+                  !.reconcile_failed = FALSE,
+                  !.saved = EmptySavedCont,
+                  !.transcript_id = 0,
+                  !.has_boundaries = FALSE,
+                  !.ops = @ + 1]
+    /\ IF EnableTurnExecution
+       THEN turn' = [turn EXCEPT !.phase = "idle",
+                                 !.active_tools = 0,
+                                 !.interaction = "none",
+                                 !.interaction_kind = "none",
+                                 !.interaction_id = 0,
+                                 !.interaction_call = 0,
+                                 !.auto_approve = FALSE,
+                                 !.queue = <<>>,
+                                 !.saved_queue = <<>>]
+       ELSE UNCHANGED turn
+    /\ JobRevertInflightNoticesEffect
+    /\ ChildReplaceEffect
+    /\ last_event' = [op |-> "new_conversation", res |-> "ok", child_effects |-> ChildReplacementEffects]
+    /\ UNCHANGED <<prov, pers, conn, sub, session_stopped, session_stops>>
 
 ContinuationActions ==
     EnableContinuation /\
@@ -1943,7 +2011,15 @@ OldestEvictableChild ==
     CHOOSE c \in EvictableChildren : \A d \in EvictableChildren : child.seq[c] <= child.seq[d]
 
 ChildRepSeqProbes(c) ==
-    {0, child.seq[c]} \cup (IF child.next_seq > 1 THEN {1, IF child.seq[c] > 1 THEN child.seq[c] - 1 ELSE 1} ELSE {})
+    {0, child.seq[c]} \cup
+    (IF child.next_seq > 1
+     THEN {1, IF child.seq[c] = 0 THEN child.next_seq - 1 ELSE IF child.seq[c] > 1 THEN child.seq[c] - 1 ELSE 1}
+     ELSE {})
+
+ChildReportSlots ==
+    IF child_retained = {} /\ child.next_seq > 1
+    THEN ChildSlots  \* Reports still in flight after the entire ledger was replaced.
+    ELSE {c \in ChildSlots : child.status[c] \in {"queued", "running", "ended_ok"}}
 
 WaiterAllEnded(w, st) ==
     \A c \in w.ids : st[c] \notin {"queued", "running"}
@@ -2075,18 +2151,41 @@ ChildDeliverNotice(c, accept) ==
                            /\ last_event' = [op |-> "child_deliver_notice", slot |-> c, accept |-> TRUE, res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, jobs, session_stopped, session_stops>>
 
+CanChildFollowUp(c) ==
+    /\ ~session_stopped
+    /\ child.status[c] \in {"ended_ok", "ended_failed"}
+    /\ child.session[c] /\ child.runner[c] \in child.active_runners
+
+ChildFollowUpEffect(c) ==
+    /\ child.follow_ups < MaxChildFollowUps
+    /\ child' = [child EXCEPT !.status[c] = "queued",
+                              !.seq[c] = IF EnforceChildFIFORequeue THEN child.next_seq ELSE @,
+                              !.next_seq = IF EnforceChildFIFORequeue THEN @ + 1 ELSE @,
+                              !.follow_ups = @ + 1]
+
 ChildFollowUp(c) ==
     /\ EnableChildLedger
     /\ c \in ChildSlots
-    /\ IF ~session_stopped /\ child.status[c] \in {"ended_ok", "ended_failed"} /\ child.session[c] /\ child.runner[c] \in child.active_runners
-       THEN /\ child.follow_ups < MaxChildFollowUps
-            /\ child' = [child EXCEPT !.status[c] = "queued",
-                                      !.seq[c] = IF EnforceChildFIFORequeue THEN child.next_seq ELSE @,
-                                      !.next_seq = IF EnforceChildFIFORequeue THEN @ + 1 ELSE @,
-                                      !.follow_ups = @ + 1]
+    /\ IF CanChildFollowUp(c)
+       THEN /\ ChildFollowUpEffect(c)
             /\ last_event' = NoEvent
        ELSE /\ UNCHANGED child
             /\ last_event' = [op |-> "child_follow_up", res |-> "rejected"]
+    /\ UNCHANGED <<prov, pers, conn, cont, jobs, sub, turn, session_stopped, session_stops>>
+
+\* Runner indices are bounded capacity slots. The monitor token identifies a
+\* runner incarnation (its PID in the report), not the reusable child/runner slot.
+\* Probe both reports once the replacement child could actually accept a follow-up.
+ChildSteerMissed(c, sender) ==
+    /\ EnableChildLedger
+    /\ child.replaced_monitors[c] # 0
+    /\ CanChildFollowUp(c)
+    /\ child.follow_ups < MaxChildFollowUps
+    /\ IF sender = child.monitors[c]
+       THEN /\ ChildFollowUpEffect(c)
+            /\ last_event' = [op |-> "child_steer_missed", slot |-> c, sender |-> sender, res |-> "ok"]
+       ELSE /\ UNCHANGED child
+            /\ last_event' = [op |-> "child_steer_missed", slot |-> c, sender |-> sender, res |-> "stale_report"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, sub, turn, session_stopped, session_stops>>
 
 ChildCancelQueued(c) ==
@@ -2199,10 +2298,12 @@ ChildLedgerActions ==
         ( \/ ChildAdmit
           \/ \E c \in ChildSlots, r \in Runners : ChildBindRunner(c, r)
           \/ \E c \in ChildSlots : ChildStartReady(c)
-          \/ \E c \in {x \in ChildSlots : child.status[x] \in {"queued", "running", "ended_ok"}}, r \in Runners : \E rep_seq \in ChildRepSeqProbes(c), ok \in BOOLEAN :
+          \/ \E c \in ChildReportSlots, r \in Runners : \E rep_seq \in ChildRepSeqProbes(c), ok \in BOOLEAN :
                  ChildSettle(c, r, rep_seq, ok)
           \/ \E c \in ChildSlots, acc \in BOOLEAN : ChildDeliverNotice(c, acc)
           \/ \E c \in ChildSlots : ChildFollowUp(c)
+          \/ \E c \in ChildSlots : \E sender \in {child.monitors[c], child.replaced_monitors[c]} :
+                 ChildSteerMissed(c, sender)
           \/ \E c \in ChildSlots : ChildCancelQueued(c)
           \/ \E c \in ChildSlots : ChildFailStart(c)
           \/ \E ids \in WaitCandidateIds :
@@ -3052,7 +3153,7 @@ SessionStop ==
           \/ (EnableConnection /\ conn.op # "none")
           \/ (EnableContinuation /\ (cont.active_req # 0 \/ cont.checkpoint # 0 \/ cont.reconcile_failed \/ cont.reconcile_staged))
           \/ (EnableJobLedger /\ (job_running # {} \/ JobHasUnconfirmedNotice # {}))
-          \/ (EnableChildLedger /\ (child.waiters # {} \/ \E c \in ChildSlots : child.status[c] \in {"queued", "running"} \/ child.pending_notices[c] > 0 \/ child.inflight_notices[c] > 0))
+          \/ (EnableChildLedger /\ (HeldChildResources # {} \/ \E c \in ChildSlots : child.status[c] \in {"queued", "running"} \/ child.pending_notices[c] > 0 \/ child.inflight_notices[c] > 0))
           \/ (EnableSubscriberLifecycle /\ (SubAttachments # {} \/ SubReservations # {} \/ sub.reclaim_timer # 0))
           \/ (EnableTurnExecution /\ (turn.phase \notin {"idle", "stopped", "failure"} \/ turn.active_tools > 0 \/ turn.interaction # "none" \/ turn.queue # <<>> \/ turn.auto_approve))
        THEN TRUE ELSE FALSE
@@ -3210,6 +3311,7 @@ RawNext ==
     \/ ChildLedgerActions
     \/ SubscriberActions
     \/ TurnExecutionActions
+    \/ NewConversation
     \/ SessionStop
     \/ Quiesce
 
@@ -3609,6 +3711,7 @@ TypeOK ==
                  /\ child.monitors[c] \in Nat
           /\ child.waiters \subseteq [tok : child.live_resources, ids : (SUBSET ChildSlots \ {{}})]
           /\ child.retired_wait_timer \in Nat
+          /\ \A c \in ChildSlots : child.replaced_monitors[c] \in 0..(child.next_res - 1)
           /\ child.cleanup_bag \subseteq child.live_resources
           /\ child.next_res \in (Nat \ {0})
           /\ child.active_runners \subseteq Runners
@@ -3864,9 +3967,18 @@ NoLeakedContinuationHandles ==
 DispatchAttemptFenced ==
     [][ EnableContinuation =>
           /\ ((last_event'.op = "cont_assess_dispatch" /\ last_event'.res = "stale_attempt")
-              => (cont' = cont /\ turn' = turn /\ jobs' = jobs /\ child' = child))
+              => UNCHANGED <<cont, turn, jobs, child>>)
           /\ ((last_event'.op = "cont_assess_dispatch" /\ last_event'.res = "ok")
               => (cont.active_req # 0 /\ cont.dispatch = "assessing" /\ cont.dispatch_handle # 0 /\ last_event'.att = cont.dispatch_handle)) ]_vars
+
+NewConversationFencesAdmission ==
+    [][ last_event'.op = "new_conversation" =>
+          /\ cont'.active_req = 0 /\ cont'.dispatch = "none" /\ cont'.dispatch_handle = 0
+          /\ cont'.next_handle = cont.next_handle
+          /\ (cont.dispatch_handle # 0 =>
+                 /\ cont'.retired_attempt = cont.dispatch_handle
+                 /\ cont.dispatch_handle \in cont'.cleanup_bag)
+          /\ (EnableTurnExecution => turn'.phase = "idle") ]_vars
 
 ReconciliationWriteSafety ==
     [][ EnableContinuation =>
@@ -3934,11 +4046,12 @@ ReplaceMessagesSafety ==
                    /\ (last_event'.non_empty => cont'.has_boundaries = cont.has_boundaries)
                    /\ (~last_event'.non_empty => ~cont'.has_boundaries) ))
           /\ ((cont.has_boundaries /\ ~cont'.has_boundaries)
-              => (last_event'.op = "cont_replace_messages" /\ last_event'.res = "ok" /\ ~last_event'.non_empty)) ]_vars
+              => ( \/ last_event'.op = "new_conversation"
+                   \/ last_event'.op = "cont_replace_messages" /\ last_event'.res = "ok" /\ ~last_event'.non_empty )) ]_vars
 
 MonotonicTranscriptId ==
     [][ EnableContinuation =>
-          /\ cont'.transcript_id >= cont.transcript_id
+          /\ (last_event'.op # "new_conversation" => cont'.transcript_id >= cont.transcript_id)
           /\ ((last_event'.op = "cont_complete_external" /\ ~session_stopped /\ (cont.checkpoint # 0 \/ cont.reconcile_failed))
               => (last_event'.res = "rejected_checkpoint" /\ cont' = cont /\ turn' = turn))
           /\ ((last_event'.op = "cont_complete_external" /\ ~session_stopped /\ cont.checkpoint = 0 /\ ~cont.reconcile_failed
@@ -4098,16 +4211,46 @@ ChildBindNeverEnded ==
 
 ChildWaiterTimeoutFenced ==
     [][ EnableChildLedger =>
-          /\ ((last_event'.op = "child_settle" /\ last_event'.res # "ok") => child' = child)
+          /\ ((last_event'.op = "child_settle" /\ last_event'.res # "ok") => UNCHANGED <<child, cont, turn>>)
           /\ ((last_event'.op = "child_settle" /\ last_event'.res = "ok")
               => (child.status[last_event'.slot] = "running" /\ child.runner[last_event'.slot] # 0 /\ child.runner[last_event'.slot] \in child.active_runners /\ last_event'.runner = child.runner[last_event'.slot] /\ last_event'.rep_seq = child.seq[last_event'.slot]))
-          /\ ((last_event'.op = "child_wait_timeout" /\ last_event'.res # "ok") => child' = child)
+          /\ ((last_event'.op = "child_wait_timeout" /\ last_event'.res # "ok") => UNCHANGED <<child, cont, turn>>)
           /\ ((last_event'.op = "child_wait_timeout" /\ last_event'.res = "ok")
               => (~session_stopped /\ last_event'.tok # 0
                   /\ \E w \in child.waiters : w.tok = last_event'.tok /\ child'.waiters = child.waiters \ {w})) ]_vars
 
+ChildSteerMissedFenced ==
+    [][ last_event'.op = "child_steer_missed" =>
+          LET c == last_event'.slot
+          IN IF last_event'.sender = child.monitors[c]
+             THEN /\ last_event'.res = "ok" /\ child'.status[c] = "queued"
+             ELSE /\ last_event'.res = "stale_report"
+                  /\ UNCHANGED <<child, cont, turn>> ]_vars
+
+ConversationReplaced(event) ==
+    event.res = "ok" /\ event.op \in {"new_conversation", "persist_restored"}
+
+ChildReplacementRetiresOwnership ==
+    [][ EnableChildLedger /\ last_event' # NoEvent =>
+          IF ConversationReplaced(last_event')
+          THEN /\ child_retained' = {}
+               /\ ~ChildHasPendingNotice' /\ ~ChildHasInflightNotice'
+               /\ child'.waiters = {}
+               /\ HeldChildResources' = {}
+               /\ HeldChildResources \subseteq child'.cleanup_bag
+               /\ child'.next_seq = child.next_seq /\ child'.next_res = child.next_res
+               /\ last_event'.child_effects.halt_runners = BoundChildRunners
+               /\ last_event'.child_effects.reply_replaced = HeldChildWaiterTimers
+          ELSE (last_event'.op \in {"persist_restored", "cont_replace_messages"} => UNCHANGED child) ]_vars
+
+StoppedSessionHasNoChildWork ==
+    (EnableChildLedger /\ session_stopped) =>
+        /\ ActiveChildSlots = {}
+        /\ HeldChildResources = {}
+        /\ \A c \in ChildSlots : ~child.session[c]
+
 ChildNoticesNeverDropped ==
-    [][ EnableChildLedger =>
+    [][ EnableChildLedger /\ ~ConversationReplaced(last_event') =>
           \A c \in ChildSlots :
               /\ (child'.pending_notices[c] < child.pending_notices[c]
                   => ( \/ (last_event'.op = "child_deliver_notice" /\ last_event'.res = "inflight" /\ child'.pending_notices[c] = child.pending_notices[c] - 1 /\ child'.inflight_notices[c] = child.inflight_notices[c] + 1)
