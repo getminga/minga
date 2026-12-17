@@ -22,7 +22,8 @@ end
 def latest_semver_tag(ls_remote_output)
   ls_remote_output
     .lines(chomp: true)
-    .filter_map { |line| line.split(/\s+/, 2)[1] }
+    .map { |line| line.split(/\s+/, 2)[1] }
+    .compact
     .map { |ref| ref.sub(%r{\Arefs/tags/}, "").sub(/\^\{\}\z/, "") }
     .select { |tag| semver?(tag) }
     .uniq
