@@ -1,4 +1,4 @@
-# The fuzz harness for `minga-wire`'s decoders (#5461). `rust/proofs/check fuzz` builds the seed corpus and runs it with cargo-fuzz; see rust/proofs/README.md.
+# Fuzzes the wire codecs and shipped parser runtime. Run with `rust/proofs/check fuzz`.
 [package]
 name = "minga-wire-fuzz"
 version = "0.0.0"
@@ -10,6 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
+minga-parser = { path = "../../minga-parser" }
 minga-parser-core = { path = "../../minga-parser-core" }
 minga-wire = { path = "../../minga-wire" }
 
