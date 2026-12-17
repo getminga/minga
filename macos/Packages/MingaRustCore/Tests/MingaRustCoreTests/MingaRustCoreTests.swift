@@ -282,11 +282,11 @@ struct MingaRustCoreTests {
         )
         #expect(mousePacket == Self.packet4(try #require(byName["mouse_event.outside_window_hover_clear"])))
 
-        // scroll_batch through the descriptor: window_id(2), flags(1), delta_rows(2), dir(1), seq(4), anchor_line(4), anchor_offset(2), buffer_sequence(8), auth_seq(4), fold_gen(4), content_epoch(4)
+        // scroll_batch through the descriptor: window_id(2), flags(1), delta_rows(2), dir(1), seq(4), anchor_line(4), anchor_offset(2), buffer_sequence(8), auth_seq(4 on the wire until protocol version 117, handed over in a u64 slot), fold_gen(4), content_epoch(4)
         let scrollPacket = try #require(
             MingaOutboundEncoder.encode(MingaOutboundMessage(
                 opcode: 0x09, kind: 0, u8s: [1], u16s: [1, 120], i32s: [3],
-                u32s: [7, 120, 3, 5, 9], u64s: [42]
+                u32s: [7, 120, 5, 9], u64s: [42, 3]
             ).with(anchorOffset: 2))
         )
         #expect(scrollPacket == Self.packet4(try #require(byName["scroll_batch.anchored_down"])))
