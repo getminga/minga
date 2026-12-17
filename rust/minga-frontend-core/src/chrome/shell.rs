@@ -2,7 +2,9 @@
 //!
 //! Each command replaces the whole surface, so the chrome holds the last one sent, as sent. Notifications, the edit timeline and the empty state are frame state: a keyframe starts without them, and the BEAM sends each of them in every keyframe. Config state and the menu bar are settings, which the BEAM sends only when they change, so like the cursor animation and line spacing they are kept until a frame sends them again. The theme is not decoded here: the chrome shares the very theme `minga_model::Committed::theme` holds, which the model keeps across frames and requires in every keyframe.
 //!
-//! Strings are held as the bytes the BEAM sent and are not refused when they are not UTF-8: a notification body or a project file name can carry any bytes, and refusing the frame would only ask for a keyframe that carries them again.
+//! A refused frame is answered with a keyframe that carries the same content, which the core would refuse again, so the editor would stop updating. The frames refused here are a notification list whose payload version the protocol does not name, and an identifier the BEAM makes from atoms or counters that is not UTF-8: the project home's focused id and item ids, a config option name and theme preview atom, and a menu bar item's path, command and platform key. The shell sends each of these back to the BEAM or keys a view by it, so one that is not UTF-8 is malformed.
+//!
+//! Everything else is held as sent even when it is not UTF-8. Some of it is an identity the shell sends back: a notification id, which can embed an LSP root path or a failure title, a notification action id and an edit timeline entry id, which the BEAM's golden fixtures (`gui_notifications.multibyte_and_invalid_utf8`, `gui_edit_timeline.multibyte_and_invalid_utf8`) send as bytes that are not UTF-8, an edit timeline file path, and a config option's atom value. The rest is display text, which the shell shows with each invalid byte as U+FFFD.
 
 use std::sync::{Arc, OnceLock};
 
@@ -14,20 +16,60 @@ use minga_wire::hand::gui_edit_timeline::GuiEditTimeline;
 use minga_wire::hand::gui_empty_state::GuiEmptyState;
 use minga_wire::hand::gui_menu_bar::GuiMenuBar;
 
-use super::{Chrome, same_arc};
+use super::{Chrome, is_utf8, same_arc};
 
 /// The only `gui_notifications` payload version the protocol names (`docs/GUI_PROTOCOL.md`, 0x99), and so the version of every list the chrome holds.
 pub const NOTIFICATIONS_VERSION: u8 = 2;
 
-/// Refuses a notification list the protocol does not name: a payload version other than 2, which Swift's retired decoder refused.
-pub(super) fn check_notifications(
-    notifications: &GuiNotifications,
-) -> Result<(), FrameRejectionReason> {
-    if notifications.version == NOTIFICATIONS_VERSION {
+/// The frame verdict for a check: refused as malformed unless `accepted`.
+fn verdict(accepted: bool) -> Result<(), FrameRejectionReason> {
+    if accepted {
         Ok(())
     } else {
         Err(FrameRejectionReason::DecodeFailure)
     }
+}
+
+/// Refuses a notification list the protocol does not name: a payload version other than 2. A notification's `id` and each action's `id` are held as sent even when they are not UTF-8: the BEAM builds some notification ids from text it does not make, such as an LSP root path or a failure title, and its golden `gui_notifications.multibyte_and_invalid_utf8` sends an action id that is not UTF-8. The `title`, `body`, `source` and each action's `label` and `key` are display text.
+pub(super) fn check_notifications(
+    notifications: &GuiNotifications,
+) -> Result<(), FrameRejectionReason> {
+    verdict(notifications.version == NOTIFICATIONS_VERSION)
+}
+
+/// Refuses a visible project home whose `focused_id` or any item `id` is not UTF-8: the BEAM makes each (`recent-1`, `action-…`, `task-` and a conversation id), the shell keys its rows by them, and an activation sends one back. The header, section and item text is display text, held as sent.
+pub(super) fn check_empty_state(state: &GuiEmptyState) -> Result<(), FrameRejectionReason> {
+    verdict(match state {
+        GuiEmptyState::Hidden => true,
+        GuiEmptyState::Visible(home) => {
+            is_utf8(&home.focused_id)
+                && home
+                    .sections
+                    .iter()
+                    .flat_map(|section| &section.items)
+                    .all(|item| is_utf8(&item.id))
+        }
+    })
+}
+
+/// Refuses config state with an option `name` or a theme preview `atom` that is not UTF-8: the BEAM makes each from an atom, the shell keys the settings by the name, and it sends either back to change a setting. An option's value is a config value, held as sent even when it is not UTF-8. A preview's `display_name` and each keybinding's `mode`, `key`, `command` and `description` are display text.
+pub(super) fn check_config_state(state: &GuiConfigState) -> Result<(), FrameRejectionReason> {
+    verdict(
+        state.options.iter().all(|option| is_utf8(&option.name))
+            && state
+                .theme_previews
+                .iter()
+                .all(|preview| is_utf8(&preview.atom)),
+    )
+}
+
+/// Refuses a menu bar with an item whose `path`, `command` or `platform_key` is not UTF-8: the BEAM makes the path from the keys it formats, the command from its atom and the platform key from a fixed table, the shell builds the menu tree from the paths, and a click sends the command back. An item's `label` and `section` are display text, held as sent.
+pub(super) fn check_menu_bar(bar: &GuiMenuBar) -> Result<(), FrameRejectionReason> {
+    verdict(
+        bar.items.iter().all(|item| {
+            is_utf8(&item.path) && is_utf8(&item.command) && is_utf8(&item.platform_key)
+        }),
+    )
 }
 
 impl Chrome {

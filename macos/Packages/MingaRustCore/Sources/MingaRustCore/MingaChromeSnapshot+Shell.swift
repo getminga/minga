@@ -3,7 +3,9 @@ import Foundation
 
 // The shell chrome of a chrome snapshot: notifications (0x99), the edit timeline (0x9B), the empty state (0xA5), config state (0x97), the menu bar (0xAD) and the committed theme (0x74).
 //
-// Each command replaces its surface, so each accessor copies the whole surface out. Notifications, the edit timeline and the empty state are `nil` when no frame since the last keyframe sent them; config state and the menu bar are settings a keyframe keeps, `nil` only before the first frame sends them. The theme is the committed model's own. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again; `nil` for `previous` stands for the empty chrome before any frame. Strings that are not UTF-8 read as empty.
+// Each command replaces its surface, so each accessor copies the whole surface out. Notifications, the edit timeline and the empty state are `nil` when no frame since the last keyframe sent them; config state and the menu bar are settings a keyframe keeps, `nil` only before the first frame sends them. The theme is the committed model's own. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again; `nil` for `previous` stands for the empty chrome before any frame.
+//
+// The core refuses a frame whose identifiers made from the BEAM's atoms or counters are not UTF-8: the project home's focused id and item ids, config option names and theme preview atoms, and menu bar paths, commands and platform keys. Those read through `MingaText.string`, the same either way. The other identities are held as sent and read through `MingaText.string` too, so one that is not UTF-8 reads as empty, as Swift's retired decoders read the timeline's: a notification id and its action ids, an edit timeline entry id and file path, and a config option's atom value. Everything else is display text and reads through `MingaText.display`, which shows each invalid byte as U+FFFD.
 
 extension MingaChromeSnapshot {
     // MARK: Notifications
@@ -18,12 +20,12 @@ extension MingaChromeSnapshot {
             let actions: [MingaNotificationCardAction] = (0..<card.action_count).compactMap { action in
                 var raw = CMingaMacosCore.MingaNotificationAction()
                 guard minga_chrome_snapshot_notification_action(handle, index, action, &raw) else { return nil }
-                return MingaNotificationCardAction(id: MingaText.string(raw.id), label: MingaText.string(raw.label), key: MingaText.string(raw.key))
+                return MingaNotificationCardAction(id: MingaText.string(raw.id), label: MingaText.display(raw.label), key: MingaText.display(raw.key))
             }
             return MingaNotificationCard(
                 id: MingaText.string(card.id), level: card.level, flags: card.flags,
                 createdAt: card.created_at, updatedAt: card.updated_at, autoDismissMs: card.auto_dismiss_ms,
-                title: MingaText.string(card.title), body: MingaText.string(card.body), source: MingaText.string(card.source),
+                title: MingaText.display(card.title), body: MingaText.display(card.body), source: MingaText.display(card.source),
                 repeatCount: card.repeat_count, actions: actions
             )
         }
@@ -44,7 +46,7 @@ extension MingaChromeSnapshot {
             var entry = CMingaMacosCore.MingaEditTimelineEntry()
             guard minga_chrome_snapshot_edit_timeline_entry(handle, index, &entry) else { return nil }
             return MingaEditTimelineEntry(
-                index: entry.index, toolName: MingaText.string(entry.tool_name),
+                index: entry.index, toolName: MingaText.display(entry.tool_name),
                 timestampDelta: entry.timestamp_delta, entryID: MingaText.string(entry.entry_id)
             )
         }
@@ -80,20 +82,20 @@ extension MingaChromeSnapshot {
                 var row = CMingaMacosCore.MingaEmptyStateItem()
                 guard minga_chrome_snapshot_empty_state_item(handle, index, item, &row) else { return nil }
                 return MingaEmptyStateItem(
-                    kind: row.kind, id: MingaText.string(row.id), label: MingaText.string(row.label),
-                    detail: MingaText.string(row.detail), meta: MingaText.string(row.meta),
-                    jumpKey: MingaText.string(row.jump_key), chord: MingaText.string(row.chord),
-                    icon: MingaText.string(row.icon), iconColor: row.icon_color, state: MingaText.string(row.state)
+                    kind: row.kind, id: MingaText.string(row.id), label: MingaText.display(row.label),
+                    detail: MingaText.display(row.detail), meta: MingaText.display(row.meta),
+                    jumpKey: MingaText.display(row.jump_key), chord: MingaText.display(row.chord),
+                    icon: MingaText.display(row.icon), iconColor: row.icon_color, state: MingaText.display(row.state)
                 )
             }
             return MingaEmptyStateSection(
-                sectionID: section.section_id, title: MingaText.string(section.title),
-                empty: MingaText.string(section.empty), items: items
+                sectionID: section.section_id, title: MingaText.display(section.title),
+                empty: MingaText.display(section.empty), items: items
             )
         }
         return MingaEmptyState(
-            title: MingaText.string(raw.title), path: MingaText.string(raw.path), status: MingaText.string(raw.status),
-            note: MingaText.string(raw.note), focusedID: MingaText.string(raw.focused_id), sections: sections
+            title: MingaText.display(raw.title), path: MingaText.display(raw.path), status: MingaText.display(raw.status),
+            note: MingaText.display(raw.note), focusedID: MingaText.string(raw.focused_id), sections: sections
         )
     }
 
@@ -118,7 +120,7 @@ extension MingaChromeSnapshot {
             var preview = CMingaMacosCore.MingaThemePreview()
             guard minga_chrome_snapshot_config_theme_preview(handle, index, &preview) else { return nil }
             return MingaThemePreview(
-                name: MingaText.string(preview.display_name), atom: MingaText.string(preview.atom),
+                name: MingaText.display(preview.display_name), atom: MingaText.string(preview.atom),
                 editorBg: preview.editor_bg, editorFg: preview.editor_fg, accent: preview.accent
             )
         }
@@ -126,8 +128,8 @@ extension MingaChromeSnapshot {
             var binding = CMingaMacosCore.MingaConfigKeybinding()
             guard minga_chrome_snapshot_config_keybinding(handle, index, &binding) else { return nil }
             return MingaConfigKeybinding(
-                mode: MingaText.string(binding.mode), key: MingaText.string(binding.key),
-                command: MingaText.string(binding.command), description: MingaText.string(binding.description)
+                mode: MingaText.display(binding.mode), key: MingaText.display(binding.key),
+                command: MingaText.display(binding.command), description: MingaText.display(binding.description)
             )
         }
         return MingaConfigState(options: options, themePreviews: previews, keybindings: keybindings)
@@ -148,7 +150,7 @@ extension MingaChromeSnapshot {
             var item = CMingaMacosCore.MingaMenuBarItem()
             guard minga_chrome_snapshot_menu_bar_item(handle, index, &item) else { return nil }
             return MingaMenuBarItem(
-                path: MingaText.string(item.path), label: MingaText.string(item.label), section: MingaText.string(item.section),
+                path: MingaText.string(item.path), label: MingaText.display(item.label), section: MingaText.display(item.section),
                 kind: item.kind, command: MingaText.string(item.command), platformKey: MingaText.string(item.platform_key)
             )
         }
@@ -285,7 +287,8 @@ public enum MingaConfigValue: Sendable, Equatable {
         switch option.value_type {
         case 1: self = .bool(option.bool_value)
         case 2: self = .int(option.int_value)
-        case 3: self = .string(MingaText.string(option.text))
+        // A string value is shown in the settings panel; an atom value is matched against the shell's own names, such as a theme preview's atom.
+        case 3: self = .string(MingaText.display(option.text))
         case 4: self = .atom(MingaText.string(option.text))
         case 5: self = .float(Double(bitPattern: option.float_bits))
         default:

@@ -4238,11 +4238,13 @@ extension SwiftRustDifferentialTests {
         for (card, item) in zip(cards, want) {
             #expect([UInt64(card.level), UInt64(card.flags), card.createdAt, card.updatedAt, UInt64(card.autoDismissMs), UInt64(card.repeatCount)]
                 == ["Level", "Flags", "CreatedAt", "UpdatedAt", "AutoDismissMs", "RepeatCount"].map { number(item[$0]) }, "\(label) scalars")
-            for (actual, key) in [(card.id, "ID"), (card.title, "Title"), (card.body, "Body"), (card.source, "Source")] { expectText(actual, item[key], "\(label) \(key)") }
+            expectText(card.id, item["ID"], "\(label) ID")
+            for (actual, key) in [(card.title, "Title"), (card.body, "Body"), (card.source, "Source")] { expectDisplayText(actual, item[key], "\(label) \(key)") }
             let actions = list(item["Actions"])
             #expect(card.actions.count == actions.count, "\(label) action count")
             for (action, wantAction) in zip(card.actions, actions) {
-                for (actual, key) in [(action.id, "ID"), (action.label, "Label"), (action.key, "Key")] { expectText(actual, wantAction[key], "\(label) action \(key)") }
+                expectText(action.id, wantAction["ID"], "\(label) action ID")
+                for (actual, key) in [(action.label, "Label"), (action.key, "Key")] { expectDisplayText(actual, wantAction[key], "\(label) action \(key)") }
             }
         }
     }
@@ -4257,7 +4259,7 @@ extension SwiftRustDifferentialTests {
         #expect(timeline.entries.count == entries.count, "\(label) entry count")
         for (index, (entry, want)) in zip(timeline.entries, entries).enumerated() {
             #expect([UInt64(entry.index), UInt64(entry.timestampDelta)] == [number(want["Index"]), number(want["TimestampDelta"])], "\(label) entry scalars")
-            expectText(entry.toolName, want["ToolName"], "\(label) tool name")
+            expectDisplayText(entry.toolName, want["ToolName"], "\(label) tool name")
             expectText(entry.entryID, visible && index < ids.count ? ids[index] : "", "\(label) entry id")
         }
         let files = list(expected["Files"])
@@ -4274,19 +4276,21 @@ extension SwiftRustDifferentialTests {
             #expect(snapshot.emptyState == nil, "\(label): hidden"); return
         }
         guard let home = snapshot.emptyState else { Issue.record("\(label): home missing"); return }
-        for (actual, key) in [(home.title, "Title"), (home.path, "Path"), (home.status, "Status"), (home.note, "Note"), (home.focusedID, "FocusedID")] { expectText(actual, expected[key], "\(label) \(key)") }
+        for (actual, key) in [(home.title, "Title"), (home.path, "Path"), (home.status, "Status"), (home.note, "Note")] { expectDisplayText(actual, expected[key], "\(label) \(key)") }
+        expectText(home.focusedID, expected["FocusedID"], "\(label) FocusedID")
         let sections = list(expected["Sections"])
         #expect(home.sections.count == sections.count, "\(label) section count")
         for (section, want) in zip(home.sections, sections) {
             #expect(UInt64(section.sectionID) == number(want["SectionID"]), "\(label) section id")
-            expectText(section.title, want["Title"], "\(label) section title")
-            expectText(section.empty, want["Empty"], "\(label) section empty")
+            expectDisplayText(section.title, want["Title"], "\(label) section title")
+            expectDisplayText(section.empty, want["Empty"], "\(label) section empty")
             let items = list(want["Items"])
             #expect(section.items.count == items.count, "\(label) item count")
             for (item, wantItem) in zip(section.items, items) {
                 #expect([UInt64(item.kind), UInt64(item.iconColor)] == [number(wantItem["Kind"]), number(wantItem["IconColor"])], "\(label) item scalars")
-                for (actual, key) in [(item.id, "ID"), (item.label, "Label"), (item.detail, "Detail"), (item.meta, "Meta"), (item.jumpKey, "JumpKey"), (item.chord, "Chord"), (item.icon, "Icon"), (item.state, "State")] {
-                    expectText(actual, wantItem[key], "\(label) item \(key)")
+                expectText(item.id, wantItem["ID"], "\(label) item ID")
+                for (actual, key) in [(item.label, "Label"), (item.detail, "Detail"), (item.meta, "Meta"), (item.jumpKey, "JumpKey"), (item.chord, "Chord"), (item.icon, "Icon"), (item.state, "State")] {
+                    expectDisplayText(actual, wantItem[key], "\(label) item \(key)")
                 }
             }
         }
@@ -4301,7 +4305,8 @@ extension SwiftRustDifferentialTests {
             switch (option.value, number(want["TypeTag"])) {
             case (.bool(let value), 1): #expect((value ? 1 : 0) == number(want["Value"]), "\(label) bool")
             case (.int(let value), 2): #expect(Int64(value) == (want["Value"] as? NSNumber)?.int64Value, "\(label) int")
-            case (.string(let value), 3), (.atom(let value), 4): expectText(value, want["Value"], "\(label) text")
+            case (.string(let value), 3): expectDisplayText(value, want["Value"], "\(label) string")
+            case (.atom(let value), 4): expectText(value, want["Value"], "\(label) atom")
             case (.float(let value), 5): #expect(value == (want["Value"] as? NSNumber)?.doubleValue, "\(label) float")
             default: Issue.record("\(label): option \(option.name) has the wrong type")
             }
@@ -4310,13 +4315,13 @@ extension SwiftRustDifferentialTests {
         #expect(config.themePreviews.count == previews.count, "\(label) preview count")
         for (preview, want) in zip(config.themePreviews, previews) {
             #expect([UInt64(preview.editorBg), UInt64(preview.editorFg), UInt64(preview.accent)] == ["EditorBG", "EditorFG", "Accent"].map { number(want[$0]) }, "\(label) preview colours")
-            expectText(preview.name, want["DisplayName"], "\(label) preview name")
+            expectDisplayText(preview.name, want["DisplayName"], "\(label) preview name")
             expectText(preview.atom, want["Atom"], "\(label) preview atom")
         }
         let bindings = list(expected["Keybindings"])
         #expect(config.keybindings.count == bindings.count, "\(label) keybinding count")
         for (binding, want) in zip(config.keybindings, bindings) {
-            for (actual, key) in [(binding.mode, "Mode"), (binding.key, "Key"), (binding.command, "Command"), (binding.description, "Description")] { expectText(actual, want[key], "\(label) keybinding \(key)") }
+            for (actual, key) in [(binding.mode, "Mode"), (binding.key, "Key"), (binding.command, "Command"), (binding.description, "Description")] { expectDisplayText(actual, want[key], "\(label) keybinding \(key)") }
         }
     }
 
@@ -4326,7 +4331,8 @@ extension SwiftRustDifferentialTests {
         #expect(items.count == want.count, "\(label) item count")
         for (item, wantItem) in zip(items, want) {
             #expect(UInt64(item.kind) == number(wantItem["Kind"]), "\(label) kind")
-            for (actual, key) in [(item.path, "Path"), (item.label, "Label"), (item.section, "Section"), (item.command, "Command"), (item.platformKey, "PlatformKey")] { expectText(actual, wantItem[key], "\(label) \(key)") }
+            for (actual, key) in [(item.path, "Path"), (item.command, "Command"), (item.platformKey, "PlatformKey")] { expectText(actual, wantItem[key], "\(label) \(key)") }
+            for (actual, key) in [(item.label, "Label"), (item.section, "Section")] { expectDisplayText(actual, wantItem[key], "\(label) \(key)") }
         }
     }
 
@@ -4483,5 +4489,158 @@ extension SwiftRustDifferentialTests {
         // Earlier snapshots keep what they held.
         rust = MingaCoreSession()
         #expect(first.notifications?.count == 1 && first.emptyState?.title == "minga" && retained.editTimeline?.visible == true)
+    }
+
+    /// Bytes that are not UTF-8, and how the shell shows them.
+    private static let shellInvalid = Data([0x62, 0x61, 0x64, 0x20, 0xFF, 0x21])
+    private static let shellInvalidShown = "bad \u{FFFD}!"
+
+    /// A `gui_notifications` of one card with id `id`, one action with id `actionID`, and display text `display`.
+    private static func notificationBytesCmd(id: Data, actionID: Data, display: Data) -> Data {
+        var body = Data([2])
+        appendU16(&body, 1)
+        appendBytes16(&body, id)
+        body.append(contentsOf: [0, 0])
+        appendU64(&body, 1)
+        appendU64(&body, 1)
+        appendU32(&body, UInt32.max)
+        for _ in 0..<3 { appendBytes16(&body, display) }
+        appendU16(&body, 1)
+        body.append(1)
+        appendBytes16(&body, actionID)
+        appendBytes16(&body, display)
+        appendBytes16(&body, display)
+        return len16Command(OP_GUI_NOTIFICATIONS, body)
+    }
+
+    /// A visible `gui_edit_timeline` with one entry named `display` whose id is `entryID`, and one file at `path`.
+    private static func timelineBytesCmd(entryID: Data, path: Data, display: Data) -> Data {
+        var body = Data([1])
+        appendU16(&body, 0)
+        body.append(1)
+        body.append(0)
+        appendBytes8(&body, display)
+        appendU32(&body, 7)
+        body.append(1)
+        appendBytes16(&body, path)
+        body.append(1)
+        appendU32(&body, 2)
+        appendU32(&body, 3)
+        body.append(0)
+        appendU32(&body, 9)
+        appendBytes16(&body, entryID)
+        return len16Command(OP_GUI_EDIT_TIMELINE, body)
+    }
+
+    /// A visible `gui_empty_state` focused on `focusedID` with one recent file `itemID`; every display string is `display`.
+    private static func homeBytesCmd(focusedID: Data, itemID: Data, display: Data) -> Data {
+        var body = Data([2])
+        for _ in 0..<4 { appendBytes16(&body, display) }
+        appendBytes8(&body, focusedID)
+        body.append(1)
+        body.append(1)
+        appendBytes8(&body, display)
+        appendBytes16(&body, display)
+        body.append(1)
+        body.append(1)
+        appendBytes8(&body, itemID)
+        for _ in 0..<3 { appendBytes16(&body, display) }
+        for _ in 0..<3 { appendBytes8(&body, display) }
+        appendU32(&body, 0x112233)
+        appendBytes8(&body, display)
+        return len16Command(OP_GUI_EMPTY_STATE, body)
+    }
+
+    /// A `gui_config_state` with option `name` holding string `display`, option `theme` holding atom `atomValue`, one theme preview `previewAtom` named `display`, and one keybinding of `display`.
+    private static func configBytesCmd(name: Data, atomValue: Data, previewAtom: Data, display: Data) -> Data {
+        var body = Data()
+        appendU16(&body, 2)
+        appendBytes8(&body, name)
+        body.append(3)
+        appendBytes16(&body, display)
+        appendBytes8(&body, Data("theme".utf8))
+        body.append(4)
+        appendBytes16(&body, atomValue)
+        appendU16(&body, 1)
+        appendBytes8(&body, display)
+        appendBytes8(&body, previewAtom)
+        body.append(contentsOf: [0, 0, 1, 0, 0, 2, 0, 0, 3])
+        appendU16(&body, 1)
+        appendBytes8(&body, display)
+        for _ in 0..<3 { appendBytes16(&body, display) }
+        return len16Command(OP_GUI_CONFIG_STATE, body)
+    }
+
+    /// A `gui_menu_bar` of one command item at `path` running `command` with `platformKey`; its label and section are `display`.
+    private static func menuBytesCmd(path: Data, command: Data, platformKey: Data, display: Data) -> Data {
+        var body = Data()
+        appendU16(&body, 1)
+        appendBytes16(&body, path)
+        appendBytes16(&body, display)
+        appendBytes16(&body, display)
+        body.append(0)
+        appendBytes16(&body, command)
+        appendBytes8(&body, platformKey)
+        return len16Command(OP_GUI_MENU_BAR, body)
+    }
+
+    @Test("Suite 3i: the core refuses a shell identifier the BEAM makes from atoms or counters when it is not UTF-8, and holds every other identity and the display text, which the shell shows with U+FFFD")
+    func shellIdentifiersAndLossyDisplay() throws {
+        let bad = Self.shellInvalid
+        let ok = { (text: String) in Data(text.utf8) }
+        for (label, command) in [
+            ("project home focused id", Self.homeBytesCmd(focusedID: bad, itemID: ok("recent-1"), display: ok("x"))),
+            ("project home item id", Self.homeBytesCmd(focusedID: ok("recent-1"), itemID: bad, display: ok("x"))),
+            ("config option name", Self.configBytesCmd(name: bad, atomValue: ok("doom_one"), previewAtom: ok("doom_one"), display: ok("x"))),
+            ("theme preview atom", Self.configBytesCmd(name: ok("font_family"), atomValue: ok("doom_one"), previewAtom: bad, display: ok("x"))),
+            ("menu bar path", Self.menuBytesCmd(path: bad, command: ok("save"), platformKey: ok(""), display: ok("x"))),
+            ("menu bar command", Self.menuBytesCmd(path: ok("f s"), command: bad, platformKey: ok(""), display: ok("x"))),
+            ("menu bar platform key", Self.menuBytesCmd(path: ok("f s"), command: ok("save"), platformKey: bad, display: ok("x"))),
+        ] {
+            var rust = MingaCoreSession()
+            let status = rust.feedData(Self.packet4(Self.overlayKeyframe([command])))
+            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
+        }
+
+        var rust = MingaCoreSession()
+        let status = rust.feedData(Self.packet4(Self.overlayKeyframe([
+            Self.notificationBytesCmd(id: bad, actionID: bad, display: bad),
+            Self.timelineBytesCmd(entryID: bad, path: bad, display: bad),
+            Self.homeBytesCmd(focusedID: ok("recent-1"), itemID: ok("recent-1"), display: bad),
+            Self.configBytesCmd(name: ok("font_family"), atomValue: bad, previewAtom: ok("doom_one"), display: bad),
+            Self.menuBytesCmd(path: ok("f s"), command: ok("save"), platformKey: ok("\u{2318}S"), display: bad),
+        ])))
+        #expect(status.ok && status.framesCommitted == 1, "held identities and display text commit")
+        let snapshot = rust.chromeSnapshot()
+        let shown = Self.shellInvalidShown
+
+        let card = try #require(snapshot.notifications?.first)
+        #expect(card.id == "" && card.actions.first?.id == "", "notification identities read as empty")
+        #expect([card.title, card.body, card.source] == [shown, shown, shown])
+        #expect(card.actions.first?.label == shown && card.actions.first?.key == shown)
+
+        let timeline = try #require(snapshot.editTimeline)
+        #expect(timeline.entries.first?.entryID == "" && timeline.files.first?.path == "", "timeline identities read as empty")
+        #expect(timeline.entries.first?.toolName == shown)
+
+        let home = try #require(snapshot.emptyState)
+        #expect([home.title, home.path, home.status, home.note] == Array(repeating: shown, count: 4))
+        #expect(home.focusedID == "recent-1")
+        let section = try #require(home.sections.first)
+        #expect(section.title == shown && section.empty == shown)
+        let item = try #require(section.items.first)
+        #expect(item.id == "recent-1")
+        #expect([item.label, item.detail, item.meta, item.jumpKey, item.chord, item.icon, item.state] == Array(repeating: shown, count: 7))
+
+        let config = try #require(snapshot.configState)
+        #expect(config.options.map(\.name) == ["font_family", "theme"])
+        #expect(config.options.map(\.value) == [.string(shown), .atom("")], "a string value shows; an atom value reads as empty")
+        #expect(config.themePreviews.first?.name == shown && config.themePreviews.first?.atom == "doom_one")
+        let binding = try #require(config.keybindings.first)
+        #expect([binding.mode, binding.key, binding.command, binding.description] == Array(repeating: shown, count: 4))
+
+        let menu = try #require(snapshot.menuBar?.first)
+        #expect(menu.path == "f s" && menu.command == "save" && menu.platformKey == "\u{2318}S")
+        #expect(menu.label == shown && menu.section == shown)
     }
 }

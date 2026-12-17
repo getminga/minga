@@ -69,7 +69,7 @@ use drawers::{
     check_diagnostics_drawer, check_output_drawer, stage_diagnostics_drawer, stage_quickfix_drawer,
 };
 pub use output_drawer::OutputDrawer;
-use shell::{check_notifications, held};
+use shell::{check_config_state, check_empty_state, check_menu_bar, check_notifications, held};
 pub use sidebar::{FileTreeChrome, GitStatusChrome, ObservatoryChrome};
 use sidebar::{check_file_tree, check_observatory, check_sidebars};
 
@@ -1194,14 +1194,21 @@ impl Chrome {
                     chrome.edit_timeline = held(timeline);
                 }
                 Command::GuiEmptyState(state) => {
+                    check_empty_state(state)?;
                     chrome.open.insert(
                         SurfaceKind::EmptyState,
                         matches!(state, GuiEmptyState::Visible(_)),
                     );
                     chrome.empty_state = held(state);
                 }
-                Command::GuiConfigState(state) => chrome.config_state = held(state),
-                Command::GuiMenuBar(bar) => chrome.menu_bar = held(bar),
+                Command::GuiConfigState(state) => {
+                    check_config_state(state)?;
+                    chrome.config_state = held(state);
+                }
+                Command::GuiMenuBar(bar) => {
+                    check_menu_bar(bar)?;
+                    chrome.menu_bar = held(bar);
+                }
                 Command::GuiExtensionOverlay(overlay) => {
                     chrome.extension_overlay_open = !overlay.entries.is_empty();
                     chrome.open.insert(
