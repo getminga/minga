@@ -86,8 +86,6 @@ defmodule Minga.Extension.DisposableBeamTest do
       send(test_pid, {:line, line})
     end
 
-    started = System.monotonic_time(:millisecond)
-
     assert {:error, :timeout} =
              DisposableBeam.run(:hex_installer, %{}, dir, 200,
                executable: script,
@@ -95,8 +93,18 @@ defmodule Minga.Extension.DisposableBeamTest do
                output_limit: 1_000_000_000
              )
 
-    # Without the check before each receive, the flood keeps a message waiting forever and this never returns; the
-    # bound is loose because killing the worker's process tree is slow on a loaded machine.
-    assert System.monotonic_time(:millisecond) - started < 10_000
+    # Without the check before each receive, the flood keeps a message waiting forever and this never returns. With
+    # it, handling stops at the deadline: each handled line takes 20 ms, so a 200 ms deadline allows about ten. The
+    # bound counts handled lines rather than wall time, because killing the worker's process tree afterwards is slow
+    # on a loaded machine and says nothing about the deadline.
+    assert count_lines(0) < 50
+  end
+
+  defp count_lines(count) do
+    receive do
+      {:line, _line} -> count_lines(count + 1)
+    after
+      0 -> count
+    end
   end
 end
