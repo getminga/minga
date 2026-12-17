@@ -258,6 +258,19 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(encode(stopped), 0x0C) == nil
     end
 
+    test "the stop key hint section carries the key, and is omitted without one" do
+      working = %AgentChat{
+        visible?: true,
+        status: :thinking,
+        stop_target: {"session-a", "turn-b"}
+      }
+
+      assert section!(encode(%{working | stop_key_hint: "⌘."}), 0x1A) ==
+               <<byte_size("⌘.")::16, "⌘.">>
+
+      assert section!(encode(working), 0x1A) == nil
+    end
+
     test "draft attachment section carries the count and offer, and is omitted with neither" do
       for {count, offer} <- [{2, 90_000_000_000}, {0, 90_000_000_001}] do
         chat = %AgentChat{
