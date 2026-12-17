@@ -20,7 +20,7 @@ defmodule Minga.Frontend.Adapter.GUI.ConfigStateEncoder do
   def encode(nil, %Caches{} = caches), do: {nil, caches}
 
   def encode(%ConfigState{} = model, %Caches{} = caches) do
-    fp = :erlang.phash2({model.options, model.theme_previews, model.keybindings})
+    fp = ConfigState.settings_fingerprint(model)
 
     if fp != caches.last_config_state_fp do
       {encode_command(model), %{caches | last_config_state_fp: fp}}
