@@ -397,11 +397,7 @@ public struct FileTreeView: View {
             animDuration: animDuration,
             onActivate: onActivate,
             onEditCommit: { text in
-                if let text = entry.inlineEditCommit(text) {
-                    sendAction?(.editConfirm(token: entry.editingToken, text: text))
-                } else {
-                    sendAction?(.editCancel)
-                }
+                sendAction?(.editConfirm(token: entry.editingToken, text: entry.inlineEditCommit(text)))
             },
             onEditCancel: {
                 sendAction?(.editCancel)

@@ -149,9 +149,9 @@ public struct FileTreeEntry: Identifiable {
         )
     }
 
-    /// The text an inline edit field confirms for this row, or nil when confirming it would save nothing the user chose. When `editingText` was not valid UTF-8 it shows U+FFFD in place of the BEAM's bytes, so confirming it unchanged (Return or clicking away) would rename the file to the replacement characters; that confirmation is a cancel, and only a draft the user changed is sent.
-    public func inlineEditCommit(_ text: String) -> String? {
-        editingTextIsLossy && text == editingText ? nil : text
+    /// The text an inline edit field confirms for this row. When `editingText` was not valid UTF-8 it shows U+FFFD in place of the BEAM's bytes, so confirming it unchanged (Return or clicking away) would rename the file to the replacement characters. That confirmation sends empty text instead: the BEAM cancels the edit its token names for empty text and ignores a stale token, so a late callback from an old field never closes a newer edit.
+    public func inlineEditCommit(_ text: String) -> String {
+        editingTextIsLossy && text == editingText ? "" : text
     }
 
     /// Familiarity tint for the row background, or nil when the row carries no

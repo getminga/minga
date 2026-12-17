@@ -441,6 +441,39 @@ defmodule MingaEditor.Commands.FileTreeEditingTest do
       refute File.exists?(Path.join(dir, "wrong.txt"))
       assert result.shell_runtime.state.notice.message == "File tree edit is stale; try again"
     end
+
+    test "an empty GUI confirmation cancels only the edit its token names", %{
+      tmp_dir: dir,
+      events_registry: events_registry
+    } do
+      File.write!(Path.join(dir, "first.txt"), "first")
+      File.write!(Path.join(dir, "second.txt"), "second")
+
+      first_edit =
+        dir
+        |> make_state(events_registry)
+        |> select_entry("first.txt")
+        |> start_gui_rename()
+
+      stale_token = editing(first_edit).token
+
+      current_edit =
+        first_edit
+        |> GuiActionHandler.dispatch(:file_tree_edit_cancel)
+        |> select_entry("second.txt")
+        |> start_gui_rename()
+
+      current_token = editing(current_edit).token
+
+      stale = GuiActionHandler.dispatch(current_edit, {:file_tree_edit_confirm, stale_token, ""})
+      assert editing(stale).token == current_token
+      assert editing(stale).text == "second.txt"
+
+      cancelled = GuiActionHandler.dispatch(stale, {:file_tree_edit_confirm, current_token, ""})
+      assert editing(cancelled) == nil
+      assert File.read!(Path.join(dir, "first.txt")) == "first"
+      assert File.read!(Path.join(dir, "second.txt")) == "second"
+    end
   end
 
   describe "[command-state] duplicate" do

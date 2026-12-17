@@ -981,7 +981,7 @@ struct CommandDispatcherRoutingTests {
 
         let lossy = try #require(feed.gui.fileTreeState.entry(withID: "/project/a"))
         #expect(lossy.editingTextIsLossy && lossy.editingText == "old\u{FFFD}name")
-        #expect(lossy.inlineEditCommit(lossy.editingText) == nil)
+        #expect(lossy.inlineEditCommit(lossy.editingText) == "")
         #expect(lossy.inlineEditCommit("new name") == "new name")
 
         let healthy = try #require(feed.gui.fileTreeState.entry(withID: "/project/b"))
