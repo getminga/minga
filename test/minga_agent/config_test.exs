@@ -35,7 +35,7 @@ defmodule MingaAgent.ConfigTest do
       assert config.max_turns == 100
       assert config.max_retries == 3
       assert config.max_cost == nil
-      assert config.tool_approval == :destructive
+      assert config.tool_approval == :none
 
       assert config.destructive_tools ==
                ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree)

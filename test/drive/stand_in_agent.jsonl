@@ -1,6 +1,6 @@
 # Scripted stand-in agent (#4743): a prompt gets the scripted reply, and the scripted edit goes through the real tool path,
 # so it asks for approval, writes the file, and shows in *minga-review* as Minga's change.
-{"action": "launch", "copy": {"mix.exs": "test/drive/fixtures/mix.exs.fixture"}, "files": {"notes.md": "TODO: fill in the title\n\nSome notes.\n"}, "open": "notes.md", "config": ["set :lsp_auto_start, false"], "agent": [{"reply": "Giving the notes a title.", "edits": [{"edit": "notes.md", "old": "TODO: fill in the title", "new": "# Stand-in title"}], "done": "Titled the notes."}], "width": 1100, "height": 760}
+{"action": "launch", "copy": {"mix.exs": "test/drive/fixtures/mix.exs.fixture"}, "files": {"notes.md": "TODO: fill in the title\n\nSome notes.\n"}, "open": "notes.md", "config": ["set :lsp_auto_start, false", "set :agent_tool_approval, :destructive"], "agent": [{"reply": "Giving the notes a title.", "edits": [{"edit": "notes.md", "old": "TODO: fill in the title", "new": "# Stand-in title"}], "done": "Titled the notes."}], "width": 1100, "height": 760}
 {"action": "key", "keys": "<Space>av"}
 # The agent takes several seconds to start in a fresh dev instance, and a prompt sent before it is ready stays in the composer.
 # Starting draws no frames until the agent is ready, so a long quiet period waits for that frame and then some.

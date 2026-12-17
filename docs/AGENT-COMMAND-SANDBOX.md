@@ -1,18 +1,18 @@
 # Agent command sandbox
 
-When the sandbox is on, the commands the agent runs run inside an operating-system sandbox. Approval answers "do you want the agent to do this?". The sandbox answers a different question: "even if you said yes, what is this process able to touch?". You need both, because a command you approved can still start a program that posts your files to a server.
+When the sandbox is on, the commands the agent runs run inside an operating-system sandbox. The approval beta, which is off by default, answers "do you want the agent to do this?". The sandbox answers a different question: "even if you said yes, what is this process able to touch?". Use the sandbox to limit what commands can touch even when you have not enabled approval prompts.
 
 Minga follows the documented behaviour of Claude Code ([sandboxing](https://code.claude.com/docs/en/sandboxing)) and Codex ([sandboxing](https://developers.openai.com/codex/concepts/sandboxing)) and adds nothing of its own to it. Setting names mirror Claude Code's.
 
 ## Turning it on
 
-The sandbox is off by default, like Claude Code's `sandbox.enabled`. With it off, commands run exactly as they did before the sandbox existed, with the approvals they always had, and you see no warning about the sandbox.
+The sandbox is off by default, like Claude Code's `sandbox.enabled`. With it off, commands run with the current `:agent_tool_approval` setting, which defaults to no prompts, and you see no warning about the sandbox.
 
 ```elixir
 set :agent_sandbox_enabled, true
 ```
 
-Everything below describes the sandbox when it is on. There is no setting that turns confinement off for one kind of command while the sandbox is on, except `:agent_sandbox_excluded_commands`, which names specific commands and still asks for approval. A single command can ask to run without it, and that asks too (see [When a command needs more](#when-a-command-needs-more)).
+Everything below describes the sandbox when it is on. There is no setting that turns confinement off for one kind of command while the sandbox is on, except `:agent_sandbox_excluded_commands`, which names specific commands to run unconfined. Excluded commands and requests to run without the sandbox follow your `:agent_tool_approval` setting, which defaults to no prompts (see [When a command needs more](#when-a-command-needs-more)).
 
 ## What is confined
 
@@ -88,7 +88,7 @@ set :agent_sandbox_excluded_commands, ["docker *", "npm run test"]
 
 Matching follows Claude Code. An entry without a wildcard matches that exact command. `docker *` matches `docker` with or without arguments. A compound command (`a && b`) is excluded only when every part is covered. A call that uses `sudo`, `eval`, `xargs`, `cd`, a command substitution, a subshell, a redirection (other than `2>&1`) or a command name from a variable stays sandboxed. Matching is on the text of the call, so a script that runs `docker` inside it does not match.
 
-An excluded command goes through the normal approval flow like any other command that runs unconfined: it asks under `:destructive` approval, even if it only reads. Exclusion is a convenience, not a security boundary.
+An excluded command runs unconfined. With `:agent_tool_approval` set to `:destructive`, it prompts even if it only reads, because unconfined commands are treated as destructive. With the default `:none`, it runs without an approval prompt. Exclusion is a convenience, not a security boundary.
 
 ### Git
 
@@ -125,9 +125,9 @@ If the sandbox starts but fails to build for one command, that command is not ru
 
 ## When the sandbox is unavailable
 
-"Unavailable" means Minga cannot confine a command on this machine. Minga finds out by running one real confined command when it starts (or at the first command, when the sandbox is switched on later), and remembers the answer until you restart. Until that first check has finished, a command that would run unconfined asks for approval and nothing is announced. A sandbox binary that exists but cannot start a sandbox (a container without user namespaces, an app that is itself sandboxed) counts as unavailable. A sandbox that works is never skipped.
+"Unavailable" means Minga cannot confine a command on this machine. Minga finds out by running one real confined command when it starts (or at the first command, when the sandbox is switched on later), and remembers the answer until you restart. Until that first check has finished, a command that would run unconfined follows your `:agent_tool_approval` setting: it runs without asking by default, or prompts when the approval beta is enabled. A sandbox binary that exists but cannot start a sandbox (a container without user namespaces, an app that is itself sandboxed) counts as unavailable. A sandbox that works is never skipped.
 
-By default Minga then follows Claude Code: it tells you once per session, in the agent panel and in `*Messages*`, that agent commands are running without the sandbox, and it runs each command unconfined through the normal approval flow. Every command that starts a process asks first, including the read-only ones (`grep`, `find`, `git_status`, `git_log`, `git_diff`) that would not normally ask, because nothing is limiting what they can touch. A per-tool permission rule you wrote (`"allow"`) still covers that tool, and `:agent_tool_approval` set to `:none` still means no prompts. Unconfined commands get the same environment as sandboxed ones, with credential-looking variable names removed. This only applies while `:agent_sandbox_enabled` is on; with it off there is no sandbox to be unavailable.
+By default Minga then follows Claude Code: it tells you once per session, in the agent panel and in `*Messages*`, that agent commands are running without the sandbox, and runs them unconfined. Commands follow your `:agent_tool_approval` setting: they run without asking by default, or prompt when the approval beta is enabled. A per-tool permission rule you wrote (`"allow"`) still covers that tool. Unconfined commands get the same environment as sandboxed ones, with credential-looking variable names removed. This only applies while `:agent_sandbox_enabled` is on; with it off there is no sandbox to be unavailable.
 
 To refuse instead of falling back, set `:agent_sandbox_fail_if_unavailable` to `true`. Commands are then not run and you see "Command not run: ..." with the reason, without being asked to approve them first. It has no effect while the sandbox works.
 
@@ -156,11 +156,11 @@ With the sandbox on, a `shell` command that stays inside the defaults above runs
 
 An edit a shell command makes is not a Minga file edit. It has no review marks, Keep or Reject, and does not wait for you to save the buffer; when the file changes on disk, an open buffer takes the new text as an untracked change ([ADR-0012](adr/0012-live-edits.md), decision 10). The agent is told to use `write_file`, `edit_file` and `delete_file` for edits you should review, and to keep shell for running programs.
 
-The other approval settings keep their meaning: `:agent_tool_approval` set to `:all` still asks for every command, a per-tool permission for `shell` (`"ask"` or `"deny"`) still wins, and a command in `:agent_sandbox_excluded_commands` or one that runs while the sandbox is unavailable still asks, because nothing confines it. With the sandbox off, every shell command asks exactly as it did before.
+The other approval settings keep their meaning: `:agent_tool_approval` set to `:all` asks for every command, and `:destructive` prompts for commands classified as destructive. A per-tool permission for `shell` (`"ask"` or `"deny"`) still wins. Commands in `:agent_sandbox_excluded_commands` and commands that run while the sandbox is unavailable follow the same approval setting; they are not confined, but they do not prompt unless approvals are enabled. With the sandbox off, shell commands follow `:agent_tool_approval` too.
 
 ## When a command needs more
 
-A command that needs more than the defaults asks for it in the call, and the card says exactly what it asked for. The agent's `shell` tool has four arguments for this, following Claude Code's `dangerouslyDisableSandbox` and Codex's escalation request:
+A command that needs more than the defaults asks for it in the call. When the approval beta is enabled, Minga shows a card that names the requested access and reason. With the default `:agent_tool_approval` value of `:none`, it runs without an approval prompt. The agent's `shell` tool has four arguments for this, following Claude Code's `dangerouslyDisableSandbox` and Codex's escalation request:
 
 | Argument | Meaning |
 |---|---|
@@ -169,9 +169,9 @@ A command that needs more than the defaults asks for it in the call, and the car
 | `unconfined` | Run this command without the sandbox |
 | `reason` | One line saying why, shown on the card |
 
-The card lists what the command needs ("Network access", "Write ~/.cache/foo", or "Runs without the sandbox: it can read, write and reach anything you can") and the reason. Approving runs that one command with that access and nothing more. An extra write path works like an entry in `:agent_sandbox_allow_write` for that one command, so the protected paths and `:agent_sandbox_deny_write` still apply inside it.
+When approvals are enabled, the card lists what the command needs ("Network access", "Write ~/.cache/foo", or "Runs without the sandbox: it can read, write and reach anything you can") and the reason. Approving runs that one command with that access and nothing more. An extra write path works like an entry in `:agent_sandbox_allow_write` for that one command, so the protected paths and `:agent_sandbox_deny_write` still apply inside it.
 
-A command that fails because the sandbox blocked it gets the notice above, which also tells the agent to call `shell` again with `network: true` or `write_paths` and a reason. That retry is the request: Minga does not rerun anything on its own. The card for the retry starts with a line saying the sandbox blocked the command's last run. This follows Claude Code, where the model retries with the sandbox lifted, rather than Codex, which asks on the failure itself; Minga's approval needs the model to say what access it wants, and only the retry can.
+A command that fails because the sandbox blocked it gets the notice above, which also tells the agent to call `shell` again with `network: true` or `write_paths` and a reason. That retry is the request: Minga does not rerun anything on its own. When approvals are enabled, the card for the retry starts with a line saying the sandbox blocked the command's last run. This follows Claude Code, where the model retries with the sandbox lifted, rather than Codex, which asks on the failure itself.
 
 To refuse every request to run without the sandbox, as Claude Code's `allowUnsandboxedCommands: false` does, set:
 
@@ -179,7 +179,7 @@ To refuse every request to run without the sandbox, as Claude Code's `allowUnsan
 set :agent_allow_unsandboxed_commands, false
 ```
 
-The command is then not run, and the agent is told to work within the sandbox. Requests for network or extra write paths still ask as usual, and `:agent_sandbox_excluded_commands` is unaffected.
+The command is then not run, and the agent is told to work within the sandbox. Requests for network or extra write paths also follow `:agent_tool_approval`; by default, they run without an approval prompt. `:agent_sandbox_excluded_commands` is unaffected.
 
 ## Trusting a kind of command
 

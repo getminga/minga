@@ -4372,7 +4372,7 @@ defmodule MingaAgent.Session do
     case unconfined_run(spec, args, values) do
       {:unavailable, reason} ->
         message =
-          "Agent commands are running without the sandbox. #{reason} Each command asks for approval first, unless you have allowed that tool without asking. Set agent_sandbox_fail_if_unavailable to refuse them instead."
+          "Agent commands are running without the sandbox. #{reason} Commands follow your agent_tool_approval setting, which defaults to no prompts. Set agent_sandbox_fail_if_unavailable to refuse them instead."
 
         Minga.API.message(message)
 
@@ -4867,8 +4867,8 @@ defmodule MingaAgent.Session do
 
       true ->
         # Never probe here: this runs inside the Session, and a probe can block for seconds.
-        # Until the first probe has finished the call is treated as unconfined, so it asks for approval,
-        # but nothing is announced.
+        # Until the first probe has finished the call is treated as unconfined, and its authorization
+        # follows the configured approval policy, but nothing is announced.
         case SandboxResolver.cached_unavailable_reason() do
           {:ok, nil} -> nil
           {:ok, reason} -> {:unavailable, reason}

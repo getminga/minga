@@ -30,7 +30,7 @@ defmodule Minga.Config.OptionsTest do
       assert Options.get(s, :autopair) == true
       assert Options.get(s, :autopair_block) == true
       assert Options.get(s, :scroll_margin) == 5
-      assert Options.get(s, :agent_tool_approval) == :destructive
+      assert Options.get(s, :agent_tool_approval) == :none
       assert Options.get(s, :update_check) == true
 
       assert Options.all(s) == defaults_from_specs()
@@ -304,9 +304,9 @@ defmodule Minga.Config.OptionsTest do
 
   describe "agent approval options" do
     test "validates approval mode and destructive tool list", %{server: s} do
-      assert Options.get(s, :agent_tool_approval) == :destructive
+      assert Options.get(s, :agent_tool_approval) == :none
 
-      for mode <- [:all, :none] do
+      for mode <- [:all, :destructive, :none] do
         assert_set_get(s, :agent_tool_approval, mode)
       end
 
