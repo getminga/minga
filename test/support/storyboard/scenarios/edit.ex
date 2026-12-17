@@ -38,12 +38,41 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
   @spec entries() :: [Entry.t()]
   def entries do
     [
-      Entry.pending(
-        "edit.modeline.extensions_installing",
-        5792,
-        "the modeline counts extensions installing in the background"
+      Entry.built("edit.modeline.extensions_installing",
+        start: [
+          extensions: [minga_org: :hex, minga_tools: :hex, minga_knowledge_graph: :hex],
+          extension_installs: [pending: [:minga_org, :minga_tools, :minga_knowledge_graph]]
+        ],
+        reach: "1",
+        recognize: &(home?(&1) and installing_segment(&1) != nil and no_cards?(&1)),
+        click_reach: [{:gui_action, {:empty_state_activate, "recent-1"}}],
+        checks: [
+          Check.new("you edit while extensions install: the editor has the keyboard", fn model ->
+            model |> assert_focus(:editor) |> assert_mode(:normal)
+          end),
+          Check.new(
+            "the right cluster leads with Installing 3 extensions, which opens the list",
+            fn model ->
+              assert %{
+                       text: "Installing 3 extensions",
+                       compact: "Installing 3",
+                       icon: :package,
+                       target: :extension_list,
+                       key: "SPC h e l",
+                       label: "minga_org, minga_tools, minga_knowledge_graph"
+                     } = installing_segment(model)
+
+              assert [%{id: :installing} | _rest] =
+                       model.ui.status_bar.data.modeline_segments.right
+
+              model
+            end
+          )
+        ]
       ),
       Entry.built("edit.plain",
+        # Your config's extensions are all installed, so SPC h e l lists them (settings.extensions).
+        start: [extensions: Minga.Test.Storyboard.ExtensionFixtures.installed()],
         reach: "1",
         recognize: &plain?/1,
         click_reach: [{:gui_action, {:empty_state_activate, "recent-1"}}],
@@ -469,6 +498,14 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
     assert %{text: ^badge} = Enum.find(Model.modeline_segments(model), &(&1.id == :mode))
     model |> assert_mode(:visual) |> assert_focus(:editor)
   end
+
+  @spec no_cards?(Model.t()) :: boolean()
+  defp no_cards?(%Model{ui: %{notifications: %{items: [_ | _]}}}), do: false
+  defp no_cards?(%Model{}), do: true
+
+  @spec installing_segment(Model.t()) :: Minga.RenderModel.UI.StatusBar.Segment.t() | nil
+  defp installing_segment(model),
+    do: Enum.find(Model.modeline_segments(model), &(&1.id == :installing))
 
   @doc "True for plain editing: the resting home view without Minga working in the file or a pending change."
   @spec plain?(Model.t()) :: boolean()

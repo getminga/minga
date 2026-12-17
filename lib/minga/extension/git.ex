@@ -35,6 +35,10 @@ defmodule Minga.Extension.Git do
     end
   end
 
+  @doc "Whether the extension's checkout already exists, so `ensure_cloned/2` would answer without the network."
+  @spec cloned?(atom(), keyword()) :: boolean()
+  def cloned?(name, opts \\ []), do: File.dir?(Path.join(extension_path(name, opts), ".git"))
+
   @doc """
   Fetches remote changes and returns update info without applying them.
 

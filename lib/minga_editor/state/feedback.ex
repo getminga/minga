@@ -8,6 +8,7 @@ defmodule MingaEditor.State.Feedback do
   """
 
   alias Minga.Config.LoadFailure
+  alias Minga.Extension.InstallJob
   alias Minga.UpdateCheck
   alias MingaEditor.State.LSP
   alias MingaEditor.State.Operation
@@ -34,7 +35,8 @@ defmodule MingaEditor.State.Feedback do
           notified_remote_versions: MapSet.t(remote_version_pair()),
           remote_upgrade_required: %{String.t() => term()},
           remote_upgrades_in_flight: MapSet.t(String.t()),
-          triggered_auto_upgrades: MapSet.t(remote_version_pair())
+          triggered_auto_upgrades: MapSet.t(remote_version_pair()),
+          extension_installs: [InstallJob.t()]
         }
 
   defstruct notifications: NotificationCenter.new(),
@@ -45,7 +47,8 @@ defmodule MingaEditor.State.Feedback do
             notified_remote_versions: MapSet.new(),
             remote_upgrade_required: %{},
             remote_upgrades_in_flight: MapSet.new(),
-            triggered_auto_upgrades: MapSet.new()
+            triggered_auto_upgrades: MapSet.new(),
+            extension_installs: []
 
   @doc """
   Records the latest global config failure. A failure reported under the same notification id keeps its card, so the card can count the repeat; a cleared problem retires it.
@@ -63,6 +66,23 @@ defmodule MingaEditor.State.Feedback do
 
     %{feedback | config_problem: problem}
   end
+
+  @doc """
+  Records where every background extension install stands, in config order, as `Minga.Extension.BackgroundInstall` last published it.
+  """
+  @spec track_extension_installs(t(), [InstallJob.t()]) :: t()
+  def track_extension_installs(%__MODULE__{} = feedback, jobs) when is_list(jobs),
+    do: %{feedback | extension_installs: jobs}
+
+  @doc "The last known install of `name`, or nil when it never installed in the background."
+  @spec extension_install(t(), atom()) :: InstallJob.t() | nil
+  def extension_install(%__MODULE__{extension_installs: jobs}, name),
+    do: Enum.find(jobs, &(&1.name == name))
+
+  @doc "The extensions whose install is waiting or running, in config order; the modeline counts these."
+  @spec installing_extensions(t()) :: [atom()]
+  def installing_extensions(%__MODULE__{extension_installs: jobs}),
+    do: for(job <- jobs, InstallJob.active?(job), do: job.name)
 
   @doc "Records, keeps or retires the failure card for one exact language server instance."
   @spec report_lsp_notice(t(), LSP.server_instance(), String.t() | nil) :: t()

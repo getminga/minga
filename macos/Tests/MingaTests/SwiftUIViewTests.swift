@@ -3144,3 +3144,36 @@ struct AgentToolOutcomeViewTests {
         #expect(setters == captureHosts)
     }
 }
+
+// MARK: - Background extension installs
+
+@Suite("Background extension install chrome")
+@MainActor
+struct BackgroundExtensionInstallChromeTests {
+
+    @Test("The Installing chip draws a package")
+    func installingChipIcon() {
+        #expect(ModelineSegmentView.symbol(for: "package") == "shippingbox")
+    }
+
+    @Test("A chip card opens Messages on a click although it shows no Messages button")
+    func chipCardOpensMessages() {
+        let chips = EditorNotification(
+            id: "extension_install:minga_org", level: .error, dismissable: true,
+            createdAt: Date(), updatedAt: Date(), title: "minga_org failed to install",
+            body: "repo.hex.pm did not answer.", source: "Extensions",
+            actions: [
+                EditorNotificationAction(id: "retry", label: "Retry", key: "SPC ! r"),
+                EditorNotificationAction(id: "show_output", label: "Show output", key: "SPC ! o"),
+            ],
+            chipActions: true
+        )
+        let plain = EditorNotification(
+            id: "info", level: .info, dismissable: true, createdAt: Date(), updatedAt: Date(),
+            title: "Saved", body: "", source: "", actions: []
+        )
+
+        #expect(chips.opensMessages)
+        #expect(!plain.opensMessages)
+    }
+}

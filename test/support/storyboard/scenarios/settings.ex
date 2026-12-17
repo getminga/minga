@@ -6,22 +6,69 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
 
   alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Entry
+  alias Minga.Test.Storyboard.ExtensionFixtures
   alias Minga.Test.Storyboard.Model
 
   @doc "Every `settings` entry."
   @spec entries() :: [Entry.t()]
   def entries do
     [
-      Entry.pending("settings.extensions", 5792, "the extensions list in config order"),
-      Entry.pending(
-        "settings.extensions.installing",
-        5792,
-        "the extensions list shows each install's live stage"
+      Entry.built("settings.extensions",
+        start: [extensions: ExtensionFixtures.installed()],
+        reach: "1 SPC h e l",
+        recognize: &(extensions_list?(&1) and not installing_rows?(&1)),
+        checks: [
+          Check.new("every configured extension in config order, with its version", fn model ->
+            assert model.picker_title == "Extensions"
+
+            assert extension_rows(model) == [
+                     {"minga_git_extended", "v0.9.1", ""},
+                     {"minga_org", "v0.4.2", ""},
+                     {"minga_hello", "v0.1.0", ""}
+                   ]
+
+            model
+          end)
+        ]
+      ),
+      Entry.built("settings.extensions.installing",
+        start: [
+          extensions: ExtensionFixtures.installing(),
+          extension_installs: [
+            pending: [:minga_org, :minga_tools, :minga_knowledge_graph, :minga_snippets],
+            script: ExtensionFixtures.installing_script()
+          ]
+        ],
+        # The failure's card was dismissed (esc), as the list is where you see each install's stage.
+        reach: "1 esc SPC h e l",
+        recognize: &(extensions_list?(&1) and installing_rows?(&1)),
+        checks: [
+          Check.new(
+            "rows keep config order and show each install's stage; the title counts installing and failed",
+            fn model ->
+              assert extension_rows(model) == [
+                       {"minga_git_extended", "v0.9.1", ""},
+                       {"minga_org", "", "Compiling"},
+                       {"minga_tools", "", "Waiting"},
+                       {"minga_knowledge_graph", "", "Failed"},
+                       {"minga_snippets", "", "Ready"},
+                       {"minga_hello", "v0.1.0", ""}
+                     ]
+
+              assert Enum.map(model.ui.picker.items, & &1.status_tone) ==
+                       [:none, :checking, :neutral, :error, :ready, :none]
+
+              assert model.picker_title == "Extensions   ◌ 2 installing   ◆ 1 failed"
+
+              model
+            end
+          )
+        ]
       ),
       Entry.pending(
         "settings.extensions.install_output",
         5792,
-        "Show output opens the installer's output for one extension"
+        "Show output opens *install <name>* in a bottom drawer, but the drawer's header (name and state), its r retry key and the tinted failing line are not built"
       ),
       Entry.built("settings.extensions.none",
         reach: "1 SPC h e l",
@@ -63,4 +110,20 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
       )
     ]
   end
+
+  @spec extensions_list?(Model.t()) :: boolean()
+  defp extensions_list?(%Model{picker_title: "Extensions" <> _counts} = model),
+    do: Model.picker_empty_title(model) == nil and match?([_ | _], extension_rows(model))
+
+  defp extensions_list?(%Model{}), do: false
+
+  @spec installing_rows?(Model.t()) :: boolean()
+  defp installing_rows?(model), do: Enum.any?(extension_rows(model), &(elem(&1, 2) != ""))
+
+  # Each row as its name, its quiet value and its status chip.
+  @spec extension_rows(Model.t()) :: [{String.t(), String.t(), String.t()}]
+  defp extension_rows(%Model{ui: %{picker: %{visible?: true, items: items}}}),
+    do: Enum.map(items, &{&1.label, &1.description, &1.status})
+
+  defp extension_rows(%Model{}), do: []
 end

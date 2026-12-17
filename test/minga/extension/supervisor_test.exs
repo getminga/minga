@@ -1080,6 +1080,45 @@ defmodule Minga.Extension.SupervisorTest do
       assert b_stopped.status == :stopped
     end
 
+    test "start_all leaves a pending install declared but not started, and activate/4 starts it later",
+         ctx do
+      module =
+        ExtensionFixture.resident!("""
+        defmodule Minga.TestExtensions.PendingInstall do
+          use Minga.Extension
+
+          @impl true
+          def name, do: :pending_install
+
+          @impl true
+          def description, do: "Installs in the background"
+
+          @impl true
+          def version, do: "1.0.0"
+
+          @impl true
+          def init(_config), do: {:ok, %{}}
+        end
+        """)
+
+      :ok = ExtRegistry.register_module(ctx.registry, :pending_install, module, [])
+
+      :ok =
+        ExtSupervisor.start_all(ctx.supervisor, ctx.registry,
+          pending_installs: [:pending_install]
+        )
+
+      assert {:ok, %{status: :stopped, pid: nil}} =
+               ExtRegistry.get(ctx.registry, :pending_install)
+
+      assert :ok = ExtSupervisor.activate(ctx.supervisor, ctx.registry, :pending_install)
+
+      assert {:ok, %{status: :running, pid: pid}} =
+               ExtRegistry.get(ctx.registry, :pending_install)
+
+      assert is_pid(pid)
+    end
+
     test "start_all surfaces git clone failures with the clone reason and keeps starting later extensions",
          ctx do
       failing_git_dir =

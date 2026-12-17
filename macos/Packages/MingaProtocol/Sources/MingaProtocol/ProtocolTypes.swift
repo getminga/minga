@@ -924,6 +924,8 @@ public enum Wire {
         public let repeatCount: UInt16
 
         public var dismissable: Bool { flags & 0x01 != 0 }
+        /// Flag bit 1: the actions are button chips with short `SPC !` keys, and the card carries no Messages action (docs/GUI_PROTOCOL.md, 0x99).
+        public var chipActions: Bool { flags & 0x02 != 0 }
 
         public init(id: String, level: NotificationLevel, flags: UInt8, createdAt: UInt64, updatedAt: UInt64, autoDismissMs: UInt32?, title: String, body: String, source: String, actions: [NotificationAction], repeatCount: UInt16 = 1) {
             self.id = id

@@ -1427,7 +1427,7 @@ extension :tools, hex: "minga_tools", app: :minga_tools, version: "== 0.3.1"
 
 Omitting `version:` fetches the latest stable release. If the extension config name differs from the Hex package and OTP app name, pass `app:` explicitly so Minga can build the Mix dependency and start the correct application without atomizing package strings at runtime.
 
-All hex extensions are installed in a single `Mix.install/2` call at startup. The results are cached (keyed on the dep list hash), so the second boot with the same extensions skips all network and compilation work. The cache lives at `~/.cache/mix/installs/`.
+All hex extensions are installed in a single `Mix.install/2` call. The results are cached (keyed on the dep list hash), so the second boot with the same extensions skips all network and compilation work. The cache lives at `~/.cache/mix/installs/`. Because the cache holds the whole set, adding one Hex extension installs every Hex extension again on that launch; the ones you already had come from the cache, but they start when the install finishes rather than before the first frame.
 
 #### Hex extensions under the development launcher
 
@@ -1441,22 +1441,30 @@ A few things differ from a release build:
 - The installer process does not receive Minga's provider keys (`OPENAI_API_KEY` and the other provider variables, `ANTHROPIC_*`, and `MINGA_GATEWAY_TOKEN`), because a package's compile-time code runs there.
 - Loaded extension code stays in memory until Minga exits. If you change an extension's `version:` and reload your config, the reload fails with a message asking you to restart Minga to switch versions.
 
-If the install fails (no network, a compile error, or a module conflict), `*Messages*` shows the reason with the tail of the installer's output (with credentials in URLs redacted), and `:extensions` lists the extension as `load_error`. To work around a failure, clone the extension and load it with `path:` instead:
+If the install fails (no network, a compile error, or a module conflict), the failure card and `*install <name>*` show the reason and the installer's output (with credentials in URLs redacted), and `SPC h e l` lists the extension as Failed. To work around a failure, clone the extension and load it with `path:` instead:
 
 ```elixir
 extension :claude_bridge, path: "~/code/minga-claude-bridge"
 ```
 
+### Installing in the background
+
+When you add a Git or Hex extension that is not on disk yet, Minga does not make you wait for it. The window opens and you can edit right away while Minga installs the extension in the background:
+
+- The modeline's right side starts with "Installing 2 extensions" (a narrow window shows "Installing 2"). It counts the installs that are waiting or running and goes away when the last one finishes. Click it, or press `SPC h e l`, to see each one.
+- `SPC h e l` lists your extensions in the order your config declares them. An installed extension shows its version; one that is installing shows its stage instead: Waiting, Resolving, Downloading, Compiling, Ready or Failed. The rows change in place while the list is open, and the title counts what is installing and what failed. Press `↩` on an installing row to read the installer's output.
+- When an extension is ready, its commands, keys and panels start working, and `*Messages*` gets one line, such as "minga_org 0.4.2 installed in 8 s."
+- When an install fails, an error card says which extension failed and why in one line, with two actions: Retry (`SPC ! r`) runs only that extension's install again, and Show output (`SPC ! o`) opens `*install <name>*`, a read-only buffer with the installer's own output, in a bottom drawer. Clicking the card opens `*Messages*` on its error. A retry that succeeds says "<name> installed" in the echo line; another failure brings the card back with ×2. The failure stays in the list as a Failed row and in `*Messages*` as an Error line after you dismiss the card.
+
+`SPC !` and a letter always act on the newest error card, using the letters its buttons show.
+
+Launches where every extension is already installed load them before the first frame, as before. An extension that installs in the background starts as soon as it is ready, even if it would otherwise wait for its first command, key or deferred start.
+
+One limit applies to Hex extensions in a release build: `Mix.install/2` installs one set of dependencies per Minga process. If a Hex install fails after another Hex install already succeeded in the same run, Retry reports "Restart Minga to try again"; restarting installs the set again. Under the development launcher (`bin/minga`), each install runs in its own process, so Retry works there.
+
 ### Listing extensions
 
-`SPC h e l` or `:extensions` (`:ext`) in command mode lists all loaded extensions with their source type:
-
-```
-Extensions:
-  minga_todo v0.1.0 [running] (path: ~/code/minga_todo)
-  snippets v0.2.0 [running] (git: https://github.com/user/minga-snippets)
-  tools v0.3.1 [running] (hex: minga_tools)
-```
+`SPC h e l` or `:extensions` (`:ext`) in command mode lists your extensions in config order, each with its version, or with its install stage while it installs in the background. Press `↩` on an installed row to see its version, status and source in the echo line.
 
 ### Updating extensions
 

@@ -453,7 +453,8 @@ defmodule MingaEditor.StatusBar.Data do
       key_hints?: key_hints?(state),
       mcp_mode: mcp_mode(state),
       mcp_control?: mcp_control?(state),
-      mcp_clients: mcp_clients(state)
+      mcp_clients: mcp_clients(state),
+      extensions_installing: extensions_installing(state)
     }
   end
 
@@ -578,6 +579,12 @@ defmodule MingaEditor.StatusBar.Data do
     do: MingaEditor.State.Feedback.upgrade_required_hosts(feedback)
 
   defp remote_upgrade_required(_state), do: []
+
+  @spec extensions_installing(EditorState.t() | map()) :: [atom()]
+  defp extensions_installing(%{feedback: %MingaEditor.State.Feedback{} = feedback}),
+    do: MingaEditor.State.Feedback.installing_extensions(feedback)
+
+  defp extensions_installing(_state), do: []
 
   @spec failed_language_servers(EditorState.t() | map()) :: [String.t()]
   defp failed_language_servers(%{lsp: %MingaEditor.State.LSP{status: :error} = lsp}) do
@@ -1152,7 +1159,8 @@ defmodule MingaEditor.StatusBar.Data do
       commands_key?: common.commands_key?,
       mcp_mode: common.mcp_mode,
       mcp_control?: common.mcp_control?,
-      mcp_clients: common.mcp_clients
+      mcp_clients: common.mcp_clients,
+      extensions_installing: common.extensions_installing
     }
   end
 

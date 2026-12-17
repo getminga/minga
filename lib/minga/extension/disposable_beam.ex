@@ -9,6 +9,8 @@ defmodule Minga.Extension.DisposableBeam do
 
   @max_request_bytes 256 * 1024
   @max_output_bytes 64 * 1024
+  # The Hex installer streams Mix's own output so a background install can show it live.
+  @max_installer_output_bytes 16 * 1024 * 1024
   @line_bytes 1_024
   @startup_attempts 2
 
@@ -22,12 +24,20 @@ defmodule Minga.Extension.DisposableBeam do
           | {:port_failed, term()}
           | {:request_write_failed, term()}
 
-  @doc "Runs one allowlisted worker in a standalone disposable BEAM OS process."
-  @spec run(mode(), map(), String.t(), timeout()) :: :ok | {:error, run_error()}
-  def run(mode, request, request_parent, timeout)
+  @typedoc "Called with each line the worker prints, newline included when the line ended."
+  @type on_line :: (String.t() -> term())
+
+  @doc """
+  Runs one allowlisted worker in a standalone disposable BEAM OS process.
+
+  Options: `:on_line` is called with each line the worker prints while it runs.
+  """
+  @spec run(mode(), map(), String.t(), timeout(), [{:on_line, on_line()}]) ::
+          :ok | {:error, run_error()}
+  def run(mode, request, request_parent, timeout, opts \\ [])
       when mode in [:compiler, :validator, :hex_installer] and is_map(request) and
              is_binary(request_parent) and
-             is_integer(timeout) and timeout > 0 do
+             is_integer(timeout) and timeout > 0 and is_list(opts) do
     request_path = Path.join(request_parent, ".beam-request-#{unique_suffix()}.json")
     binary = JSON.encode!(request)
 
@@ -35,7 +45,7 @@ defmodule Minga.Extension.DisposableBeam do
       with :ok <- request_size(binary),
            :ok <- write_request(request_path, binary),
            {:ok, executable} <- executable() do
-        run_port(executable, mode, request_path, timeout, @startup_attempts)
+        run_port(executable, mode, request_path, timeout, @startup_attempts, opts)
       end
 
     File.rm(request_path)
@@ -125,15 +135,17 @@ defmodule Minga.Extension.DisposableBeam do
   defp child_env(:hex_installer), do: HexIsolatedInstall.child_env()
   defp child_env(_mode), do: []
 
-  @spec run_port(String.t(), mode(), String.t(), timeout(), pos_integer()) ::
+  @spec run_port(String.t(), mode(), String.t(), timeout(), pos_integer(), keyword()) ::
           :ok | {:error, run_error()}
-  defp run_port(executable, mode, request_path, timeout, attempts) do
+  defp run_port(executable, mode, request_path, timeout, attempts, opts) do
+    watch = %{limit: output_limit(mode), on_line: Keyword.get(opts, :on_line)}
+
     with {:ok, port} <- open_port(executable, mode, request_path) do
-      case await_exit(port, timeout, 0) do
+      case await_exit(port, timeout, watch) do
         {:error, {:exit_status, _status}} when attempts > 1 ->
           safe_close(port)
           flush_port(port)
-          run_port(executable, mode, request_path, timeout, attempts - 1)
+          run_port(executable, mode, request_path, timeout, attempts - 1, opts)
 
         result ->
           result
@@ -178,20 +190,25 @@ defmodule Minga.Extension.DisposableBeam do
     end
   end
 
-  @spec await_exit(port(), timeout(), non_neg_integer()) :: :ok | {:error, run_error()}
-  defp await_exit(port, timeout, output_bytes) do
+  @spec output_limit(mode()) :: pos_integer()
+  defp output_limit(:hex_installer), do: @max_installer_output_bytes
+  defp output_limit(_mode), do: @max_output_bytes
+
+  @spec await_exit(port(), timeout(), map()) :: :ok | {:error, run_error()}
+  defp await_exit(port, timeout, watch) do
     deadline = System.monotonic_time(:millisecond) + timeout
-    await_port(port, deadline, output_bytes)
+    await_port(port, deadline, 0, watch)
   end
 
-  @spec await_port(port(), integer(), non_neg_integer()) :: :ok | {:error, run_error()}
-  defp await_port(port, deadline, output_bytes) do
+  @spec await_port(port(), integer(), non_neg_integer(), map()) :: :ok | {:error, run_error()}
+  defp await_port(port, deadline, output_bytes, watch) do
     remaining = max(deadline - System.monotonic_time(:millisecond), 0)
 
     receive do
       {^port, {:data, data}} ->
+        report_line(watch.on_line, data)
         next = output_bytes + output_size(data)
-        continue_after_output(port, deadline, next)
+        continue_after_output(port, deadline, next, watch)
 
       {^port, {:exit_status, 0}} ->
         :ok
@@ -200,7 +217,7 @@ defmodule Minga.Extension.DisposableBeam do
         {:error, {:exit_status, status}}
 
       {^port, :eof} ->
-        await_port(port, deadline, output_bytes)
+        await_port(port, deadline, output_bytes, watch)
 
       {:EXIT, ^port, reason} ->
         {:error, {:port_failed, reason}}
@@ -211,16 +228,28 @@ defmodule Minga.Extension.DisposableBeam do
     end
   end
 
-  @spec continue_after_output(port(), integer(), non_neg_integer()) ::
+  @spec continue_after_output(port(), integer(), non_neg_integer(), map()) ::
           :ok | {:error, run_error()}
-  defp continue_after_output(port, _deadline, output_bytes)
-       when output_bytes > @max_output_bytes do
+  defp continue_after_output(port, _deadline, output_bytes, %{limit: limit})
+       when output_bytes > limit do
     kill(port)
     {:error, :output_limit_exceeded}
   end
 
-  defp continue_after_output(port, deadline, output_bytes),
-    do: await_port(port, deadline, output_bytes)
+  defp continue_after_output(port, deadline, output_bytes, watch),
+    do: await_port(port, deadline, output_bytes, watch)
+
+  @spec report_line(on_line() | nil, binary() | {:eol | :noeol, binary()}) :: :ok
+  defp report_line(nil, _data), do: :ok
+  defp report_line(on_line, {:eol, line}), do: report_text(on_line, line <> "\n")
+  defp report_line(on_line, {:noeol, text}), do: report_text(on_line, text)
+  defp report_line(on_line, text) when is_binary(text), do: report_text(on_line, text)
+
+  @spec report_text(on_line(), binary()) :: :ok
+  defp report_text(on_line, text) do
+    _ = on_line.(text)
+    :ok
+  end
 
   @spec output_size(binary() | {:eol | :noeol, binary()}) :: non_neg_integer()
   defp output_size(binary) when is_binary(binary), do: byte_size(binary)

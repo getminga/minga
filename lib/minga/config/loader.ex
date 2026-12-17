@@ -43,6 +43,7 @@ defmodule Minga.Config.Loader do
   alias Minga.Config.Writer
   alias Minga.Extension.ArtifactAdmission
   alias Minga.Extension.ContributionCleanup
+  alias Minga.Extension.InstallPlan
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Extension.Supervisor, as: ExtSupervisor
   alias Minga.Keymap
@@ -114,7 +115,8 @@ defmodule Minga.Config.Loader do
            gui_settings_path: String.t(),
            gui_settings_error: String.t() | nil,
            after_error: String.t() | nil,
-           lsp_settings: %{atom() => map()}
+           lsp_settings: %{atom() => map()},
+           pending_installs: [atom()]
          }
 
   @typedoc """
@@ -185,7 +187,8 @@ defmodule Minga.Config.Loader do
         :ok =
           maybe_seal_artifact_generation(
             artifact_admission,
-            Application.get_env(:minga, :seal_extension_artifact_generation, true)
+            Application.get_env(:minga, :seal_extension_artifact_generation, true),
+            report.pending_installs
           )
 
         %{
@@ -201,12 +204,25 @@ defmodule Minga.Config.Loader do
     )
   end
 
-  @spec maybe_seal_artifact_generation(GenServer.server(), boolean()) :: :ok
-  defp maybe_seal_artifact_generation(server, true) do
-    :ok = ArtifactAdmission.seal(server: server)
+  # Extensions still installing were declared at startup, so they keep the right to their first admission.
+  @spec maybe_seal_artifact_generation(GenServer.server(), boolean(), [atom()]) :: :ok
+  defp maybe_seal_artifact_generation(server, true, pending_installs) do
+    :ok =
+      ArtifactAdmission.seal(
+        server: server,
+        reserve: Enum.map(pending_installs, &{:extension, &1})
+      )
   end
 
-  defp maybe_seal_artifact_generation(_server, false), do: :ok
+  defp maybe_seal_artifact_generation(_server, false, _pending_installs), do: :ok
+
+  @doc """
+  Returns the extensions this config declares that were not installed when Minga started.
+
+  They are declared but not started; `Minga.Extension.BackgroundInstall` installs them after the editor opens and starts each one as it finishes. Empty when everything was installed, which is when every extension loads before the first frame.
+  """
+  @spec pending_installs(GenServer.server()) :: [atom()]
+  def pending_installs(server \\ __MODULE__), do: Agent.get(server, & &1.report.pending_installs)
 
   @doc """
   Returns the resolved global config file path.
@@ -764,7 +780,9 @@ defmodule Minga.Config.Loader do
          project_config_message(new_report.project_config)}
 
       {:error, message} ->
-        restart_error = maybe_start_all_extensions(inputs.cleanup_callbacks, [])
+        restart_error =
+          maybe_start_all_extensions(inputs.cleanup_callbacks, [], pending_installs_now())
+
         reject_reload(server, merge_error_messages([message, restart_error]))
     end
   end
@@ -890,7 +908,10 @@ defmodule Minga.Config.Loader do
         # declared it differently, or failed before reaching it, the extension start must not see a missing or changed
         # declaration: a missing one would terminate its tree mid-stream.
         restore_busy_declarations(busy)
-        start_all_error = maybe_start_all_extensions(inputs.cleanup_callbacks, busy)
+        pending_installs = pending_installs_now()
+
+        start_all_error =
+          maybe_start_all_extensions(inputs.cleanup_callbacks, busy, pending_installs)
 
         StartupTimer.mark(:config_extensions_started)
 
@@ -936,7 +957,8 @@ defmodule Minga.Config.Loader do
           gui_settings_path: gui_settings_path,
           gui_settings_error: gui_settings_error,
           after_error: after_error,
-          lsp_settings: lsp_settings
+          lsp_settings: lsp_settings,
+          pending_installs: pending_installs
         }
       end
     after
@@ -969,7 +991,8 @@ defmodule Minga.Config.Loader do
       gui_settings_path: gui_settings_path,
       gui_settings_error: nil,
       after_error: nil,
-      lsp_settings: %{}
+      lsp_settings: %{},
+      pending_installs: []
     }
   end
 
@@ -1174,13 +1197,13 @@ defmodule Minga.Config.Loader do
   # contributions the reload reset, and says why it was not reloaded.
   @spec maybe_start_all_extensions(
           %{atom() => ContributionCleanup.cleanup_fun()} | nil,
-          [busy_extension()]
+          [busy_extension()],
+          [atom()]
         ) :: String.t() | nil
-  defp maybe_start_all_extensions(cleanup_callbacks, busy) do
+  defp maybe_start_all_extensions(cleanup_callbacks, busy, pending_installs) do
     start_error =
-      if Process.whereis(Minga.Extension.RootSupervisor) != nil &&
-           Application.get_env(:minga, :load_extensions, true) do
-        start_all_extensions(cleanup_callbacks)
+      if extensions_load?() do
+        start_all_extensions(cleanup_callbacks, pending_installs)
       end
 
     merge_error_messages([
@@ -1190,13 +1213,28 @@ defmodule Minga.Config.Loader do
     ])
   end
 
-  @spec start_all_extensions(%{atom() => ContributionCleanup.cleanup_fun()} | nil) ::
+  @spec extensions_load?() :: boolean()
+  defp extensions_load? do
+    Process.whereis(Minga.Extension.RootSupervisor) != nil and
+      Application.get_env(:minga, :load_extensions, true)
+  end
+
+  # The split at startup: an extension that is not installed yet does not hold up the first frame. It is left
+  # declared but not started, and the background install picks it up once the editor is open.
+  @spec pending_installs_now() :: [atom()]
+  defp pending_installs_now do
+    if extensions_load?() and Application.get_env(:minga, :background_extension_installs, true),
+      do: InstallPlan.missing(ExtRegistry),
+      else: []
+  end
+
+  @spec start_all_extensions(%{atom() => ContributionCleanup.cleanup_fun()} | nil, [atom()]) ::
           String.t() | nil
-  defp start_all_extensions(cleanup_callbacks) do
+  defp start_all_extensions(cleanup_callbacks, pending_installs) do
     case ExtSupervisor.start_all(
            Minga.Extension.Supervisor,
            Minga.Extension.Registry,
-           cleanup_opts(cleanup_callbacks)
+           [pending_installs: pending_installs] ++ cleanup_opts(cleanup_callbacks)
          ) do
       :ok ->
         nil
@@ -1744,7 +1782,8 @@ defmodule Minga.Config.Loader do
       Rule.new("*Warnings*", side: :bottom, size: {:percent, 30}, focus: false),
       Rule.new("*Messages*", side: :bottom, size: {:percent, 25}, focus: false, auto_close: true),
       Rule.new("*Help*", side: :bottom, size: {:percent, 40}, focus: true),
-      Rule.new("*Comparison*", side: :bottom, size: {:percent, 40}, focus: true)
+      Rule.new("*Comparison*", side: :bottom, size: {:percent, 40}, focus: true),
+      Rule.new(~r/^\*install .+\*$/, side: :bottom, size: {:percent, 30}, focus: true)
     ]
 
     Enum.each(defaults, &PopupRegistry.register/1)

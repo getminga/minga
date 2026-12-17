@@ -115,18 +115,21 @@ private struct NotificationCard: View {
                         }
                     }
 
-                    metadataRow
+                    if notification.chipActions {
+                        bodyText
+                    } else {
+                        metadataRow
+                    }
                 }
             }
 
-            if !notification.body.isEmpty {
-                Text(notification.body)
-                    .font(Typography.font(.body))
-                    .foregroundStyle(theme.popupSecondaryFg)
-                    .fixedSize(horizontal: false, vertical: true)
+            if !notification.chipActions {
+                bodyText
             }
 
-            if !notification.actions.isEmpty {
+            if notification.chipActions && !notification.actions.isEmpty {
+                chipActionRow
+            } else if !notification.actions.isEmpty {
                 TasksActionFlow(horizontalSpacing: Spacing.sm, verticalSpacing: Spacing.sm) {
                     ForEach(notification.actions) { action in
                         Button {
@@ -176,6 +179,52 @@ private struct NotificationCard: View {
         .shadow(color: .black.opacity(0.32), radius: 16, x: 0, y: 8)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(notification.title). \(notification.body)")
+    }
+
+    @ViewBuilder
+    private var bodyText: some View {
+        if !notification.body.isEmpty {
+            Text(notification.body)
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.popupSecondaryFg)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// A chip card's footer: below a hairline, each action as a button chip with its key in a keycap, right-aligned (docs/design/anatomy.md, "Error card").
+    private var chipActionRow: some View {
+        VStack(spacing: Spacing.md) {
+            Rectangle()
+                .fill(theme.popupBorder)
+                .frame(height: 1)
+                .padding(.horizontal, -Spacing.lg)
+            HStack(spacing: Spacing.sm) {
+                Spacer(minLength: 0)
+                ForEach(notification.actions) { action in
+                    Button {
+                        sendAction?(.invoke(id: notification.id, actionID: action.id))
+                    } label: {
+                        HStack(spacing: Spacing.xs) {
+                            Text(action.label)
+                                .font(Typography.font(.small, weight: .medium))
+                                .foregroundStyle(theme.accent)
+                            if !action.key.isEmpty {
+                                Text(action.key)
+                                    .font(Typography.monospacedSmall)
+                                    .foregroundStyle(theme.popupMutedFg)
+                                    .padding(.horizontal, Spacing.xs)
+                                    .background(theme.popupBg.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.sm))
+                            }
+                        }
+                        .padding(.horizontal, Spacing.sm)
+                        .padding(.vertical, Spacing.xs)
+                        .background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.sm))
+                    }
+                    .buttonStyle(.plain)
+                    .help(action.key.isEmpty ? action.label : "\(action.label) · \(action.key)")
+                }
+            }
+        }
     }
 
     /// The key that opens Messages, taken from the card's Messages action.

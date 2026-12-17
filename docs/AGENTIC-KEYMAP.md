@@ -213,7 +213,7 @@ Each `task` call in the parent conversation draws one **Started** row ("Started 
 | `SPC h r` | Reload your config |
 | `SPC h t` | Pick a theme |
 | `SPC h T` | Start the interactive tutorial |
-| `SPC h e l` | List extensions |
+| `SPC h e l` | List extensions in config order, with each background install's stage; the modeline's Installing chip opens it too |
 | `SPC h e u` | Update all extensions |
 | `SPC h e U` | Update one extension |
 | `SPC q q` | Quit Minga |
@@ -567,8 +567,9 @@ When something you asked for fails, such as a save or a config reload, or someth
 | `esc` in Normal mode | Dismiss the newest card |
 | `SPC b m` | Open Messages on the newest card's error and close the card |
 | The leader key shown on a button | Run that next step, such as `SPC c l r` to restart a language server |
+| `SPC !` then the letter on a button | Run that action of the newest card, such as `SPC ! r` to retry a failed extension install or `SPC ! o` to show its output; a letter the card does not show does nothing |
 
-Click the card, or its Messages button, to open Messages on that error. Click ✕ (`x` in the terminal) to dismiss a card. macOS shows the newest three cards and the terminal shows the newest one; the rest are counted in "+N more", which opens Messages.
+Click the card, or its Messages button, to open Messages on that error. A failed extension install's card has no Messages button; clicking it still opens Messages. Click ✕ (`x` in the terminal) to dismiss a card. macOS shows the newest three cards and the terminal shows the newest one; the rest are counted in "+N more", which opens Messages.
 
 | Keys | Action |
 |------|--------|

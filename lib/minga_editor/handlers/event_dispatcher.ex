@@ -429,6 +429,14 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     |> MingaEditor.schedule_render(16)
   end
 
+  def dispatch(
+        state,
+        :extension_install_changed,
+        %Minga.Extension.InstallChangedEvent{} = event,
+        _msg
+      ),
+      do: MingaEditor.ExtensionInstallWorkflow.changed(state, event)
+
   def dispatch(state, _event, _payload, _msg), do: state
 
   @doc "Resolves a Session event's exact registry owner once."

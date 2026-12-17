@@ -45,6 +45,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
           | {:stage_only, boolean()}
           | {:timeout, pos_integer()}
           | {:owner_uid, non_neg_integer()}
+          | {:on_output, (String.t() -> term())}
 
   @doc """
   Installs `deps` in a disposable OS process and appends their `ebin` directories to the host code path.
@@ -219,11 +220,18 @@ defmodule Minga.Extension.HexIsolatedInstall do
       "deps" => encoded_deps,
       "install_dir" => install_dir,
       "force" => Keyword.get(opts, :force, false),
-      "report_path" => report_path
+      "report_path" => report_path,
+      "stream" => Keyword.has_key?(opts, :on_output)
     }
 
+    run_opts =
+      case Keyword.fetch(opts, :on_output) do
+        {:ok, on_output} -> [on_line: &on_output.(redact_url_credentials(&1))]
+        :error -> []
+      end
+
     result =
-      case DisposableBeam.run(:hex_installer, request, install_dir, timeout) do
+      case DisposableBeam.run(:hex_installer, request, install_dir, timeout, run_opts) do
         :ok ->
           read_report(report_path)
 
@@ -489,15 +497,17 @@ defmodule Minga.Extension.HexIsolatedInstall do
   `Minga.Extension.DisposableBeam` calls this in the child; the host never calls it.
   """
   @spec run_disposable(map()) :: :ok
-  def run_disposable(%{
-        "deps" => deps,
-        "install_dir" => install_dir,
-        "force" => force,
-        "report_path" => report_path
-      })
+  def run_disposable(
+        %{
+          "deps" => deps,
+          "install_dir" => install_dir,
+          "force" => force,
+          "report_path" => report_path
+        } = request
+      )
       when is_list(deps) and is_binary(install_dir) and is_boolean(force) and
              is_binary(report_path) do
-    {:ok, capture} = StringIO.open("")
+    {:ok, capture} = open_child_capture(Map.get(request, "stream", false))
     capture_output(capture)
 
     report =
@@ -543,6 +553,16 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
     {:ok, ebins}
   end
+
+  # A streamed install also copies every write to the child's own stdout, which the host reads line by line.
+  # `InstallOutput` answers `StringIO.contents/1` the same way, so the failure tail reads either device.
+  @spec open_child_capture(boolean()) :: {:ok, pid()}
+  defp open_child_capture(true) do
+    stdout = Process.group_leader()
+    Minga.Extension.InstallOutput.start_link(&IO.binwrite(stdout, &1))
+  end
+
+  defp open_child_capture(_buffered), do: StringIO.open("")
 
   # Mix and the compiler print errors to the group leader and to `:standard_error`. The child is
   # disposable, so it redirects both into a buffer and returns the tail with a failure.

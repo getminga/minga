@@ -20,6 +20,7 @@ defmodule Minga.Extension.Hex do
 
   alias Minga.Extension.Entry
   alias Minga.Extension.HexIsolatedInstall
+  alias Minga.Extension.InstallOutput
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Extension.Sdk
   alias Minga.Extension.StderrTee
@@ -49,6 +50,8 @@ defmodule Minga.Extension.Hex do
   install fails with multiple extensions, each extension is checked
   individually so incompatible extensions are dropped and reported by name
   while compatible extensions still install and start.
+
+  Options: `:installer` replaces the install function (tests), `:only` limits the install to the named extensions (a retry of one failed extension), and `:on_output` is called with each chunk of installer output while it runs (a background install shows it live).
   """
   @spec install_all() :: install_result()
   @spec install_all(GenServer.server()) :: install_result()
@@ -57,7 +60,11 @@ defmodule Minga.Extension.Hex do
   def install_all(registry), do: install_all(registry, [])
 
   def install_all(registry, opts) when is_list(opts) do
-    entries = collect_hex_entries(registry)
+    entries =
+      case Keyword.fetch(opts, :only) do
+        {:ok, names} -> registry |> collect_hex_entries() |> Enum.filter(&(elem(&1, 0) in names))
+        :error -> collect_hex_entries(registry)
+      end
 
     case entries do
       [] -> :ok
@@ -127,28 +134,98 @@ defmodule Minga.Extension.Hex do
   end
 
   @doc """
+  Whether every Hex extension in the registry is already built, so starting them needs no download or compile.
+
+  `Mix.install/2` caches one build per dependency list, in a directory named by a hash of the list and its options. This rebuilds that name the way Mix does for the call `install_all/2` would make (in this VM for a release, or in the isolated installer's directory under `bin/minga`) and checks that each application in the list has an `ebin` directory there. Any mismatch with Mix's own naming only ever answers `false`, which costs a background install that Mix answers from its cache; it never starts an extension that is not built. A registry with no Hex extensions is installed.
+  """
+  @spec installed?(GenServer.server()) :: boolean()
+  def installed?(registry \\ ExtRegistry) do
+    case collect_hex_deps(registry) do
+      [] -> true
+      deps -> built?([sdk_dep() | deps])
+    end
+  end
+
+  @spec built?([mix_dep()]) :: boolean()
+  defp built?(deps) do
+    project_dir = install_project_dir(deps, inside_mix_project?())
+
+    Enum.all?(deps, fn dep ->
+      app = Atom.to_string(elem(dep, 0))
+      [project_dir, "_build", "*", "lib", app, "ebin"] |> Path.join() |> Path.wildcard() != []
+    end)
+  end
+
+  # Mirrors `Mix.install/2`: the directory is named by the MD5 of `{deps, config, system_env, consolidate_protocols}`
+  # under a folder for this Elixir and ERTS version. The isolated installer turns protocol consolidation off.
+  @spec install_project_dir([mix_dep()], boolean()) :: String.t()
+  defp install_project_dir(deps, isolated?) do
+    {root, consolidate?} =
+      if isolated?,
+        do: {HexIsolatedInstall.default_install_dir(), false},
+        else: {in_vm_install_root(), true}
+
+    id =
+      {deps, [], [], consolidate?}
+      |> :erlang.term_to_binary()
+      |> :erlang.md5()
+      |> Base.url_encode64(padding: false)
+
+    version = "ex-#{System.version()}-erl-#{:erlang.system_info(:version)}"
+    Path.join([root, version, id])
+  end
+
+  @spec in_vm_install_root() :: String.t()
+  defp in_vm_install_root do
+    System.get_env("MIX_INSTALL_DIR") || Path.join(mix_cache(), "installs")
+  end
+
+  @spec mix_cache() :: String.t()
+  defp mix_cache do
+    if Code.ensure_loaded?(Mix.Utils),
+      do: Mix.Utils.mix_cache(),
+      else: :filename.basedir(:user_cache, "mix") |> to_string()
+  end
+
+  @doc """
   Installs `deps` into this VM with `Mix.install/2`, the release path for Hex extensions.
 
   Mix and Hex print progress to the group leader and report errors, conflicts and compiler diagnostics on `:standard_error`. The install runs with its group leader pointed at a buffer and with `:standard_error` teed into the same buffer (`Minga.Extension.StderrTee`), so startup progress records still reach the macOS app. The output is logged at debug level, and a failure carries the last #{@output_tail_lines} lines of it. Both redirections are undone on every path; an exit or throw other than Mix's own compile-failure exit propagates after that.
 
-  Options: `:force` reinstalls even when the Mix cache already has the dependencies, and `:mix_install` replaces `Mix.install/2` (tests use it, since `Mix.install/2` refuses to run inside a Mix project).
+  Options: `:force` reinstalls even when the Mix cache already has the dependencies, `:mix_install` replaces `Mix.install/2` (tests use it, since `Mix.install/2` refuses to run inside a Mix project), and `:on_output` is called with each chunk of output as Mix writes it.
   """
   @spec install_in_vm([mix_dep()], keyword()) :: :ok | {:error, String.t()}
   def install_in_vm(deps, opts) do
     mix_install = Keyword.get(opts, :mix_install, &Mix.install/2)
-    {:ok, capture} = StringIO.open("")
+    {:ok, capture} = open_capture(Keyword.get(opts, :on_output))
     original_leader = Process.group_leader()
 
     try do
       Process.group_leader(self(), capture)
       result = StderrTee.run(capture, fn -> run_mix_install(mix_install, deps, opts) end)
-      {_input, output} = StringIO.contents(capture)
-      report_install(result, output)
+      {_input, output} = capture_contents(capture, Keyword.get(opts, :on_output))
+      report_install(result, output, failure_level(opts))
     after
       Process.group_leader(self(), original_leader)
-      {:ok, _contents} = StringIO.close(capture)
+      close_capture(capture, Keyword.get(opts, :on_output))
     end
   end
+
+  @spec open_capture((String.t() -> term()) | nil) :: {:ok, pid()}
+  defp open_capture(nil), do: StringIO.open("")
+  defp open_capture(on_output), do: InstallOutput.start_link(on_output)
+
+  @spec capture_contents(pid(), (String.t() -> term()) | nil) :: {String.t(), String.t()}
+  defp capture_contents(capture, nil), do: StringIO.contents(capture)
+  defp capture_contents(capture, _on_output), do: InstallOutput.contents(capture)
+
+  @spec close_capture(pid(), (String.t() -> term()) | nil) :: :ok
+  defp close_capture(capture, nil) do
+    {:ok, _contents} = StringIO.close(capture)
+    :ok
+  end
+
+  defp close_capture(capture, _on_output), do: InstallOutput.close(capture)
 
   # ── Private ─────────────────────────────────────────────────────────────────
 
@@ -249,10 +326,11 @@ defmodule Minga.Extension.Hex do
       "Installing hex extensions in an isolated build (running inside a Mix project)"
     )
 
-    install_opts = [
-      force: Keyword.get(opts, :force, false),
-      stage_only: Keyword.get(opts, :stage_only, false)
-    ]
+    install_opts =
+      [
+        force: Keyword.get(opts, :force, false),
+        stage_only: Keyword.get(opts, :stage_only, false)
+      ] ++ Keyword.take(opts, [:on_output])
 
     case HexIsolatedInstall.install(deps, applications, install_opts) do
       {:ok, _ebins} ->
@@ -263,7 +341,7 @@ defmodule Minga.Extension.Hex do
           "Hex extension install failed. Load the extension from a local checkout with " <>
             "`path:` to skip Hex.\n#{reason}"
 
-        Log.warning(:config, msg)
+        log_failure(failure_level(opts), msg)
         {:error, msg}
     end
   end
@@ -282,8 +360,14 @@ defmodule Minga.Extension.Hex do
     :exit, {:shutdown, _status} -> {:error, "Mix.install failed"}
   end
 
-  @spec report_install(:ok | {:error, String.t()}, String.t()) :: :ok | {:error, String.t()}
-  defp report_install(:ok, output) do
+  # A background install (one that streams its output) hands its failure to the editor, which shows it on a card and
+  # records it in *Messages*; the full output stays in the log at debug level.
+  @spec failure_level(keyword()) :: :warning | :debug
+  defp failure_level(opts), do: if(Keyword.has_key?(opts, :on_output), do: :debug, else: :warning)
+
+  @spec report_install(:ok | {:error, String.t()}, String.t(), :warning | :debug) ::
+          :ok | {:error, String.t()}
+  defp report_install(:ok, output, _failure_level) do
     if String.trim(output) != "" do
       Log.debug(:config, fn -> "Mix.install output:\n" <> String.trim_trailing(output) end)
     end
@@ -291,7 +375,7 @@ defmodule Minga.Extension.Hex do
     :ok
   end
 
-  defp report_install({:error, message}, output) do
+  defp report_install({:error, message}, output, failure_level) do
     msg =
       case output
            |> String.split("\n", trim: true)
@@ -301,9 +385,13 @@ defmodule Minga.Extension.Hex do
         tail -> Enum.join([message, "Installer output:" | tail], "\n")
       end
 
-    Log.warning(:config, msg)
+    log_failure(failure_level, msg)
     {:error, msg}
   end
+
+  @spec log_failure(:warning | :debug, String.t()) :: :ok
+  defp log_failure(:warning, msg), do: Log.warning(:config, msg)
+  defp log_failure(:debug, msg), do: Log.debug(:config, msg)
 
   @spec to_mix_dep(atom(), %{package: String.t(), version: String.t() | nil, app: atom()}) ::
           mix_dep()

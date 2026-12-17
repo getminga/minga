@@ -175,6 +175,7 @@ struct ModelineSegmentView: View {
         case "indent": return "increase.indent"
         case "merge_conflict": return "arrow.triangle.merge"
         case "results": return "list.bullet"
+        case "package": return "shippingbox"
         default: return nil
         }
     }

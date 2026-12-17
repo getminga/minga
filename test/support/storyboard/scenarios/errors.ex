@@ -11,10 +11,49 @@ defmodule Minga.Test.Storyboard.Scenarios.Errors do
   @spec entries() :: [Entry.t()]
   def entries do
     [
-      Entry.pending(
-        "errors.extension_install_failed",
-        5792,
-        "a failed background install becomes an error card with Retry and Show output"
+      Entry.built("errors.extension_install_failed",
+        start: [
+          extensions: [minga_knowledge_graph: :hex],
+          extension_installs: [
+            pending: [:minga_knowledge_graph],
+            script: Minga.Test.Storyboard.ExtensionFixtures.failed_install_script()
+          ]
+        ],
+        reach: "1",
+        recognize: &recovery_visible?(&1, "minga_knowledge_graph failed to install"),
+        checks: [
+          Check.new(
+            "the card says why in one line and offers Retry and Show output on SPC ! keys, with no Messages button",
+            fn model ->
+              assert %{
+                       level: :error,
+                       body: "repo.hex.pm did not answer.",
+                       style: :chips,
+                       repeat_count: 1,
+                       auto_dismiss_ms: nil
+                     } = note = recovery_note(model, "minga_knowledge_graph failed to install")
+
+              assert Enum.map(note.actions, &{&1.label, &1.key}) == [
+                       {"Retry", "SPC ! r"},
+                       {"Show output", "SPC ! o"}
+                     ]
+
+              assert match?(%{surface: :editor}, model.focus)
+              model
+            end
+          ),
+          Check.new(
+            "a failed install is not counted as installing and leaves no lasting problem",
+            fn model ->
+              refute Enum.any?(
+                       Model.modeline_segments(model),
+                       &(&1.id in [:installing, :problem])
+                     )
+
+              model
+            end
+          )
+        ]
       ),
       Entry.pending(
         "errors.crash_reconnect",
