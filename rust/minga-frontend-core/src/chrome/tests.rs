@@ -3485,28 +3485,42 @@ fn hover_action_merges_into_the_open_popup_whatever_its_place_in_the_frame() {
         .chrome;
     assert!(offer_of(&reopened).is_none());
 
-    // Offer 0, an unknown flag, or a link to a footer action refuses the frame.
+    // A link to a footer action refuses the frame: link ids start at 2, and 0 and 1 name Open and Actions.
     let footer_link = Command::GuiHoverPopup(GuiHoverPopup::Visible(HoverPopup {
         lines: rich_lines::decode_lines(&rich_line(15, Some(0), b"x")).unwrap(),
         ..HoverPopup::default()
     }));
+    assert_eq!(
+        stage(&mut model, &reopened, &delta(9, vec![footer_link])).unwrap_err(),
+        FrameRejectionReason::DecodeFailure
+    );
+
+    // Offer 0 and an unknown flag are accepted and held as sent: only Swift's retired decoder refused them.
     let unknown_flag = Command::GuiHoverAction(GuiHoverAction::Offer(HoverOffer {
         offer_id: 3,
         flags: 0x20,
         ..HoverOffer::default()
     }));
-    for refused in [hover_offer(0), unknown_flag, footer_link] {
-        assert_eq!(
-            stage(&mut model, &reopened, &delta(9, vec![refused])).unwrap_err(),
-            FrameRejectionReason::DecodeFailure
-        );
-    }
+    let zero = stage(&mut model, &reopened, &delta(9, vec![hover_offer(0)]))
+        .unwrap()
+        .chrome;
+    assert_eq!(offer_of(&zero), Some(0));
+    let flagged = stage(&mut model, &zero, &delta(10, vec![unknown_flag]))
+        .unwrap()
+        .chrome;
+    assert_eq!(
+        flagged
+            .hover()
+            .and_then(|h| h.offer.as_ref())
+            .map(|o| o.flags),
+        Some(0x20)
+    );
 
     // A keyframe that sends no hover clears it.
     let after = stage(
         &mut model,
-        &reopened,
-        &keyframe(9, vec![resident_window(1)]),
+        &flagged,
+        &keyframe(11, vec![resident_window(1)]),
     )
     .unwrap()
     .chrome;

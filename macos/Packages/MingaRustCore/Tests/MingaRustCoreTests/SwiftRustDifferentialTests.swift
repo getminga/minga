@@ -3319,20 +3319,20 @@ extension SwiftRustDifferentialTests {
         let replaced = rust.chromeSnapshot()
         #expect(replaced.hover?.offer?.id == 11 && replaced.hover?.lines == moved.hover?.lines)
 
-        // Frames Swift's retired decoders refused: the core refuses each and changes nothing.
-        for (label, bad) in [
-            ("hover offer 0", Self.hoverActionCmd(offer: 0, flags: 0)),
-            ("hover flag 0x20", Self.hoverActionCmd(offer: 3, flags: 0x20)),
-            ("hover link to the Actions footer", Self.hoverLinkCmd(linkID: 1)),
-        ] {
-            let status = delta(9, [bad])
-            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
-            #expect(same(rust.chromeSnapshot(), replaced) == Array(repeating: true, count: 5), "\(label): unchanged")
-        }
+        // A link to a footer action is refused (docs/GUI_PROTOCOL.md 0x96: link ids start at 2, and 0 and 1 name Open and Actions), and changes nothing.
+        let footerLink = delta(9, [Self.hoverLinkCmd(linkID: 1)])
+        #expect(footerLink.framesCommitted == 0 && footerLink.framesRejected == 1)
+        #expect(same(rust.chromeSnapshot(), replaced) == Array(repeating: true, count: 5))
         #expect(delta(9, [Self.hoverLinkCmd(linkID: 2)]).framesCommitted == 1, "the first link id is accepted")
 
+        // Offer 0 and a flag the shell does not know are accepted and held as sent: only Swift's retired decoder refused them.
+        #expect(delta(10, [Self.hoverActionCmd(offer: 0, flags: 0), hover]).framesCommitted == 1)
+        #expect(rust.chromeSnapshot().hover?.offer?.id == 0)
+        #expect(delta(11, [Self.hoverActionCmd(offer: 3, flags: 0x21)]).framesCommitted == 1)
+        #expect(rust.chromeSnapshot().hover?.offer?.flags == 0x21)
+
         // A keyframe that sends none leaves none; earlier snapshots keep what they held.
-        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 10))).framesCommitted == 1)
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 12))).framesCommitted == 1)
         let cleared = rust.chromeSnapshot()
         #expect(cleared.completion == nil && cleared.completionSelection == nil && cleared.hover == nil
             && cleared.signatureHelp == nil && cleared.floatPopup == nil)

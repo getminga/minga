@@ -933,10 +933,8 @@ impl Chrome {
                     );
                     hover_popup = Some(popup);
                 }
-                Command::GuiHoverAction(action) => {
-                    check_hover_action(action)?;
-                    hover_action = Some(action);
-                }
+                // Every offer is accepted: an offer id of 0 is drawn as sent, since the BEAM refuses an activation for an offer it did not make, and flag bits the shell does not know are ignored.
+                Command::GuiHoverAction(action) => hover_action = Some(action),
                 Command::GuiSignatureHelp(help) => match help {
                     GuiSignatureHelp::Hidden => {
                         chrome.open.insert(SurfaceKind::SignatureHelp, false);
@@ -1260,22 +1258,8 @@ fn stage_hover(
     }
 }
 
-/// The largest `gui_hover_action` flag set: Actions, Focus, Copy, Close and link navigation (`0x1F`).
-const MAX_HOVER_ACTION_FLAGS: u8 = 0x1F;
 /// The smallest documentation link id; `0` and `1` are the Open and Actions footer actions.
 const MIN_HOVER_LINK_ID: u16 = 2;
-
-/// Refuses a hover offer the protocol does not name (`docs/GUI_PROTOCOL.md`, 0x96): offer 0, or a flag above `0x10`.
-fn check_hover_action(action: &GuiHoverAction) -> Result<(), FrameRejectionReason> {
-    match action {
-        GuiHoverAction::Offer(offer)
-            if offer.offer_id == 0 || offer.flags > MAX_HOVER_ACTION_FLAGS =>
-        {
-            Err(FrameRejectionReason::DecodeFailure)
-        }
-        _ => Ok(()),
-    }
-}
 
 /// Refuses documentation lines whose link names a footer action instead of a link (`docs/GUI_PROTOCOL.md`, 0x96: link ids start at 2).
 fn check_rich_lines(lines: &[Line]) -> Result<(), FrameRejectionReason> {
