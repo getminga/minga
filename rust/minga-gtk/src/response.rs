@@ -24,23 +24,36 @@ struct Trace {
 }
 
 thread_local! {
-    static TRACE: RefCell<Trace> = RefCell::default();
+    static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
+}
+
+// The feature-enabled binary can also be launched as an ordinary editor. Build
+// events only inside this callback, not before checking for a running replay.
+fn with_trace(f: impl FnOnce(&mut Trace)) {
+    TRACE.with_borrow_mut(|slot| {
+        if let Some(trace) = slot {
+            f(trace);
+        }
+    });
 }
 
 fn now() -> f64 {
     glib::monotonic_time() as f64 / 1e6
 }
 
+// Used only by the replay and its frame-clock callbacks.
 fn record(event: Value) {
-    TRACE.with_borrow_mut(|trace| trace.events.push(event));
+    with_trace(|trace| trace.events.push(event));
 }
 
 pub fn commit(generation: u32, frame: u32, input: u32, drawer: bool) {
-    let t = now();
-    TRACE.with_borrow_mut(|trace| trace.frame = (generation, frame));
-    record(
-        json!({"kind":"apply", "t":t, "generation":generation, "frame":frame, "input":input, "drawer":drawer}),
-    );
+    with_trace(|trace| {
+        let t = now();
+        trace.frame = (generation, frame);
+        trace.events.push(
+            json!({"kind":"apply", "t":t, "generation":generation, "frame":frame, "input":input, "drawer":drawer}),
+        );
+    });
 }
 
 fn state(source: &dyn EditorSource) -> Value {
@@ -54,32 +67,35 @@ fn state(source: &dyn EditorSource) -> Value {
 }
 
 pub(crate) fn source(source: &Rc<dyn EditorSource>) {
-    let t = now();
-    let id = TRACE.with_borrow_mut(|trace| {
+    with_trace(|trace| {
+        let t = now();
         trace.installed = Some((Rc::downgrade(source), trace.frame));
-        trace.frame
+        trace.events.push(
+            json!({"kind":"source", "t":t, "id":trace.frame, "state":state(source.as_ref())}),
+        );
     });
-    record(json!({"kind":"source", "t":t, "id":id, "state":state(source.as_ref())}));
 }
 
 pub(crate) fn queued(reason: &str) {
-    record(json!({"kind":"queue", "t":now(), "reason":reason}));
+    with_trace(|trace| {
+        trace
+            .events
+            .push(json!({"kind":"queue", "t":now(), "reason":reason}))
+    });
 }
 
 pub(crate) fn snapshot(view: &EditorView, source: &Rc<dyn EditorSource>, offset: f64, pitch: f64) {
-    let t = now();
-    let id = TRACE.with_borrow(|trace| {
-        trace
-            .installed
-            .as_ref()
-            .and_then(|(installed, id)| installed.ptr_eq(&Rc::downgrade(source)).then_some(*id))
+    with_trace(|trace| {
+        let t = now();
+        if let Some((installed, id)) = &trace.installed
+            && installed.ptr_eq(&Rc::downgrade(source))
+        {
+            let clock = view.frame_clock().unwrap().frame_counter();
+            trace.events.push(
+                json!({"kind":"snapshot", "t":t, "id":id, "clock":clock, "offset":offset / pitch, "state":state(source.as_ref())}),
+            );
+        }
     });
-    if let Some(id) = id {
-        let clock = view.frame_clock().unwrap().frame_counter();
-        record(
-            json!({"kind":"snapshot", "t":t, "id":id, "clock":clock, "offset":offset / pitch, "state":state(source.as_ref())}),
-        );
-    }
 }
 
 async fn pause(ms: u64) {
@@ -99,11 +115,15 @@ pub fn start(
         return;
     };
     let out = PathBuf::from(path);
+    TRACE.set(Some(Trace::default()));
     glib::spawn_future_local(async move {
         let plan: Vec<Value> =
             serde_json::from_slice(&std::fs::read(out.join("plan.json")).unwrap()).unwrap();
         let target: [i32; 2] =
             serde_json::from_str(&std::env::var("MINGA_RESPONSE_VIEWPORT").unwrap()).unwrap();
+        let validation = std::env::var("MINGA_RESPONSE_PIXELS").as_deref() == Ok("1");
+        let content = window.child().unwrap();
+        let validation_view = validation.then(|| gtk::WidgetPaintable::new(Some(&content)));
         // Resize the actual client area. Never override what GTK reports to the BEAM.
         for _ in 0..50 {
             pause(100).await;
@@ -140,7 +160,7 @@ pub fn start(
         clock.connect_after_paint(move |c| {
             record(json!({"kind":"paint", "t":now(), "clock":c.frame_counter(), "drawer":drawer.is_mapped()}));
             if let Some(timing) = c.current_timings() {
-                TRACE.with_borrow_mut(|trace| trace.timings.push(timing));
+                with_trace(|trace| trace.timings.push(timing));
             }
         });
         window.connect_is_active_notify(|w| {
@@ -154,7 +174,14 @@ pub fn start(
         let font = editor.font();
         let source = editor.active_source().unwrap();
         let g = source.window().geometry().unwrap();
+        let text_x = f64::from(source.gutter_layout().cells()) * m.cell_w
+            + crate::editor::GUTTER_LEFT_MARGIN
+            + crate::editor::GUTTER_RIGHT_GAP;
+        let origin = view
+            .compute_point(&content, &gtk::graphene::Point::new(text_x as f32, 0.0))
+            .unwrap();
         let info = json!({
+            "origin":[origin.x(), origin.y()], "validation":validation,
             "rows":g.text_rect.height, "cols":g.text_rect.width, "totalLines":g.viewport_total_lines,
             "visualRows":g.viewport_total_visual_rows, "scale":window.scale_factor(),
             "foreground":window.is_active(), "refresh_mHz":monitor.refresh_rate(),
@@ -165,6 +192,18 @@ pub fn start(
         std::fs::write(out.join("window.json"), info.to_string()).unwrap();
         let mut checks = Vec::new();
         pause(300).await;
+        let capture = |paintable: &gtk::WidgetPaintable| {
+            let snapshot = gtk::Snapshot::new();
+            paintable.snapshot(
+                &snapshot,
+                f64::from(paintable.intrinsic_width()),
+                f64::from(paintable.intrinsic_height()),
+            );
+            snapshot.to_node().expect("no GSK content")
+        };
+        if let Some(visual) = &validation_view {
+            checks.push((out.join("initial.png"), capture(visual)));
+        }
         for (index, action) in plan.iter().enumerate() {
             let source = editor.active_source().unwrap();
             let rect = &source.window().geometry().unwrap().text_rect;
@@ -184,9 +223,9 @@ pub fn start(
                 return;
             }
             // Observe the next normal frame rather than forcing an extra redraw.
-            let verify_drawer = matches!(action["case"].as_str(), Some("open" | "dismiss"));
-            let paintable =
-                verify_drawer.then(|| gtk::WidgetPaintable::new(window.child().as_ref()));
+            let verify_drawer =
+                !validation && matches!(action["case"].as_str(), Some("open" | "dismiss"));
+            let paintable = verify_drawer.then(|| gtk::WidgetPaintable::new(Some(&content)));
             let mut step = 0;
             let mut send = |key: Option<gdk::Key>, pointer: Option<PointerEvent>| {
                 record(json!({"kind":"input", "action":index, "step":step, "t":now()}));
@@ -232,14 +271,11 @@ pub fn start(
                     let start = action["from"]["col"].as_f64().unwrap();
                     let distance = action["to"]["col"].as_f64().unwrap() - start;
                     let y = (action["from"]["row"].as_f64().unwrap() + 0.5) * m.pitch;
-                    let gutter = f64::from(source.gutter_layout().cells()) * m.cell_w
-                        + crate::editor::GUTTER_LEFT_MARGIN
-                        + crate::editor::GUTTER_RIGHT_GAP;
                     for i in 0..=n + 1 {
                         if i > 0 {
                             pause(action["intervalMs"].as_u64().unwrap()).await;
                         }
-                        let x = gutter
+                        let x = text_x
                             + (start + distance * i.min(n) as f64 / n as f64 + 0.2) * m.cell_w;
                         let cell = view.cell_at(x, y);
                         let modifiers = gdk::ModifierType::empty();
@@ -298,14 +334,12 @@ pub fn start(
             pause(action["pause"].as_u64().unwrap()).await;
             // Keep the last render node of the pause as a correctness check, never as a timestamp.
             if let Some(paintable) = paintable {
-                let snapshot = gtk::Snapshot::new();
-                paintable.snapshot(
-                    &snapshot,
-                    f64::from(paintable.intrinsic_width()),
-                    f64::from(paintable.intrinsic_height()),
-                );
                 let name = format!("{}-{}.png", action["case"].as_str().unwrap(), action["run"]);
-                checks.push((out.join(name), snapshot.to_node().unwrap()));
+                checks.push((out.join(name), capture(&paintable)));
+            } else if let Some(visual) = &validation_view
+                && action["case"] != "reset"
+            {
+                checks.push((out.join(format!("{index}.png")), capture(visual)));
             }
         }
         // Keep readback and PNG encoding out of the measured event stream.
@@ -317,13 +351,26 @@ pub fn start(
                 .save_to_png(path)
                 .unwrap();
         }
-        TRACE.with_borrow_mut(|trace| {
-            for timing in trace.timings.drain(..) {
-                trace.events.push(json!({"kind":"timing", "clock":timing.frame_counter(), "complete":timing.is_complete(),
-                    "refresh_us":timing.refresh_interval(), "presentation_us":timing.presentation_time()}));
-            }
-            std::fs::write(out.join("events.json"), serde_json::to_vec(&trace.events).unwrap()).unwrap();
-        });
+        let mut trace = TRACE.take().unwrap();
+        for timing in trace.timings {
+            trace.events.push(json!({"kind":"timing", "clock":timing.frame_counter(), "complete":timing.is_complete(),
+                "refresh_us":timing.refresh_interval(), "presentation_us":timing.presentation_time()}));
+        }
+        std::fs::write(
+            out.join("events.json"),
+            serde_json::to_vec(&trace.events).unwrap(),
+        )
+        .unwrap();
         window.application().unwrap().quit();
     });
+}
+
+#[test]
+fn ordinary_launch_does_not_keep_a_trace_or_retain_editor_sources() {
+    let idle: Rc<dyn EditorSource> = Rc::new(crate::editor::source::EmptySource);
+    commit(1, 1, 0, false);
+    source(&idle);
+    queued("source");
+    assert_eq!(Rc::weak_count(&idle), 0);
+    assert!(TRACE.take().is_none());
 }

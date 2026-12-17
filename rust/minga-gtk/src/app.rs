@@ -1081,15 +1081,16 @@ impl Shell {
             ) {
                 return propagation;
             }
-            let event = controller.current_event();
-            if let Some(event) = &event
-                && shell.ime().key_pressed(event)
+            if let Some(event) = controller.current_event()
+                && shell.ime().key_pressed(&event)
             {
                 return glib::Propagation::Stop;
             }
+            let widget = controller.widget();
             // A benchmark signal has no underlying GdkEvent or keyboard group.
-            let unshifted = event
-                .and_then(|_| controller.widget())
+            #[cfg(feature = "visible-response")]
+            let widget = widget.filter(|_| controller.current_event().is_some());
+            let unshifted = widget
                 .and_then(|w| {
                     w.display().translate_key(
                         keycode,

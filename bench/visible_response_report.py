@@ -167,7 +167,7 @@ def near(rgb, color, tolerance=6):
 class Pixels:
     """Fixed Frappé fixture. Calibrate against the untouched window, never the end of a measured action."""
 
-    def __init__(self, first, window, *, wrapped=False):
+    def __init__(self, first, window, *, wrapped=False, cursor_color=None):
         x, y = window["origin"]
         cw, rh = window["cell"]
         self.x = round(x)
@@ -183,7 +183,7 @@ class Pixels:
         if not len(painted):
             raise ValueError("No cursor-line fill in the initial window")
         self.cols = centers[:painted[-1] + 1]
-        self.accent = first[self.rows[0], self.cols[0]].astype(int)
+        self.accent = (first[self.rows[0], self.cols[0]] if cursor_color is None else cursor_color).astype(int)
         self.normal = self.pill(first).astype(int)
         self.drawer = self.tray(first).astype(int)
         # Include the full gutter of both fixtures and the last two digits of each text label.

@@ -40,6 +40,52 @@ class PairedResponseTest(unittest.TestCase):
         self.assertEqual(sample["commit_draw"], 3)
         self.assertEqual(sample["input_feedback"], 32)
 
+    def test_a_mac_echo_does_not_prove_text_selection_or_cursor_shape_at_draw(self):
+        commits = [dict(id=(2, 9), t=1.001, input=4)]
+        draws = [dict(id=(2, 9), t=1.004, row=2, col=40, mode="VISUAL", displayed=1.016)]
+        for target in ({"range": [2, 4, 40]}, {"lines": [0, 1]}, {"inserted_prefix": "x000 one two"},
+                       {"cursor": [2, 40], "selection": [], "row_text": True}, {"beam": True}):
+            with self.subTest(target=target):
+                seq = None if "range" in target else 4
+                result = comparison.link(1, seq, target, commits, draws, False)
+                self.assertEqual(result["chosen_fields"]["cursor"], [2, 40])
+                self.assertEqual(result["commit_draw"], 3)
+                self.assertNotIn("input_draw", result)
+                self.assertNotIn("input_feedback", result)
+                self.assertNotIn("matching_frame", result)
+
+    def test_translucent_drawer_is_neither_opaque_nor_dismissed(self):
+        closed = np.full((6, 6, 3), [48, 52, 70])
+        faded = np.full_like(closed, [81, 87, 109])
+        opened = np.full_like(closed, [198, 208, 245])
+        self.assertEqual(comparison.drawer_pixels(faded, closed, True), "unsettled")
+        self.assertEqual(comparison.drawer_pixels(faded, closed, False), "unsettled")
+        self.assertEqual(comparison.drawer_pixels(opened, closed, True), "verified")
+        self.assertEqual(comparison.drawer_pixels(closed, closed, False), "verified")
+
+    def test_mapped_without_final_pixels_cannot_verify_opening(self):
+        plan = [dict(case="open", run=0)]
+        events = [dict(kind="input", action=0, step=0, t=1), dict(kind="paint", drawer=True, t=1.35, clock=6)]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "numbered"
+            path.mkdir()
+            (path / "events.json").write_text(json.dumps(events))
+            rows, period, _ = comparison.records(path, plan, dict(refresh_mHz=60000), True)
+            result = comparison.summarize(rows, period)
+            self.assertEqual(result["mapped"], {"matched": 1})
+            self.assertEqual(result["final"], {"unsupported": 1})
+
+    def test_cadence_uses_dispatch_not_planned_delay_or_press_and_release(self):
+        plan = [dict(case="drag", run=1, steps=2, intervalMs=10,
+                     **{"from": dict(row=2, col=4), "to": dict(row=2, col=8)})]
+        events = [dict(kind="input", action=0, step=i, t=t) for i, t in enumerate((1, 1.005, 1.017, 1.035))]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "numbered"
+            path.mkdir()
+            (path / "events.json").write_text(json.dumps(events))
+            rows, period, _ = comparison.records(path, plan, dict(refresh_mHz=60000), True)
+            self.assertEqual(comparison.summarize(rows, period)["dispatch_interval"]["ms"]["median"], 12)
+
     def test_skipped_commit_counts_as_coalesced_not_stale_or_visible(self):
         commits = [dict(id=(2, 9), t=1.001, input=4), dict(id=(2, 10), t=1.002, input=5)]
         draws = [dict(id=(2, 10), t=1.004, row=2, col=0, displayed=1.016)]

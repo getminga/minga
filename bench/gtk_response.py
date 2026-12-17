@@ -50,6 +50,8 @@ def main():
     for i, name in enumerate(("numbered", "wrapped")):
         env["MINGA_RESPONSE_VIEWPORT"] = json.dumps([args.rows, args.cols[i]])
         replay.capture(out / name, source=bool(i), smoke=args.smoke, pixels=False, gtk_env=env, config_text=CONFIG)
+        # Sample final GSK content on a separate replay. These are not compositor timestamps.
+        replay.capture(out / (name + "_pixels"), source=bool(i), smoke=args.smoke, pixels=True, gtk_env=env, config_text=CONFIG)
         if args.smoke:
             break
 

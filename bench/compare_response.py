@@ -7,8 +7,10 @@ import json
 from pathlib import Path
 from statistics import median
 
+import numpy as np
+
 import visible_response as replay
-from visible_response_report import delta, frame_events, requests, stages, stats, write_lines
+from visible_response_report import Pixels, delta, frame_events, matches, near, requests, stages, stats, write_lines
 
 
 def load(path):
@@ -64,17 +66,15 @@ def gtk_match(draw, target):
 
 def link(sent, seq, target, commits, draws, gtk):
     """Keep the first eligible attempt, including discarded/stale attempts. Never backfill it from presentation."""
-    def matches(draw):
+    def observed(draw):
         if gtk:
             return gtk_match(draw, target)
         if "top" in target:
             return abs(draw["origin"] + draw["offset_rows"] - target["top"]) < .15
-        if "range" in target:
-            row, _, col = target["range"]
-            return [draw["row"], draw["col"]] == [row, col] and draw.get("mode") == "VISUAL"
-        return "cursor" not in target or [draw["row"], draw["col"]] == target["cursor"]
+        # A draw's cursor does not establish selection, row text, glyphs or caret shape.
+        return set(target) == {"cursor"} and [draw["row"], draw["col"]] == target["cursor"]
 
-    result = {}
+    result = {"draw_evidence": "unavailable"}
     if "drawer" in target:
         # The Space key can commit before the delayed drawer transition. This is not an editor draw.
         commit = next((c for c in commits if c.get("drawer_transition") and c["drawer"] == target["drawer"]), None)
@@ -92,9 +92,14 @@ def link(sent, seq, target, commits, draws, gtk):
     else:
         # Pointer events have no key echo. On Mac only an attempted draw reveals the committed
         # cursor/origin, so an earlier unseen equal state cannot be ruled out.
-        ids = {d["id"] for d in draws if matches(d) and ("top" not in target or d["origin"] == target["top"])}
+        if "range" in target:
+            row, _, col = target["range"]
+            ids = {d["id"] for d in draws if [d["row"], d["col"]] == [row, col] and d.get("mode") == "VISUAL"}
+            result["link"] = "draw-inferred cursor and mode only"
+        else:
+            ids = {d["id"] for d in draws if d["origin"] == target["top"]}
+            result["link"] = "draw-inferred origin"
         commit = next((c for c in commits if c["id"] in ids), None)
-        result["link"] = "draw-inferred state"
     if commit:
         result.update(frame=commit["id"], input_commit=delta(sent, commit["t"]))
         eligible = next((d for d in draws if d["t"] >= commit["t"]), None)
@@ -102,10 +107,15 @@ def link(sent, seq, target, commits, draws, gtk):
             latest = next(c for c in reversed(commits) if c["t"] <= eligible["t"])
             result.update(commit_draw=delta(commit["t"], eligible["t"]), chosen=eligible["id"], latest=latest["id"],
                           stale=eligible["id"] != latest["id"], coalesced=eligible["id"] == latest["id"] != commit["id"])
-    candidates = [d for d in draws if (not seq or (commit and d["id"] == commit["id"] and d["t"] >= commit["t"])) and matches(d)]
+            result["chosen_fields"] = eligible["state"] if gtk else {
+                "cursor": [eligible["row"], eligible["col"]], "mode": eligible.get("mode"),
+                "origin": eligible.get("origin"), "offset_rows": eligible.get("offset_rows")}
+            result["draw_evidence"] = "identity and fields only"
+    candidates = [d for d in draws if (not seq or (commit and d["id"] == commit["id"] and d["t"] >= commit["t"])) and observed(d)]
     if candidates:
         chosen = candidates[0]
-        result.update(input_draw=delta(sent, chosen["t"]), matching_frame=chosen["id"])
+        result.update(input_draw=delta(sent, chosen["t"]), matching_frame=chosen["id"],
+                      draw_evidence="GTK source" if gtk else "scroll rank" if "top" in target else "caret position")
         if gtk:
             result["snapshot_paint"] = delta(chosen["t"], chosen["paint"])
         if "top" in target and commit and chosen["t"] < commit["t"]:
@@ -115,6 +125,56 @@ def link(sent, seq, target, commits, draws, gtk):
             result.update(input_feedback=delta(sent, displayed["displayed"]),
                           draw_feedback=delta(displayed["t"], displayed["displayed"]))
     return result
+
+
+def image(path):
+    from PIL import Image
+    with Image.open(path) as png:
+        return np.asarray(png.convert("RGB"))
+
+
+def drawer_pixels(region, closed, opening):
+    # Frappé label ink is opaque near RGB 198/208/245. An opacity transition
+    # can change the whole tray before any of its labels reach that color.
+    if np.array_equal(region, closed):
+        return "mismatch" if opening else "verified"
+    if opening and near(region, [198, 208, 245], 14).sum() >= 20:
+        return "verified"
+    return "unsettled"
+
+
+class Validation:
+    """Final node readback on a separate identical plan, never a presentation receipt."""
+
+    def __init__(self, folder, window, plan):
+        self.folder = folder
+        self.control = folder.with_name(folder.name + "_pixels")
+        self.probe = None
+        if not (self.control / "initial.png").exists():
+            return
+        control = load(self.control / "window.json")
+        check_windows(window, control)
+        if not control["validation"] or load(self.control / "plan.json") != plan:
+            raise ValueError("Different GTK validation plan")
+        # The GTK caret may be in its blink-off phase in the idle window. Its
+        # Frappé color is the Normal pill's fill, independent of any action.
+        first = image(self.control / "initial.png")
+        self.probe = Pixels(first, control, wrapped=folder.name == "wrapped",
+                            cursor_color=np.median(Pixels.pill(first), axis=(0, 1)))
+
+    def verify(self, index, action, target):
+        path = self.control / f"{index}.png"
+        if self.probe is None or not path.exists():
+            return {"pixels": "unsupported"}
+        capture = image(path)
+        case = action["case"]
+        if "drawer" in target:
+            def check(pixels):
+                return drawer_pixels(self.probe.tray(pixels), self.probe.drawer, target["drawer"])
+            primary = self.folder / f"{case}-{action['run']}.png"
+            return {"pixels": check(capture), "timed_drawer_pixels": check(image(primary)) if primary.exists() else "unsupported"}
+        evidence = self.probe.read(capture, case, None)
+        return {"pixels": "verified" if matches(evidence, target) else "mismatch", "pixel_fields": evidence}
 
 
 def records(folder, plan, window, gtk):
@@ -143,6 +203,7 @@ def records(folder, plan, window, gtk):
         if window["refresh_mHz"] <= 0:
             raise ValueError("GTK monitor refresh unavailable")
         period = 1e6 / window["refresh_mHz"]
+        validation = Validation(folder, window, plan)
     else:
         _, _, draws = stages(events, [])
         for draw in draws:
@@ -160,12 +221,16 @@ def records(folder, plan, window, gtk):
         attempts = [d for d in draws if start <= d["t"] < end]
         applied = [c for c in commits.values() if start <= c["t"] < end]
         targets = list(requests(request))
-        for step, target in targets:
+        for position, (step, target) in enumerate(targets):
             dispatch = inputs[action, step]
             sent = dispatch["sent"]
             result = link(sent, dispatch.get("seq"), target, [c for c in applied if c["t"] >= sent],
                           [d for d in attempts if d["t"] >= sent], gtk)
             final = step == targets[-1][0]
+            if position:
+                result["dispatch_interval"] = delta(inputs[action, targets[position - 1][0]]["sent"], sent)
+            elif request["case"] == "isolated" and action and plan[action - 1]["case"] == "isolated":
+                result["dispatch_interval"] = delta(inputs[action - 1, 0]["sent"], sent)
             if gtk:
                 if "drawer" in target:
                     paints = [e for e in events if e["kind"] == "paint" and sent <= e["t"] < end]
@@ -175,29 +240,43 @@ def records(folder, plan, window, gtk):
                         result["drawer_mapped_paint"] = delta(sent, transition["t"])
                 else:
                     matched = attempts and attempts[-1]["t"] >= sent and gtk_match(attempts[-1], target)
+                basis = "mapped" if "drawer" in target else "source"
                 status = "matched" if (matched if final else "input_draw" in result) else "unmatched"
                 if not final and status == "unmatched" and result.get("coalesced"):
                     status = "superseded"
+                result[basis] = status
+                if final:
+                    result.update(validation.verify(action, request, target))
+                    if "range" in target or "lines" in target:
+                        result["selected_range"] = status
+                    status = result["pixels"]
+                    if result.get("timed_drawer_pixels", "verified") != "verified":
+                        status = result["timed_drawer_pixels"]
+                    if status == "verified" and not matched:
+                        status = "unconfirmed primary state"
             else:
                 sample = samples[action, step]
                 status = outcomes[action] if final and outcomes[action] != "matched" else sample["status"]
                 if status == "matched":
                     result.update(lower=sample["visible"]["lower_ms"], upper=sample["visible"]["upper_ms"])
+                if final:
+                    result["pixels"] = "verified" if status == "matched" else status
+                    status = result["pixels"]
             rows.append(dict(action=action, step=step, case=request["case"], run=request["run"], status=status,
                              final=final, requested=target, **result))
     return rows, period, Counter(e["kind"] for e in events)
 
 
 def summarize(rows, period):
-    failed = {r["action"] for r in rows if r["final"] and r["status"] != "matched"}
-    ok = [r for r in rows if r["action"] not in failed]
-    result = dict(steps=len(rows), failed_actions=len(failed), status=Counter(r["status"] for r in rows),
-                  stale=sum(bool(r.get("stale")) for r in ok), coalesced=sum(bool(r.get("coalesced")) for r in ok))
-    result["link"] = Counter(r.get("link", "unavailable") for r in rows)
-    result["eligible"] = sum("chosen" in r for r in ok)
-    for key in ("input_commit", "commit_draw", "input_draw", "preview_to_commit", "snapshot_paint", "drawer_mapped_paint",
+    # Keep the measured stages even when a separate pixel check cannot verify completion.
+    result = dict(steps=len(rows), eligible=sum("chosen" in r for r in rows),
+                  stale=sum(bool(r.get("stale")) for r in rows), coalesced=sum(bool(r.get("coalesced")) for r in rows))
+    for key in ("status", "link", "draw_evidence", "source", "mapped", "pixels", "timed_drawer_pixels", "selected_range"):
+        result[key] = Counter(r[key] for r in rows if key in r)
+    result["final"] = Counter(r["status"] for r in rows if r["final"])
+    for key in ("dispatch_interval", "input_commit", "commit_draw", "input_draw", "preview_to_commit", "snapshot_paint", "drawer_mapped_paint",
                 "input_feedback", "draw_feedback", "lower", "upper"):
-        values = [r[key] for r in ok if r.get(key) is not None]
+        values = [r[key] for r in rows if r.get(key) is not None]
         result[key] = {"ms": stats(values), "periods": stats(v / period for v in values)}
     return result
 
@@ -209,7 +288,11 @@ def compare(mac, gtk, out):
     report = dict(mac=environments[0], gtk=environments[1], endpoints={
         "input_commit": "synthetic dispatch to frontend publication; drawer transition for Which-key",
         "commit_draw": "publication to first editor draw attempt at or after it, whether stale or superseded",
-        "input_draw": "first matching state/identity at editor draw, including local previews",
+        "dispatch_interval": "measured spacing of consecutive requested steps (not gesture boundaries)",
+        "input_draw": "first observed GTK source state or Mac caret position/scroll rank only; see draw_evidence",
+        "pixels": "Mac window samples or GTK final GSK texture on independent replay; timed_drawer_pixels checks GTK timing run separately",
+        "final": "verification outcome, separate from measured stage counts; no physical scanout or GTK stability inferred",
+        "selected_range": "exact selection and cursor in the last timed GTK snapshot",
         "stale": "first eligible draw used an identity older than the latest publication",
         "coalesced": "first eligible draw selected a newer publication, not necessarily a new input",
         "input_feedback": "Metal presentedTime or complete GDK presentation_time (possibly estimated); not scanout",
