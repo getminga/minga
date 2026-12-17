@@ -258,6 +258,10 @@ HeldChildWaiterTimers ==
 
 HeldChildResources == HeldChildMonitors \cup HeldChildWaiterTimers
 
+\* Runner indices are bounded capacity slots. The monitor token models the
+\* exact runner incarnation (its PID in a child event), even across slot reuse.
+ChildReport(c) == [sender |-> child.monitors[c], seq |-> child.seq[c]]
+
 BoundChildRunners ==
     {child.runner[c] : c \in child_retained} \ {0}
 
@@ -418,7 +422,7 @@ InitChild ==
       waiters |-> {},
       monitors |-> [c \in ChildSlots |-> 0],
       retired_wait_timer |-> 0,
-      replaced_monitors |-> [c \in ChildSlots |-> 0],
+      replaced_reports |-> [c \in ChildSlots |-> [sender |-> 0, seq |-> 0]],
       cleanup_bag |-> {},
       live_resources |-> {},
       next_seq |-> 1,
@@ -896,8 +900,8 @@ ChildRevertInflightNoticesEffect ==
 
 \* A committed replacement drops conversation-owned records and notices. Cleanup and
 \* replies are effects of that same commit; simply forgetting a waiter is not a reply.
-\* Keep the model's allocation counters: the next child can reuse a slot, but never
-\* the full report identity (in BEAM, a new runner PID), nor a waiter timeout key.
+\* The fresh ledger can reuse both a child ID (slot) and its sequence. Runner
+\* incarnations and waiter keys remain unique; keep the resource allocator.
 ChildReplaceEffect ==
     IF EnableChildLedger
     THEN child' = [child EXCEPT
@@ -909,8 +913,9 @@ ChildReplaceEffect ==
                     !.inflight_notices = InitChild.inflight_notices,
                     !.waiters = {},
                     !.monitors = InitChild.monitors,
-                    !.replaced_monitors = [c \in ChildSlots |->
-                        IF child.monitors[c] # 0 THEN child.monitors[c] ELSE child.replaced_monitors[c]],
+                    !.replaced_reports = [c \in ChildSlots |->
+                        IF child.monitors[c] # 0 THEN ChildReport(c) ELSE child.replaced_reports[c]],
+                    !.next_seq = InitChild.next_seq,
                     !.retired_wait_timer = IF HeldChildWaiterTimers # {}
                                           THEN CHOOSE t \in HeldChildWaiterTimers : TRUE
                                           ELSE @,
@@ -2010,16 +2015,14 @@ EvictableChildren ==
 OldestEvictableChild ==
     CHOOSE c \in EvictableChildren : \A d \in EvictableChildren : child.seq[c] <= child.seq[d]
 
-ChildRepSeqProbes(c) ==
-    {0, child.seq[c]} \cup
-    (IF child.next_seq > 1
-     THEN {1, IF child.seq[c] = 0 THEN child.next_seq - 1 ELSE IF child.seq[c] > 1 THEN child.seq[c] - 1 ELSE 1}
-     ELSE {})
-
 ChildReportSlots ==
-    IF child_retained = {} /\ child.next_seq > 1
-    THEN ChildSlots  \* Reports still in flight after the entire ledger was replaced.
-    ELSE {c \in ChildSlots : child.status[c] \in {"queued", "running", "ended_ok"}}
+    {c \in ChildSlots : child.status[c] \in {"queued", "running", "ended_ok"} \/ child.replaced_reports[c].sender # 0}
+
+ChildReportProbes(c) ==
+    LET senders == IF HeldChildMonitors # {} THEN HeldChildMonitors ELSE {0}
+        seqs == {0, child.seq[c]} \cup (IF child.seq[c] > 1 THEN {1, child.seq[c] - 1} ELSE {})
+        replaced == child.replaced_reports[c]
+    IN [sender : senders, seq : seqs] \cup (IF replaced.sender # 0 THEN {replaced} ELSE {})
 
 WaiterAllEnded(w, st) ==
     \A c \in w.ids : st[c] \notin {"queued", "running"}
@@ -2092,13 +2095,11 @@ ChildStartReady(c) ==
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, sub, turn, session_stopped, session_stops>>
 
-ChildSettle(c, r, rep_seq, ok) ==
+ChildSettle(c, report, ok) ==
     /\ EnableChildLedger
     /\ c \in ChildSlots
-    /\ r \in Runners
-    /\ rep_seq \in ChildRepSeqProbes(c)
     /\ ok \in BOOLEAN
-    /\ IF child.status[c] = "running" /\ child.runner[c] = r /\ r \in child.active_runners /\ rep_seq = child.seq[c]
+    /\ IF child.status[c] = "running" /\ report.sender # 0 /\ report = ChildReport(c)
        THEN LET retired_mon == IF ~ok /\ child.monitors[c] # 0 THEN {child.monitors[c]} ELSE {}
                 next_status == [child.status EXCEPT ![c] = IF ok THEN "ended_ok" ELSE "ended_failed"]
                 done_timers == EndedWaiterTimers(next_status)
@@ -2107,12 +2108,12 @@ ChildSettle(c, r, rep_seq, ok) ==
                                          !.waiters = SurvivingWaiters(next_status),
                                          !.retired_wait_timer = IF done_timers # {} THEN CHOOSE t \in done_timers : TRUE ELSE @,
                                          !.session[c] = ok,
-                                         !.runner[c] = IF ok THEN r ELSE 0,
+                                         !.runner[c] = IF ok THEN @ ELSE 0,
                                          !.monitors[c] = IF ok THEN @ ELSE 0,
                                          !.cleanup_bag = @ \cup done_timers \cup retired_mon]
-               /\ last_event' = [op |-> "child_settle", slot |-> c, runner |-> r, rep_seq |-> rep_seq, res |-> "ok"]
+               /\ last_event' = [op |-> "child_settle", slot |-> c, report |-> report, res |-> "ok"]
        ELSE /\ UNCHANGED child
-            /\ last_event' = [op |-> "child_settle", slot |-> c, runner |-> r, rep_seq |-> rep_seq, res |-> "stale_report"]
+            /\ last_event' = [op |-> "child_settle", slot |-> c, report |-> report, res |-> "stale_report"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, sub, turn, session_stopped, session_stops>>
 
 ChildDeliverNotice(c, accept) ==
@@ -2173,12 +2174,10 @@ ChildFollowUp(c) ==
             /\ last_event' = [op |-> "child_follow_up", res |-> "rejected"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, sub, turn, session_stopped, session_stops>>
 
-\* Runner indices are bounded capacity slots. The monitor token identifies a
-\* runner incarnation (its PID in the report), not the reusable child/runner slot.
-\* Probe both reports once the replacement child could actually accept a follow-up.
+\* Probe both incarnations once the replacement child could accept a follow-up.
 ChildSteerMissed(c, sender) ==
     /\ EnableChildLedger
-    /\ child.replaced_monitors[c] # 0
+    /\ child.replaced_reports[c].sender # 0
     /\ CanChildFollowUp(c)
     /\ child.follow_ups < MaxChildFollowUps
     /\ IF sender = child.monitors[c]
@@ -2298,11 +2297,11 @@ ChildLedgerActions ==
         ( \/ ChildAdmit
           \/ \E c \in ChildSlots, r \in Runners : ChildBindRunner(c, r)
           \/ \E c \in ChildSlots : ChildStartReady(c)
-          \/ \E c \in ChildReportSlots, r \in Runners : \E rep_seq \in ChildRepSeqProbes(c), ok \in BOOLEAN :
-                 ChildSettle(c, r, rep_seq, ok)
+          \/ \E c \in ChildReportSlots : \E report \in ChildReportProbes(c), ok \in BOOLEAN :
+                 ChildSettle(c, report, ok)
           \/ \E c \in ChildSlots, acc \in BOOLEAN : ChildDeliverNotice(c, acc)
           \/ \E c \in ChildSlots : ChildFollowUp(c)
-          \/ \E c \in ChildSlots : \E sender \in {child.monitors[c], child.replaced_monitors[c]} :
+          \/ \E c \in ChildSlots : \E sender \in {child.monitors[c], child.replaced_reports[c].sender} :
                  ChildSteerMissed(c, sender)
           \/ \E c \in ChildSlots : ChildCancelQueued(c)
           \/ \E c \in ChildSlots : ChildFailStart(c)
@@ -3494,7 +3493,7 @@ ChildSettleValid ==
     /\ EnableChildLedger
     /\ \E c \in ChildSlots :
            child.status[c] = "running" /\ child.runner[c] \in child.active_runners
-           /\ \E ok \in BOOLEAN : ChildSettle(c, child.runner[c], child.seq[c], ok)
+           /\ \E ok \in BOOLEAN : ChildSettle(c, ChildReport(c), ok)
 
 ChildDeliverNoticeValid ==
     /\ EnableChildLedger
@@ -3711,7 +3710,8 @@ TypeOK ==
                  /\ child.monitors[c] \in Nat
           /\ child.waiters \subseteq [tok : child.live_resources, ids : (SUBSET ChildSlots \ {{}})]
           /\ child.retired_wait_timer \in Nat
-          /\ \A c \in ChildSlots : child.replaced_monitors[c] \in 0..(child.next_res - 1)
+          /\ \A c \in ChildSlots : child.replaced_reports[c] \in
+                 [sender : 0..(child.next_res - 1), seq : 0..(MaxChildAdmits + MaxChildFollowUps)]
           /\ child.cleanup_bag \subseteq child.live_resources
           /\ child.next_res \in (Nat \ {0})
           /\ child.active_runners \subseteq Runners
@@ -4211,9 +4211,16 @@ ChildBindNeverEnded ==
 
 ChildWaiterTimeoutFenced ==
     [][ EnableChildLedger =>
-          /\ ((last_event'.op = "child_settle" /\ last_event'.res # "ok") => UNCHANGED <<child, cont, turn>>)
-          /\ ((last_event'.op = "child_settle" /\ last_event'.res = "ok")
-              => (child.status[last_event'.slot] = "running" /\ child.runner[last_event'.slot] # 0 /\ child.runner[last_event'.slot] \in child.active_runners /\ last_event'.runner = child.runner[last_event'.slot] /\ last_event'.rep_seq = child.seq[last_event'.slot]))
+          /\ (last_event'.op = "child_settle" =>
+                 LET c == last_event'.slot
+                     report == last_event'.report
+                 IN IF child.status[c] = "running" /\ child.monitors[c] # 0
+                       /\ report.sender = child.monitors[c] /\ report.seq = child.seq[c]
+                    THEN /\ last_event'.res = "ok"
+                         /\ child'.status[c] \in {"ended_ok", "ended_failed"}
+                         /\ child'.pending_notices[c] = child.pending_notices[c] + 1
+                    ELSE /\ last_event'.res = "stale_report"
+                         /\ UNCHANGED <<child, cont, turn>>)
           /\ ((last_event'.op = "child_wait_timeout" /\ last_event'.res # "ok") => UNCHANGED <<child, cont, turn>>)
           /\ ((last_event'.op = "child_wait_timeout" /\ last_event'.res = "ok")
               => (~session_stopped /\ last_event'.tok # 0
@@ -4238,7 +4245,7 @@ ChildReplacementRetiresOwnership ==
                /\ child'.waiters = {}
                /\ HeldChildResources' = {}
                /\ HeldChildResources \subseteq child'.cleanup_bag
-               /\ child'.next_seq = child.next_seq /\ child'.next_res = child.next_res
+               /\ child'.next_seq = 1 /\ child'.next_res = child.next_res
                /\ last_event'.child_effects.halt_runners = BoundChildRunners
                /\ last_event'.child_effects.reply_replaced = HeldChildWaiterTimers
           ELSE (last_event'.op \in {"persist_restored", "cont_replace_messages"} => UNCHANGED child) ]_vars
