@@ -310,6 +310,8 @@ The runtime tier handles rendering and user interaction. `rest_for_one` keeps th
 
 Credential input uses a private `ConnectionInput` task under the Editor generation's `EffectTaskSupervisor`. The Editor sends sealed input directly to this task, not through the effect scheduler or the renderer. The task can write only after the scheduled effect joins it and Session confirms that the original Editor registered it as the writer. The authorized task loads the model catalog before submitting the key, so first-time catalog parsing does not hold Session or block rendering. Canceling the join stops the task; detaching the original Session driver or canceling setup revokes its write authority. Session orders credential writes against those changes and sends a successful save notice after the connection snapshot for the resulting conversation.
 
+Reject from Task Review or Quickfix sends an exact file operation through a supervised `ReviewWriteRelay`. The Buffer serializes the file write and its review record. If the effect worker is canceled, the relay stops taking new work but still waits for the admitted Buffer call to settle. The Editor can keep handling independent input, but defers any operation that would read the held Buffer until it receives that settlement.
+
 ```mermaid
 graph TD
     RT["Runtime.Supervisor<br/><i>one_for_one</i>"]
