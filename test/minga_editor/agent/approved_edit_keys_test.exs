@@ -42,6 +42,7 @@ defmodule MingaEditor.Agent.ApprovedEditKeysTest do
       )
 
     options = start_supervised!({Options, name: :"approved_edit_options_#{suffix}"})
+    Options.set(options, :agent_tool_approval, :destructive)
     Options.set(options, :agent_model, "#{route_id}:#{model_id}")
 
     path = Path.join(dir, "notes.md")
