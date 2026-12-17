@@ -36,6 +36,19 @@ defmodule Minga.Extension.HexTest do
       assert deps == [{:minga_snippets, ">= 0.0.0", [hex: "minga_snippets"]}]
     end
 
+    test "orders deps by app name whatever order their atoms were created in", %{registry: r} do
+      suffix = System.unique_integer([:positive])
+
+      # The later atom sorts first by name, so map order (atom creation order) and name order disagree.
+      late_name = String.to_atom("minga_zz_#{suffix}")
+      early_name = String.to_atom("minga_aa_#{suffix}")
+
+      ExtRegistry.register_hex(r, late_name, Atom.to_string(late_name), [])
+      ExtRegistry.register_hex(r, early_name, Atom.to_string(early_name), [])
+
+      assert Enum.map(ExtHex.collect_hex_deps(r), &elem(&1, 0)) == [early_name, late_name]
+    end
+
     test "ignores path and git extensions", %{registry: r} do
       ExtRegistry.register(r, :local, "/tmp/ext", [])
       ExtRegistry.register_git(r, :git_ext, "https://github.com/user/repo", [])

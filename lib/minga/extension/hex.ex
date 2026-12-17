@@ -142,12 +142,14 @@ defmodule Minga.Extension.Hex do
 
   # ── Private ─────────────────────────────────────────────────────────────────
 
+  # Sorted by app name, because the dependency list is the build's cache key: map order follows atom creation order, which can differ between launches.
   @spec collect_hex_entries(GenServer.server()) :: [{atom(), mix_dep()}]
   defp collect_hex_entries(registry) do
     registry
     |> ExtRegistry.all()
     |> Enum.filter(fn {_name, entry} -> match?(%Entry{source: {:hex, _}}, entry) end)
     |> Enum.map(fn {name, entry} -> {name, to_mix_dep(name, Entry.hex_opts(entry))} end)
+    |> Enum.sort_by(fn {_name, dep} -> elem(dep, 0) end)
   end
 
   @spec install_with_isolation([{atom(), mix_dep()}], keyword()) :: install_result()
