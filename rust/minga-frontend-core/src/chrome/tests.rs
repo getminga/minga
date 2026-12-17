@@ -4716,6 +4716,50 @@ mod drawers {
     }
 
     #[test]
+    fn an_output_delta_replayed_with_nothing_to_prune_or_append_keeps_the_very_rows() {
+        let mut model = Model::new();
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    Command::GuiOutputDrawer(output(true, 1, &[1, 3, 5])),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        let appended = stage(
+            &mut model,
+            &first,
+            &delta(
+                2,
+                vec![Command::GuiOutputDrawer(output(false, 3, &[5, 6, 8]))],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!appended.same_output_drawer_rows(&first));
+
+        // The same delta again prunes nothing and appends nothing, since every row it carries is already held, so the rows keep their identity.
+        let replayed = stage(
+            &mut model,
+            &appended,
+            &delta(
+                3,
+                vec![Command::GuiOutputDrawer(output(false, 3, &[5, 6, 8]))],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!replayed.same_output_drawer_command(&appended));
+        assert!(replayed.same_output_drawer_rows(&appended));
+        assert_eq!(output_ids(&replayed), [3, 5, 6, 8]);
+    }
+
+    #[test]
     fn output_deltas_prune_and_append_against_the_same_stream_and_filter() {
         let mut model = Model::new();
         let first = stage(
