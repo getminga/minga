@@ -2052,6 +2052,17 @@ extension SwiftRustDifferentialTests {
         #expect(Data(actual.utf8) == (readable ? bytes : Data()), "\(label)")
     }
 
+    /// Checks one display-text accessor against a fixture value: the BEAM's bytes, with each invalid UTF-8 sequence read as U+FFFD, since the core keeps display text that is not UTF-8 as sent.
+    private static func expectDisplayText(_ actual: String, _ expected: Any?, _ label: String) {
+        let bytes: Data
+        switch expected {
+        case let text as String: bytes = Data(text.utf8)
+        case let raw as [String: Any]: bytes = (raw["base64"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
+        default: bytes = Data()
+        }
+        #expect(actual == String(decoding: bytes, as: UTF8.self), "\(label)")
+    }
+
     private static func number(_ value: Any?) -> UInt64 {
         (value as? NSNumber)?.uint64Value ?? 0
     }
@@ -2245,12 +2256,6 @@ extension SwiftRustDifferentialTests {
         for golden in goldens {
             var rust = MingaCoreSession()
             let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
-            if Self.refusesText(golden) {
-                // Queue and Help text must be UTF-8, as Swift's retired decoders required; the BEAM's byte-preserving golden is refused whole.
-                #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(golden.name): refused")
-                #expect(rust.chromeSnapshot().agentQueue == nil && rust.chromeSnapshot().agentHelp == nil, "\(golden.name): nothing shown")
-                continue
-            }
             #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
             let snapshot = rust.chromeSnapshot()
             switch golden.message {
@@ -2720,14 +2725,15 @@ extension SwiftRustDifferentialTests {
         guard let queue else { Issue.record("\(label): queue missing"); return }
         #expect([UInt64(queue.focused), UInt64(queue.workspaceID), queue.selectedID]
             == [number(expected["Focused"]), number(expected["WorkspaceID"]), number(expected["SelectedID"])], "\(label) scalars")
-        for (actual, key) in [(queue.recordID, "RecordID"), (queue.title, "Title"), (queue.summary, "Summary"), (queue.removedNote, "RemovedNote")] {
-            expectText(actual, expected[key], "\(label) \(key)")
+        expectText(queue.recordID, expected["RecordID"], "\(label) RecordID")
+        for (actual, key) in [(queue.title, "Title"), (queue.summary, "Summary"), (queue.removedNote, "RemovedNote")] {
+            expectDisplayText(actual, expected[key], "\(label) \(key)")
         }
         let hints = list(expected["Hints"])
         #expect(queue.hints.map { UInt64($0.action) } == hints.map { number($0["Action"]) }, "\(label) hint actions")
         for (hint, want) in zip(queue.hints, hints) {
-            expectText(hint.key, want["Key"], "\(label) hint key")
-            expectText(hint.label, want["Label"], "\(label) hint label")
+            expectDisplayText(hint.key, want["Key"], "\(label) hint key")
+            expectDisplayText(hint.label, want["Label"], "\(label) hint label")
         }
         for (rows, key) in [(queue.pending, "Pending"), (queue.removed, "Removed")] {
             let want = list(expected[key])
@@ -2737,11 +2743,11 @@ extension SwiftRustDifferentialTests {
                 #expect([row.id, row.revision, UInt64(row.kind), UInt64(row.attachmentCount), UInt64(row.moreLines), UInt64(row.sendNow)]
                     == [number(item["ID"]), number(item["Revision"]), number(item["Kind"]), number(item["AttachmentCount"]), number(item["MoreLines"]), number(item["SendNow"])],
                     "\(context) scalars")
-                expectText(row.label, item["Label"], "\(context) label")
-                expectText(row.preview, item["Preview"], "\(context) preview")
+                expectDisplayText(row.label, item["Label"], "\(context) label")
+                expectDisplayText(row.preview, item["Preview"], "\(context) preview")
                 let attachments = list(item["Attachments"])
                 #expect(row.attachments.count == attachments.count, "\(context) attachment count")
-                for (attachment, want) in zip(row.attachments, attachments) { expectText(attachment, want["Label"], "\(context) attachment") }
+                for (attachment, want) in zip(row.attachments, attachments) { expectDisplayText(attachment, want["Label"], "\(context) attachment") }
             }
         }
         expectEmptyList(queue.empty, object(expected["Empty"]), "\(label) empty")
@@ -2755,12 +2761,12 @@ extension SwiftRustDifferentialTests {
         let want = list(expected["Groups"])
         #expect(groups.count == want.count, "\(label) group count")
         for (group, item) in zip(groups, want) {
-            expectText(group.title, item["Title"], "\(label) title")
+            expectDisplayText(group.title, item["Title"], "\(label) title")
             let bindings = list(item["Bindings"])
             #expect(group.bindings.count == bindings.count, "\(label) binding count")
             for (binding, b) in zip(group.bindings, bindings) {
-                expectText(binding.key, b["Key"], "\(label) key")
-                expectText(binding.description, b["Description"], "\(label) description")
+                expectDisplayText(binding.key, b["Key"], "\(label) key")
+                expectDisplayText(binding.description, b["Description"], "\(label) description")
             }
         }
     }
@@ -2794,25 +2800,6 @@ extension SwiftRustDifferentialTests {
         }
     }
 
-    /// Whether `golden` is a queue or Help whose text, outside the queue's shared empty state, is not UTF-8: the core refuses it.
-    private static func refusesText(_ golden: OverlayGolden) -> Bool {
-        guard golden.message == "gui_agent_queue" || golden.message == "gui_agent_help" else { return false }
-        func invalid(_ value: Any?) -> Bool {
-            switch value {
-            case let raw as [String: Any] where raw["base64"] != nil:
-                let bytes = (raw["base64"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
-                return String(data: bytes, encoding: .utf8) == nil
-            case let object as [String: Any]:
-                return object.contains { key, value in key != "Empty" && invalid(value) }
-            case let array as [Any]:
-                return array.contains { invalid($0) }
-            default:
-                return false
-            }
-        }
-        return invalid(golden.expected)
-    }
-
     @Test("Suite 3e: the tasks drawer, task review, agent queue, agent help and surface layout come from the snapshot byte for byte as the BEAM encoded them")
     func agentSurfaceGoldenParity() throws {
         let goldens = try Self.loadAgentGoldens()
@@ -2820,12 +2807,6 @@ extension SwiftRustDifferentialTests {
         for golden in goldens {
             var rust = MingaCoreSession()
             let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
-            if Self.refusesText(golden) {
-                // Queue and Help text must be UTF-8, as Swift's retired decoders required; the BEAM's byte-preserving golden is refused whole.
-                #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(golden.name): refused")
-                #expect(rust.chromeSnapshot().agentQueue == nil && rust.chromeSnapshot().agentHelp == nil, "\(golden.name): nothing shown")
-                continue
-            }
             #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
             let snapshot = rust.chromeSnapshot()
             switch golden.message {
@@ -2863,12 +2844,14 @@ extension SwiftRustDifferentialTests {
     }
 
     /// `gui_agent_queue` with one pending row and one hint, as given.
-    private static func agentQueueCmd(visible: UInt8 = 1, focused: UInt8 = 1, hintAction: UInt8 = 5, row: QueueRowBytes = QueueRowBytes()) -> Data {
+    private static func agentQueueCmd(visible: UInt8 = 1, focused: UInt8 = 1, recordID: Data = Data("record".utf8), hintAction: UInt8 = 5, row: QueueRowBytes = QueueRowBytes()) -> Data {
         var body = Data([visible])
         guard visible != 0 else { return len32Command(OP_GUI_AGENT_QUEUE, body) }
         body.append(focused)
         appendU32(&body, 1)
-        for text in ["record", "*minga-queue*", "1 queued", ""] { appendString16(&body, text) }
+        appendU16(&body, UInt16(recordID.count))
+        body.append(recordID)
+        for text in ["*minga-queue*", "1 queued", ""] { appendString16(&body, text) }
         appendU64(&body, 0)
         body.append(1)
         body.append(hintAction)
@@ -2963,6 +2946,24 @@ extension SwiftRustDifferentialTests {
         #expect(groups.first?.bindings.last?.description == long)
     }
 
+    @Test("Suite 3e: queue and help display text that is not UTF-8 is kept, and reads with U+FFFD where each invalid byte was")
+    func agentDisplayTextIsLossyNotRefused() throws {
+        let goldens = try Self.loadAgentGoldens()
+        let messages = try Self.golden("gui_agent_queue.messages", in: goldens)
+        let help = Self.agentHelpCmd(title: Data([0x43, 0xFF]), bindings: [(Data([0xFE]), Data("bad \u{1}".utf8) + Data([0xC0]))])
+        var rust = MingaCoreSession()
+        let status = rust.feedData(Self.packet4(Self.overlayKeyframe([messages, help])))
+        #expect(status.ok && status.framesCommitted == 1 && status.framesRejected == 0)
+        let snapshot = rust.chromeSnapshot()
+        let queue = try #require(snapshot.agentQueue)
+        #expect(queue.recordID == "conversation")
+        #expect(queue.removed.map(\.preview) == ["bad \u{FFFD}\u{FFFD} text \u{FFFD}"])
+        let groups = try #require(snapshot.agentHelp)
+        #expect(groups.map(\.title) == ["C\u{FFFD}"])
+        #expect(groups.first?.bindings.map(\.key) == ["\u{FFFD}"])
+        #expect(groups.first?.bindings.map(\.description) == ["bad \u{1}\u{FFFD}"])
+    }
+
     @Test("Suite 3e: each agent surface is applied once, review nodes keep their identity under metadata updates, snapshots never change under later frames, and the core refuses what Swift's retired decoders refused")
     func agentSurfaceIdentityAndRefusalParity() throws {
         let goldens = try Self.loadAgentGoldens()
@@ -3020,9 +3021,7 @@ extension SwiftRustDifferentialTests {
             ("queue row revision 0", Self.agentQueueCmd(row: QueueRowBytes(revision: 0))),
             ("queue row kind 2", Self.agentQueueCmd(row: QueueRowBytes(kind: 2))),
             ("queue row send-now 2", Self.agentQueueCmd(row: QueueRowBytes(sendNow: 2))),
-            ("queue row preview not UTF-8", Self.agentQueueCmd(row: QueueRowBytes(preview: Data([0x62, 0xFF, 0xFE])))),
-            ("help description not UTF-8", Self.agentHelpCmd(bindings: [(Data("q".utf8), Data([0xC0]))])),
-            ("help title not UTF-8", Self.agentHelpCmd(title: Data([0xFF]), bindings: [])),
+            ("queue record id not UTF-8", Self.agentQueueCmd(recordID: Data([0x72, 0xFF]))),
             ("review replace 2", Self.taskReviewCmd(replace: 2)),
             ("review close naming an offer", Self.taskReviewCmd(window: 0, generation: 0, offer: 1, replace: 0, nodes: [])),
             ("review close naming a selection", Self.taskReviewCmd(window: 0, generation: 0, offer: 0, selected: 0, replace: 0, nodes: [])),

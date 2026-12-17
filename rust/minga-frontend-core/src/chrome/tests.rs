@@ -3099,65 +3099,12 @@ fn agent_surfaces_are_one_command_until_the_next_and_a_queue_the_protocol_does_n
             }),
         ),
         (
-            "a preview that is not UTF-8",
-            queue(
-                AgentQueueRow {
-                    preview: b"bad \xff text".to_vec(),
-                    ..row.clone()
-                },
-                AgentQueueAction::Close,
-                1,
-            ),
-        ),
-        (
-            "an attachment label that is not UTF-8",
-            queue(
-                AgentQueueRow {
-                    attachments: vec![AgentQueueAttachment {
-                        label: b"\xc0".to_vec(),
-                    }],
-                    ..row.clone()
-                },
-                AgentQueueAction::Close,
-                1,
-            ),
-        ),
-        (
-            "a hint label that is not UTF-8",
+            "a record id that is not UTF-8",
             Command::GuiAgentQueue(GuiAgentQueue {
                 visible: 1,
-                hints: vec![AgentQueueHint {
-                    action: AgentQueueAction::Close,
-                    key: b"q".to_vec(),
-                    label: b"\xfe".to_vec(),
-                }],
+                record_id: b"conv\xff".to_vec(),
                 ..GuiAgentQueue::default()
             }),
-        ),
-        (
-            "a title that is not UTF-8",
-            Command::GuiAgentQueue(GuiAgentQueue {
-                visible: 1,
-                title: b"\xff".to_vec(),
-                ..GuiAgentQueue::default()
-            }),
-        ),
-        (
-            "a help description that is not UTF-8",
-            Command::GuiAgentHelp(GuiAgentHelp::Visible(vec![HelpGroup {
-                title: b"Chat".to_vec(),
-                bindings: vec![HelpBinding {
-                    key: b"q".to_vec(),
-                    description: b"\xff".to_vec(),
-                }],
-            }])),
-        ),
-        (
-            "a help title that is not UTF-8",
-            Command::GuiAgentHelp(GuiAgentHelp::Visible(vec![HelpGroup {
-                title: b"\xc0".to_vec(),
-                bindings: vec![],
-            }])),
         ),
     ] {
         assert_eq!(
@@ -3208,8 +3155,56 @@ fn agent_surfaces_are_one_command_until_the_next_and_a_queue_the_protocol_does_n
     );
     let hidden = lenient_empty;
 
+    // Display text that is not UTF-8 is held as sent: the queue's header, hints and rows, and agent help. Only the record id, which queue actions echo to the BEAM, must be UTF-8.
+    let display_queue = Command::GuiAgentQueue(GuiAgentQueue {
+        visible: 1,
+        record_id: b"conversation".to_vec(),
+        title: b"\xff".to_vec(),
+        summary: b"\xfe".to_vec(),
+        removed_note: b"\xc0".to_vec(),
+        hints: vec![AgentQueueHint {
+            action: AgentQueueAction::Close,
+            key: b"\xff".to_vec(),
+            label: b"\xfe".to_vec(),
+        }],
+        pending: vec![AgentQueueRow {
+            label: b"\xc0".to_vec(),
+            preview: b"bad \xff\xfe text \xc0".to_vec(),
+            attachments: vec![AgentQueueAttachment {
+                label: b"\xc0".to_vec(),
+            }],
+            ..row.clone()
+        }],
+        ..GuiAgentQueue::default()
+    });
+    let display_help = GuiAgentHelp::Visible(vec![HelpGroup {
+        title: b"\xc0".to_vec(),
+        bindings: vec![HelpBinding {
+            key: b"\xfe".to_vec(),
+            description: b"\xff".to_vec(),
+        }],
+    }]);
+    let shown = stage(
+        &mut model,
+        &hidden,
+        &delta(
+            6,
+            vec![
+                display_queue.clone(),
+                Command::GuiAgentHelp(display_help.clone()),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    let Command::GuiAgentQueue(sent_queue) = &display_queue else {
+        unreachable!()
+    };
+    assert_eq!(shown.agent_queue(), Some(sent_queue));
+    assert_eq!(shown.agent_help(), Some(&display_help));
+
     // A keyframe that sends none leaves none.
-    let cleared = stage(&mut model, &hidden, &keyframe(6, vec![resident_window(1)]))
+    let cleared = stage(&mut model, &shown, &keyframe(7, vec![resident_window(1)]))
         .unwrap()
         .chrome;
     assert!(

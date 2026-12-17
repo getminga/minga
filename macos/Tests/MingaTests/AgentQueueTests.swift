@@ -91,6 +91,19 @@ struct AgentQueueTests {
         #expect(gui.agentQueueState.snapshot == nil)
     }
 
+    @Test("A queued message whose text is not UTF-8 still shows, with U+FFFD where each invalid byte was")
+    func displayTextThatIsNotUTF8() throws {
+        // The BEAM's gui_agent_queue.messages golden sends a removed row like this one.
+        let queue = try visibleQueue(in: queueCommand(removedPreview: Array("bad ".utf8) + [0xFF, 0xFE] + Array(" text ".utf8) + [0xC0]))
+        let shown = "bad \u{FFFD}\u{FFFD} text \u{FFFD}"
+        #expect(queue.removed.first?.preview == shown)
+        #expect(queue.origin.recordID == "récord")
+        let view = AgentQueueView(queue: queue, maximumHeight: 260, sendAction: { _ in })
+            .environment(\.themeColors, PreviewFixtures.theme())
+        let texts = try view.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(texts.contains { $0.contains(shown) })
+    }
+
     @Test("Row, paste, close and empty controls send only their displayed identities over 0x76")
     func displayedActionBytes() throws {
         let state = AgentQueueState()
@@ -167,7 +180,7 @@ struct AgentQueueTests {
         return result
     }
 
-    private func queueCommand(empty: Bool = false, rowRevision: UInt64 = 0x0102030405060708) -> Data {
+    private func queueCommand(empty: Bool = false, rowRevision: UInt64 = 0x0102030405060708, removedPreview: [UInt8]? = nil) -> Data {
         var payload: [UInt8] = [1, 1, 0x12, 0x34, 0x56, 0x78]
         func append<T: FixedWidthInteger>(_ value: T) {
             withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) }
@@ -180,12 +193,14 @@ struct AgentQueueTests {
             append(UInt16(text.utf8.count))
             payload.append(contentsOf: text.utf8)
         }
-        func row(id: UInt64, revision: UInt64, kind: UInt8, attachments: UInt16) {
+        func row(id: UInt64, revision: UInt64, kind: UInt8, attachments: UInt16, preview: [UInt8]? = nil) {
             append(id)
             append(revision)
             append(kind)
             string8(String(id))
-            string16("Preview \(id) 🧩")
+            let previewBytes = preview ?? Array("Preview \(id) 🧩".utf8)
+            append(UInt16(previewBytes.count))
+            payload.append(contentsOf: previewBytes)
             append(attachments)
             // more_lines, send_now, then the attachment labels.
             append(UInt16(kind == 1 ? 12 : 0))
@@ -212,7 +227,7 @@ struct AgentQueueTests {
                 row(id: UInt64(id), revision: rowRevision, kind: id == 32 ? 1 : 0, attachments: id == 32 ? 2 : 0)
             }
             payload.append(2)
-            row(id: 51, revision: 0x0807060504030201, kind: 1, attachments: 0)
+            row(id: 51, revision: 0x0807060504030201, kind: 1, attachments: 0, preview: removedPreview)
             row(id: 52, revision: 7, kind: 0, attachments: 3)
         }
         string8("")
