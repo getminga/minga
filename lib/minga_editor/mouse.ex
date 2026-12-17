@@ -1708,23 +1708,39 @@ defmodule MingaEditor.Mouse do
 
   @spec scroll_window_horizontal(state(), term(), integer(), non_neg_integer()) :: state()
   defp scroll_window_horizontal(state, win_id, delta, input_seq \\ 0) do
-    with {:ok, %Window{content: {:buffer, buffer}} = window} when is_pid(buffer) <-
-           Map.fetch(state.workspace.windows.map, win_id),
-         false <- InFileReview.rejecting_buffer?(state, buffer),
-         false <- Buffer.get_option(buffer, :wrap) do
-      cursor =
-        if state.workspace.windows.active == win_id,
-          do: Buffer.cursor(buffer),
-          else: window.cursor
+    case Map.fetch(state.workspace.windows.map, win_id) do
+      {:ok, %Window{content: {:buffer, buffer}} = window} when is_pid(buffer) ->
+        cond do
+          InFileReview.rejecting_buffer?(state, buffer) ->
+            replace_scroll_window(
+              state,
+              win_id,
+              Window.acknowledge_horizontal_pan(window, input_seq)
+            )
 
-      window = Window.pan_horizontally(window, delta, cursor, input_seq)
-      windows = Windows.replace_window(state.workspace.windows, win_id, window)
-      %{state | workspace: MingaEditor.Session.State.set_windows(state.workspace, windows)}
-    else
-      _ -> state
+          Buffer.get_option(buffer, :wrap) ->
+            state
+
+          true ->
+            cursor = pan_cursor(state.workspace.windows.active, window, buffer)
+
+            replace_scroll_window(
+              state,
+              win_id,
+              Window.pan_horizontally(window, delta, cursor, input_seq)
+            )
+        end
+
+      _other ->
+        state
     end
   catch
     :exit, _ -> state
+  end
+
+  @spec pan_cursor(Window.id() | nil, Window.t(), pid()) :: Buffer.position()
+  defp pan_cursor(active, %Window{id: id, cursor: cursor}, buffer) do
+    if active == id, do: Buffer.cursor(buffer), else: cursor
   end
 
   # Native wheel events and the terminal's wrapped fallback use the same

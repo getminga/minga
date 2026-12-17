@@ -63,7 +63,7 @@ defmodule MingaEditor.Input.Ordered do
     order = state.interaction.ordered_input
 
     case order.wait do
-      nil -> run(state, &dispatch.(event, &1))
+      nil -> state |> run(&dispatch.(event, &1)) |> drain(dispatch)
       _wait -> admit_behind_wait(state, event, order, dispatch)
     end
   end
@@ -103,25 +103,27 @@ defmodule MingaEditor.Input.Ordered do
 
   def await(state, _key, _timeout, _abandon), do: state
 
-  @doc "Runs a deferred expansion before later input, including any waits its steps start."
-  @spec replay(State.t(), continuation(), finish()) :: State.t()
-  def replay(%{interaction: %{ordered_input: %{wait: nil}}} = state, expansion, finish) do
-    run(state, fn state ->
-      next = expansion.(state)
+  @type held_step :: {:stream | :unbound, continuation()}
 
-      if suspended_replay?(next),
-        do: after_replay(next, finish),
-        else: finish.(next, :resume)
-    end)
+  @doc "Prepends admitted physical steps and exact confirmed actions, outside command expansions."
+  @spec prepend_held(State.t(), (State.t() -> boolean()), [held_step()], finish()) :: State.t()
+  def prepend_held(%{interaction: %{ordered_input: order}} = state, current?, steps, finish) do
+    batch = {:held_batch, current?, steps, finish}
+    put(state, %{order | queue: :queue.in_r({batch, :unbound, order.epoch}, order.queue)})
   end
 
-  def replay(state, expansion, finish) do
-    state
-    |> on_settle(fn
-      state, :abort -> finish.(state, :abort)
-      state, :resume -> state
-    end)
-    |> continue_replay(fn state, inner -> replay(inner.(state), expansion, finish) end)
+  @spec enqueue_held(State.t(), [held_step()], finish()) :: State.t()
+  defp enqueue_held(%{interaction: %{ordered_input: order}} = state, steps, finish) do
+    epoch = order.epoch
+
+    held =
+      Enum.reduce(steps, :queue.new(), fn {stamp, step}, queue ->
+        :queue.in({{:held_input, step}, stamp, epoch}, queue)
+      end)
+
+    # Even if a focus/epoch change retires the input, its result still needs one settlement.
+    held = :queue.in({{:held_done, finish}, :unbound, epoch}, held)
+    put(state, %{order | queue: :queue.join(held, order.queue)})
   end
 
   @doc "Whether no accepted input is executing, suspended, or queued."
@@ -364,9 +366,11 @@ defmodule MingaEditor.Input.Ordered do
       {{:value, {event, stamp, epoch}}, queue} ->
         state = put(state, %{order | queue: queue})
 
+        current_epoch? = epoch == order.epoch
+
         state =
-          if Target.current?(state, event, stamp, epoch == order.epoch),
-            do: run(state, &dispatch.(event, &1)),
+          if Target.current?(state, event, stamp, current_epoch?),
+            do: run(state, &dispatch_queued(event, &1, current_epoch?, dispatch)),
             else: state
 
         drain(state, dispatch)
@@ -377,6 +381,23 @@ defmodule MingaEditor.Input.Ordered do
   end
 
   def drain(state, _dispatch), do: state
+
+  @spec dispatch_queued(tuple(), State.t(), boolean(), dispatch()) :: State.t()
+  defp dispatch_queued({:held_batch, current?, steps, finish}, state, current_epoch?, _dispatch) do
+    if current_epoch? and current?.(state) do
+      enqueue_held(state, steps, finish)
+    else
+      exact = Enum.filter(steps, &match?({:unbound, _}, &1))
+      enqueue_held(state, exact, fn current, _ -> finish.(current, :abort) end)
+    end
+  end
+
+  defp dispatch_queued({:held_input, step}, state, _current_epoch?, _dispatch), do: step.(state)
+
+  defp dispatch_queued({:held_done, finish}, state, current_epoch?, _dispatch),
+    do: finish.(state, if(current_epoch?, do: :resume, else: :abort))
+
+  defp dispatch_queued(event, state, _current_epoch?, dispatch), do: dispatch.(event, state)
 
   @spec run(State.t(), continuation()) :: State.t()
   defp run(state, action) do

@@ -7,6 +7,7 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   alias Minga.Keymap
   alias Minga.Keymap.Bindings
   alias Minga.Keymap.Scope
+  alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.FocusOwner
   alias MingaEditor.HighlightSync
   alias MingaEditor.Input.ClipboardPaste
@@ -292,44 +293,49 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
       )
 
   @doc "Whether synchronous operations must avoid the buffer while Reject is writing."
-  @spec rejecting_buffer?(State.t(), pid() | nil) :: boolean()
-  def rejecting_buffer?(%{interaction: %{keep_requests: requests}}, buffer)
-      when is_map(requests) do
-    Enum.any?(:gen_server.reqids_to_list(requests), fn
-      {_request, {_, _, {:blocker_reject, ^buffer, _, _, _}}} -> true
-      _keep_or_other_file -> false
-    end)
-  end
+  @spec rejecting_buffer?(State.t() | map(), pid() | nil) :: boolean()
+  def rejecting_buffer?(%State{interaction: %Interaction{review_writers: writers}}, buffer),
+    do: Enum.any?(writers, fn {_, files} -> Map.has_key?(files, buffer) end)
 
   def rejecting_buffer?(_state, _buffer), do: false
 
+  @doc "Whether any exact file-backed review write has been admitted and not settled."
+  @spec writing?(State.t()) :: boolean()
+  def writing?(%State{interaction: %Interaction{review_writers: writers}}),
+    do: map_size(writers) > 0
+
+  @doc "Resumes accepted operations in order after a review writer settles."
+  @spec resume_operations(State.t()) :: State.t()
+  def resume_operations(state) do
+    {operations, state} = State.take_review_operations(state)
+    Enum.reduce(operations, state, fn {_key, resume}, current -> resume.(current) end)
+  end
+
   @doc "Whether preparing a frame would synchronously consult a buffer that is writing a reject."
   @spec rejecting_visible_file?(State.t()) :: boolean()
-  def rejecting_visible_file?(%State{interaction: %{keep_requests: nil}}), do: false
+  def rejecting_visible_file?(state) do
+    writing?(state) and
+      Enum.any?(HighlightSync.shown_buffers(state), &rejecting_buffer?(state, &1))
+  end
 
-  def rejecting_visible_file?(%State{interaction: %{keep_requests: requests}} = state) do
-    Enum.any?(:gen_server.reqids_to_list(requests), fn
-      {_request, {_, _, {:blocker_reject, buffer, _, _, _}}} ->
-        buffer in HighlightSync.shown_buffers(state)
+  @doc "Releases the exact writer's reservations after its last correlated Buffer receipt."
+  @spec settle_writer(State.t(), pid() | reference()) :: State.t()
+  def settle_writer(state, owner) do
+    {events, state} = State.settle_review_writer(state, owner)
+    if state.interaction.held_review_operations != [], do: send(self(), :resume_review_operations)
 
-      _keep ->
-        false
+    Enum.reduce(events, state, fn {path, source}, current ->
+      MingaEditor.reconcile_file_change(current, path, source)
     end)
   end
 
   @doc "Defers disk reconciliation for an exact file until its monitored Reject settles."
   @spec defer_disk_change(State.t(), String.t(), MingaEditor.FileWatcherHelpers.change_source()) ::
           {:held, State.t()} | :independent
-  def defer_disk_change(%State{interaction: %{keep_requests: nil}}, _path, _source),
-    do: :independent
-
-  def defer_disk_change(%State{interaction: %{keep_requests: requests}} = state, path, source) do
+  def defer_disk_change(%State{interaction: interaction} = state, path, source) do
     expanded = Path.expand(path)
 
-    case Enum.find_value(:gen_server.reqids_to_list(requests), fn
-           {_, {_, id, {:blocker_reject, _, ^expanded, _, _}}} -> id
-           _unrelated -> nil
-         end) do
+    case writer_for_path(interaction, expanded) do
       nil ->
         :independent
 
@@ -341,6 +347,19 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
                Interaction.defer_review_disk_change(state.interaction, id, path, source)
          }}
     end
+  end
+
+  @spec writer_for_path(Interaction.t(), Path.t()) :: pid() | reference() | nil
+  defp writer_for_path(interaction, path) do
+    case Enum.find(interaction.review_writers, fn {_, files} -> path_in_files?(files, path) end) do
+      {owner, _files} -> owner
+      nil -> nil
+    end
+  end
+
+  @spec path_in_files?(%{pid() => Path.t()}, Path.t()) :: boolean()
+  defp path_in_files?(files, path) do
+    Enum.any?(files, fn {_, file} -> file == path end)
   end
 
   @doc "Applies the exact captured offer; never prepares a new target after selection."
@@ -400,12 +419,17 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
          continuation,
          path
        ) do
-    id = make_ref()
-    requests = state.interaction.keep_requests || :gen_server.reqids_new()
-    requests = send_decision(state, buffer, target, path, id, requests)
-    vim = VimState.begin_keep(state.workspace.editing, id, buffer, count, continuation)
+    if rejecting_buffer?(state, buffer) do
+      NoticeWorkflow.publish(state, "A review decision is still pending here")
+    else
+      id = make_ref()
+      requests = state.interaction.keep_requests || :gen_server.reqids_new()
+      requests = send_decision(state, buffer, target, path, id, requests)
+      vim = VimState.begin_keep(state.workspace.editing, id, buffer, count, continuation)
 
-    state |> State.put_keep_requests(requests) |> put_editing(vim)
+      state = if path, do: State.reserve_review_writer(state, id, %{buffer => path}), else: state
+      state |> State.put_keep_requests(requests) |> put_editing(vim)
+    end
   end
 
   defp request_decision(state, _buffer, _target, _count, _continuation, _path),
@@ -426,7 +450,8 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
     timer = Process.send_after(self(), {:blocker_reject_deadline, id}, @blocker_reject_timeout)
     origin = NoticeWorkflow.publication_origin(state, id)
     label = {active_tab_id(state), id, {:blocker_reject, buffer, path, timer, origin}}
-    BufferProcess.request_blocker_reject(buffer, target, label, requests)
+    request = BufferProcess.request_review_reject(buffer, target, :reject)
+    :gen_server.reqids_add(request, label, requests)
   end
 
   @doc "Queues a dependent file key without holding other editing contexts."
@@ -473,6 +498,48 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
     end
   end
 
+  @doc "Orders the confirmed native Save As with the exact Buffer's already accepted input."
+  @spec defer_save_as(State.t(), pid(), Path.t()) :: {:held, State.t()} | :independent
+  def defer_save_as(state, buffer, path) do
+    if rejecting_buffer?(state, buffer) do
+      input = {:save_as, buffer, path}
+
+      case VimState.hold_reject_input(state.workspace.editing, buffer, input) do
+        {:held, vim} -> {:held, put_editing(state, vim)}
+        :independent -> hold_inactive_save(state, buffer, input)
+      end
+    else
+      :independent
+    end
+  end
+
+  @spec hold_inactive_save(State.t(), pid(), PendingKeep.input()) ::
+          {:held, State.t()} | :independent
+  defp hold_inactive_save(state, buffer, input) do
+    with %TabBar{} = tabs <- Runtime.traditional_tab_bar(state.shell_runtime),
+         {id, context} <- inactive_save_context(tabs, buffer, input) do
+      {:held, install_editing_context(state, tabs, id, context)}
+    else
+      _not_a_blocker -> :independent
+    end
+  end
+
+  @spec inactive_save_context(TabBar.t(), pid(), PendingKeep.input()) ::
+          {Tab.id(), TabContext.t()} | nil
+  defp inactive_save_context(tabs, buffer, input) do
+    Enum.find_value(tabs.tabs, fn
+      %Tab{id: id, context: %TabContext{editing: %VimState{} = vim} = context}
+      when id != tabs.active_id ->
+        case VimState.hold_reject_input(vim, buffer, input) do
+          {:held, updated} -> {id, TabContext.put_fields(context, editing: updated)}
+          :independent -> nil
+        end
+
+      _other ->
+        nil
+    end)
+  end
+
   @doc "Orders a dependent command before it prepares or mutates a review target."
   @spec sequence(State.t(), Minga.Mode.command(), (State.t(), Minga.Mode.command() -> output)) ::
           State.t() | output
@@ -490,27 +557,37 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
 
   @doc "Resumes held input only in its original editing context and buffer."
   @spec resume_ready(State.t()) :: State.t()
-  def resume_ready(state), do: resume_ready(state, &keep_state/2)
+  def resume_ready(state), do: resume_ready(state, nil)
 
-  @spec keep_state(State.t(), Ordered.outcome()) :: State.t()
-  defp keep_state(state, _outcome), do: state
+  @typep replay_finish :: (State.t(), Ordered.outcome() -> State.t())
 
-  @spec resume_ready(State.t(), (State.t(), Ordered.outcome() -> State.t())) :: State.t()
+  @spec resume_ready(State.t(), replay_finish() | nil) :: State.t()
   defp resume_ready(state, finish) do
     buffer = state.workspace.buffers.active
 
     case VimState.take_keep_input(state.workspace.editing, buffer) do
       {:ok, {:blocking_reject, pane}, input, vim} ->
-        source = {active_tab_id(state), pane, buffer}
-
-        Ordered.replay(put_editing(state, vim), &replay_document_batch(&1, source, input), finish)
+        queue_document_batch(
+          put_editing(state, vim),
+          {active_tab_id(state), pane, buffer},
+          input,
+          finish
+        )
 
       {:ok, _keep, input, vim} ->
         state = Enum.reduce(input, put_editing(state, vim), &replay_keep(&2, buffer, &1))
-        finish.(state, :resume)
+        finish_ready(state, finish)
 
       :none ->
-        finish.(state, :resume)
+        finish_ready(replay_available_saves(state), finish)
+    end
+  end
+
+  @spec replay_available_saves(State.t()) :: State.t()
+  defp replay_available_saves(state) do
+    case VimState.take_ready_saves(state.workspace.editing) do
+      {[], _vim} -> state
+      {saves, vim} -> Enum.reduce(saves, put_editing(state, vim), &replay_save_as/2)
     end
   end
 
@@ -526,27 +603,52 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
 
   @typep replay_source :: {Tab.id() | nil, MingaEditor.Window.id() | nil, pid()}
 
-  @spec replay_document_batch(State.t(), replay_source(), [PendingKeep.input()]) :: State.t()
-  defp replay_document_batch(state, source, input) do
-    if FocusOwner.document_keyboard?(state), do: replay_reject(state, source, input), else: state
+  @spec finish_ready(State.t(), replay_finish() | nil) :: State.t()
+  defp finish_ready(state, nil), do: state
+  defp finish_ready(state, finish), do: finish.(state, :resume)
+
+  @spec queue_document_batch(
+          State.t(),
+          replay_source(),
+          [PendingKeep.input()],
+          replay_finish() | nil
+        ) ::
+          State.t()
+  defp queue_document_batch(state, source, inputs, finish) do
+    steps =
+      Enum.map(inputs, fn
+        {:save_as, _, _} = save -> {:unbound, &replay_save_as(save, &1)}
+        input -> {:stream, &replay_reject(&1, source, input)}
+      end)
+
+    Ordered.prepend_held(
+      state,
+      &FocusOwner.document_keyboard?/1,
+      steps,
+      finish || finish_replay_frame(state)
+    )
   end
 
-  @spec replay_reject(State.t(), replay_source(), [PendingKeep.input()]) :: State.t()
-  defp replay_reject(state, _source, []), do: state
+  @spec replay_save_as({:save_as, pid(), Path.t()}, State.t()) :: State.t()
+  defp replay_save_as({:save_as, buffer, path}, state) do
+    BufferManagement.confirm_save_as(state, buffer, path)
+  end
 
+  @spec finish_replay_frame(State.t()) :: replay_finish()
+  defp finish_replay_frame(state) do
+    snapshot = Router.capture_snapshot(state)
+    fn current, _ -> Router.post_action_housekeeping(current, snapshot) end
+  end
+
+  @spec replay_reject(State.t(), replay_source(), PendingKeep.input()) :: State.t()
   defp replay_reject(
          %{workspace: %{buffers: %{active: buffer}, windows: %{active: pane}}} = state,
-         {tab, pane, buffer} = source,
-         [input | rest]
+         {tab, pane, buffer},
+         input
        ) do
-    if active_tab_id(state) == tab and replay_document_owner?(state) do
-      case Ordered.replay_step(state, &replay_document_input(&1, buffer, input)) do
-        {:continue, next} -> replay_reject_tail(next, source, rest)
-        {:retired, next} -> next
-      end
-    else
-      state
-    end
+    if active_tab_id(state) == tab and replay_document_owner?(state),
+      do: replay_document_input(state, buffer, input),
+      else: state
   end
 
   defp replay_reject(state, _source, _retargeted), do: state
@@ -593,18 +695,6 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
        do: true
 
   defp inline_document_owner?(_other, _state), do: false
-
-  @spec replay_reject_tail(State.t(), replay_source(), [PendingKeep.input()]) :: State.t()
-  defp replay_reject_tail(state, _source, []), do: state
-
-  defp replay_reject_tail(state, source, rest) do
-    if Ordered.suspended_replay?(state),
-      do:
-        Ordered.continue_replay(state, fn current, inner ->
-          replay_reject(inner.(current), source, rest)
-        end),
-      else: replay_reject(state, source, rest)
-  end
 
   @spec replay_document_input(State.t(), pid(), PendingKeep.input()) :: State.t()
   defp replay_document_input(
@@ -703,15 +793,9 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
           {{:error, reason}, {:error, :buffer_unavailable}}
       end
 
-    {events, interaction} = Interaction.take_review_disk_changes(state.interaction, id)
-
-    state =
-      Enum.reduce(events, %{state | interaction: interaction}, fn {change_path, source},
-                                                                  current ->
-        MingaEditor.reconcile_file_change(current, change_path, source)
-      end)
-
-    finish_request(state, tab_id, id, result, {report, buffer, path, origin})
+    state
+    |> settle_writer(id)
+    |> finish_request(tab_id, id, result, {report, buffer, path, origin})
   end
 
   defp finish_response(state, {tab_id, id}, {:reply, result}),
@@ -749,8 +833,7 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
 
         state
         |> put_editing(updated)
-        |> report_after_replay(tab_id, feedback, result, keep)
-        |> Router.post_action_housekeeping(snapshot)
+        |> report_after_replay(tab_id, feedback, result, keep, snapshot)
 
       :stale ->
         report_without_replay(state, feedback)
@@ -762,15 +845,25 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
           Tab.id() | nil,
           reject_feedback() | nil,
           result(),
-          PendingKeep.t()
+          PendingKeep.t(),
+          Router.snapshot()
         ) ::
           State.t()
-  defp report_after_replay(state, _tab_id, nil, result, keep),
-    do: report(state, result, keep.count, keep.continuation)
+  defp report_after_replay(state, _tab_id, nil, result, keep, snapshot) do
+    state
+    |> report(result, keep.count, keep.continuation)
+    |> Router.post_action_housekeeping(snapshot)
+  end
 
-  defp report_after_replay(state, tab_id, feedback, _result, _keep) do
-    resume_ready(state, fn current, _outcome ->
-      report_reject_feedback(current, tab_id, feedback)
+  defp report_after_replay(state, tab_id, feedback, _result, _keep, snapshot) do
+    resume_ready(state, fn
+      current, :resume ->
+        current
+        |> report_reject_feedback(tab_id, feedback)
+        |> Router.post_action_housekeeping(snapshot)
+
+      current, :abort ->
+        report_without_replay(current, feedback)
     end)
   end
 
@@ -805,12 +898,20 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
          } <- TabBar.get(tab_bar, tab_id),
          selection = current_selection(vim, buffer, result),
          {:ok, _keep, updated} <- VimState.finish_keep(vim, id, outcome(result), selection) do
+      {saves, updated} = VimState.take_ready_saves(updated)
       context = TabContext.put_fields(context, editing: updated)
-      shell = ShellState.install_tab_bar(shell, TabBar.update_context(tab_bar, tab_id, context))
-      %{state | shell_runtime: Runtime.install_traditional_state(state.shell_runtime, shell)}
+      state = install_editing_context(state, tab_bar, tab_id, context)
+      Enum.reduce(saves, state, &replay_save_as/2)
     else
       _closed_or_changed -> state
     end
+  end
+
+  @spec install_editing_context(State.t(), TabBar.t(), Tab.id(), TabContext.t()) :: State.t()
+  defp install_editing_context(state, tab_bar, id, context) do
+    shell = Runtime.state(state.shell_runtime)
+    shell = ShellState.install_tab_bar(shell, TabBar.update_context(tab_bar, id, context))
+    %{state | shell_runtime: Runtime.install_traditional_state(state.shell_runtime, shell)}
   end
 
   @spec current_selection(VimState.t(), pid() | nil, result()) ::

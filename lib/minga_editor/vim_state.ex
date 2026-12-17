@@ -326,6 +326,31 @@ defmodule MingaEditor.VimState do
 
   def take_keep_input(%__MODULE__{}, _buffer), do: :none
 
+  @doc "Takes confirmed saves that precede any remaining input of an unfocused document."
+  @spec take_ready_saves(t()) :: {[{:save_as, pid(), Path.t()}], t()}
+  def take_ready_saves(%__MODULE__{pending_keep: {:ready, buffer, continuation, input}} = vim) do
+    case :queue.out(input) do
+      {{:value, {:save_as, _, _}}, _} ->
+        {saves, rest} = take_leading_saves(input, [])
+        keep = if not :queue.is_empty(rest), do: {:ready, buffer, continuation, rest}
+        {saves, %{vim | pending_keep: keep}}
+
+      _physical_or_empty ->
+        {[], vim}
+    end
+  end
+
+  def take_ready_saves(%__MODULE__{} = vim), do: {[], vim}
+
+  @spec take_leading_saves(:queue.queue(PendingKeep.input()), [{:save_as, pid(), Path.t()}]) ::
+          {[{:save_as, pid(), Path.t()}], :queue.queue(PendingKeep.input())}
+  defp take_leading_saves(input, acc) do
+    case :queue.out(input) do
+      {{:value, {:save_as, _, _} = save}, rest} -> take_leading_saves(rest, [save | acc])
+      _physical_or_empty -> {Enum.reverse(acc), input}
+    end
+  end
+
   @doc "Records an already-published review command and exits its original Visual selection."
   @spec complete_review(
           t(),

@@ -80,6 +80,161 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     end)
   end
 
+  for {ex, action} <- [{"wq", :save_quit}, {"q!", :force_quit}] do
+    test "resolved :#{ex} waits for the held Reject before closing only its split", %{
+      tmp_dir: root
+    } do
+      {ctx, buffer, path, other, other_path} = review_quit_buffers(root, :split)
+      assert active_buffer(ctx) == buffer
+      pane = active_window_id(ctx)
+      controller = hold_review_write(ctx, buffer, path)
+
+      try do
+        state = admit_resolved_ex(ctx, unquote(action))
+        assert {:split, _, _, _, _} = state.workspace.windows.tree
+        assert state.workspace.windows.active == pane
+        assert File.read!(path) == "after"
+        assert Buffer.dirty?(other)
+      after
+        send(controller, :continue_review_write)
+      end
+
+      wait_until(ctx, &match?({:leaf, _}, &1.workspace.windows.tree))
+      assert File.read!(path) == "before"
+      assert File.read!(other_path) == "other"
+      assert Buffer.content(other) == "pending other"
+      assert Buffer.dirty?(other)
+      refute_received {:shutdown, 0}
+    end
+  end
+
+  test "resolved :wqa waits for the held Reject then saves every dirty file before quitting",
+       %{tmp_dir: root} do
+    {ctx, buffer, path, other, other_path} = review_quit_buffers(root, :single)
+    controller = hold_review_write(ctx, buffer, path)
+
+    try do
+      state = admit_resolved_ex(ctx, :save_quit_all)
+      assert state.workspace.buffers.active == other
+      assert File.read!(path) == "after"
+      assert File.read!(other_path) == "other"
+      assert Buffer.dirty?(other)
+      refute_received {:shutdown, 0}
+    after
+      send(controller, :continue_review_write)
+    end
+
+    assert_receive {:shutdown, 0}
+    assert File.read!(path) == "before"
+    assert File.read!(other_path) == "pending other"
+    refute Buffer.dirty?(other)
+  end
+
+  defp review_quit_buffers(root, windows) do
+    dir = Path.join(root, "held-#{System.unique_integer([:positive])}")
+    File.mkdir!(dir)
+    path = Path.join(dir, "review.txt")
+    File.write!(path, "before")
+
+    buffer =
+      start_supervised!(
+        {Buffer, file_path: path, persistence_file_system: Minga.Buffer.ControllableFileSystem}
+      )
+
+    assert {:ok, 0} = Buffer.set_option(buffer, :auto_save_delay_ms, 0)
+
+    revision =
+      Minga.Buffer.FileMutation.revision("before", Buffer.version(buffer), {:buffer, path})
+
+    assert {:ok, _} =
+             Buffer.conditional_mutate(
+               buffer,
+               revision,
+               {:replace, "after"},
+               {:buffer, path},
+               {:minga, "held-quit", "edit"}
+             )
+
+    ctx = start_editor_with_buffer(buffer)
+    original_window = active_window_id(ctx)
+
+    if windows == :split do
+      send_ex_sync(ctx, "vsplit")
+
+      Call.replace_state(ctx.editor, fn state ->
+        other_window = Enum.find(Map.keys(state.workspace.windows.map), &(&1 != original_window))
+        MingaEditor.WindowFocus.focus(state, other_window)
+      end)
+    end
+
+    other_path = Path.join(dir, "other.txt")
+    File.write!(other_path, "other")
+    :ok = MingaEditor.open_file(ctx.editor, other_path)
+    other = active_buffer(ctx)
+    assert {:ok, 0} = Buffer.set_option(other, :auto_save_delay_ms, 0)
+    assert :ok = Buffer.insert_text(other, "pending ")
+
+    if windows == :split do
+      Call.replace_state(ctx.editor, &MingaEditor.WindowFocus.focus(&1, original_window))
+    end
+
+    {ctx, buffer, path, other, other_path}
+  end
+
+  defp hold_review_write(ctx, buffer, path) do
+    owner = self()
+
+    controller =
+      start_supervised!(
+        {Task,
+         fn ->
+           receive do
+             {:local_save_before_commit, ^buffer, _, ^path} = held ->
+               send(owner, held)
+
+               receive do
+                 :continue_review_write -> send(buffer, :continue_local_save_commit)
+               end
+
+               release_later_commits(buffer)
+           end
+         end}
+      )
+
+    assert {:ok, offer, _, 1} = Buffer.prepare_review(buffer, {:task, {:minga, "held-quit"}})
+
+    Call.replace_state(
+      buffer,
+      &put_in(&1.local_persistence.file_system_options, controller: controller)
+    )
+
+    Call.replace_state(ctx.editor, fn state ->
+      MingaEditor.Shell.Traditional.InFileReview.reject_blocker(state, buffer, offer, path)
+    end)
+
+    assert_receive {:local_save_before_commit, ^buffer, _, ^path}
+    controller
+  end
+
+  defp release_later_commits(buffer) do
+    receive do
+      {:local_save_before_commit, ^buffer, _, _} -> send(buffer, :continue_local_save_commit)
+    end
+
+    release_later_commits(buffer)
+  end
+
+  # The raw keys would be held before Ex resolves them, bypassing the command owner's admission.
+  defp admit_resolved_ex(ctx, action) do
+    :sys.replace_state(
+      ctx.editor,
+      fn state ->
+        MingaEditor.Commands.execute(state, {:execute_ex_command, {action, []}})
+      end,
+      1_000
+    )
+  end
+
   test "failed :wq keeps the window open and preserves the save notice" do
     ctx = start_editor("")
     send_ex_sync(ctx, "new")

@@ -14,6 +14,7 @@ defmodule MingaEditor.VimState.PendingKeep do
           | {:command, pid(), Minga.Mode.command()}
           | {:paste, pid(), String.t()}
           | {:clipboard, pid() | nil, tuple()}
+          | {:save_as, pid(), Path.t()}
 
   @enforce_keys [:id, :buffer, :count, :continuation, :repeat_revision, :input]
   defstruct @enforce_keys

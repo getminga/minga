@@ -130,6 +130,7 @@ defmodule MingaEditor do
 
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
+  alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
 
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
 
@@ -2251,6 +2252,17 @@ defmodule MingaEditor do
     {:noreply, maybe_render_effect_outcome(new_state, final_outcome)}
   end
 
+  def handle_info(:resume_review_operations, state) do
+    {:noreply, state |> InFileReview.resume_operations() |> Renderer.render_or_async()}
+  end
+
+  def handle_info({:review_writer_settled, relay, receipts}, state) when is_pid(relay) do
+    {:noreply,
+     state
+     |> TaskReviewWorkflow.writer_settled(relay, receipts)
+     |> Renderer.render_or_async()}
+  end
+
   def handle_info({:effect_result, scheduler, %Outcome{} = outcome}, state) do
     apply_current_scheduler_result(state, scheduler, outcome)
   end
@@ -2323,7 +2335,7 @@ defmodule MingaEditor do
   @spec local_request_response(state(), term()) :: {:handled, state()} | :unrelated
   defp local_request_response(state, message) do
     with :unrelated <- ordered_request_response(state, message),
-         :unrelated <- InFileReview.response(state, message),
+         :unrelated <- review_request_response(state, message),
          :unrelated <- Arrival.response(state, message),
          :unrelated <- TranscriptSync.response(state, message) |> render_handled(),
          :unrelated <- SubagentPeekSession.response(state, message) |> render_handled(),
@@ -2332,6 +2344,14 @@ defmodule MingaEditor do
          :unrelated <- ControlSessions.response(state, message),
          :unrelated <- SessionStart.response(state, message) |> render_handled() do
       SessionFollowUp.response(state, message) |> render_handled()
+    end
+  end
+
+  @spec review_request_response(state(), term()) :: {:handled, state()} | :unrelated
+  defp review_request_response(state, message) do
+    case InFileReview.response(state, message) do
+      {:handled, state} -> {:handled, drain_input(state)}
+      :unrelated -> :unrelated
     end
   end
 

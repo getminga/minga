@@ -20,6 +20,7 @@ defmodule MingaEditor.Effects.ExternalFormat do
   alias MingaEditor.Effects.Feedback, as: EffectFeedback
   alias MingaEditor.MessageLog
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.State.Operation
   @enforce_keys [:buffer, :identity, :formatter]
   defstruct [:buffer, :identity, :formatter, :continuation, :directory]
@@ -188,7 +189,7 @@ defmodule MingaEditor.Effects.ExternalFormat do
 
     with :ok <- admit_worker_owner(state, outcome.request.effect),
          :ok <- admit_worker_result(outcome.request.effect, result),
-         {:ok, committed_identity} <- replace_if_current(result) do
+         {:ok, committed_identity} <- replace_if_current(state, result) do
       operation = if outcome.request.effect.continuation, do: "Format on save", else: "Formatted"
       {path, _version, _sequence} = result.identity
       state = MessageLog.log_file(state, operation, "Formatted: #{result.file_name}", path)
@@ -221,8 +222,16 @@ defmodule MingaEditor.Effects.ExternalFormat do
     end
   end
 
-  defp replace_if_current(%ExternalFormatResult{} = result) do
-    Buffer.replace_content_if_snapshot(result.buffer, result.identity, result.content, :formatter)
+  defp replace_if_current(state, %ExternalFormatResult{} = result) do
+    if InFileReview.rejecting_buffer?(state, result.buffer),
+      do: {:error, :stale},
+      else:
+        Buffer.replace_content_if_snapshot(
+          result.buffer,
+          result.identity,
+          result.content,
+          :formatter
+        )
   catch
     :exit, _reason -> {:error, :not_alive}
   end

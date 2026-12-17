@@ -704,6 +704,82 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, "independent")
   end
 
+  test "canceling a running quickfix effect retains its exact writer until a definitive receipt",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "first")
+    path = Buffer.file_path(buffer)
+
+    state =
+      state
+      |> TaskReviewWorkflow.open_quickfix()
+      |> finish(:open_with_quickfix)
+      |> QuickfixDrawerWorkflow.close()
+
+    controller = self()
+
+    Minga.Test.Call.replace_state(buffer, fn state ->
+      put_in(state.local_persistence.file_system_options, controller: controller)
+    end)
+
+    deciding = QuickfixWorkflow.each(state, "Minga reject")
+    scheduler = state.effect_scheduler
+    assert_receive {:effect_lifecycle, %Outcome{request: %{id: id}, value: :running}}
+    assert_receive {:local_save_before_commit, ^buffer, _temp, ^path}
+
+    try do
+      assert :ok = EffectScheduler.cancel(scheduler, id)
+
+      assert_receive {:effect_result, ^scheduler,
+                      %Outcome{request: %{id: ^id}, value: {:canceled, _}} = canceled}
+
+      state = apply_candidate(deciding, canceled)
+      refute EffectScheduler.admitted?(scheduler, id)
+
+      # The originating Buffer is busy, not the picker or the editor's UI.
+      state = GuiActionHandler.dispatch(state, {:execute_command, "enter_eval"})
+      assert state.workspace.editing.mode == :eval
+      assert MingaEditor.Shell.Traditional.InFileReview.rejecting_buffer?(state, buffer)
+      assert File.read!(path) == @first
+
+      send(buffer, :continue_local_save_commit)
+      assert_receive {:review_writer_settled, owner, receipts}
+
+      state = TaskReviewWorkflow.writer_settled(state, owner, receipts)
+      refute MingaEditor.Shell.Traditional.InFileReview.rejecting_buffer?(state, buffer)
+      assert MessageStore.newest_matching(state.render.message_store, :info, path) != nil
+      assert File.read!(path) == @original
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+  end
+
+  test "a hidden task-review completion records the unconfirmed write by its admitted path once",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "first")
+    path = Buffer.file_path(buffer)
+
+    state =
+      state
+      |> TaskReviewWorkflow.open_quickfix()
+      |> finish(:open_with_quickfix)
+      |> QuickfixDrawerWorkflow.close()
+
+    Minga.Test.Call.replace_state(buffer, fn state ->
+      put_in(state.local_persistence.file_system_options, fail_at: :commit_receipt)
+    end)
+
+    deciding = QuickfixWorkflow.each(state, "Minga reject")
+    completed = candidate(deciding, :decide)
+    hidden = TabWorkflow.leave_to_home(deciding)
+    decided = apply_candidate(hidden, completed)
+
+    receipt = "Reject: #{path}. Could not confirm the write. Check the file before retrying."
+    source_rows = :gb_trees.values(decided.render.message_store.rows)
+    assert [%{text: ^receipt}] = Enum.filter(source_rows, &(&1.text == receipt))
+    refute Enum.any?(source_rows, &(&1.text == "Rejected Minga changes in #{path}."))
+    assert File.read!(path) == @original
+  end
+
   test "quickfix Reject reports a blocked unit and still writes the independent reversal",
        %{state: state, buffer: buffer} do
     change(buffer, @first, "first")
@@ -1433,6 +1509,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
          events_registry: ctx.events,
          options_server: ctx.options,
          swap_dir: Path.join(ctx.dir, "swap"),
+         persistence_file_system: Minga.Buffer.ControllableFileSystem,
          keep_observer: fn _, _ -> :unproven end},
         id: path
       )

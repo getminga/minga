@@ -12,6 +12,7 @@ defmodule MingaEditor.Input.TextCommit do
   alias MingaEditor.Input.Ordered
   alias MingaEditor.Input.Router
   alias MingaEditor.Renderer.TextInteractionIndex.Reader
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Workflow, as: ShellWorkflow
   alias MingaEditor.State
@@ -37,7 +38,8 @@ defmodule MingaEditor.Input.TextCommit do
     reader = state.render.text_interaction_reader
 
     if reader && is_pid(buffer) && FocusOwner.document_keyboard?(state) &&
-         FocusOwner.derive(state).window_id == window_id do
+         FocusOwner.derive(state).window_id == window_id &&
+         not InFileReview.rejecting_buffer?(state, buffer) do
       case Reader.source_revision(reader, window_id, presentation_id) do
         {:ok, {^buffer, version, sequence}} when is_integer(sequence) ->
           commit_to_source(state, buffer, version, sequence, text)

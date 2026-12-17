@@ -28,8 +28,10 @@ defmodule MingaEditor.State.Interaction do
           keystroke_history: KeystrokeHistory.t(),
           queued_input_edit: MingaEditor.Agent.QueuedInputEdit.edit() | nil,
           keep_requests: :gen_server.request_id_collection() | nil,
+          review_writers: %{optional(pid() | reference()) => %{pid() => Path.t()}},
+          held_review_operations: [{term(), (MingaEditor.State.t() -> MingaEditor.State.t())}],
           review_disk_changes: %{
-            optional(reference()) => [
+            optional(reference() | pid()) => [
               {String.t(), MingaEditor.FileWatcherHelpers.change_source()}
             ]
           },
@@ -53,6 +55,8 @@ defmodule MingaEditor.State.Interaction do
             keystroke_history: KeystrokeHistory.new(),
             queued_input_edit: nil,
             keep_requests: nil,
+            review_writers: %{},
+            held_review_operations: [],
             review_disk_changes: %{},
             quickfix: %Quickfix{}
 
@@ -122,10 +126,42 @@ defmodule MingaEditor.State.Interaction do
   def put_keep_requests(%__MODULE__{} = interaction, requests),
     do: %{interaction | keep_requests: requests}
 
+  @doc "Records the exact files whose review writes the owner may still settle."
+  @spec reserve_review_writer(t(), reference() | pid(), %{pid() => Path.t()}) :: t()
+  def reserve_review_writer(%__MODULE__{review_writers: writers} = interaction, owner, files),
+    do: %{interaction | review_writers: Map.put(writers, owner, files)}
+
+  @doc "Releases only the confirmed review owner and takes its queued disk notifications."
+  @spec settle_review_writer(t(), reference() | pid()) :: {list(), t()}
+  def settle_review_writer(%__MODULE__{review_writers: writers} = interaction, owner) do
+    interaction
+    |> Map.put(:review_writers, Map.delete(writers, owner))
+    |> take_review_disk_changes(owner)
+  end
+
+  @doc "Coalesces repeated operation keys while their review write is held."
+  @spec hold_review_operation(t(), term(), (MingaEditor.State.t() -> MingaEditor.State.t())) ::
+          t()
+  def hold_review_operation(
+        %__MODULE__{held_review_operations: operations} = interaction,
+        key,
+        resume
+      ) do
+    if List.keymember?(operations, key, 0),
+      do: interaction,
+      else: %{interaction | held_review_operations: [{key, resume} | operations]}
+  end
+
+  @doc "Returns the operations in the order admitted by the Editor."
+  @spec take_review_operations(t()) ::
+          {[{term(), (MingaEditor.State.t() -> MingaEditor.State.t())}], t()}
+  def take_review_operations(%__MODULE__{held_review_operations: operations} = interaction),
+    do: {Enum.reverse(operations), %{interaction | held_review_operations: []}}
+
   @doc "Holds a disk notification until the exact Reject request releases its Buffer."
   @spec defer_review_disk_change(
           t(),
-          reference(),
+          reference() | pid(),
           String.t(),
           MingaEditor.FileWatcherHelpers.change_source()
         ) :: t()
@@ -139,9 +175,8 @@ defmodule MingaEditor.State.Interaction do
     }
   end
 
-  @doc "Takes disk notifications in arrival order after their exact write settles."
-  @spec take_review_disk_changes(t(), reference()) :: {list(), t()}
-  def take_review_disk_changes(%__MODULE__{review_disk_changes: changes} = interaction, id) do
+  @spec take_review_disk_changes(t(), reference() | pid()) :: {list(), t()}
+  defp take_review_disk_changes(%__MODULE__{review_disk_changes: changes} = interaction, id) do
     case Map.pop(changes, id) do
       {nil, _} -> {[], interaction}
       {events, rest} -> {Enum.reverse(events), %{interaction | review_disk_changes: rest}}

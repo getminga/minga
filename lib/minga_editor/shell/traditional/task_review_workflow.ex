@@ -38,7 +38,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.ReviewWriteRelay
   alias MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
   alias MingaEditor.State
@@ -69,7 +71,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @typep decision_job ::
            {Buffer.t(), BufferProcess.review_target()}
            | {:at, Buffer.t(), Path.t(), Minga.Buffer.UndoHistory.review_location()}
-           | {:listed, Buffer.t(), Path.t(), nonempty_list(BufferProcess.review_target())}
+           | {:listed, Buffer.t(), Path.t(),
+              {:ok, BufferProcess.review_target()} | {:error, :stale_review}}
   @typep failed_file :: Path.t() | Buffer.t()
   @typep action ::
            :open
@@ -100,6 +103,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           project_root: String.t() | nil,
           file_options: keyword(),
           action: action(),
+          writer: pid() | nil,
           deferred_open:
             {reference(), Minga.RenderModel.UI.FocusOwner.t(), atom(), Window.Content.t() | nil}
             | nil
@@ -134,6 +138,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     project_root: nil,
     origin: :manual,
     action: :open,
+    writer: nil,
     deferred_open: nil
   ]
 
@@ -1425,7 +1430,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     |> Enum.chunk_by(fn {_, _, {:review_unit, buffer, _, _}} -> buffer end)
     |> Enum.map(fn [{path, _, {:review_unit, buffer, _, _}} | _] = rows ->
       targets = for {_, _, {:review_unit, _, _, target}} <- rows, do: target
-      {:listed, buffer, path, targets}
+      {:listed, buffer, path, BufferProcess.combine_review_targets(targets)}
     end)
   end
 
@@ -1736,12 +1741,124 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     do: failure(state, :scheduler_unavailable)
 
   defp schedule(%State{effect_scheduler: scheduler} = state, effect) do
-    request = request(effect)
-
-    case EffectScheduler.schedule(scheduler, request) do
-      {:ok, _, _} -> state
+    case reserve_reject_writer(state, effect) do
+      {:ok, state, effect} -> admit_effect(state, scheduler, effect)
       {:error, reason} -> failure(state, reason)
     end
+  end
+
+  @spec admit_effect(State.t(), EffectScheduler.server(), t()) :: State.t()
+  defp admit_effect(state, scheduler, effect) do
+    case EffectScheduler.schedule(scheduler, request(effect)) do
+      {:ok, _, _} -> state
+      {:error, reason} -> failure(close_reject_writer(state, effect, :reported), reason)
+    end
+  end
+
+  @spec reserve_reject_writer(State.t(), t()) :: {:ok, State.t(), t()} | {:error, term()}
+  defp reserve_reject_writer(state, %{action: {:decide, _, :reject, jobs}} = effect) do
+    writes = Enum.flat_map(jobs, &admitted_write/1)
+
+    case writes do
+      [] -> {:ok, state, effect}
+      _ -> start_reject_writer(state, effect, jobs, writes)
+    end
+  end
+
+  defp reserve_reject_writer(state, effect), do: {:ok, state, effect}
+
+  @spec admitted_write(decision_job()) :: [ReviewWriteRelay.write()]
+  defp admitted_write({buffer, target}), do: [{buffer, target, :reject_preserving_cursor}]
+
+  defp admitted_write({:listed, buffer, _, {:ok, target}}), do: [{buffer, target, :reject_listed}]
+  defp admitted_write({:listed, _, _, {:error, :stale_review}}), do: []
+
+  @spec start_reject_writer(State.t(), t(), [decision_job()], [ReviewWriteRelay.write()]) ::
+          {:ok, State.t(), t()} | {:error, term()}
+  defp start_reject_writer(state, effect, jobs, writes) do
+    if Enum.any?(writes, fn {buffer, _, _} -> InFileReview.rejecting_buffer?(state, buffer) end) do
+      {:error, :review_write_pending}
+    else
+      supervisor = EffectScheduler.task_supervisor(state.effect_scheduler)
+
+      with {:ok, relay} <- ReviewWriteRelay.start(supervisor, effect.editor, writes) do
+        files = admitted_file_paths(effect, jobs, writes)
+        {:ok, State.reserve_review_writer(state, relay, files), %{effect | writer: relay}}
+      end
+    end
+  end
+
+  @spec admitted_file_paths(t(), [decision_job()], [ReviewWriteRelay.write()]) :: %{
+          pid() => Path.t()
+        }
+  defp admitted_file_paths(effect, jobs, writes) do
+    paths =
+      Enum.reduce(jobs, review_paths(effect), fn
+        {:listed, buffer, path, _}, paths -> Map.put(paths, buffer, path)
+        _selected, paths -> paths
+      end)
+
+    for {buffer, _, _} <- writes, into: %{}, do: {buffer, Map.fetch!(paths, buffer)}
+  end
+
+  @spec close_reject_writer(State.t(), t(), :reported | :unconfirmed) :: State.t()
+  defp close_reject_writer(state, %{writer: nil}, _status), do: state
+
+  defp close_reject_writer(state, %{writer: relay}, status) do
+    if Map.has_key?(state.interaction.review_writers, relay) do
+      case ReviewWriteRelay.close(relay) do
+        {:released, receipts} when status == :unconfirmed ->
+          writer_settled(state, relay, receipts)
+
+        {:released, _receipts} ->
+          InFileReview.settle_writer(state, relay)
+
+        :draining ->
+          state
+      end
+    else
+      state
+    end
+  end
+
+  @doc "Records late exact Reject outcomes after the scheduler retired their effect."
+  @spec writer_settled(State.t(), pid(), [ReviewWriteRelay.receipt()]) :: State.t()
+  def writer_settled(state, relay, receipts) do
+    case Map.fetch(state.interaction.review_writers, relay) do
+      {:ok, files} ->
+        state =
+          Enum.reduce(receipts, state, fn {buffer, result}, current ->
+            late_reject_message(current, Map.fetch!(files, buffer), result)
+          end)
+
+        InFileReview.settle_writer(state, relay)
+
+      :error ->
+        state
+    end
+  end
+
+  @spec late_reject_message(State.t(), Path.t(), term()) :: State.t()
+  defp late_reject_message(state, path, result) do
+    state =
+      case result do
+        {:ok, [_ | _]} ->
+          MessageLog.append_to_store(state, "Rejected Minga changes in #{path}.", :info)
+
+        {:listed, [_ | _], _} ->
+          MessageLog.append_to_store(state, "Rejected Minga changes in #{path}.", :info)
+
+        _ ->
+          state
+      end
+
+    Enum.reduce(decision_refusals(result), state, fn refusal, current ->
+      MessageLog.append_to_store(
+        current,
+        "Reject: #{path}. #{decision_failure_reason(refusal)}",
+        :warning
+      )
+    end)
   end
 
   @spec schedule_open(State.t(), t()) :: State.t()
@@ -1902,16 +2019,20 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   def run(%__MODULE__{action: {:diff, _, entry}}), do: preview_entry(entry)
 
   def run(%__MODULE__{action: {:decide, _, decision, jobs}} = effect) do
-    paths = Map.new(effect.review.pending, fn {{buffer, _}, path, _, _, _} -> {buffer, path} end)
+    paths = review_paths(effect)
 
     failures =
       for job <- jobs,
-          {file, refusals} = decide_job(job, decision, paths),
+          {file, refusals} = decide_job(job, decision, paths, effect.writer),
           refusal <- refusals,
           do: {file, refusal}
 
     {:ok, {:decided, inventory(effect), failures}}
   end
+
+  @spec review_paths(t()) :: %{pid() => Path.t()}
+  defp review_paths(effect),
+    do: Map.new(effect.review.pending, fn {{buffer, _}, path, _, _, _} -> {buffer, path} end)
 
   @spec select_anchor_change(TaskReview.t(), Buffer.t()) :: TaskReview.t()
   defp select_anchor_change(review, buffer) do
@@ -1932,12 +2053,17 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
-  @spec decide_job(decision_job(), TaskReview.decision(), %{optional(Buffer.t()) => Path.t()}) ::
+  @spec decide_job(
+          decision_job(),
+          TaskReview.decision(),
+          %{optional(Buffer.t()) => Path.t()},
+          pid() | nil
+        ) ::
           {failed_file(), [term()]}
-  defp decide_job({:at, buffer, path, unit}, decision, _paths) do
+  defp decide_job({:at, buffer, path, unit}, decision, _paths, writer) do
     result =
       case Buffer.prepare_review(buffer, {:review_unit, unit}) do
-        {:ok, target, _, _} -> decide_buffer(buffer, target, decision)
+        {:ok, target, _, _} -> decide_buffer(buffer, target, decision, writer)
         _ -> {:error, :stale_review}
       end
 
@@ -1946,17 +2072,18 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     :exit, reason -> {path, [{:buffer_unavailable, reason}]}
   end
 
-  defp decide_job({:listed, buffer, path, targets}, :reject, _paths) do
+  defp decide_job({:listed, buffer, path, target}, :reject, _paths, writer) do
     result =
-      with {:ok, target} <- BufferProcess.combine_review_targets(targets),
-           do: decide_buffer(buffer, target, :reject_listed)
+      with {:ok, target} <- target,
+           do: decide_buffer(buffer, target, :reject_listed, writer)
 
     {path, decision_refusals(result)}
   end
 
-  defp decide_job({buffer, target}, decision, paths),
+  defp decide_job({buffer, target}, decision, paths, writer),
     do:
-      {Map.get(paths, buffer, buffer), decision_refusals(decide_buffer(buffer, target, decision))}
+      {Map.get(paths, buffer, buffer),
+       decision_refusals(decide_buffer(buffer, target, decision, writer))}
 
   @spec decision_refusals(term()) :: [term()]
   defp decision_refusals(:ok), do: []
@@ -1967,13 +2094,14 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec decide_buffer(
           Buffer.t(),
           BufferProcess.review_target(),
-          TaskReview.decision() | :reject_listed
+          TaskReview.decision() | :reject_listed,
+          pid() | nil
         ) :: term()
-  defp decide_buffer(buffer, target, decision) do
+  defp decide_buffer(buffer, target, decision, writer) do
     case decision do
       :keep -> Buffer.decide_review(buffer, target, :keep)
-      :reject -> Buffer.reject_from_review_buffer(buffer, target, :reject_preserving_cursor)
-      :reject_listed -> Buffer.reject_from_review_buffer(buffer, target, :reject_listed)
+      :reject -> ReviewWriteRelay.reject(writer, {buffer, target, :reject_preserving_cursor})
+      :reject_listed -> ReviewWriteRelay.reject(writer, {buffer, target, :reject_listed})
     end
   catch
     :exit, {:timeout, _details} -> :decision_unresolved
@@ -2100,12 +2228,15 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       do: apply_source_projection(state, outcome, effect)
 
   def apply(state, %Outcome{request: %Request{effect: effect}} = outcome) do
+    current? = current?(state, effect)
+    state = close_terminal_writer(state, effect, outcome, current?)
+
     if Outcome.terminal?(outcome) and effect.tab == tab(state) and
          (waiting_open?(state) or refresh_needed?(state)) do
       send(self(), {:retry_task_review_refresh, effect.tab})
     end
 
-    if current?(state, effect) do
+    if current? do
       case outcome.value do
         {:completed, result} -> apply_completed(state, outcome, effect, result)
         {:failed, :timeout} -> timeout(clear_open(state, effect), outcome, effect)
@@ -2120,6 +2251,16 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
       {state, Outcome.stale(outcome, :review_context_changed)}
     end
+  end
+
+  @spec close_terminal_writer(State.t(), t(), Outcome.t(), boolean()) :: State.t()
+  defp close_terminal_writer(state, effect, %Outcome{value: {:completed, _}}, true),
+    do: close_reject_writer(state, effect, :reported)
+
+  defp close_terminal_writer(state, effect, outcome, _current?) do
+    if Outcome.terminal?(outcome),
+      do: close_reject_writer(state, effect, :unconfirmed),
+      else: state
   end
 
   @spec reconcile_hidden_decision(State.t(), t(), Outcome.value()) :: State.t()
@@ -2965,6 +3106,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp tab(state), do: Runtime.state(state.shell_runtime).tab_bar.active_id
 
   @spec failure(State.t(), term()) :: State.t()
+  defp failure(state, :review_write_pending),
+    do: NoticeWorkflow.publish(state, "A review decision is still pending for one of these files")
+
   defp failure(state, :no_pending_change_in_file),
     do: NoticeWorkflow.publish(state, "That file has no pending changes for this task.")
 
