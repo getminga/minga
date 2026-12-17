@@ -3,19 +3,36 @@ defmodule Minga.Buffer.CancellationGate do
   Lock-free cancellation gates checked synchronously by buffer mutations and retries.
 
   Turn stop (`Cmd-.`) and reject-save confirmation (`SPC a d` `y` and `SPC a u` `y`) must stop edits immediately when the user acts, before asynchronous `Session` or `Buffer` mailbox round-trips complete. Each active turn gets a shared `:atomics` flag in ETS that callers flip at press time, and each active reject-save registers a token in a bag table for `{buffer_pid, task_id}` until the save-reject decision finishes.
+
+  A successful review-buffer reject seals the canonical file for the durable task ID, independently of any buffer or turn lifetime.
   """
 
   alias Minga.Buffer.Author
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.FileMutation.Admission
+  alias Minga.Buffer.Persistence.Backing
+  alias Minga.Core.FileIdentity
+  alias Minga.Project.Root
 
   require Author
 
   @turn_table :minga_cancellation_turns
   @reject_table :minga_cancellation_rejects
+  @review_reject_table :minga_cancellation_review_rejects
+  @review_move_table :minga_cancellation_review_moves
+  @path_admission Minga.Buffer.PathAdmission
 
   @type turn_target :: {String.t(), String.t()}
   @type reject_token :: {pid(), [Author.id()], reference()}
+  @type review_file :: String.t() | {node(), String.t()}
+  @typep review_fence :: {Author.id(), review_file(), FileIdentity.t() | nil}
+  @typep move_key :: {String.t(), reference()}
+  @typep pending_move ::
+           {move_key(), String.t(), [review_fence()], FileIdentity.t() | :directory, boolean()}
+  @typep file_move :: {String.t(), String.t(), [review_fence()]}
+  @typep rename_method :: (String.t(), String.t() -> :ok | {:error, term()})
+  @typep move_proof :: :same_object | :same_entry | :unverified
+  @typep review_path_identity :: FileIdentity.t() | {:missing, FileIdentity.t(), String.t()}
 
   @doc "Ensures the cancellation gate ETS tables exist."
   @spec init() :: :ok
@@ -36,8 +53,486 @@ defmodule Minga.Buffer.CancellationGate do
       {:write_concurrency, true}
     ])
 
+    ensure_table(@review_reject_table, [
+      :named_table,
+      :public,
+      :bag,
+      {:read_concurrency, true},
+      {:write_concurrency, true}
+    ])
+
+    ensure_table(@review_move_table, [
+      :named_table,
+      :public,
+      :ordered_set,
+      {:read_concurrency, true},
+      {:write_concurrency, true}
+    ])
+
     :ok
   end
+
+  @doc "Seals a successfully rejected file against further writes from exactly these tasks."
+  @spec seal_review_reject(review_file(), Backing.t() | nil, [Author.id()]) :: :ok
+  def seal_review_reject(file, backing, tasks) do
+    identity = Backing.identity(backing)
+    :ets.insert(@review_reject_table, Enum.map(tasks, &{&1, file, identity}))
+    :ok
+  end
+
+  @doc "Moves a local entry, guarding its fenced destinations before the rename becomes visible."
+  @spec rename_local_entry(String.t(), String.t(), rename_method()) :: :ok | {:error, term()}
+  def rename_local_entry(source, destination, rename \\ &File.rename/2) do
+    # The operation owns its reservations until the syscall result is settled,
+    # even if the editor or its effect worker goes away in the meantime.
+    caller = self()
+    token = make_ref()
+
+    {worker, monitor} =
+      spawn_monitor(fn ->
+        result = reserve_review_move(source, destination, rename, token)
+        send(caller, {token, result})
+      end)
+
+    receive do
+      {^token, result} ->
+        Process.demonitor(monitor, [:flush])
+        result
+
+      {:DOWN, ^monitor, :process, ^worker, reason} ->
+        exit(reason)
+    end
+  end
+
+  @doc "Holds a specific file against overlapping review moves until its reject has installed."
+  @spec with_review_commit(String.t(), (-> result)) :: result | {:error, :review_move_in_progress}
+        when result: term()
+  def with_review_commit(file, action) do
+    case with_path_keys([{:review_commit, file}], fn -> commit_unless_moving(file, action) end) do
+      {:error, :destination_open} -> {:error, :review_move_in_progress}
+      result -> result
+    end
+  end
+
+  @spec commit_unless_moving(String.t(), (-> result)) ::
+          result | {:error, :review_move_in_progress}
+        when result: term()
+  defp commit_unless_moving(file, action) do
+    if review_move_covers?(file), do: {:error, :review_move_in_progress}, else: action.()
+  end
+
+  @spec reserve_review_move(String.t(), String.t(), rename_method(), reference()) ::
+          :ok | {:error, term()}
+  defp reserve_review_move(source, destination, rename, token) do
+    with {:ok, to} <- Root.canonical_path(destination, allow_missing: true),
+         {:ok, %File.Stat{type: type}} <- File.lstat(source),
+         {:ok, from} <- review_move_source(source, type) do
+      keys = Enum.uniq([to, {:review_move, from}, {:review_move, to}])
+
+      with_path_keys(keys, fn ->
+        finish_reserved_move(source, destination, rename, token, {from, to, type})
+      end)
+    end
+  end
+
+  @spec finish_reserved_move(
+          String.t(),
+          String.t(),
+          rename_method(),
+          reference(),
+          {String.t(), String.t(), atom()}
+        ) :: :ok | {:error, term()}
+  defp finish_reserved_move(source, destination, rename, token, {from, to, type}) do
+    if review_move_conflict?(from, to) do
+      {:error, :review_move_in_progress}
+    else
+      # A previous review could have replaced the inode before we acquired
+      # the scopes. Take both the backing evidence and fence rows under them.
+      with :ok <- unoccupied_move_destination(destination),
+           {:ok, ^to} <- Root.canonical_path(destination, allow_missing: true),
+           {:ok, %File.Stat{type: ^type} = stat} <- File.lstat(source),
+           {:ok, ^from} <- review_move_source(source, type) do
+        identity = FileIdentity.from_stat(stat)
+        moves = review_moves(type, from, to, identity)
+        install_review_move({source, destination, to}, rename, identity, moves, token)
+      else
+        {:error, _reason} = error -> error
+        _changed -> {:error, :review_move_in_progress}
+      end
+    end
+  end
+
+  @spec unoccupied_move_destination(String.t()) ::
+          :ok | {:error, {:destination_exists, String.t()}}
+  defp unoccupied_move_destination(destination) do
+    case File.lstat(destination) do
+      {:error, :enoent} -> :ok
+      _existing_or_unverified -> {:error, {:destination_exists, destination}}
+    end
+  end
+
+  @spec review_move_source(String.t(), atom()) :: {:ok, String.t()} | {:error, term()}
+  defp review_move_source(source, :symlink), do: {:ok, Path.expand(source)}
+  defp review_move_source(source, _type), do: Root.canonical_path(source)
+
+  @spec with_path_keys([String.t() | {atom(), String.t()}], (-> result)) ::
+          result | {:error, :destination_open}
+        when result: term()
+  defp with_path_keys([], action), do: action.()
+
+  defp with_path_keys([key | rest], action) do
+    case Registry.register(@path_admission, key, nil) do
+      {:ok, _owner} ->
+        try do
+          with_path_keys(rest, action)
+        after
+          Registry.unregister(@path_admission, key)
+        end
+
+      {:error, {:already_registered, _pid}} ->
+        {:error, :destination_open}
+    end
+  end
+
+  @spec review_move_covers?(String.t()) :: boolean()
+  defp review_move_covers?(file) do
+    @path_admission
+    |> Registry.select([{{{:review_move, :"$1"}, :_, :_}, [], [:"$1"]}])
+    |> Enum.any?(&under_review_path?(file, &1))
+  end
+
+  @spec review_move_conflict?(String.t(), String.t()) :: boolean()
+  defp review_move_conflict?(from, to) do
+    owner = self()
+
+    @path_admission
+    |> Registry.select([{{{:"$1", :"$2"}, :"$3", :_}, [], [{{:"$1", :"$2", :"$3"}}]}])
+    |> Enum.any?(fn
+      {:review_commit, file, _pid} ->
+        under_review_path?(file, from) or under_review_path?(file, to)
+
+      {:review_move, path, pid} when pid != owner ->
+        paths_overlap?(from, path) or paths_overlap?(to, path)
+
+      _own_move ->
+        false
+    end)
+  end
+
+  @spec paths_overlap?(String.t(), String.t()) :: boolean()
+  defp paths_overlap?(left, right),
+    do: under_review_path?(left, right) or under_review_path?(right, left)
+
+  @spec under_review_path?(String.t(), String.t()) :: boolean()
+  defp under_review_path?(path, root), do: relative_review_path(path, root) != nil
+
+  @spec relative_review_path(String.t(), String.t()) :: String.t() | nil
+  defp relative_review_path(path, root) do
+    case Path.relative_to(path, root) do
+      ^path ->
+        # Canonical symlink resolution preserves spelling on case-insensitive
+        # volumes. Match the ancestor at the same depth by its actual identity.
+        case current_file_identity(root) do
+          nil -> nil
+          identity -> relative_to_alias(path, root, identity)
+        end
+
+      relative ->
+        relative
+    end
+  end
+
+  @spec relative_to_alias(String.t(), String.t(), FileIdentity.t()) :: String.t() | nil
+  defp relative_to_alias(path, root, identity) do
+    depth = length(Path.split(root))
+    {ancestor, suffix} = path |> Path.split() |> Enum.split(depth)
+
+    if length(ancestor) == depth and current_file_identity(Path.join(ancestor)) == identity do
+      case suffix do
+        [] -> "."
+        parts -> Path.join(parts)
+      end
+    end
+  end
+
+  @spec review_moves(atom(), String.t(), String.t(), FileIdentity.t()) :: [file_move()]
+  defp review_moves(:regular, from, to, identity) do
+    named = :ets.match_object(@review_reject_table, {:_, from, :_})
+
+    aliases =
+      for path <- local_review_fence_paths(),
+          path != from,
+          current_file_identity(path) == identity,
+          entry <- :ets.match_object(@review_reject_table, {:_, path, :_}),
+          do: entry
+
+    case named ++ aliases do
+      [] -> []
+      entries -> [{from, to, entries}]
+    end
+  end
+
+  defp review_moves(:directory, from, to, _identity) do
+    for path <- local_review_fence_paths(),
+        relative when relative not in [nil, "."] <- [relative_review_path(path, from)],
+        Root.canonical_path(path, allow_missing: true) == {:ok, path} do
+      {path, Path.join(to, relative), :ets.match_object(@review_reject_table, {:_, path, :_})}
+    end
+  end
+
+  # Moving a symlink moves the link, not the reviewed backing.
+  defp review_moves(_type, _from, _to, _identity), do: []
+
+  @spec local_review_fence_paths() :: [String.t()]
+  defp local_review_fence_paths do
+    @review_reject_table
+    |> :ets.select([{{:_, :"$1", :_}, [{:is_binary, :"$1"}], [:"$1"]}])
+    |> Enum.uniq()
+  end
+
+  @spec install_review_move(
+          {String.t(), String.t(), String.t()},
+          rename_method(),
+          FileIdentity.t(),
+          [file_move()],
+          reference()
+        ) :: :ok | {:error, term()}
+  defp install_review_move({source, destination, _canonical}, rename, _identity, [], _token),
+    do: rename.(source, destination)
+
+  defp install_review_move({source, destination, canonical}, rename, identity, moves, token) do
+    witness = if elem(identity, 3) == :directory, do: :directory, else: identity
+
+    pending =
+      for {from, to, entries} <- moves, do: {{to, token}, from, entries, witness, false}
+
+    :ets.insert(@review_move_table, pending)
+
+    try do
+      with :ok <- rename.(source, destination) do
+        proof = review_move_proof(destination, canonical, identity, pending)
+        Enum.each(pending, &commit_review_move(&1, proof))
+      end
+    after
+      Enum.each(pending, &:ets.delete(@review_move_table, elem(&1, 0)))
+    end
+  end
+
+  @spec review_move_proof(String.t(), String.t(), FileIdentity.t(), [pending_move()]) ::
+          move_proof()
+  defp review_move_proof(destination, canonical, identity, pending) do
+    if Root.canonical_path(destination, allow_missing: true) == {:ok, canonical},
+      do: installed_move_proof(canonical, identity, pending),
+      else: :unverified
+  end
+
+  @spec installed_move_proof(String.t(), FileIdentity.t(), [pending_move()]) :: move_proof()
+  defp installed_move_proof(destination, identity, pending) do
+    proof =
+      case File.lstat(destination) do
+        {:ok, stat} -> observed_move_proof(stat, identity)
+        {:error, _reason} -> :unverified
+      end
+
+    if proof == :same_object or
+         Enum.any?(pending, &:ets.lookup_element(@review_move_table, elem(&1, 0), 5)),
+       do: :same_object,
+       else: proof
+  end
+
+  @spec observed_move_proof(File.Stat.t(), FileIdentity.t()) :: move_proof()
+  defp observed_move_proof(stat, identity) do
+    cond do
+      FileIdentity.from_stat(stat) == identity -> :same_object
+      stat.type == :regular and elem(identity, 3) == :regular -> :same_entry
+      true -> :unverified
+    end
+  end
+
+  @spec commit_review_move(pending_move(), move_proof()) :: :ok
+  defp commit_review_move(_move, :unverified), do: :ok
+
+  defp commit_review_move({{destination, _token}, source, entries, _expected, _observed?}, proof) do
+    # A confirmed rename moves a logical file name even when another task
+    # atomically replaced its regular-file inode before the syscall.
+    entries =
+      if proof == :same_entry, do: Enum.filter(entries, &(elem(&1, 1) == source)), else: entries
+
+    if Root.canonical_path(destination, allow_missing: true) == {:ok, destination} do
+      current = current_file_identity(destination)
+
+      :ets.insert(
+        @review_reject_table,
+        Enum.map(entries, fn {task, _, _} -> {task, destination, current} end)
+      )
+
+      Enum.each(entries, &retire_moved_fence(&1, source))
+    end
+
+    :ok
+  end
+
+  @spec retire_moved_fence(review_fence(), String.t()) :: :ok
+  defp retire_moved_fence({_, path, _} = entry, source) do
+    if path == source or File.stat(path) == {:error, :enoent},
+      do: :ets.delete_object(@review_reject_table, entry)
+
+    :ok
+  end
+
+  @doc "Carries the old file's fences through a same-object editor rename, not a Save As."
+  @spec relocate_review_rejects(Backing.t() | nil, Backing.t() | nil) :: :ok
+  def relocate_review_rejects({{old, _}, _} = before, {{new, _}, _} = moved) when old != new do
+    identity = Backing.identity(before)
+    named = :ets.match_object(@review_reject_table, {:_, old, :_})
+    aliases = :ets.match_object(@review_reject_table, {:_, :_, identity})
+
+    entries =
+      named ++
+        Enum.filter(aliases, fn {_, path, _} ->
+          path != old and File.stat(path) == {:error, :enoent}
+        end)
+
+    new_identity = Backing.identity(moved)
+
+    :ets.insert(
+      @review_reject_table,
+      Enum.map(entries, fn {task, _, _} ->
+        {task, new, new_identity}
+      end)
+    )
+
+    Enum.each(entries, &:ets.delete_object(@review_reject_table, &1))
+    :ok
+  end
+
+  def relocate_review_rejects(_before, _unproven), do: :ok
+
+  @doc "Refuses a write when its task was rejected in this file."
+  @spec check_review_write(review_file(), EditSource.undo_source()) :: :ok | {:error, :stopped}
+  def check_review_write(file, {:minga, task, _step}),
+    do: check_review_fences(file, task, :ets.lookup(@review_reject_table, task))
+
+  def check_review_write(_file, _source), do: :ok
+
+  @spec pending_review_move?(review_file(), Author.id()) :: boolean()
+  defp pending_review_move?(file, task) when is_binary(file) do
+    case :ets.first(@review_move_table) do
+      :"$end_of_table" ->
+        false
+
+      _active ->
+        Enum.any?(pending_moves_for(file), &pending_move_blocks?(&1, task))
+    end
+  end
+
+  defp pending_review_move?(_remote, _task), do: false
+
+  @spec pending_move_blocks?(pending_move(), Author.id()) :: boolean()
+  defp pending_move_blocks?({_, _, entries, _, _} = move, task) do
+    if Enum.any?(entries, &(elem(&1, 0) == task)) do
+      true
+    else
+      observe_before_unrelated_write(move)
+      false
+    end
+  end
+
+  @spec pending_moves_for(String.t()) :: [pending_move()]
+  defp pending_moves_for(file) do
+    case :ets.match_object(@review_move_table, {{file, :_}, :_, :_, :_, :_}) do
+      [] -> pending_alias_moves(review_path_identity(file))
+      matches -> matches
+    end
+  end
+
+  @spec pending_alias_moves(review_path_identity() | nil) :: [pending_move()]
+  defp pending_alias_moves(nil), do: []
+
+  defp pending_alias_moves(identity) do
+    Enum.filter(:ets.tab2list(@review_move_table), fn {{path, _}, _, _, _, _} ->
+      review_path_identity(path) == identity
+    end)
+  end
+
+  @spec observe_before_unrelated_write(pending_move()) :: :ok
+  defp observe_before_unrelated_write({{file, _} = key, source, _entries, identity, false})
+       when identity != :directory do
+    # A regular write can replace the destination inode. Preserve proof of the
+    # move before that write installs, without stopping the unrelated task.
+    if current_file_identity(file) == identity and current_file_identity(source) != identity,
+      do: :ets.update_element(@review_move_table, key, {5, true})
+
+    :ok
+  end
+
+  defp observe_before_unrelated_write(_move), do: :ok
+
+  @spec check_review_fences(review_file(), Author.id(), [review_fence()]) ::
+          :ok | {:error, :stopped}
+  defp check_review_fences(file, task, entries) do
+    cond do
+      Enum.any?(entries, &(elem(&1, 1) == file)) -> {:error, :stopped}
+      entries != [] and review_alias?(file, entries) -> {:error, :stopped}
+      true -> confirm_review_fences(file, task, entries)
+    end
+  end
+
+  @spec confirm_review_fences(review_file(), Author.id(), [review_fence()]) ::
+          :ok | {:error, :stopped}
+  defp confirm_review_fences(file, task, entries) do
+    # The old alias can disappear while it is being checked. Revisit a negative
+    # result against pending names, or against permanent rows if they changed.
+    if pending_review_move?(file, task) do
+      {:error, :stopped}
+    else
+      case :ets.lookup(@review_reject_table, task) do
+        ^entries -> :ok
+        current -> check_review_fences(file, task, current)
+      end
+    end
+  end
+
+  @spec review_alias?(review_file(), [review_fence()]) ::
+          boolean()
+  defp review_alias?(file, entries) do
+    case review_path_identity(file) do
+      nil ->
+        false
+
+      identity ->
+        Enum.any?(entries, fn {_, path, _} -> review_path_identity(path) == identity end)
+    end
+  end
+
+  @spec review_path_identity(review_file()) :: review_path_identity() | nil
+  defp review_path_identity(path) when is_binary(path) do
+    case File.stat(path) do
+      {:ok, stat} -> FileIdentity.from_stat(stat)
+      {:error, :enoent} -> missing_review_path_identity(path)
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp review_path_identity(_remote), do: nil
+
+  @spec missing_review_path_identity(String.t()) :: review_path_identity() | nil
+  defp missing_review_path_identity(path) do
+    case current_file_identity(Path.dirname(path)) do
+      {_, _, _, :directory} = parent -> {:missing, parent, Path.basename(path)}
+      _unobserved -> nil
+    end
+  end
+
+  @spec current_file_identity(review_file()) :: FileIdentity.t() | nil
+  defp current_file_identity(path) when is_binary(path) do
+    case File.stat(path) do
+      {:ok, stat} -> FileIdentity.from_stat(stat)
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp current_file_identity(_remote), do: nil
 
   @doc "Synchronizes ETS turn-gate entries for a session's active turn target transition."
   @spec sync_turn(pid(), String.t(), turn_target() | nil, turn_target() | nil) ::

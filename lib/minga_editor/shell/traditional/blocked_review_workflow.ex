@@ -147,7 +147,7 @@ defmodule MingaEditor.Shell.Traditional.BlockedReviewWorkflow do
       :reject ->
         NoticeWorkflow.publish(
           state,
-          decision_message(Buffer.decide_review(buffer, target, :reject))
+          decision_message(Buffer.reject_from_review_buffer(buffer, target, :reject))
         )
     end
   catch
@@ -175,15 +175,21 @@ defmodule MingaEditor.Shell.Traditional.BlockedReviewWorkflow do
   @spec decision_message(
           {:ok, [UndoHistory.rejected_unit()]}
           | UndoHistory.blocked()
-          | {:error, Buffer.Process.review_error()}
+          | {:error, term()}
         ) :: String.t()
   defp decision_message({:ok, _receipts}), do: "Rejected the blocking Minga change"
 
   defp decision_message({:blocked, {:overlaps, key}}),
     do: "Nothing rejected. Overlaps #{change_name(key)}."
 
+  defp decision_message({:error, :unsaved_edits}),
+    do: "Nothing rejected. Save the file and try undo again to review the blocker."
+
+  defp decision_message({:error, :review_move_in_progress}),
+    do: "Nothing rejected. The file is being moved or reviewed. Try undo again."
+
   defp decision_message({:error, :stale_review}),
-    do: "Nothing changed. Try undo again to review the current blocker."
+    do: "Nothing rejected. The blocker changed. Try undo again to review the current blocker."
 
   defp decision_message({:error, reason}), do: "Nothing changed: #{inspect(reason)}"
 

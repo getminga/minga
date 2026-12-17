@@ -153,7 +153,7 @@ defmodule MingaEditor.QuickfixWorkflow do
   defp normal_at_item({:normal, :whole_buffer, keys}), do: {:normal, :current_line, keys}
 
   @spec visit(State.t(), Quickfix.entry()) :: {:ok | :error, State.t()}
-  defp visit(state, {_path, _, {:review_unit, buffer, unit}}) do
+  defp visit(state, {_path, _, {:review_unit, buffer, unit, _target}}) do
     window_id =
       case TaskReviewWorkflow.focused(state) do
         {_, {_, _, parent}} -> parent

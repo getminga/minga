@@ -1376,6 +1376,14 @@ defmodule Minga.Buffer do
           | {:error, BufferProcess.review_error()}
   defdelegate decide_review(server, target, decision), to: BufferProcess
 
+  @doc "Rejects the exact review-buffer offer and fences its tasks from further writes to the file."
+  @spec reject_from_review_buffer(
+          t(),
+          BufferProcess.review_target(),
+          BufferProcess.review_buffer_reject_mode()
+        ) :: BufferProcess.review_buffer_reject_result()
+  defdelegate reject_from_review_buffer(server, target, mode), to: BufferProcess
+
   @doc "Returns before and after text for an exact review offer without modifying the file."
   @spec preview_review(t(), BufferProcess.review_target()) ::
           {:ok, String.t(), String.t()}
@@ -1578,6 +1586,10 @@ defmodule Minga.Buffer do
   @doc "Save the buffer to a new file path."
   @spec save_as(t(), String.t()) :: :ok | {:error, term()}
   defdelegate save_as(server, file_path), to: BufferProcess
+
+  @doc "Renames a local entry, preserving fences on its reviewed backing files."
+  @spec rename_local_entry(String.t(), String.t()) :: :ok | {:error, term()}
+  defdelegate rename_local_entry(source, destination), to: Minga.Buffer.CancellationGate
 
   @doc "Retargets the buffer without writing content. Refuses a path open in another buffer."
   @spec retarget_path(t(), String.t()) :: :ok | {:error, term()}

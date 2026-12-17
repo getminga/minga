@@ -16,8 +16,8 @@ defmodule MingaEditor.Agent.TaskReviewTest do
     review = TaskReview.refresh(TaskReview.new("task", "Fix retries"), files.(), [])
 
     assert [
-             {"a.ex", {0, 0}, {:review_unit, ^first, _}},
-             {"z.ex", {0, 0}, {:review_unit, ^last, _}}
+             {"a.ex", {0, 0}, {:review_unit, ^first, _, _}},
+             {"z.ex", {0, 0}, {:review_unit, ^last, _, _}}
            ] =
              TaskReview.locations(review)
 
@@ -26,7 +26,7 @@ defmodule MingaEditor.Agent.TaskReviewTest do
     assert {:ok, [_]} = Buffer.decide_review(last, target, :reject)
 
     review = TaskReview.refresh(review, files.(), [])
-    assert [{"a.ex", {0, 0}, {:review_unit, ^first, _}}] = TaskReview.locations(review)
+    assert [{"a.ex", {0, 0}, {:review_unit, ^first, _, _}}] = TaskReview.locations(review)
     assert {{^first, _}, "a.ex", _, target, _} = TaskReview.selected(review)
     refute Presentation.build(review).text =~ "Passt."
     assert :ok = Buffer.decide_review(first, target, :keep)

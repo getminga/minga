@@ -67,6 +67,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @typep decision_job ::
            {Buffer.t(), BufferProcess.review_target()}
            | {:at, Buffer.t(), Minga.Buffer.UndoHistory.review_location()}
+           | {:listed, Buffer.t(), nonempty_list(BufferProcess.review_target())}
   @typep action ::
            :open
            | :open_with_quickfix
@@ -318,7 +319,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp quickfix_source?(list, %BufferEvent{buffer: buffer}), do: quickfix_source?(list, buffer)
 
   defp quickfix_source?(%Quickfix{} = list, buffer),
-    do: Enum.any?(Quickfix.entries(list), &match?({_, _, {:review_unit, ^buffer, _}}, &1))
+    do: Enum.any?(Quickfix.entries(list), &match?({_, _, {:review_unit, ^buffer, _, _}}, &1))
 
   @spec refresh_needed?(State.t()) :: boolean()
   defp refresh_needed?(state),
@@ -1394,7 +1395,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     with {:task_review, ^task, ^tab_id, ^target} <- list.source,
          %Window{content: {:buffer, _}} = parent <- anchor(state),
          [_ | _] = entries <- Quickfix.entries(list) do
-      jobs = for {_, _, {:review_unit, buffer, unit}} <- entries, do: {:at, buffer, unit}
+      jobs = quickfix_decision_jobs(entries, decision)
 
       pane =
         case presentation(state) do
@@ -1408,6 +1409,19 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       [] -> NoticeWorkflow.publish(state, "The quickfix list is empty")
       _ -> NoticeWorkflow.publish(state, "The quickfix review belongs to a different task or tab")
     end
+  end
+
+  @spec quickfix_decision_jobs([Quickfix.entry()], TaskReview.decision()) :: [decision_job()]
+  defp quickfix_decision_jobs(entries, :keep) do
+    for {_, _, {:review_unit, buffer, unit, _target}} <- entries, do: {:at, buffer, unit}
+  end
+
+  defp quickfix_decision_jobs(entries, :reject) do
+    entries
+    |> Enum.chunk_by(fn {_, _, {:review_unit, buffer, _, _}} -> buffer end)
+    |> Enum.map(fn [{_, _, {:review_unit, buffer, _, _}} | _] = rows ->
+      {:listed, buffer, Enum.map(rows, fn {_, _, {:review_unit, _, _, target}} -> target end)}
+    end)
   end
 
   @spec confirm_keep_all(State.t()) :: State.t()
@@ -1885,8 +1899,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   def run(%__MODULE__{action: {:decide, _, decision, jobs}} = effect) do
     failures =
       for job <- jobs,
-          {buffer, refusal} = decide_job(job, decision),
-          refusal != :ok,
+          {buffer, refusals} = decide_job(job, decision),
+          refusal <- refusals,
           do: {buffer, refusal}
 
     {:ok, {:decided, inventory(effect), failures}}
@@ -1911,31 +1925,47 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
-  @spec decide_job(decision_job(), TaskReview.decision()) :: {Buffer.t(), term()}
+  @spec decide_job(decision_job(), TaskReview.decision()) :: {Buffer.t(), [term()]}
   defp decide_job({:at, buffer, unit}, decision) do
     result =
       case Buffer.prepare_review(buffer, {:review_unit, unit}) do
-        {:ok, target, _, _} -> decision_result(decide_buffer(buffer, target, decision))
-        _ -> :stale_review
+        {:ok, target, _, _} -> decide_buffer(buffer, target, decision)
+        _ -> {:error, :stale_review}
       end
 
-    {buffer, result}
+    {buffer, decision_refusals(result)}
   catch
-    :exit, reason -> {buffer, {:buffer_unavailable, reason}}
+    :exit, reason -> {buffer, [{:buffer_unavailable, reason}]}
+  end
+
+  defp decide_job({:listed, buffer, targets}, :reject) do
+    result =
+      with {:ok, target} <- BufferProcess.combine_review_targets(targets),
+           do: decide_buffer(buffer, target, :reject_listed)
+
+    {buffer, decision_refusals(result)}
   end
 
   defp decide_job({buffer, target}, decision),
-    do: {buffer, decision_result(decide_buffer(buffer, target, decision))}
+    do: {buffer, decision_refusals(decide_buffer(buffer, target, decision))}
 
-  @spec decision_result(term()) :: term()
-  defp decision_result({:ok, _rejected}), do: :ok
-  defp decision_result(result), do: result
+  @spec decision_refusals(term()) :: [term()]
+  defp decision_refusals(:ok), do: []
+  defp decision_refusals({:ok, _rejected}), do: []
+  defp decision_refusals({:listed, _rejected, refusals}), do: refusals
+  defp decision_refusals(refusal), do: [refusal]
 
-  @spec decide_buffer(Buffer.t(), BufferProcess.review_target(), TaskReview.decision()) :: term()
+  @spec decide_buffer(
+          Buffer.t(),
+          BufferProcess.review_target(),
+          TaskReview.decision() | :reject_listed
+        ) :: term()
   defp decide_buffer(buffer, target, decision) do
-    mode = if decision == :reject, do: :reject_preserving_cursor, else: :keep
-
-    Buffer.decide_review(buffer, target, mode)
+    case decision do
+      :keep -> Buffer.decide_review(buffer, target, :keep)
+      :reject -> Buffer.reject_from_review_buffer(buffer, target, :reject_preserving_cursor)
+      :reject_listed -> Buffer.reject_from_review_buffer(buffer, target, :reject_listed)
+    end
   catch
     :exit, {:timeout, _details} -> :decision_unresolved
     :exit, reason -> {:buffer_unavailable, reason}
@@ -2234,10 +2264,22 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       [{_buffer, reason} | _] ->
         NoticeWorkflow.publish(
           state,
-          "#{length(failures)} file decisions not confirmed: #{inspect(reason)}"
+          "#{length(failures)} file decisions not confirmed: #{decision_failure_reason(reason)}"
         )
     end
   end
+
+  @spec decision_failure_reason(term()) :: String.t()
+  defp decision_failure_reason({:error, :unsaved_edits}),
+    do: "The file has unsaved edits. Save the file and try Reject again."
+
+  defp decision_failure_reason({:error, :review_move_in_progress}),
+    do: "The file is being moved or reviewed. Try Reject again."
+
+  defp decision_failure_reason({:error, :stale_review}),
+    do: "The file or its review changed. Review the current changes and try again."
+
+  defp decision_failure_reason(reason), do: inspect(reason)
 
   @impl true
   @spec render?(Outcome.t()) :: boolean()
