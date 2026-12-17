@@ -8,6 +8,7 @@ defmodule MingaAgent.Session.Children do
   alias MingaAgent.Session.ChildLedger
   alias MingaAgent.Session.ChildLedger.Record
   alias MingaAgent.Subagent.AgentType
+  alias MingaAgent.Subagent.Handle
   alias MingaAgent.Subagent.Runner
 
   @typedoc "A tool call waiting for children to end."
@@ -20,6 +21,9 @@ defmodule MingaAgent.Session.Children do
 
   @typedoc "What a wait returns: each child's record, and whether the wait ran out of time first."
   @type wait_result :: %{records: [Record.t()], timed_out?: boolean()}
+
+  @typedoc "Why a child wait could not complete."
+  @type wait_error :: {:child_not_found, Record.id()} | :conversation_replaced
 
   @type t :: %__MODULE__{
           ledger: ChildLedger.t(),
@@ -49,37 +53,49 @@ defmodule MingaAgent.Session.Children do
     end
   end
 
-  @doc "Applies a runner's report about its child."
-  @spec event(t(), Record.id(), pid(), term(), DateTime.t()) :: t()
-  def event(%__MODULE__{} = children, id, runner, {:started, session_id, model}, _now)
-      when is_binary(session_id) do
-    %{children | ledger: ChildLedger.attach(children.ledger, id, runner, session_id, model)}
-  end
+  @doc "Records the session of the runner whose startup the parent has accepted."
+  @spec attach(t(), Record.id(), pid(), Handle.t()) :: t()
+  def attach(%__MODULE__{} = children, id, runner, %Handle{} = handle) do
+    meta = %{remote_host: handle.host, worktree_path: handle.worktree_path, branch: handle.branch}
 
-  def event(%__MODULE__{} = children, id, runner, {:started, session_id, model, meta}, _now)
-      when is_binary(session_id) and is_map(meta) do
-    %{children | ledger: ChildLedger.attach(children.ledger, id, runner, session_id, model, meta)}
-  end
-
-  def event(%__MODULE__{} = children, id, runner, {:settled, outcome, text, rep_seq}, now) do
-    ledger = ChildLedger.settle(children.ledger, id, runner, rep_seq, outcome, text, now)
+    ledger =
+      ChildLedger.attach(children.ledger, id, runner, handle.session_id, handle.model, meta)
 
     %{children | ledger: ledger}
-    |> start_ready(now)
-    |> answer_waiters()
+  end
+
+  @doc "Applies a runner report and returns the record only when the report settled a request."
+  @spec event(t(), Record.id(), pid(), term(), DateTime.t()) ::
+          {:ok, t()} | {:settled, Record.t(), t()} | :stale
+
+  def event(%__MODULE__{} = children, id, runner, {:settled, outcome, text, rep_seq}, now) do
+    case ChildLedger.settle(children.ledger, id, runner, rep_seq, outcome, text, now) do
+      {:ok, record, ledger} ->
+        children =
+          %{children | ledger: ledger}
+          |> start_ready(now)
+          |> answer_waiters()
+
+        {:settled, record, children}
+
+      :stale ->
+        :stale
+    end
   end
 
   # A message for a working child reached its runner after that request settled.
   # The settle report came first, so the child has ended and the message starts a follow-up the ledger counts.
   # A child that is still running refused the message, so it is dropped rather than sent back to the runner in a loop.
-  def event(%__MODULE__{} = children, id, _runner, {:steer_missed, text}, now) do
-    case fetch(children, id) do
-      {:ok, %Record{status: {:ended, _outcome}}} -> follow_up_or_keep(children, id, text, now)
-      _running_or_gone -> children
+  def event(%__MODULE__{} = children, id, runner, {:steer_missed, text}, now) do
+    with {:ok, %Record{status: {:ended, _outcome}, runner: ^runner}} <- fetch(children, id),
+         {:ok, ledger} <- ChildLedger.follow_up(children.ledger, id, text) do
+      {:ok, start_ready(%{children | ledger: ledger}, now)}
+    else
+      _running_or_stale -> :stale
     end
   end
 
-  def event(%__MODULE__{} = children, _id, _runner, _event, _now), do: children
+  def event(%__MODULE__{}, _id, _runner, _event, _now), do: :stale
 
   @doc "Records that a runner exited: a child it was still driving ends failed, and its slot frees."
   @spec runner_down(t(), reference(), term(), DateTime.t()) :: t()
@@ -213,19 +229,24 @@ defmodule MingaAgent.Session.Children do
     %{children | waiters: [], refs: %{}}
   end
 
+  @doc "Retires the replaced conversation's children and waiters, keeping the runner infrastructure."
+  @spec replace_conversation(t()) :: t()
+  def replace_conversation(%__MODULE__{} = children) do
+    retired = teardown(children)
+    Enum.each(ChildLedger.runners(children.ledger), &Runner.shut_down/1)
+
+    Enum.each(children.waiters, fn waiter ->
+      GenServer.reply(waiter.from, {:error, :conversation_replaced})
+    end)
+
+    %{retired | ledger: ChildLedger.new()}
+  end
+
   @doc "Returns every retained child, oldest first."
   @spec list(t()) :: [Record.t()]
   def list(%__MODULE__{ledger: ledger}), do: ChildLedger.list(ledger)
 
   # ── Internals ──────────────────────────────────────────────────────────────
-
-  @spec follow_up_or_keep(t(), Record.id(), String.t(), DateTime.t()) :: t()
-  defp follow_up_or_keep(children, id, text, now) do
-    case message(children, id, text, now) do
-      {:ok, children} -> children
-      {:error, _reason} -> children
-    end
-  end
 
   @spec start_ready(t(), DateTime.t()) :: t()
   defp start_ready(children, now) do

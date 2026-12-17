@@ -123,7 +123,7 @@ defmodule MingaAgent.Session.ChildLedger do
     end)
   end
 
-  @doc "Applies a runner's report that the running child's current request ended when runner and run sequence match. Other statuses, runners, or stale sequences are ignored."
+  @doc "Settles and returns the running child only when its runner and run sequence match the report."
   @spec settle(
           t(),
           Record.id(),
@@ -132,15 +132,16 @@ defmodule MingaAgent.Session.ChildLedger do
           Record.outcome(),
           String.t(),
           DateTime.t()
-        ) :: t()
-  def settle(%__MODULE__{} = ledger, id, runner, rep_seq, outcome, output, now)
-      when is_integer(rep_seq) and rep_seq >= 1 do
+        ) :: {:ok, Record.t(), t()} | :stale
+  def settle(%__MODULE__{} = ledger, id, runner, rep_seq, outcome, output, now) do
     case Map.fetch(ledger.records, id) do
-      {:ok, {^rep_seq, %Record{status: :running, runner: ^runner, run_seq: ^rep_seq} = record}} ->
-        put(ledger, rep_seq, Record.settle(record, outcome, output, now))
+      {:ok, {^rep_seq, %Record{status: :running, runner: ^runner, run_seq: ^rep_seq} = record}}
+      when is_pid(runner) ->
+        settled = Record.settle(record, outcome, output, now)
+        {:ok, settled, put(ledger, rep_seq, settled)}
 
       _stale_or_missing ->
-        ledger
+        :stale
     end
   end
 

@@ -263,14 +263,22 @@ defmodule MingaAgent.SessionManager do
   @doc """
   Starts a background sub-agent through the given manager.
 
-  With `deliver_prompt: false` the manager only starts the session, and the caller sends the task itself.
+  With `deliver_prompt: false` the caller sends the task itself. Runner-managed launches also
+  pass `publish?: false` so the parent Session can accept their unpublished handle.
   """
   @spec start_background_subagent(GenServer.server(), pid() | nil, String.t(), keyword()) ::
           {:ok, Handle.t()} | {:error, term()}
   def start_background_subagent(manager, parent_session_pid, task, opts)
       when (is_pid(parent_session_pid) or is_nil(parent_session_pid)) and is_binary(task) do
-    GenServer.call(manager, {:start_background_subagent, parent_session_pid, task, opts})
+    timeout = if Keyword.get(opts, :publish?, true), do: 5_000, else: :infinity
+    GenServer.call(manager, {:start_background_subagent, parent_session_pid, task, opts}, timeout)
   end
+
+  @doc "Registers a provisional local child for its accepting parent Session without publishing it."
+  @spec register_prepared_child(GenServer.server(), Handle.t()) ::
+          :ok | {:error, :child_session_gone}
+  def register_prepared_child(manager, %Handle{} = handle),
+    do: GenServer.call(manager, {:register_prepared_child, handle}, :infinity)
 
   @doc "Lists background sub-agents for a parent session pid, or all background sub-agents when parent is nil."
   @spec list_background_subagents(pid() | nil) :: [Handle.t()]
@@ -576,6 +584,21 @@ defmodule MingaAgent.SessionManager do
 
       :error ->
         {:reply, {:error, :missing_session_opts}, state}
+    end
+  end
+
+  def handle_call(
+        {:register_prepared_child,
+         %Handle{session_id: id, pid: child, parent_pid: parent} = handle},
+        {parent, _},
+        state
+      ) do
+    case Map.fetch(state.sessions, id) do
+      {:ok, %{pid: ^child, stop_pending?: false}} ->
+        {:reply, :ok, register_background_subagent(state, handle)}
+
+      _gone ->
+        {:reply, {:error, :child_session_gone}, state}
     end
   end
 
@@ -976,11 +999,13 @@ defmodule MingaAgent.SessionManager do
         {:reply, {:error, :session_already_exists}, state}
 
       {:ok, session_id, pid, new_state} ->
+        publish? = Keyword.get(opts, :publish?, true)
+
         handle =
           Handle.new(
             session_id: session_id,
             pid: pid,
-            parent_session_id: parent_session_id(new_state, parent_session_pid),
+            parent_session_id: if(publish?, do: parent_session_id(new_state, parent_session_pid)),
             parent_pid: parent_session_pid,
             task: task,
             model: Keyword.get(opts, :model),
@@ -989,23 +1014,32 @@ defmodule MingaAgent.SessionManager do
             started_at: DateTime.utc_now()
           )
 
-        new_state = %{
-          new_state
-          | background_subagents: Map.put(new_state.background_subagents, session_id, handle)
-        }
-
         new_state =
-          if Keyword.get(opts, :deliver_prompt, true),
-            do: deliver_background_task(new_state, session_id, task),
-            else: new_state
+          if publish?, do: publish_background_launch(new_state, handle, opts), else: new_state
 
-        broadcast_background_subagent_started(handle)
         {:reply, {:ok, handle}, new_state}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
     end
   end
+
+  @spec publish_background_launch(state(), Handle.t(), keyword()) :: state()
+  defp publish_background_launch(state, %Handle{} = handle, opts) do
+    state = register_background_subagent(state, handle)
+
+    state =
+      if Keyword.get(opts, :deliver_prompt, true),
+        do: deliver_background_task(state, handle.session_id, handle.task),
+        else: state
+
+    broadcast_background_subagent_started(handle)
+    state
+  end
+
+  @spec register_background_subagent(state(), Handle.t()) :: state()
+  defp register_background_subagent(state, %Handle{session_id: id} = handle),
+    do: %{state | background_subagents: Map.put(state.background_subagents, id, handle)}
 
   @spec start_managed_session(state(), keyword()) ::
           {:ok, String.t(), pid(), state()}

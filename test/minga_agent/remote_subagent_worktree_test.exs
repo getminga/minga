@@ -19,7 +19,7 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     :ok
   end
 
-  test "start_remote_subagent creates an isolated git worktree, authorizes transcript/messages, and cleans up",
+  test "preparing a remote child keeps its worktree session unpublished and accessible with its token",
        %{
          tmp_dir: dir
        } do
@@ -41,8 +41,10 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     assert :git in caps.toolchains
     assert [%{path: ^repo, remote_url: "github.com/jsmestad/minga-test"}] = caps.repos
 
+    Minga.Events.subscribe(:background_subagent_started)
+
     assert {:ok, info} =
-             RemoteAPI.start_remote_subagent(
+             RemoteAPI.prepare_remote_subagent(
                repo_root: repo,
                worktree_base_dir: worktree_base,
                child_id: "agent-1",
@@ -63,6 +65,10 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
       _ = Minga.Git.System.remove_worktree(repo, info.worktree_path, force: true)
     end)
 
+    refute Enum.any?(SessionManager.list_background_subagents(nil), &(&1.pid == info.pid))
+    child_pid = info.pid
+    refute_received {:minga_event, :background_subagent_started, %{pid: ^child_pid}}
+
     assert File.dir?(info.worktree_path)
     assert String.starts_with?(info.branch, "minga/subagent/agent-1-")
     assert String.starts_with?(info.worktree_path, worktree_base)
@@ -81,6 +87,30 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     assert :ok = RemoteAPI.stop_session(info.session_id, info.token)
     assert :ok = Minga.Git.System.remove_worktree(repo, info.worktree_path, force: true)
     refute File.exists?(info.worktree_path)
+  end
+
+  test "the legacy remote start still publishes a child id", %{tmp_dir: dir} do
+    Minga.Events.subscribe(:background_subagent_started)
+
+    assert {:ok, info} =
+             RemoteAPI.start_remote_subagent(
+               worktree?: false,
+               child_id: "legacy-child",
+               task: "legacy remote launch",
+               session_opts: [
+                 provider: Minga.Test.StubProvider,
+                 session_store_dir: Path.join(dir, "sessions"),
+                 provider_opts: [project_root: dir]
+               ]
+             )
+
+    child_pid = info.pid
+
+    assert_receive {:minga_event, :background_subagent_started,
+                    %{pid: ^child_pid, child_id: "legacy-child"}}
+
+    assert [%{pid: ^child_pid}] = SessionManager.list_background_subagents(nil)
+    assert :ok = RemoteAPI.stop_session(info.session_id, info.token)
   end
 
   test "start_remote_subagent cleans up worktree and branch when session option building fails",

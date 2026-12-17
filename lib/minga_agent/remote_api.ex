@@ -184,16 +184,25 @@ defmodule MingaAgent.RemoteAPI do
     end
   end
 
-  @doc "Starts an isolated remote subagent session, optionally inside a fresh Git worktree."
+  @doc "Starts and publishes an isolated remote subagent, optionally inside a fresh Git worktree."
   @spec start_remote_subagent(keyword()) :: {:ok, remote_subagent_info()} | {:error, term()}
-  def start_remote_subagent(opts) when is_list(opts) do
+  def start_remote_subagent(opts) when is_list(opts), do: launch_remote_subagent(opts, :published)
+
+  @doc "Prepares an isolated remote subagent without publishing it or delivering a prompt."
+  @spec prepare_remote_subagent(keyword()) :: {:ok, remote_subagent_info()} | {:error, term()}
+  def prepare_remote_subagent(opts) when is_list(opts),
+    do: launch_remote_subagent(opts, :provisional)
+
+  @spec launch_remote_subagent(keyword(), :published | :provisional) ::
+          {:ok, remote_subagent_info()} | {:error, term()}
+  defp launch_remote_subagent(opts, publication) do
     manager = Keyword.get(opts, :session_manager, SessionManager)
 
     with :ok <- check_not_draining(opts),
          {:ok, worktree_info} <- prepare_remote_worktree(opts) do
       case build_remote_subagent_session_opts(opts, worktree_info.workdir) do
         {:ok, session_opts} ->
-          start_remote_subagent_session(manager, opts, worktree_info, session_opts)
+          start_remote_subagent_session(manager, opts, worktree_info, session_opts, publication)
 
         {:error, _reason} = error ->
           cleanup_failed_worktree(worktree_info, opts)
@@ -822,15 +831,21 @@ defmodule MingaAgent.RemoteAPI do
     end
   end
 
-  @spec start_remote_subagent_session(GenServer.server(), keyword(), map(), keyword()) ::
-          {:ok, remote_subagent_info()} | {:error, term()}
-  defp start_remote_subagent_session(manager, opts, worktree_info, session_opts) do
+  @spec start_remote_subagent_session(
+          GenServer.server(),
+          keyword(),
+          map(),
+          keyword(),
+          :published | :provisional
+        ) :: {:ok, remote_subagent_info()} | {:error, term()}
+  defp start_remote_subagent_session(manager, opts, worktree_info, session_opts, publication) do
     task = Keyword.fetch!(opts, :task)
 
     start_opts = [
       session_opts: session_opts,
       model: Keyword.get(session_opts, :model_name),
       deliver_prompt: Keyword.get(opts, :deliver_prompt, false),
+      publish?: publication == :published,
       call: Keyword.get(opts, :call),
       child_id: Keyword.get(opts, :child_id)
     ]

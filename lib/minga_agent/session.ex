@@ -100,6 +100,7 @@ defmodule MingaAgent.Session do
 
   alias MingaAgent.SessionManager
   alias MingaAgent.SessionStore
+  alias MingaAgent.Subagent.Handle, as: SubagentHandle
   alias MingaAgent.SubagentContext
   alias MingaAgent.ProjectRules
   alias MingaAgent.ShellRules
@@ -1110,6 +1111,38 @@ defmodule MingaAgent.Session do
     GenServer.call(session, {:spawn_children, context, tasks})
   end
 
+  @typedoc "A child-agent operation requested by an admitted tool worker."
+  @type child_tool_operation ::
+          {:spawn, String.t(), [map(), ...]}
+          | {:wait, [ChildRecord.id()], non_neg_integer()}
+          | {:inspect, ChildRecord.id() | nil}
+          | {:message, ChildRecord.id(), String.t()}
+          | {:stop, ChildRecord.id()}
+
+  @doc "Runs a child tool only while its exact invocation still belongs to the calling worker."
+  @spec child_tool(GenServer.server(), Invocation.t(), child_tool_operation()) ::
+          :ok | [ChildRecord.t()] | {:ok, term()} | {:error, term()}
+  def child_tool(session, %Invocation{} = invocation, operation),
+    do: GenServer.call(session, {:child_tool, invocation, operation}, :infinity)
+
+  @doc "Returns the provider and tool trust to inherit if the calling runner is still owned."
+  @spec child_start_context(pid(), ChildRecord.id(), pos_integer()) ::
+          {:ok, subagent_context(), %{String.t() => trust_scope()}} | {:error, :retired_child}
+  def child_start_context(parent, id, seq),
+    do: GenServer.call(parent, {:child_start_context, id, seq}, 15_000)
+
+  @doc "Attaches and publishes the provisional session of the exact calling runner."
+  @spec accept_child_start(pid(), pos_integer(), SubagentHandle.t()) ::
+          :ok | {:error, :retired_child | :child_session_gone}
+  def accept_child_start(parent, seq, %SubagentHandle{} = handle),
+    do: GenServer.call(parent, {:accept_child_start, seq, handle}, :infinity)
+
+  @doc "Authorizes a prompt only for the calling runner's current run."
+  @spec authorize_child_prompt(pid(), ChildRecord.id(), pos_integer()) ::
+          :ok | {:error, :retired_child}
+  def authorize_child_prompt(parent, id, seq),
+    do: GenServer.call(parent, {:authorize_child_prompt, id, seq}, 15_000)
+
   @doc "Returns every retained child agent of this session, oldest first."
   @spec children(GenServer.server()) :: [ChildRecord.t()]
   def children(session), do: GenServer.call(session, :children)
@@ -1122,10 +1155,10 @@ defmodule MingaAgent.Session do
   @doc """
   Waits until the named children, or every unfinished child when `ids` is empty, have ended, or until `timeout_ms` passes.
 
-  Returns their records. The results of the children that ended are consumed, so they are not delivered again as a notice.
+  Returns their records, or `{:error, :conversation_replaced}` if their conversation is replaced while waiting.
   """
   @spec await_children(GenServer.server(), [ChildRecord.id()], non_neg_integer()) ::
-          {:ok, Children.wait_result()} | {:error, {:child_not_found, ChildRecord.id()}}
+          {:ok, Children.wait_result()} | {:error, Children.wait_error()}
   def await_children(session, ids, timeout_ms)
       when is_list(ids) and is_integer(timeout_ms) and timeout_ms >= 0 do
     GenServer.call(session, {:await_children, ids, timeout_ms}, :infinity)
@@ -2831,6 +2864,39 @@ defmodule MingaAgent.Session do
     do: {:reply, JobLedger.fetch(state.job_ledger, job_id), state}
 
   defp session_call(:jobs, _from, state), do: {:reply, JobLedger.list(state.job_ledger), state}
+
+  defp session_call(
+         {:child_tool, %Invocation{} = invocation, operation},
+         {worker, _} = from,
+         state
+       ) do
+    with :ok <- live_admitted_invocation(state, invocation, worker),
+         {:ok, request} <- child_tool_request(invocation, operation) do
+      session_call(request, from, state)
+    else
+      {:error, :stale_invocation} = error -> {:reply, error, state}
+    end
+  end
+
+  defp session_call({:child_start_context, id, seq}, {runner, _}, state) do
+    reply =
+      with :ok <- running_child_runner(state, id, runner, seq) do
+        {:ok, build_subagent_context(state), TurnExecution.trust_levels(state.turn_execution)}
+      end
+
+    {:reply, reply, state}
+  end
+
+  defp session_call(
+         {:accept_child_start, seq, %SubagentHandle{child_id: id} = handle},
+         {runner, _},
+         state
+       ) do
+    accept_child_start(state, id, runner, seq, handle)
+  end
+
+  defp session_call({:authorize_child_prompt, id, seq}, {runner, _}, state),
+    do: {:reply, running_child_runner(state, id, runner, seq), state}
 
   defp session_call({:spawn_children, _context, _tasks}, _from, state)
        when state.background_subagent,
@@ -6020,6 +6086,7 @@ defmodule MingaAgent.Session do
       |> cancel_admission({:error, admission_replaced_message()})
       |> settle_active_task_turn(:stopped, "The conversation was replaced.")
       |> interrupt_question()
+      |> retire_conversation_children()
 
     source_execution = state.turn_execution
     state = interrupt_execution_approval(state, source_execution)
@@ -6115,8 +6182,8 @@ defmodule MingaAgent.Session do
     end
   end
 
-  # Pure candidate assembly only: timer cancellation, job-owner reaping, and
-  # subscriber broadcasts must wait until persistence commits or becomes uncertain.
+  # Pure candidate assembly only: retiring jobs and children and notifying
+  # subscribers must wait until persistence commits or becomes uncertain.
   @spec build_cleared_mcp_candidate(state()) :: state()
   defp build_cleared_mcp_candidate(state) do
     now = DateTime.utc_now()
@@ -6154,6 +6221,7 @@ defmodule MingaAgent.Session do
     next =
       state
       |> cancel_save_timer()
+      |> retire_conversation_children()
       |> install_job_ledger(JobLedger.new())
 
     {next, provider_result} = clear_or_restart_provider_session(next)
@@ -6617,17 +6685,26 @@ defmodule MingaAgent.Session do
   end
 
   def handle_info({:child_agent_event, id, runner, event}, state) when is_pid(runner) do
-    children = Children.event(state.children, id, runner, event, DateTime.utc_now())
-    state = announce_child_settled(%{state | children: children}, id, runner, event)
-    {:noreply, wake_for_job_notices(state)}
+    case Children.event(state.children, id, runner, event, DateTime.utc_now()) do
+      {:settled, record, children} ->
+        state = announce_child_settled(%{state | children: children}, record)
+        {:noreply, wake_for_job_notices(state)}
+
+      {:ok, children} ->
+        {:noreply, %{state | children: children}}
+
+      :stale ->
+        {:noreply, state}
+    end
   end
 
   def handle_info({:child_wait_timeout, key}, state) do
     {:noreply, %{state | children: Children.wait_timed_out(state.children, key)}}
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, reason}, state)
-      when is_map_key(state.children.refs, ref) do
+  def handle_info({:DOWN, ref, :process, pid, reason}, state)
+      when is_map_key(state.children.refs, ref) and
+             :erlang.map_get(ref, state.children.refs) == pid do
     children = Children.runner_down(state.children, ref, reason, DateTime.utc_now())
     {:noreply, wake_for_job_notices(%{state | children: children})}
   end
@@ -10771,6 +10848,66 @@ defmodule MingaAgent.Session do
     )
   end
 
+  @spec child_tool_request(Invocation.t(), child_tool_operation()) ::
+          {:ok, term()} | {:error, :stale_invocation}
+  defp child_tool_request(%Invocation{name: "task"} = invocation, {:spawn, context, tasks}) do
+    call = Invocation.key(invocation)
+    {:ok, {:spawn_children, context, Enum.map(tasks, &Map.put(&1, :call, call))}}
+  end
+
+  defp child_tool_request(%Invocation{name: "task_wait"}, {:wait, ids, timeout}),
+    do: {:ok, {:await_children, ids, timeout}}
+
+  defp child_tool_request(%Invocation{name: "task_inspect"}, {:inspect, nil}),
+    do: {:ok, :children}
+
+  defp child_tool_request(%Invocation{name: "task_inspect"}, {:inspect, id}),
+    do: {:ok, {:child, id}}
+
+  defp child_tool_request(%Invocation{name: "task_message"}, {:message, id, text}),
+    do: {:ok, {:message_child, id, text}}
+
+  defp child_tool_request(%Invocation{name: "task_stop"}, {:stop, id}),
+    do: {:ok, {:stop_child, id}}
+
+  defp child_tool_request(_invocation, _operation), do: {:error, :stale_invocation}
+
+  @spec running_child_runner(state(), ChildRecord.id(), pid(), pos_integer()) ::
+          :ok | {:error, :retired_child}
+  defp running_child_runner(state, id, runner, seq) do
+    case Children.fetch(state.children, id) do
+      {:ok, %ChildRecord{runner: ^runner, run_seq: ^seq, status: :running}} -> :ok
+      _retired -> {:error, :retired_child}
+    end
+  end
+
+  @spec accept_child_start(state(), ChildRecord.id(), pid(), pos_integer(), SubagentHandle.t()) ::
+          {:reply, :ok | {:error, :retired_child | :child_session_gone}, state()}
+  defp accept_child_start(state, id, runner, seq, handle) do
+    handle = SubagentHandle.with_parent_session_id(handle, state.session_id)
+
+    with :ok <- running_child_runner(state, id, runner, seq),
+         :ok <- register_local_child(state.children.manager, handle) do
+      children = Children.attach(state.children, id, runner, handle)
+      Minga.Events.broadcast(:background_subagent_started, handle)
+      {:reply, :ok, %{state | children: children}}
+    else
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  @spec register_local_child(GenServer.server(), SubagentHandle.t()) ::
+          :ok | {:error, :child_session_gone}
+  defp register_local_child(manager, %SubagentHandle{node: nil} = handle),
+    do: SessionManager.register_prepared_child(manager, handle)
+
+  defp register_local_child(_manager, %SubagentHandle{}), do: :ok
+
+  # Like jobs, child runners belong to the replaced conversation, not the Session process.
+  @spec retire_conversation_children(state()) :: state()
+  defp retire_conversation_children(state),
+    do: %{state | children: Children.replace_conversation(state.children)}
+
   # Every ended shell job and child agent whose result the agent has not received, jobs first.
   @spec pending_notices(state()) :: [JobNotice.entry()]
   defp pending_notices(state),
@@ -12863,25 +13000,16 @@ defmodule MingaAgent.Session do
   end
 
   # Tells the editor a child's request ended, with its final answer, once the ledger has taken the report.
-  @spec announce_child_settled(state(), ChildRecord.id(), pid(), term()) :: state()
-  defp announce_child_settled(state, id, runner, {:settled, _outcome, text, rep_seq}) do
-    case Children.fetch(state.children, id) do
-      {:ok,
-       %ChildRecord{
-         runner: ^runner,
-         run_seq: ^rep_seq,
+  @spec announce_child_settled(state(), ChildRecord.t()) :: state()
+  defp announce_child_settled(state, %ChildRecord{
          session_id: session_id,
-         status: {:ended, outcome}
-       }}
-      when is_binary(session_id) ->
-        broadcast(state, {:child_agent_settled, session_id, outcome, text})
+         status: {:ended, outcome},
+         output: text
+       })
+       when is_binary(session_id),
+       do: broadcast(state, {:child_agent_settled, session_id, outcome, text})
 
-      _stale_or_unattached ->
-        state
-    end
-  end
-
-  defp announce_child_settled(state, _id, _runner, _event), do: state
+  defp announce_child_settled(state, %ChildRecord{}), do: state
 
   @spec broadcast(state(), term()) :: state()
   defp broadcast(state, event) do
@@ -16849,6 +16977,7 @@ defmodule MingaAgent.Session do
     current =
       state
       |> cancel_save_timer()
+      |> retire_conversation_children()
       |> restore_turn_execution(execution)
 
     {persistence, timer_to_cancel} = Persistence.restored(current.persistence)

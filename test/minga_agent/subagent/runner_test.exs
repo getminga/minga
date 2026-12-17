@@ -28,7 +28,7 @@ defmodule MingaAgent.Subagent.RunnerTest do
 
   defp awaiting(child) do
     %{
-      parent: self(),
+      parent: fake_parent(self()),
       id: "agent-1",
       agent: :task,
       task: "work",
@@ -49,6 +49,9 @@ defmodule MingaAgent.Subagent.RunnerTest do
     {:noreply, state} = Runner.handle_cast({:steer, "also check x"}, awaiting(child))
     # The idle event of the turn that ended before the message arrived.
     {:noreply, state} = Runner.handle_info({:agent_event, child, {:status_changed, :idle}}, state)
+    marker = make_ref()
+    send(state.parent, {:parent_barrier, marker})
+    assert_receive {:parent_barrier, ^marker}
     refute_received {:child_agent_event, "agent-1", _runner, {:settled, _outcome, _text, _seq}}
 
     {:noreply, state} =
@@ -57,7 +60,7 @@ defmodule MingaAgent.Subagent.RunnerTest do
     {:noreply, _state} =
       Runner.handle_info({:agent_event, child, {:status_changed, :idle}}, state)
 
-    assert_received {:child_agent_event, "agent-1", _runner, {:settled, :completed, _text, 1}}
+    assert_receive {:child_agent_event, "agent-1", _runner, {:settled, :completed, _text, 1}}
   end
 
   test "follow_up updates run_seq and tags the subsequent settled event with the new sequence" do
@@ -74,13 +77,13 @@ defmodule MingaAgent.Subagent.RunnerTest do
 
     assert settled.phase == :idle
 
-    assert_received {:child_agent_event, "agent-1", _runner, {:settled, :completed, _text, 4}}
+    assert_receive {:child_agent_event, "agent-1", _runner, {:settled, :completed, _text, 4}}
   end
 
   test "a message for a child that went idle and whose runner has settled goes back to the parent" do
     state = %{awaiting(fake_child()) | phase: :idle}
     {:noreply, _state} = Runner.handle_cast({:steer, "also check x"}, state)
-    assert_received {:child_agent_event, "agent-1", _runner, {:steer_missed, "also check x"}}
+    assert_receive {:child_agent_event, "agent-1", _runner, {:steer_missed, "also check x"}}
   end
 
   describe "remote subagent lifecycle" do
@@ -90,10 +93,6 @@ defmodule MingaAgent.Subagent.RunnerTest do
       child = fake_remote_child()
       remote_node = :worker@basement
 
-      Minga.Events.subscribe(:background_subagent_started)
-
-      on_exit(fn -> Minga.Events.unsubscribe(:background_subagent_started) end)
-
       remote_worker = %{
         server_name: "basement",
         node: remote_node,
@@ -102,7 +101,7 @@ defmodule MingaAgent.Subagent.RunnerTest do
       }
 
       remote_call_fun = fn
-        ^remote_node, MingaAgent.RemoteAPI, :start_remote_subagent, [opts], _timeout ->
+        ^remote_node, MingaAgent.RemoteAPI, :prepare_remote_subagent, [opts], _timeout ->
           send(test_pid, {:remote_start_opts, opts})
 
           {:ok,
@@ -169,22 +168,15 @@ defmodule MingaAgent.Subagent.RunnerTest do
 
       assert_receive {:attached_driver, ^runner}
 
-      assert_receive {:minga_event, :background_subagent_started,
+      assert_receive {:proposed_child_start, ^runner,
                       %MingaAgent.Subagent.Handle{
                         session_id: "remote-sess-1",
+                        model: "claude-sonnet-4-6",
                         host: "basement",
                         node: ^remote_node,
                         branch: "minga/subagent/agent-1",
                         worktree_path: "/srv/worktrees/agent-1"
                       }}
-
-      assert_receive {:child_agent_event, "agent-1", ^runner,
-                      {:started, "remote-sess-1", "claude-sonnet-4-6",
-                       %{
-                         remote_host: "basement",
-                         branch: "minga/subagent/agent-1",
-                         worktree_path: "/srv/worktrees/agent-1"
-                       }}}
 
       assert_receive {:remote_prompt, ^runner, "run tests"}
 
@@ -193,6 +185,72 @@ defmodule MingaAgent.Subagent.RunnerTest do
 
       assert_receive {:child_agent_event, "agent-1", ^runner,
                       {:settled, :completed, "All 42 Linux tests passed.", 1}}
+    end
+
+    test "a rejected provisional remote child is stopped without prompting and its worktree is removed" do
+      test_pid = self()
+      parent = fake_parent(test_pid, stub_subagent_context(), {:error, :retired_child})
+      child = fake_remote_child()
+      remote_node = :worker@basement
+
+      remote_worker = %{
+        server_name: "basement",
+        node: remote_node,
+        capabilities: %{os: :linux, draining?: false},
+        matched_repo_path: "/srv/minga"
+      }
+
+      remote_call_fun = fn ^remote_node, MingaAgent.RemoteAPI, name, args, _ ->
+        send(test_pid, {:remote_call, name, args})
+
+        case name do
+          :prepare_remote_subagent ->
+            {:ok,
+             %{
+               session_id: "retired-remote",
+               pid: child,
+               token: "retired-token",
+               worktree_path: "/srv/worktrees/retired",
+               branch: "minga/subagent/retired",
+               repo_root: "/srv/minga"
+             }}
+
+          :attach ->
+            {:ok, %{role: :driver}}
+
+          _operation ->
+            :ok
+        end
+      end
+
+      runner =
+        start_supervised!(
+          {Runner,
+           parent: parent,
+           id: "agent-1",
+           agent: :task,
+           task: "do not run",
+           prompt: "do not run",
+           host: {:remote, "basement"},
+           router_opts: [
+             repo_info_fun: fn _ ->
+               %{path: "/local/minga", basename: "minga", remote_url: nil}
+             end,
+             workers_fun: fn _ -> [remote_worker] end
+           ],
+           remote_call_fun: remote_call_fun}
+        )
+
+      ref = Process.monitor(runner)
+
+      assert_receive {:proposed_child_start, ^runner, %MingaAgent.Subagent.Handle{pid: ^child}}
+      assert_receive {:remote_call, :stop_session, ["retired-remote", "retired-token"]}
+
+      assert_receive {:remote_call, :remove_remote_worktree,
+                      ["/srv/minga", "/srv/worktrees/retired", [branch: "minga/subagent/retired"]]}
+
+      assert_receive {:DOWN, ^ref, :process, ^runner, _reason}
+      refute_received {:remote_call, :send_prompt, _args}
     end
 
     test "explicit remote target refuses draining without falling back locally" do
@@ -220,7 +278,7 @@ defmodule MingaAgent.Subagent.RunnerTest do
              end,
              workers_fun: fn _ -> [remote_worker] end
            ],
-           remote_call_fun: fn _node, MingaAgent.RemoteAPI, :start_remote_subagent, _args, _t ->
+           remote_call_fun: fn _node, MingaAgent.RemoteAPI, :prepare_remote_subagent, _args, _t ->
              {:error, :draining}
            end}
         )
@@ -247,14 +305,14 @@ defmodule MingaAgent.Subagent.RunnerTest do
 
       assert updated.child == nil
 
-      assert_received {:child_agent_event, "agent-1", _runner, {:settled, :failed, message, 1}}
+      assert_receive {:child_agent_event, "agent-1", _runner, {:settled, :failed, message, 1}}
       assert message =~ "Lost connection to remote host basement"
       assert message =~ "minga/subagent/agent-1"
       assert message =~ "/srv/worktrees/agent-1"
       assert message =~ "session-1"
     end
 
-    test "falls back to local execution when :start_remote_subagent returns {:exit, reason} under :auto" do
+    test "falls back to local execution when remote preparation exits under :auto" do
       test_pid = self()
       parent = fake_parent(test_pid, stub_subagent_context())
       local_child = fake_child()
@@ -284,14 +342,68 @@ defmodule MingaAgent.Subagent.RunnerTest do
              dirty_files_fun: fn _ -> [] end,
              workers_fun: fn _ -> [remote_worker] end
            ],
-           remote_call_fun: fn _node, MingaAgent.RemoteAPI, :start_remote_subagent, _args, _t ->
+           remote_call_fun: fn _node, MingaAgent.RemoteAPI, :prepare_remote_subagent, _args, _t ->
              exit(:noproc)
            end}
         )
 
       assert_receive {:local_fallback_started, "Fallback on start exit"}
 
-      assert_receive {:child_agent_event, "agent-3", ^runner, {:started, "local-fallback-1", nil}}
+      assert_receive {:proposed_child_start, ^runner,
+                      %MingaAgent.Subagent.Handle{session_id: "local-fallback-1"}}
+    end
+
+    for host <- [:auto, {:remote, "basement"}] do
+      @tag host: host
+      test "an older broker never receives an eager launch for #{inspect(host)}", %{host: host} do
+        test_pid = self()
+        parent = fake_parent(test_pid, stub_subagent_context())
+        local_manager = fake_local_manager(test_pid, fake_child())
+        remote_node = :worker@basement
+
+        remote_worker = %{
+          server_name: "basement",
+          node: remote_node,
+          capabilities: %{os: :linux, draining?: false},
+          matched_repo_path: "/srv/minga"
+        }
+
+        remote_call_fun = fn ^remote_node, MingaAgent.RemoteAPI = mod, name, args, _ ->
+          send(test_pid, {:old_broker_rpc, name})
+
+          case name do
+            :prepare_remote_subagent ->
+              :erlang.error({:exception, :undef, [{mod, name, args, []}]})
+
+            :start_remote_subagent ->
+              flunk("the legacy RPC would publish before Session accepts the child")
+          end
+        end
+
+        runner =
+          start_supervised!(
+            {Runner,
+             parent: parent,
+             id: "agent-1",
+             agent: :task,
+             task: "check older broker",
+             prompt: "run on a compatible host",
+             host: host,
+             session_manager: local_manager,
+             router_opts: [
+               repo_info_fun: fn _ ->
+                 %{path: "/local/minga", basename: "minga", remote_url: nil}
+               end,
+               dirty_files_fun: fn _ -> [] end,
+               workers_fun: fn _ -> [remote_worker] end
+             ],
+             remote_call_fun: remote_call_fun}
+          )
+
+        assert_receive {:old_broker_rpc, :prepare_remote_subagent}
+        assert_old_broker_outcome(host, runner)
+        refute_received {:old_broker_rpc, :start_remote_subagent}
+      end
     end
 
     test "cleans up remote session and worktree and falls back locally when :attach returns {:exit, reason} under :auto" do
@@ -310,7 +422,7 @@ defmodule MingaAgent.Subagent.RunnerTest do
       }
 
       remote_call_fun = fn
-        ^remote_node, MingaAgent.RemoteAPI, :start_remote_subagent, _args, _t ->
+        ^remote_node, MingaAgent.RemoteAPI, :prepare_remote_subagent, _args, _t ->
           {:ok,
            %{
              session_id: "remote-sess-abort",
@@ -377,7 +489,8 @@ defmodule MingaAgent.Subagent.RunnerTest do
 
       assert_receive {:local_fallback_started, "Fallback on attach exit"}
 
-      assert_receive {:child_agent_event, "agent-4", ^runner, {:started, "local-fallback-1", nil}}
+      assert_receive {:proposed_child_start, ^runner,
+                      %MingaAgent.Subagent.Handle{session_id: "local-fallback-1"}}
     end
 
     test "explicit remote target settles failed without falling back when :attach returns {:exit, reason}" do
@@ -395,7 +508,7 @@ defmodule MingaAgent.Subagent.RunnerTest do
       }
 
       remote_call_fun = fn
-        ^remote_node, MingaAgent.RemoteAPI, :start_remote_subagent, _args, _t ->
+        ^remote_node, MingaAgent.RemoteAPI, :prepare_remote_subagent, _args, _t ->
           {:ok,
            %{
              session_id: "remote-sess-named",
@@ -450,6 +563,17 @@ defmodule MingaAgent.Subagent.RunnerTest do
     end
   end
 
+  defp assert_old_broker_outcome(:auto, runner) do
+    assert_receive {:local_fallback_started, "check older broker"}
+    assert_receive {:proposed_child_start, ^runner, %{session_id: "local-fallback-1"}}
+  end
+
+  defp assert_old_broker_outcome({:remote, "basement"}, runner) do
+    assert_receive {:child_agent_event, "agent-1", ^runner, {:settled, :failed, message, 1}}
+    assert message =~ ~s(Remote host "basement" needs a Minga update)
+    refute_received {:local_fallback_started, _task}
+  end
+
   defp stub_subagent_context do
     MingaAgent.SubagentContext.new(
       provider_module: Minga.Test.StubProvider,
@@ -489,28 +613,30 @@ defmodule MingaAgent.Subagent.RunnerTest do
 
   defp fake_parent(
          test_pid,
-         ctx \\ %{MingaAgent.SubagentContext.default() | project_root: "/local/minga"}
+         ctx \\ %{MingaAgent.SubagentContext.default() | project_root: "/local/minga"},
+         start_result \\ :ok
        ) do
-    spawn_link(fn -> fake_parent_loop(test_pid, ctx) end)
+    spawn_link(fn -> fake_parent_loop(test_pid, ctx, start_result) end)
   end
 
-  defp fake_parent_loop(test_pid, ctx) do
+  defp fake_parent_loop(test_pid, ctx, start_result) do
     receive do
-      {:"$gen_call", from, :subagent_context} ->
-        GenServer.reply(from, ctx)
-        fake_parent_loop(test_pid, ctx)
+      {:"$gen_call", from, {:child_start_context, _id, _seq}} ->
+        GenServer.reply(from, {:ok, ctx, %{}})
+        fake_parent_loop(test_pid, ctx, start_result)
 
-      {:"$gen_call", from, :session_id} ->
-        GenServer.reply(from, "parent-session-1")
-        fake_parent_loop(test_pid, ctx)
+      {:"$gen_call", {runner, _} = from, {:accept_child_start, _seq, handle}} ->
+        send(test_pid, {:proposed_child_start, runner, handle})
+        GenServer.reply(from, start_result)
+        fake_parent_loop(test_pid, ctx, start_result)
 
-      {:"$gen_call", from, :list_tool_trust} ->
-        GenServer.reply(from, %{})
-        fake_parent_loop(test_pid, ctx)
+      {:"$gen_call", from, {:authorize_child_prompt, _id, _seq}} ->
+        GenServer.reply(from, :ok)
+        fake_parent_loop(test_pid, ctx, start_result)
 
       other ->
         send(test_pid, other)
-        fake_parent_loop(test_pid, ctx)
+        fake_parent_loop(test_pid, ctx, start_result)
     end
   end
 
