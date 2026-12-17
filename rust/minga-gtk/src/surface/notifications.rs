@@ -13,16 +13,22 @@ use minga_wire::generated::messages::NotificationCard;
 use minga_wire::outbound::GuiAction;
 
 use super::agent::pane_label::{MARK_SIZE_PX, build_state_mark};
+use super::notification_layout::{
+    Footer, MESSAGES_ACTION, StackMetrics, card_shape, stack_frame, stack_width,
+};
 use super::popups::close_button;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
 use crate::editor::columns::checked_text;
 use crate::style::{metrics::spacing, motion};
 
 const VISIBLE_LIMIT: usize = 3;
-const CARD_WIDTH: i32 = 360;
-const MAX_STACK_HEIGHT: i32 = 440;
+const STACK: StackMetrics = StackMetrics {
+    card_width: 360,
+    inset: spacing::XL as i32,
+    gap: spacing::MD as i32,
+    max_height: 440,
+};
 const TRANSITION_MS: u32 = 160;
-const DISMISSIBLE: u8 = 1;
 
 /// Aligns the stack to the editor's trailing rail, above drawers.
 pub fn anchor_stack(pane: &gtk::Overlay, stack: &gtk::Widget, overlaid_drawers: Vec<gtk::Widget>) {
@@ -31,8 +37,6 @@ pub fn anchor_stack(pane: &gtk::Overlay, stack: &gtk::Widget, overlaid_drawers: 
         if !stack.upgrade().is_some_and(|stack| child == &stack) {
             return None;
         }
-        let inset = spacing::XL as i32;
-        let width = (pane.width() - 2 * inset).clamp(0, CARD_WIDTH);
         // Split drawers already end the pane. Fallback drawers overlay it and are allocated before the stack.
         let drawer_top = overlaid_drawers
             .iter()
@@ -40,15 +44,15 @@ pub fn anchor_stack(pane: &gtk::Overlay, stack: &gtk::Widget, overlaid_drawers: 
             .filter_map(|drawer| drawer.compute_bounds(pane))
             .filter(|bounds| bounds.height() > 0.0)
             .map(|bounds| bounds.y().floor() as i32)
-            .fold(pane.height(), i32::min);
-        let bottom = (drawer_top - spacing::MD as i32).max(0);
-        let (_, height, _, _) = child.measure(gtk::Orientation::Vertical, width);
-        let height = height.min(bottom.min(MAX_STACK_HEIGHT));
+            .min();
+        let width = stack_width(pane.width(), STACK);
+        let (_, natural, _, _) = child.measure(gtk::Orientation::Vertical, width);
+        let frame = stack_frame(pane.width(), pane.height(), drawer_top, natural, STACK);
         Some(gdk::Rectangle::new(
-            (pane.width() - inset - width).max(0),
-            bottom - height,
-            width,
-            height,
+            frame.x,
+            frame.y,
+            frame.width,
+            frame.height,
         ))
     });
 }
@@ -210,6 +214,10 @@ fn visible(notices: &[NotificationCard]) -> &[NotificationCard] {
 }
 
 fn build_card(notice: &NotificationCard, sink: &IntentSink, animate: bool) -> CardView {
+    let shape = card_shape(
+        notice.flags,
+        notice.actions.iter().map(|action| action.id.as_slice()),
+    );
     let level = match notice.level {
         NotificationLevel::Error => "minga-notification-error",
         NotificationLevel::Warning => "minga-notification-warning",
@@ -253,21 +261,38 @@ fn build_card(notice: &NotificationCard, sink: &IntentSink, animate: bool) -> Ca
         title_row.append(&repeated);
     }
     text.append(&title_row);
-    let metadata = gtk::Box::new(gtk::Orientation::Horizontal, spacing::XS as i32);
-    metadata.add_css_class("minga-text-caption");
-    metadata.add_css_class("minga-muted");
-    if !notice.source.is_empty() {
-        let source = gtk::Label::new(Some(&checked_text(&notice.source)));
-        source.set_ellipsize(pango::EllipsizeMode::End);
-        metadata.append(&source);
-        metadata.append(&gtk::Label::new(Some("·")));
-    }
     let time = gtk::Label::new(None);
-    show_time(&time, notice.updated_at);
-    metadata.append(&time);
-    text.append(&metadata);
+    if shape.metadata {
+        let metadata = gtk::Box::new(gtk::Orientation::Horizontal, spacing::XS as i32);
+        metadata.add_css_class("minga-text-caption");
+        metadata.add_css_class("minga-muted");
+        if !notice.source.is_empty() {
+            let source = gtk::Label::new(Some(&checked_text(&notice.source)));
+            source.set_ellipsize(pango::EllipsizeMode::End);
+            metadata.append(&source);
+            metadata.append(&gtk::Label::new(Some("·")));
+        }
+        show_time(&time, notice.updated_at);
+        metadata.append(&time);
+        text.append(&metadata);
+    }
+    let body = (!notice.body.is_empty()).then(|| {
+        gtk::Label::builder()
+            .label(checked_text(&notice.body).as_ref())
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(pango::WrapMode::WordChar)
+            .css_classes(["minga-notification-content"])
+            .build()
+    });
+    if shape.body_beside_title
+        && let Some(body) = &body
+    {
+        body.add_css_class("minga-notification-reason");
+        text.append(body);
+    }
     header.append(&text);
-    if notice.flags & DISMISSIBLE != 0 {
+    if shape.dismissible {
         let close = close_button("Dismiss notification");
         close.add_css_class("minga-notification-close");
         close.set_valign(gtk::Align::Start);
@@ -282,44 +307,26 @@ fn build_card(notice: &NotificationCard, sink: &IntentSink, animate: bool) -> Ca
         header.append(&close);
     }
     card.append(&header);
-    if !notice.body.is_empty() {
-        let body = gtk::Label::builder()
-            .label(checked_text(&notice.body).as_ref())
-            .xalign(0.0)
-            .wrap(true)
-            .wrap_mode(pango::WrapMode::WordChar)
-            .css_classes(["minga-notification-content"])
-            .build();
-        card.append(&body);
+    if !shape.body_beside_title
+        && let Some(body) = &body
+    {
+        card.append(body);
     }
-    if !notice.actions.is_empty() {
-        let actions = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .column_spacing(spacing::SM)
-            .row_spacing(spacing::XS)
-            .can_focus(false)
-            .build();
-        for action in &notice.actions {
-            let label = gtk::Label::new(Some(&checked_text(&action.label)));
-            let button = button_with_key(
-                &label,
-                &checked_text(&action.key),
-                "minga-notification-action",
-            );
-            let request = GuiAction::NotificationAction {
-                id: notice.id.clone(),
-                action_id: action.id.clone(),
-            };
-            let sink = sink.clone();
-            button.connect_clicked(move |_| {
-                sink.action(request.clone());
-            });
-            actions.insert(&button, -1);
-            if action.id == b"messages" {
-                connect_open_messages(&card, &button, &action.key);
-            }
-        }
-        card.append(&actions);
+    match shape.footer {
+        Footer::None => {}
+        Footer::Chips => card.append(&chip_footer(notice, sink)),
+        Footer::Flow => card.append(&flow_actions(&card, notice, sink)),
+    }
+    if shape.opens_messages && notice.actions.iter().all(|a| a.id != MESSAGES_ACTION) {
+        // A chip card has no Messages action on the wire; a click on it still opens Messages on its entry.
+        let request = GuiAction::NotificationAction {
+            id: notice.id.clone(),
+            action_id: MESSAGES_ACTION.to_vec(),
+        };
+        let sink = sink.clone();
+        connect_open_messages(&card, b"", move || {
+            sink.action(request.clone());
+        });
     }
     if animate {
         card.add_css_class("minga-notification-enter");
@@ -330,6 +337,94 @@ fn build_card(notice: &NotificationCard, sink: &IntentSink, animate: bool) -> Ca
         .transition_type(gtk::RevealerTransitionType::SlideLeft)
         .build();
     CardView { reveal, time }
+}
+
+/// The older layout: the actions wrap under the body, each with its key beside its label.
+fn flow_actions(card: &gtk::Box, notice: &NotificationCard, sink: &IntentSink) -> gtk::FlowBox {
+    let actions = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .column_spacing(spacing::SM)
+        .row_spacing(spacing::XS)
+        .can_focus(false)
+        .build();
+    for action in &notice.actions {
+        let label = gtk::Label::new(Some(&checked_text(&action.label)));
+        let button = button_with_key(
+            &label,
+            &checked_text(&action.key),
+            "minga-notification-action",
+        );
+        let request = GuiAction::NotificationAction {
+            id: notice.id.clone(),
+            action_id: action.id.clone(),
+        };
+        let sink = sink.clone();
+        button.connect_clicked(move |_| {
+            sink.action(request.clone());
+        });
+        actions.insert(&button, -1);
+        if action.id == MESSAGES_ACTION {
+            let button = button.downgrade();
+            connect_open_messages(card, &action.key, move || {
+                if let Some(button) = button.upgrade() {
+                    button.emit_clicked();
+                }
+            });
+        }
+    }
+    actions
+}
+
+/// The error card's footer: under a rule, each action as a right-aligned button chip with its key in a keycap (`docs/design/anatomy.md`, "Error card").
+fn chip_footer(notice: &NotificationCard, sink: &IntentSink) -> gtk::Box {
+    let footer = gtk::Box::new(gtk::Orientation::Vertical, spacing::MD as i32);
+    let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
+    rule.add_css_class("minga-notification-rule");
+    footer.append(&rule);
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(spacing::SM as i32)
+        .halign(gtk::Align::End)
+        .build();
+    for action in &notice.actions {
+        let inner = gtk::Box::new(gtk::Orientation::Horizontal, spacing::XS as i32);
+        let label = gtk::Label::new(Some(&checked_text(&action.label)));
+        label.add_css_class("minga-text-small");
+        label.add_css_class("minga-notification-chip-label");
+        inner.append(&label);
+        let key = checked_text(&action.key);
+        if !key.is_empty() {
+            let keycap = gtk::Label::new(Some(&key));
+            keycap.add_css_class("monospace");
+            keycap.add_css_class("minga-text-caption");
+            keycap.add_css_class("minga-notification-keycap");
+            inner.append(&keycap);
+        }
+        let button = gtk::Button::builder()
+            .child(&inner)
+            .can_focus(false)
+            .focus_on_click(false)
+            .css_classes(["minga-notification-chip"])
+            .build();
+        button.set_cursor_from_name(Some("pointer"));
+        let label_text = checked_text(&action.label);
+        if key.is_empty() {
+            button.set_tooltip_text(Some(&label_text));
+        } else {
+            button.set_tooltip_text(Some(&format!("{label_text} · {key}")));
+        }
+        let request = GuiAction::NotificationAction {
+            id: notice.id.clone(),
+            action_id: action.id.clone(),
+        };
+        let sink = sink.clone();
+        button.connect_clicked(move |_| {
+            sink.action(request.clone());
+        });
+        row.append(&button);
+    }
+    footer.append(&row);
+    footer
 }
 
 fn button_with_key(label: &gtk::Label, key: &str, class: &str) -> gtk::Button {
@@ -358,7 +453,7 @@ fn button_with_key(label: &gtk::Label, key: &str, class: &str) -> gtk::Button {
     button
 }
 
-fn connect_open_messages(card: &gtk::Box, button: &gtk::Button, key: &[u8]) {
+fn connect_open_messages(card: &gtk::Box, key: &[u8], open: impl Fn() + 'static) {
     card.add_css_class("minga-notification-opens-messages");
     card.set_cursor_from_name(Some("pointer"));
     let key = checked_text(key);
@@ -400,7 +495,6 @@ fn connect_open_messages(card: &gtk::Box, button: &gtk::Button, key: &[u8]) {
         move |_| press.set(None)
     });
     card.add_controller(motion);
-    let button = button.downgrade();
     gesture.connect_released(move |gesture, _, x, y| {
         let Some((start_x, start_y)) = press.take() else {
             return;
@@ -408,9 +502,8 @@ fn connect_open_messages(card: &gtk::Box, button: &gtk::Button, key: &[u8]) {
         if let Some(card) = gesture.widget()
             && !card.drag_check_threshold(start_x, start_y, x as i32, y as i32)
             && is_card_body(&card, x, y)
-            && let Some(button) = button.upgrade()
         {
-            button.emit_clicked();
+            open();
         }
     });
     card.add_controller(gesture);

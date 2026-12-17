@@ -94,8 +94,16 @@ box, grid, overlay, scrolledwindow, viewport {{ background-color: transparent; }
 }
 
 fn notifications() -> String {
-    let (lg, md, xs, hairline) = (spacing::LG, spacing::MD, spacing::XS, spacing::HAIRLINE);
+    let (lg, md, sm, xs, hairline) = (
+        spacing::LG,
+        spacing::MD,
+        spacing::SM,
+        spacing::XS,
+        spacing::HAIRLINE,
+    );
     let (card_radius, action_radius) = (radius::LG, radius::SM);
+    // The error card's button chips are 24 pt tall (docs/design/anatomy.md, "Error card").
+    let chip_height = 24;
     format!(
         "
 .minga-notification {{
@@ -129,6 +137,22 @@ button.minga-notification-action {{
   background: alpha(@minga_focus, 0.14);
 }}
 button.minga-notification-action:hover {{ background: alpha(@minga_focus, 0.24); }}
+.minga-notification-reason {{ color: @minga_text_muted; }}
+separator.minga-notification-rule {{ margin: 0 -{lg}px; background: @minga_border; min-height: 1px; }}
+button.minga-notification-chip {{
+  min-height: {chip_height}px;
+  padding: 0 {sm}px;
+  border-radius: {action_radius}px;
+  background: alpha(@minga_focus, 0.14);
+}}
+button.minga-notification-chip:hover {{ background: alpha(@minga_focus, 0.24); }}
+.minga-notification-chip-label {{ color: @minga_focus; font-weight: 500; }}
+.minga-notification-keycap {{
+  padding: 0 {xs}px;
+  border-radius: {action_radius}px;
+  background: @minga_surface_bar;
+  color: @minga_text_muted;
+}}
 button.minga-notification-more {{
   padding: {xs}px {md}px;
   border: 1px solid @minga_border;
