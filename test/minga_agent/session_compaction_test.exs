@@ -68,36 +68,85 @@ defmodule MingaAgent.SessionCompactionTest do
     assert request.messages == compacted ++ [Context.user("after restart")]
   end
 
-  test "an overflowed request compacts once and retries once", ctx do
-    session = start_session(ctx)
-    for n <- 1..3, do: run_turn(session, "task #{n} #{@padding}", "done #{n} #{@padding}")
+  test "the same request exhausts its recovery after one retry, even with a follow-up queued",
+       ctx do
+    {session, _retry} = start_overflow_retry(ctx)
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "follow up later")
 
-    assert :ok = Session.send_prompt(session, "overflowing #{@padding}")
-    assert_receive {:continuation_request, _request}
-    overflow(session)
+    assert_overflow_exhausted(session)
+  end
 
-    assert_receive {:summary_request, _messages}
-    assert_receive {:continuation_request, retry}
-    assert [summary | _rest] = retry.messages
-    assert Compaction.entry(summary)
-    assert text(List.last(retry.messages)) =~ "did not fit the context window"
-    assert Enum.member?(retry.messages, Context.user("overflowing #{@padding}"))
+  test "after Stop, a new prompt can compact and retry once", ctx do
+    {session, retry} = start_overflow_retry(ctx)
+    assert :ok = Session.stop_turn(session, {Session.session_id(session), retry.request_id})
+    assert Session.status(session) == :stopped
 
-    # The retry overflows too: it is reported, and nothing is compacted or retried again.
-    flush_summary_requests()
-    overflow(session)
-    assert_receive {:agent_event, _, {:status_changed, :error}}
-    Call.state(session)
-    refute_received {:summary_request, _messages}
-    refute_received {:continuation_request, _request}
+    prompt = "after Stop #{@padding}#{@padding}"
+    assert :ok = Session.send_prompt(session, prompt)
 
-    assert Enum.any?(Session.messages(session), fn
-             {:system, "The conversation still does not fit" <> rest, :error} ->
-               rest =~ "Completed tool results are kept"
+    assert_overflow_retry(session, prompt)
+    assert_overflow_exhausted(session)
+  end
 
-             _other ->
-               false
-           end)
+  test "after Stop, explicit Continue can compact and retry once", ctx do
+    {session, retry} = start_overflow_retry(ctx)
+    target = {Session.session_id(session), retry.request_id}
+    assert :ok = Session.stop_turn(session, target)
+
+    # Leave history to compact even though Continue's prompt is short.
+    assert {:ok, 1} =
+             Minga.Config.Options.set(ctx.options, :agent_compaction_keep_recent_tokens, 1)
+
+    assert :ok = Session.continue_stopped(session, target)
+    assert_receive {:continuation_request, continued}
+    prompt = text(List.last(continued.messages))
+    assert prompt =~ "previous response was interrupted"
+
+    assert_compacts_and_retries(session, prompt)
+    assert_overflow_exhausted(session)
+  end
+
+  for {outcome, summary} <- [failure: {:error, :boom}, success: "tool round summary"] do
+    test "an overflow retry stays spent after tool-round compaction #{outcome}", ctx do
+      {session, retry} = start_overflow_retry(ctx)
+      Call.replace_state(Session.get_provider(session), &%{&1 | summary: unquote(summary)})
+      result = yield_tool_round_for_compaction(session, retry, ctx.options)
+
+      assert_receive {:summary_request, _messages}
+      assert_receive {:continuation_request, resumed}
+      assert result in resumed.messages
+      assert text(List.last(resumed.messages)) =~ "Continue the work from where it stopped"
+      flush_summary_requests()
+
+      assert_overflow_exhausted(session)
+    end
+  end
+
+  test "after a provider crash, a new prompt can compact and retry once", ctx do
+    {session, _retry} = start_overflow_retry(ctx)
+    Process.exit(Session.get_provider(session), :kill)
+
+    assert_receive {:agent_event, ^session, {:error, "Agent provider crashed. Retrying in " <> _}}
+    assert :ok = Session.restart_provider(session)
+
+    prompt = "after provider restart #{@padding}#{@padding}"
+    assert :ok = Session.send_prompt(session, prompt)
+
+    assert_overflow_retry(session, prompt)
+    assert_overflow_exhausted(session)
+  end
+
+  test "Send Now starts a queued prompt with its own recovery attempt", ctx do
+    {session, _retry} = start_overflow_retry(ctx)
+    prompt = "send this now #{@padding}#{@padding}"
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, prompt)
+
+    record = Session.session_id(session)
+    assert {:ok, [%{identity: identity}]} = Session.queued_input_summaries(session, record)
+    assert :ok = Session.send_queued_input_now(session, record, identity)
+
+    assert_overflow_retry(session, prompt)
+    assert_overflow_exhausted(session)
   end
 
   test "the hosted gate's single-item refusal is not an overflow, so it is not compacted" do
@@ -321,6 +370,100 @@ defmodule MingaAgent.SessionCompactionTest do
     outcome = Outcome.new(request, request.messages ++ [Context.assistant(answer)])
     send_provider_event(session, %Event.AgentEnd{outcome: outcome})
     await_turn_complete()
+  end
+
+  defp start_overflow_retry(ctx) do
+    session = start_session(ctx)
+    for n <- 1..3, do: run_turn(session, "task #{n} #{@padding}", "done #{n} #{@padding}")
+
+    prompt = "overflowing #{@padding}"
+    assert :ok = Session.send_prompt(session, prompt)
+    retry = assert_overflow_retry(session, prompt)
+    {session, retry}
+  end
+
+  defp assert_overflow_retry(session, prompt) do
+    assert_receive {:continuation_request, request}
+    assert text(List.last(request.messages)) == prompt
+    assert_compacts_and_retries(session, prompt)
+  end
+
+  defp assert_compacts_and_retries(session, prompt) do
+    overflow(session)
+    assert_receive {:summary_request, _messages}
+    assert_receive {:continuation_request, retry}
+    assert [summary | _rest] = retry.messages
+    assert Compaction.entry(summary)
+    assert text(List.last(retry.messages)) =~ "did not fit the context window"
+    assert Context.user(prompt) in retry.messages
+    flush_summary_requests()
+
+    retry
+  end
+
+  defp assert_overflow_exhausted(session) do
+    overflow(session)
+    assert Session.status(session) == :error
+    refute_received {:summary_request, _messages}
+    refute_received {:continuation_request, _request}
+
+    assert Enum.any?(Session.messages(session), fn
+             {:system, "The conversation still does not fit" <> rest, :error} ->
+               rest =~ "Completed tool results are kept"
+
+             _other ->
+               false
+           end)
+  end
+
+  defp yield_tool_round_for_compaction(session, request, options) do
+    :ok = admit_stub_dispatch!(session, request.request_id)
+    send_provider_event(session, %Event.AgentStart{})
+
+    args = %{"path" => "example.txt"}
+    calls = [%{tool_call_id: "read", name: "read_file", arguments: args}]
+
+    assistant =
+      Context.assistant("",
+        tool_calls: [ReqLLM.ToolCall.new("read", "read_file", JSON.encode!(args))]
+      )
+
+    assert {:ok, checkpoint} =
+             Call.call(
+               session,
+               {:checkpoint_tool_group, request.request_id, request.messages ++ [assistant],
+                calls}
+             )
+
+    assert {:ok, _store} =
+             Call.call(
+               session,
+               {:admit_tool_effect, request.request_id, checkpoint, "read", "read_file", args}
+             )
+
+    result =
+      Context.tool_result_message("read_file", "read", "file contents", %{
+        tool_outcome: :complete,
+        is_error: false
+      })
+
+    assert :ok =
+             Call.call(
+               session,
+               {:complete_tool_effect, request.request_id, checkpoint, "read", result, nil, nil}
+             )
+
+    with_context_window(session, 250, options)
+    assert {:ok, 1} = Minga.Config.Options.set(options, :agent_compaction_keep_recent_tokens, 1)
+
+    assert {:yield, messages} =
+             Call.call(
+               session,
+               {:begin_native_dispatch, request.request_id, {:checkpoint, checkpoint}}
+             )
+
+    send_provider_event(session, %Event.AgentEnd{outcome: Outcome.yielded(request, messages)})
+    result
   end
 
   defp overflow(session) do
