@@ -31,9 +31,11 @@ EXTENDS Integers, Sequences, FiniteSets
  *
  * In healthy runs the environment loses at most one due service over the
  * whole trace (MaxSlips) and weak fairness prevents indefinite stuttering.
- * Stalled removes service at the first due slot, not clock fairness at init.
+ * Stalled misses every due service without consuming the transient slip
+ * budget. Acquisition and selection continue until both credits are held.
  * End leaves room for a missed cutoff, two periods of lead and a slip after
  * the last isolated arrival. QuietDrain checks that it really is isolated.
+ * Only the timestamp saturates at End: service and sampling keep cycling.
  *
  * Read frames[i] as a timeline, not a latency sample. eligible is the first
  * possible selection; eligible + Lead is the first display absent contention.
@@ -89,8 +91,9 @@ Display ==
     /\ UNCHANGED <<now, slips>>
 
 Slip ==
-    /\ phase = "service" /\ Due /\ ~Stalled /\ slips < MaxSlips
-    /\ slips' = slips + 1 /\ phase' = "open"
+    /\ phase = "service" /\ Due /\ (Stalled \/ slips < MaxSlips)
+    /\ slips' = IF Stalled THEN slips ELSE slips + 1
+    /\ phase' = "open"
     /\ UNCHANGED <<now, frames>>
 
 Acquire ==
@@ -119,7 +122,8 @@ Accept ==
 
 Advance ==
     /\ phase = "closed" /\ ~CanAcquire /\ Offered = Acquired /\ ~CanAccept
-    /\ now < End /\ now' = now + 1 /\ phase' = "service"
+    /\ now' = IF now < End THEN now + 1 ELSE End
+    /\ phase' = "service"
     /\ UNCHANGED <<slips, frames>>
 
 Next == Display \/ Slip \/ Acquire \/ Handoff \/ Cutoff \/ Accept \/ Advance
@@ -161,7 +165,14 @@ Timing ==
 FixedTargets == [][\A i \in Accepted : frames'[i].target = frames[i].target]_vars
 QuietDrain == /\ (now = 14 /\ phase = "service" => Shown = 1..4)
               /\ (now = End => Shown = Ids)
-Progress == <>(Shown = Ids)
+Progress == \A i \in Ids : (i \in Accepted) ~> (i \in Shown)
+
+(* The stalled witness must keep refreshing, accept the next candidate
+ * after the first missed display, and fill the layer well before End. *)
+StallIsolation ==
+    now >= Ready[2] + 2 =>
+        /\ Shown = {} /\ Accepted = 1..Capacity /\ Pending = Accepted
+        /\ frames[1].target < frames[2].handoff /\ Due
 
 (* Stronger claims to falsify, not known implementation defects. *)
 FirstDeadline == 1 \in Shown => frames[1].shown = Ready[1] + Lead
