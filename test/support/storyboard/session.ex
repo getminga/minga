@@ -2481,19 +2481,24 @@ defmodule Minga.Test.Storyboard.Session do
     end
   end
 
-  # A key that answers the card lets the tool call run or refuses it. Either way the call ends, and the frame after the key shows how it ended, so the press waits for that.
+  # A key that answers the card lets the tool call run or refuses it. Either way the call ends, and the frame after the key shows how it ended, so the press waits for that. A scene that shows an approved call still running cannot be reached by pressing the approval key.
   @spec await_answered_approval!(EditorCase.editor_ctx(), map(), {pid(), String.t()} | nil) ::
           map()
   defp await_answered_approval!(_ctx, state, nil), do: state
 
   defp await_answered_approval!(ctx, state, {session, id} = mark) do
     # A key that only moves away, such as starting another conversation, leaves the Session still asking.
-    if approval_mark(state) == mark or still_asking?(session, id) do
+    if approval_mark(state) == mark or not Process.alive?(session) or still_asking?(session, id) do
       state
     else
-      EditorCase.wait_until(ctx, fn _state -> tool_call_ended?(session, id) end,
+      # The frame is drawn from the Editor's copy of the transcript, so the Editor's read of the ended call has to be in too.
+      EditorCase.wait_until(
+        ctx,
+        fn state ->
+          tool_call_ended?(session, id) and is_nil(state.agent_connection.transcript_sync)
+        end,
         observe: [session],
-        message: "expected the tool call the key answered to end"
+        message: "expected the tool call the key answered to end and the Editor to show it"
       )
     end
   end
