@@ -139,7 +139,6 @@ public enum RenderCommand: Sendable {
     case setFont(family: String, size: UInt16, ligatures: Bool, weight: UInt8)
     case setFontFallback(families: [String])
     case registerFont(id: UInt8, family: String)
-    case guiInstallOutputDrawer(Wire.InstallOutputDrawer)
     case guiGutterSeparator(col: UInt16, r: UInt8, g: UInt8, b: UInt8)
     case guiCursorline(row: UInt16, r: UInt8, g: UInt8, b: UInt8)
     case guiGutter(data: Wire.WindowGutterUpdate)
@@ -539,11 +538,10 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
          .guiFileTree, .guiObservatory, .guiSidebars,
          .guiDiagnosticsDrawer, .guiQuickfixDrawer, .guiOutputDrawer,
          .guiNotifications, .guiEditTimeline, .guiEmptyState, .guiConfigState, .guiMenuBar,
-         .guiExtensionOverlay, .guiExtensionPanel, .guiExtensionRuntime:
+         .guiExtensionOverlay, .guiExtensionPanel, .guiExtensionRuntime, .guiInstallOutputDrawer:
         return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
     case .guiTheme: return (nil, try coreOwnedThemeCommandSize(data: data, rest: rest))
     case .guiGitStatus: return (nil, try coreOwnedGitStatusCommandSize(data: data, rest: rest))
-    case .guiInstallOutputDrawer: return try decodeGUIInstallOutputDrawerCommand(data: data, rest: rest)
     case .clipboardWrite:
         // Forward-compatible format: opcode(1) + payload_length(4) + target(1) + text_len(4) + text
         guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }

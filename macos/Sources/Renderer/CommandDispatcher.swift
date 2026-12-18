@@ -707,7 +707,6 @@ package final class CommandDispatcher {
             committedIndentGuides: priorSnapshot?.windowIndentGuides ?? [:],
             committedMetadata: priorSnapshot?.metadata ?? .empty,
             registeredFontIds: registeredFontIds,
-            committedInstallOutput: guiState.installOutputDrawerState.cursor,
             stagingLimit: resourcePolicy.staging.weight,
             residentLimit: resourcePolicy.resident.weightPerWindow
         )
@@ -950,9 +949,6 @@ package final class CommandDispatcher {
         if let chrome, !chrome.hasSameStatusBar(as: committedChrome) {
             apply(StatusBarUpdate(chrome.statusBar), effects: &effects)
             finalImpact.formUnion(.shell)
-        }
-        if let chrome = transaction.chrome {
-            for command in chrome.commands { apply(command, effects: &effects) }
         }
         if let conversation {
             if mainTranscript.publish(conversation, to: guiState.agentChatState) { finalImpact.formUnion([.shell, .editor]) }
@@ -1304,9 +1300,6 @@ package final class CommandDispatcher {
         case .registerFont(let id, let family):
             fontManager?.registerFont(id: id, name: family)
             registeredFontIds.insert(id)
-
-        case .guiInstallOutputDrawer(let drawer):
-            guiState.installOutputDrawerState.update(drawer)
 
         case .guiIndentGuides:
             // Indent guides are owned by the committed snapshot's surfaces; the
@@ -2467,7 +2460,7 @@ extension CommandDispatcher {
         }
     }
 
-    /// Shows the diagnostics, quickfix and output drawers a published snapshot holds, each when a frame sent it, and hides a drawer the snapshot no longer holds. The core already kept or merged each drawer's rows; they are read again only when a frame changed them. Each value comes from a nonisolated projection of the snapshot, so this only assigns it.
+    /// Shows the diagnostics, quickfix, output and install output drawers a published snapshot holds, each when a frame sent it, and hides a drawer the snapshot no longer holds. The core already kept or merged each drawer's rows; they are read again only when a frame changed them. Each value comes from a nonisolated projection of the snapshot, so this only assigns it.
     private func applyListDrawers(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact) {
         if !chrome.hasSameDiagnosticsDrawer(as: committedChrome) {
             let state = guiState.diagnosticsDrawerState
@@ -2495,6 +2488,15 @@ extension CommandDispatcher {
                 state.hide()
             }
             impact.formUnion([.shell, .windowOverlay])
+        }
+        if !chrome.hasSameInstallOutputDrawer(as: committedChrome) {
+            let state = guiState.installOutputDrawerState
+            if let drawer = InstallOutputDrawerProjection.projected(from: chrome, previous: committedChrome) {
+                state.update(drawer.presentation, lines: drawer.lines)
+            } else {
+                state.hide()
+            }
+            impact.formUnion(.shell)
         }
     }
 }
@@ -2551,6 +2553,45 @@ struct OutputDrawerProjection: Sendable {
                 rows: chrome.hasSameOutputDrawerRows(as: previous) ? nil : OutputDrawerState.Rows(chrome.outputDrawerRows)
             )
         }
+    }
+}
+
+/// The visible install output drawer a chrome snapshot holds, as `InstallOutputDrawerState` takes it.
+struct InstallOutputDrawerProjection: Sendable {
+    let presentation: InstallOutputDrawerState.Presentation
+    /// The lines read from the snapshot, or nil when it holds the very lines `previous` does, so the state keeps its own.
+    let lines: InstallOutputDrawerState.Lines?
+
+    /// The drawer `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?) -> InstallOutputDrawerProjection? {
+        chrome.installOutputDrawer.map { drawer in
+            InstallOutputDrawerProjection(
+                presentation: InstallOutputDrawerState.Presentation(drawer),
+                lines: chrome.hasSameInstallOutputDrawerLines(as: previous) ? nil : InstallOutputDrawerState.Lines(chrome.installOutputDrawerLines)
+            )
+        }
+    }
+}
+
+private extension InstallOutputDrawerState.Lines {
+    /// The core's lines, read from the snapshot that holds them as the view asks for each.
+    init(_ lines: MingaInstallOutputLines) {
+        self.init(count: lines.count, line: { index in
+            let line = lines[index]
+            return InstallOutputDrawerState.Line(id: line.id, text: line.text)
+        }, id: lines.id(at:))
+    }
+}
+
+private extension InstallOutputDrawerState.Presentation {
+    init(_ drawer: MingaInstallOutputDrawer) {
+        // The wire decoder refuses an unknown stage or hint action, so the fallbacks are never taken.
+        self.init(
+            offer: drawer.offer, focused: drawer.focused, name: drawer.name, stage: Stage(rawValue: drawer.stage) ?? .waiting,
+            stageLabel: drawer.stageLabel, caption: drawer.caption,
+            hints: drawer.hints.compactMap { hint in Hint.Action(rawValue: hint.action).map { Hint(action: $0, key: hint.key, label: hint.label) } },
+            follow: drawer.follow, selectedID: drawer.selectedID, markedID: drawer.markedID
+        )
     }
 }
 

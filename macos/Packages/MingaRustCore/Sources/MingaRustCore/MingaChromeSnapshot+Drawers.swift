@@ -1,9 +1,9 @@
 import CMingaMacosCore
 import Foundation
 
-// The list drawers of a chrome snapshot: diagnostics (0xB3), output (0xB4) and quickfix (0xB5).
+// The list drawers of a chrome snapshot: diagnostics (0xB3), output (0xB4), quickfix (0xB5) and install output (0xBA).
 //
-// The core already applied each drawer's rules: a diagnostics or quickfix command always lands, keeping the held rows only for a metadata update of the same offer (so offer 0 hides the drawer and a new offer opens it), and an output delta prunes and appends against the same offer, stream and filter or hides the drawer. Each drawer splits its metadata (`diagnosticsDrawer`, `quickfixDrawer`, `outputDrawer`) from its rows. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again, and `hasSame…Rows(as:)` whether it holds the very rows, so the shell reads them again only when a frame changed them. Diagnostics and quickfix rows are copied out; output rows are read in place through `MingaOutputDrawerRows`, which keeps the snapshot alive. `nil` for `previous` stands for the empty chrome before any frame.
+// The core already applied each drawer's rules: a diagnostics or quickfix command always lands, keeping the held rows only for a metadata update of the same offer (so offer 0 hides the drawer and a new offer opens it), and an output delta prunes and appends against the same offer, stream and filter or hides the drawer. Each drawer splits its metadata (`diagnosticsDrawer`, `quickfixDrawer`, `outputDrawer`) from its rows. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again, and `hasSame…Rows(as:)` whether it holds the very rows, so the shell reads them again only when a frame changed them. Diagnostics and quickfix rows are copied out; output rows and install output lines are read in place through `MingaOutputDrawerRows` and `MingaInstallOutputLines`, which keep the snapshot alive. The install output drawer is held while it is shown: offer 0 holds nothing, a replacement installs its lines, and an append for the shown run drops the lines below `first_retained_id` and adds its own. `nil` for `previous` stands for the empty chrome before any frame.
 
 extension MingaChromeSnapshot {
     private func hints(
@@ -124,6 +124,43 @@ extension MingaChromeSnapshot {
     }
 }
 
+extension MingaChromeSnapshot {
+    // MARK: Install output
+
+    /// The visible install output drawer, without its lines, or `nil` while it is hidden.
+    public var installOutputDrawer: MingaInstallOutputDrawer? {
+        var raw = CMingaMacosCore.MingaInstallOutputDrawer()
+        guard minga_chrome_snapshot_install_output_drawer(handle, &raw) else { return nil }
+        let hints: [MingaInstallOutputHint] = (0..<raw.hint_count).compactMap { index in
+            var hint = CMingaMacosCore.MingaInstallOutputHint()
+            guard minga_chrome_snapshot_install_output_drawer_hint(handle, index, &hint) else { return nil }
+            return MingaInstallOutputHint(action: hint.action, key: MingaText.string(hint.key), label: MingaText.string(hint.label))
+        }
+        return MingaInstallOutputDrawer(
+            offer: raw.offer, focused: raw.focused != 0, name: MingaText.string(raw.name), stage: raw.stage,
+            stageLabel: MingaText.string(raw.stage_label), caption: MingaText.string(raw.caption), hints: hints,
+            follow: raw.follow != 0, selectedID: raw.selected_id, markedID: raw.marked_id, firstRetainedID: raw.first_retained_id
+        )
+    }
+
+    /// The visible install output drawer's lines, read in place from this snapshot; empty while the drawer is hidden.
+    public var installOutputDrawerLines: MingaInstallOutputLines {
+        var raw = CMingaMacosCore.MingaInstallOutputDrawer()
+        let count = minga_chrome_snapshot_install_output_drawer(handle, &raw) ? raw.line_count : 0
+        return MingaInstallOutputLines(snapshot: self, count: count)
+    }
+
+    /// Whether this snapshot holds the install output drawer of the very command `previous` holds.
+    public func hasSameInstallOutputDrawer(as previous: MingaChromeSnapshot?) -> Bool {
+        minga_chrome_snapshot_same_install_output_drawer(handle, previous?.handle)
+    }
+
+    /// Whether this snapshot holds the very install output lines `previous` holds: no frame between them replaced, pruned or appended a line.
+    public func hasSameInstallOutputDrawerLines(as previous: MingaChromeSnapshot?) -> Bool {
+        minga_chrome_snapshot_same_install_output_drawer_lines(handle, previous?.handle)
+    }
+}
+
 /// The last diagnostics drawer command that landed, without its rows. `focused` is the wire byte; `empty` is empty when its title is.
 public struct MingaDiagnosticsDrawer: Sendable, Equatable {
     public let offer: UInt64
@@ -226,5 +263,66 @@ public struct MingaOutputDrawerRows: RandomAccessCollection, Sendable {
             preconditionFailure("output drawer row \(position) is out of range")
         }
         return row.id
+    }
+}
+
+/// The visible install output drawer: one extension's install run, without its lines. `stage` is the `install_stage` byte.
+public struct MingaInstallOutputDrawer: Sendable, Equatable {
+    public let offer: UInt64
+    public let focused: Bool
+    public let name: String
+    public let stage: UInt8
+    public let stageLabel: String
+    public let caption: String
+    public let hints: [MingaInstallOutputHint]
+    public let follow: Bool
+    public let selectedID: UInt32
+    public let markedID: UInt32
+    public let firstRetainedID: UInt32
+}
+
+/// One install output footer hint. `action` is the `install_output_action` byte a click sends: 0 close, 1 retry.
+public struct MingaInstallOutputHint: Sendable, Equatable {
+    public let action: UInt8
+    public let key: String
+    public let label: String
+}
+
+/// One installer output line. Its text is the installer's bytes with each invalid UTF-8 sequence shown as U+FFFD (docs/GUI_PROTOCOL.md 0xBA).
+public struct MingaInstallOutputLine: Sendable, Equatable, Identifiable {
+    public let id: UInt32
+    public let text: String
+}
+
+/// The install output drawer's lines as one snapshot holds them, in ascending id order. Each line is read from the core when it is accessed, so a frame that appends a line does not copy the run's output into Swift; `id(at:)` reads only the id. The collection keeps its snapshot alive.
+public struct MingaInstallOutputLines: RandomAccessCollection, Sendable {
+    public let snapshot: MingaChromeSnapshot?
+    public let count: Int
+
+    init(snapshot: MingaChromeSnapshot?, count: Int) {
+        self.snapshot = snapshot
+        self.count = count
+    }
+
+    /// No lines.
+    public static let empty = MingaInstallOutputLines(snapshot: nil, count: 0)
+
+    public var startIndex: Int { 0 }
+    public var endIndex: Int { count }
+
+    public subscript(position: Int) -> MingaInstallOutputLine {
+        let line = raw(at: position)
+        return MingaInstallOutputLine(id: line.id, text: MingaText.display(line.text))
+    }
+
+    /// The id of line `position`, without reading its text.
+    public func id(at position: Int) -> UInt32 { raw(at: position).id }
+
+    private func raw(at position: Int) -> CMingaMacosCore.MingaInstallOutputLine {
+        var line = CMingaMacosCore.MingaInstallOutputLine()
+        guard let snapshot, minga_chrome_snapshot_install_output_drawer_line(snapshot.handle, position, &line) else {
+            preconditionFailure("install output line \(position) is out of range")
+        }
+        return line
     }
 }

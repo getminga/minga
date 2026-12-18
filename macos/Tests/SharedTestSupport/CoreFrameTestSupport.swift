@@ -6,7 +6,7 @@ import MingaUI
 
 /// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. Only the commands the core reads for identity, theme and shell effects are encoded; Swift-only content (menus, windows) reaches Swift alone, which the core accepts because it does not judge that content.
 /// Every keyframe carries the complete theme the core requires, as bytes after its `begin_frame`. `theme` replaces that for the packet's first frame (`Data()` for none); a delta carries a theme only through it.
-/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory the diagnostics, quickfix and output drawers, notifications, the edit timeline, the project home, settings, the menu bar, extension overlays and panels, extension runtime messages, and the agent chat) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
+/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory, the diagnostics, quickfix, output and install output drawers, notifications, the edit timeline, the project home, settings, the menu bar, extension overlays and panels, extension runtime messages, and the agent chat) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
 @MainActor
 final class CoreFrameHarness {
     let core: EditorCoreSession
@@ -1262,6 +1262,67 @@ final class CoreFrameHarness {
         appendString16(drawer.subsystemLabel, to: &body)
         body.append(drawer.filtersChanged ? 1 : 0)
         return length32(OP_GUI_OUTPUT_DRAWER, body)
+    }
+
+    /// One `gui_install_output_drawer` command as the BEAM sends it: a replacement of the run's lines, or an append that prunes below `firstRetainedID`. Each line's text is `line <id>` unless `text` gives its bytes.
+    struct InstallOutputDrawer {
+        var offer: UInt64 = 7
+        var focused = true
+        var name = "minga_org"
+        var stage: InstallOutputDrawerState.Presentation.Stage = .compiling
+        var stageLabel = "Compiling"
+        var caption = "install output"
+        var hints: [InstallOutputDrawerState.Presentation.Hint] = [.init(action: .close, key: "q", label: "close")]
+        var follow = true
+        var selectedID: UInt32 = 0
+        var markedID: UInt32 = 0
+        var replaceLines = true
+        var firstRetainedID: UInt32 = 1
+        var lines: [UInt32] = []
+        var text: [UInt32: [UInt8]] = [:]
+
+        /// The hidden drawer: offer 0, a replacement, every other field empty.
+        static let hidden = InstallOutputDrawer(
+            offer: 0, focused: false, name: "", stage: .waiting, stageLabel: "", caption: "", hints: [], follow: false, firstRetainedID: 0
+        )
+
+        /// The presentation the drawer shows for this command.
+        var presentation: InstallOutputDrawerState.Presentation {
+            .init(
+                offer: offer, focused: focused, name: name, stage: stage, stageLabel: stageLabel, caption: caption,
+                hints: hints, follow: follow, selectedID: selectedID, markedID: markedID
+            )
+        }
+    }
+
+    /// `gui_install_output_drawer` as the BEAM encodes it.
+    static func installOutputDrawer(_ drawer: InstallOutputDrawer) -> Data {
+        var body = Data()
+        appendU64(drawer.offer, to: &body)
+        body.append(drawer.focused ? 1 : 0)
+        appendString16(drawer.name, to: &body)
+        body.append(drawer.stage.rawValue)
+        appendString16(drawer.stageLabel, to: &body)
+        appendString16(drawer.caption, to: &body)
+        body.append(UInt8(drawer.hints.count))
+        for hint in drawer.hints {
+            body.append(hint.action.rawValue)
+            appendString8(hint.key, to: &body)
+            appendString16(hint.label, to: &body)
+        }
+        body.append(drawer.follow ? 1 : 0)
+        appendU32(drawer.selectedID, to: &body)
+        appendU32(drawer.markedID, to: &body)
+        body.append(drawer.replaceLines ? 1 : 0)
+        appendU32(drawer.firstRetainedID, to: &body)
+        appendU32(UInt32(drawer.lines.count), to: &body)
+        for id in drawer.lines {
+            let bytes = drawer.text[id] ?? Array("line \(id)".utf8)
+            appendU32(id, to: &body)
+            appendU16(UInt16(bytes.count), to: &body)
+            body.append(contentsOf: bytes)
+        }
+        return length32(OP_GUI_INSTALL_OUTPUT_DRAWER, body)
     }
 
     private static func appendDrawerHints(_ hints: [Wire.TasksDrawer.Hint], to data: inout Data) {

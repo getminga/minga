@@ -1432,6 +1432,43 @@ bool minga_chrome_snapshot_same_output_drawer(const MingaChromeSnapshot *snapsho
 /** Whether both hold the very output rows: no command between them replaced, pruned or appended a row. */
 bool minga_chrome_snapshot_same_output_drawer_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
+/** The visible install output drawer (0xBA): one extension's install run. `focused` and `follow` are the wire bytes and `stage` the `install_stage` byte. Its hints and its lines, in ascending, consecutive id order, are read by index. */
+typedef struct MingaInstallOutputDrawer {
+    uint64_t offer;
+    uint8_t focused;
+    MingaBytes name;
+    uint8_t stage;
+    MingaBytes stage_label;
+    MingaBytes caption;
+    size_t hint_count;
+    uint8_t follow;
+    uint32_t selected_id;
+    uint32_t marked_id;
+    uint32_t first_retained_id;
+    size_t line_count;
+} MingaInstallOutputDrawer;
+
+/** One install output footer hint. `action` is the `install_output_action` byte a click sends. */
+typedef struct MingaInstallOutputHint {
+    uint8_t action;
+    MingaBytes key;
+    MingaBytes label;
+} MingaInstallOutputHint;
+
+/** One installer output line: the bytes the installer wrote, which may not be valid UTF-8. */
+typedef struct MingaInstallOutputLine {
+    uint32_t id;
+    MingaBytes text;
+} MingaInstallOutputLine;
+
+/** Writes the visible install output drawer; false while it is hidden. */
+bool minga_chrome_snapshot_install_output_drawer(const MingaChromeSnapshot *snapshot, MingaInstallOutputDrawer *out);
+bool minga_chrome_snapshot_install_output_drawer_hint(const MingaChromeSnapshot *snapshot, size_t index, MingaInstallOutputHint *out);
+bool minga_chrome_snapshot_install_output_drawer_line(const MingaChromeSnapshot *snapshot, size_t index, MingaInstallOutputLine *out);
+bool minga_chrome_snapshot_same_install_output_drawer(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Whether both hold the very install output lines: no command between them replaced, pruned or appended a line. */
+bool minga_chrome_snapshot_same_install_output_drawer_lines(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
 /* --- Shell chrome: notifications (0x99), edit timeline (0x9B), empty state (0xA5), config state (0x97), menu bar (0xAD) and the committed theme (0x74) ---
  * Each command replaces its surface. Notifications, the edit timeline and the empty state clear on a keyframe; config state and the menu bar are settings a keyframe keeps. The theme is the committed model's own. Strings are the bytes the BEAM sent, unchecked; every pointer borrows from the snapshot.
  */

@@ -1612,7 +1612,7 @@ struct CommandDispatcherRoutingTests {
         #expect(state.rows.isEmpty)
     }
 
-    @Test("A published output drawer affects the shell and window overlays; diagnostics and quickfix affect only the shell")
+    @Test("A published output drawer affects the shell and window overlays; diagnostics, quickfix and install output affect only the shell")
     @MainActor func listDrawerPublicationImpact() {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
         func superseded(by frameSeq: UInt32) -> [GUIFrameImpact] {
@@ -1642,6 +1642,14 @@ struct CommandDispatcherRoutingTests {
         // A frame that sends no drawer affects none of these domains.
         harness.send(CoreFrameHarness.delta(frameSeq: 5, base: 4), to: dispatcher)
         #expect(superseded(by: 5).isEmpty)
+
+        // The install output drawer affects only the shell: a header update supersedes exactly what the drawer before it affected.
+        harness.send(CoreFrameHarness.delta(frameSeq: 6, base: 5), to: dispatcher,
+                     coreOnly: CoreFrameHarness.installOutputDrawer(CoreFrameHarness.InstallOutputDrawer(lines: [1])))
+        harness.send(CoreFrameHarness.delta(frameSeq: 7, base: 6), to: dispatcher,
+                     coreOnly: CoreFrameHarness.installOutputDrawer(CoreFrameHarness.InstallOutputDrawer(selectedID: 1, replaceLines: false)))
+        #expect(gui.installOutputDrawerState.presentation?.selectedID == 1)
+        #expect(superseded(by: 7) == [.shell])
     }
 
     @Test("guiWindowContent stores content in guiState")
@@ -5494,59 +5502,60 @@ struct CommandDispatcherStagingTests {
         ))
     }
 
-    @Test("A Show output append that does not continue the held lines rejects the frame for a keyframe")
-    @MainActor func installOutputAppendThatDoesNotContinueRejects() throws {
-        func drawer(offer: UInt64, replace: Bool, first: UInt32 = 1, _ lines: [UInt32]) -> RenderCommand {
-            .guiInstallOutputDrawer(Wire.InstallOutputDrawer(
-                offer: offer, focused: true, name: "minga_org", stage: .compiling, stageLabel: "Compiling",
-                caption: "install output", hints: [.init(action: .close, key: "q", label: "close")], follow: true,
-                selectedID: 0, markedID: 0, replaceLines: replace, firstRetainedID: first,
-                lines: lines.map { Wire.InstallOutputLine(id: $0, text: "line \($0)") }
-            ))
-        }
-        let invalid: [RenderCommand] = [
-            drawer(offer: 7, replace: false, [4]),
-            drawer(offer: 7, replace: false, [2]),
-            drawer(offer: 8, replace: false, [3]),
-        ]
+    @Test("Show output renders the core's lines: appends chain in wire order, a header update keeps the lines, an append that does not continue them rejects the frame, and offer 0 hides the drawer")
+    @MainActor func installOutputDrawerFromTheCore() throws {
+        typealias Drawer = CoreFrameHarness.InstallOutputDrawer
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+        let state = gui.installOutputDrawerState
+        func ids() -> [UInt32] { state.lines.map(\.id) }
 
-        for command in invalid {
-            let (dispatcher, gui) = makeDispatcher()
-            var results: [FrameTransactionResult] = []
-            dispatcher.onTransactionResult = { results.append($0) }
+        // Two appends in one frame chain from the replacement before them, and the prune drops line 1.
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly:
+            CoreFrameHarness.installOutputDrawer(Drawer(lines: [1, 2], text: [2: [0x63, 0x61, 0x66, 0xC3, 0x28]]))
+            + CoreFrameHarness.installOutputDrawer(Drawer(replaceLines: false, lines: [3]))
+            + CoreFrameHarness.installOutputDrawer(Drawer(replaceLines: false, firstRetainedID: 2, lines: [4, 5])))
+        #expect(results.last == .applied(generation: 1, frameSeq: 1))
+        #expect(state.presentation == Drawer().presentation)
+        #expect(ids() == [2, 3, 4, 5])
+        // Installer output that is not UTF-8 shows U+FFFD.
+        #expect(state.lines.first?.text == "caf\u{FFFD}(")
 
-            dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-            dispatcher.dispatch(drawer(offer: 7, replace: true, [1, 2]))
-            dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        // A header update keeps the very lines the state holds.
+        let held = state.lines
+        let selected = Drawer(follow: false, selectedID: 3, replaceLines: false, firstRetainedID: 2)
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.installOutputDrawer(selected))
+        #expect(state.presentation == selected.presentation)
+        #expect(state.lines.count == held.count && ids() == [2, 3, 4, 5])
 
-            dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-            dispatcher.dispatch(command)
-            dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
-
-            #expect(gui.installOutputDrawerState.lines.map(\.id) == [1, 2])
+        // An append with a gap, one that repeats a line, or one for another run is refused, and the committed drawer stays.
+        for (seq, bad) in zip(UInt32(3)..., [
+            Drawer(replaceLines: false, firstRetainedID: 2, lines: [7]),
+            Drawer(replaceLines: false, firstRetainedID: 2, lines: [5]),
+            Drawer(offer: 8, replaceLines: false, firstRetainedID: 2, lines: [6]),
+        ]) {
+            harness.send(CoreFrameHarness.delta(frameSeq: seq, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.installOutputDrawer(bad))
             #expect(results.last == .rejected(
-                generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
+                generation: 1, frameSeq: seq, lastAppliedFrameSeq: 2,
                 reason: GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue,
                 disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
             ))
+            #expect(state.presentation == selected.presentation && ids() == [2, 3, 4, 5])
         }
 
-        // Two appends in one frame chain from each other, and pruning past every held line restarts at first_retained_id.
-        let (dispatcher, gui) = makeDispatcher()
-        var results: [FrameTransactionResult] = []
-        dispatcher.onTransactionResult = { results.append($0) }
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(drawer(offer: 7, replace: true, [1, 2]))
-        dispatcher.dispatch(drawer(offer: 7, replace: false, [3]))
-        dispatcher.dispatch(drawer(offer: 7, replace: false, first: 2, [4, 5]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-        #expect(gui.installOutputDrawerState.lines.map(\.id) == [2, 3, 4, 5])
+        // Pruning past every held line restarts at first_retained_id.
+        harness.send(CoreFrameHarness.delta(frameSeq: 6, base: 2), to: dispatcher,
+                     coreOnly: CoreFrameHarness.installOutputDrawer(Drawer(replaceLines: false, firstRetainedID: 9, lines: [9])))
+        #expect(results.last == .applied(generation: 1, frameSeq: 6))
+        #expect(ids() == [9])
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(drawer(offer: 7, replace: false, first: 9, [9]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
-        #expect(results.last == .applied(generation: 1, frameSeq: 2))
-        #expect(gui.installOutputDrawerState.lines.map(\.id) == [9])
+        // A retry is a new run that replaces the lines, and offer 0 hides the drawer and its lines.
+        harness.send(CoreFrameHarness.delta(frameSeq: 7, base: 6), to: dispatcher,
+                     coreOnly: CoreFrameHarness.installOutputDrawer(Drawer(offer: 8, stage: .resolving, lines: [1])))
+        #expect(state.presentation?.offer == 8 && state.presentation?.stage == .resolving && ids() == [1])
+        harness.send(CoreFrameHarness.delta(frameSeq: 8, base: 7), to: dispatcher, coreOnly: CoreFrameHarness.installOutputDrawer(.hidden))
+        #expect(state.presentation == nil && state.lines.isEmpty)
     }
 
     @Test("unregistered font resources reject a prepared frame")
@@ -5619,7 +5628,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
 
         #expect(dispatcher.lastPublicationOperationCounts == PreparedFrameOperationCounts(
-            theme: 0, windows: 0, chrome: 0, overlays: 0,
+            theme: 0, windows: 0, overlays: 0,
             resources: 0, focus: 1, metadata: 0
         ))
         #expect(dispatcher.publicationCount == 2)
