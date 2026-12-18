@@ -33,8 +33,6 @@ macos/Sources/Protocol/ProtocolConnection.swift
 macos/Sources/Protocol/ProtocolReader.swift
 macos/Sources/Protocol/ProtocolEventHandoff.swift
 macos/Sources/Protocol/ProtocolEncoder.swift
-macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder.swift
-macos/Packages/MingaProtocol/Sources/MingaProtocol/FrameResourcePolicy.swift
 macos/Sources/Recovery/RecoveryManager.swift
 macos/Sources/Views/Overlays/ResyncState.swift
 macos/Sources/Views/Overlays/ResyncOverlay.swift
@@ -43,7 +41,7 @@ macos/Sources/EditorCoreLifecycle.swift
 macos/Sources/MingaApp.swift
 macos/Sources/ContentView.swift
 macos/Sources/Views/Editor/EditorNSView.swift
-# The macOS shared core, which frames the stream on the reader thread, decides each frame's commit with Swift's content verdict as an input to its check, builds the status and the effects, and hands them to Swift over FFI (#5802). The Swift session wrapper carries the verdict in and the status and effects out.
+# The macOS shared core, which frames the stream on the reader thread, decides each frame's commit alone, with no verdict from Swift, builds the status and the effects, and hands them to Swift over FFI (#5802, #5957). The Swift session wrapper carries the status and effects out. Swift's protocol decoder and its frame resource policy are not listed, because after #5957 nothing Swift decodes or weighs reaches a frame's status.
 rust/minga-macos-core/src/state.rs
 rust/minga-macos-core/src/stream.rs
 rust/minga-macos-core/src/ffi.rs
