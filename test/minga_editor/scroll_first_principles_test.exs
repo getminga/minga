@@ -1442,14 +1442,29 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
       # The pane's geometry changes before frame A's receipt is handled, so this is not the stale frame.
       resized = %{window | geometry_gen: window.geometry_gen + 1}
       state = %{state | workspace: SessionState.replace_window(state.workspace, win_id, resized)}
+      {state, _revision} = EditorState.submit_render_intent(state)
 
-      {_renderer, frame_b, _receipt_b} = render_frame(renderer, state)
+      {_renderer, frame_b, receipt_b} = render_frame(renderer, state)
       rendered = frame_b.windows.map[win_id]
       refute rendered.stale_pre_reanchor?
       assert rendered.viewport.top == 30
 
       # The frontend last drew the re-anchored view, so line 30 must arrive as a move, not its own echo.
       assert RenderWindow.scroll_seq(rendered) > seq_a
+
+      # The move has a token of its own, so a wheel the frontend sent while it still showed frame A cannot undo it.
+      token_a = frame_token(frame_a, win_id)
+      assert frame_token(frame_b, win_id) > token_a
+
+      anchors = %{win_id => state.workspace.windows.map[win_id].anchor_sequence}
+      revisions = RenderReceipt.read_buffer_revisions(receipt_b, anchors)
+      {state, :applied} = EditorState.integrate_renderer_receipt(state, receipt_b, revisions)
+      assert state.workspace.windows.map[win_id].viewport.top == 30
+
+      state = Mouse.handle_scroll_batch(state, wheel(state, buffer, win_id, 2, 3, token_a))
+      after_wheel = state.workspace.windows.map[win_id]
+      assert after_wheel.viewport.top == 30
+      assert after_wheel.scroll_ack == 2
     end
   end
 end

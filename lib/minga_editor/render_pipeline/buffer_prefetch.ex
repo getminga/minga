@@ -678,8 +678,42 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         {window, viewport}
 
       _not_stale ->
-        {Window.adopt_settled_authority(window, pre_last_auth?), fitted_viewport}
+        superseded? =
+          pre_last_auth? and
+            anchor_superseded?(state, window, cache, fitted_viewport, snapshot, wrap_on)
+
+        window =
+          if superseded?,
+            do: Window.supersede_settled_anchor(window),
+            else: Window.adopt_settled_authority(window, pre_last_auth?)
+
+        {window, fitted_viewport}
     end
+  end
+
+  # `anchorSuperseded`: a frame that is not the stale one keeps its own top, and that top is not
+  # where the last settled anchor sits once it follows the edits since. A last anchor that can no
+  # longer be rebased counts as moved.
+  @spec anchor_superseded?(
+          state(),
+          Window.t(),
+          WindowCache.t(),
+          Viewport.t(),
+          RenderSnapshot.t(),
+          boolean()
+        ) :: boolean()
+  defp anchor_superseded?(state, window, cache, fitted_viewport, snapshot, wrap_on) do
+    {history, fallback_deltas} = stale_rebase_inputs(state, window, cache, snapshot)
+
+    WindowCache.rebased_last_anchor(
+      cache,
+      snapshot.change_sequence,
+      history,
+      fallback_deltas,
+      RenderSnapshot.last_text_line(snapshot),
+      window.fold_map,
+      wrap_on
+    ) != Viewport.scroll_anchor(fitted_viewport)
   end
 
   @spec stale_pre_reanchor(

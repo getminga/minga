@@ -267,6 +267,23 @@ defmodule MingaEditor.Renderer.RenderWindow do
     if pre_last_auth?, do: %{window | scroll_echo_anchor: nil}, else: window
   end
 
+  @doc """
+  Issues a renderer token for a frame that moves the view away from the last anchor this cache settled, while the editor has not caught up with the last token.
+
+  This is `anchorSuperseded` in the scroll model's `RenderStep`. The frame is not the stale one (the pane's facts changed, for example a resize), so it keeps its own top, and that top differs from where the frontend last drew this window. The move needs a token of its own, because a wheel the frontend sent while it showed the earlier frame carries the last token and the editor only rejects strictly older ones. The wheel echo is dropped for the same reason `adopt_settled_authority/2` drops it.
+  """
+  @spec supersede_settled_anchor(t()) :: t()
+  def supersede_settled_anchor(
+        %__MODULE__{authoritative_scroll_seq: auth_seq, render_cache: cache} = window
+      ) do
+    %{
+      window
+      | authoritative_scroll_seq:
+          ScrollAuthority.next_renderer(auth_seq, RenderCache.last_authoritative_seq(cache)),
+        scroll_echo_anchor: nil
+    }
+  end
+
   @doc "Marks whether the active cursor moved away from the wheel detach marker this frame."
   @spec put_reattached(t(), boolean()) :: t()
   def put_reattached(%__MODULE__{} = window, reattached?) when is_boolean(reattached?),
