@@ -29,5 +29,8 @@ mod corpus_tests;
 mod golden_tests;
 #[cfg(test)]
 mod gutter_tests;
-#[cfg(test)]
-mod test_support;
+/// The one reader of the protocol golden fixtures in `test/fixtures/protocol_golden/`: its fixture loader and helpers (`load_fixtures`, `name_of`, `opcode_of`, `payload_of`), its JSON parser and base64 decoder, and its value matcher (`matches`, `Json::matches_int`, `Json::as_bytes`) are the single interpretation of those files. The `golden` feature also makes `generated::golden::GoldenValue` available to build the values `matches` compares.
+///
+/// Other crates' tests read the fixtures through this module, by taking `minga-wire` as a dev-dependency with the `golden` feature, and never write a reader of their own. The module is part of the golden spec (`rust/AGENTS.md`), so the code checked against it does not change it.
+#[cfg(any(test, feature = "golden"))]
+pub mod test_support;

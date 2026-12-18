@@ -16,6 +16,9 @@ pub use state::{FeedSummary, FontState, MingaCore, SidecarState};
 pub use stream::{PacketAssembler, StreamError};
 
 #[cfg(test)]
+mod golden_fixture_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use minga_frontend_core::{Effect, QuitPhase};

@@ -9,6 +9,10 @@ publish.workspace = true
 # No dependencies, including dev-dependencies: the crate stays inside the provable subset recorded on #5399.
 [dependencies]
 
+# `golden` makes `test_support`, the golden fixture reader, public so other crates' tests can read the fixtures through it. Take it only as a dev-dependency feature; it adds no dependency.
+[features]
+golden = []
+
 [lints]
 workspace = true
 
