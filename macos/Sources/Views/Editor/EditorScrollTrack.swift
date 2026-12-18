@@ -1,5 +1,7 @@
+import Foundation
 import CoreGraphics
 import MingaProtocol
+import MingaRustCore
 
 /// Pure geometry for the main editor's custom scroll track.
 ///
@@ -83,7 +85,7 @@ package enum EditorScrollTrack {
         guard scroll?.isWrapped != true, viewport.top != UInt32.max else { return nil }
         let resident = isUnwrappedResident(scroll, totalLines: viewport.totalLines)
         // An unwrapped resident store counts visible ranks, so a closed fold takes one row of the track.
-        if content.rowStore.mode == .resident, let anchor = content.residentAnchorRank {
+        if content.rowStoreMode == .resident, let anchor = content.residentAnchorRank {
             let totalRows = UInt32(clamping: content.presentationRowCount)
             let maxTop = totalRows > visibleRows ? totalRows - (resident ? 1 : visibleRows) : 0
             return Metrics(
@@ -116,7 +118,7 @@ package enum EditorScrollTrack {
     }
 
     /// Everything placed overview marks depend on: the publication, the track's coordinate and size, the closed folds, and
-    /// the exact rows that place a line. The rows are compared by tree version, because an edit that re-wraps lines can
+    /// the exact rows that place a line. The rows are compared by their committed identity, because an edit that re-wraps lines can
     /// keep the row count, the content epoch and the layout generation while moving every rank after it.
     package struct OverviewPlacementKey: Equatable {
         package let windowId: UInt16
@@ -124,23 +126,23 @@ package enum EditorScrollTrack {
         package let coordinate: Coordinate
         package let totalRows: UInt32
         package let viewHeight: CGFloat
-        package let hiddenRows: HiddenRowRanges
-        package let rowsVersion: AnyObject?
+        package let hiddenRows: MingaHiddenRows
+        package let rowsIdentity: UUID
 
-        package init(windowId: UInt16, revision: UInt64, metrics: Metrics, viewHeight: CGFloat, content: GUIWindowContent) {
+        package init(windowId: UInt16, revision: UInt64, metrics: Metrics, viewHeight: CGFloat, content: CommittedWindow) {
             self.windowId = windowId
             self.revision = revision
             coordinate = metrics.coordinate
             totalRows = metrics.totalRows
             self.viewHeight = viewHeight
             hiddenRows = content.hiddenRows
-            rowsVersion = content.rowStore.version
+            rowsIdentity = content.rowsIdentity
         }
 
         package static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.windowId == rhs.windowId && lhs.revision == rhs.revision && lhs.coordinate == rhs.coordinate
                 && lhs.totalRows == rhs.totalRows && lhs.viewHeight == rhs.viewHeight && lhs.hiddenRows == rhs.hiddenRows
-                && lhs.rowsVersion === rhs.rowsVersion
+                && lhs.rowsIdentity == rhs.rowsIdentity
         }
     }
 
@@ -151,8 +153,8 @@ package enum EditorScrollTrack {
     /// the visible rank of the row that shows it in an unwrapped resident store (a closed fold's header for a line it
     /// hides), or the rank of its first row in a wrapped resident store. A line past the document's end, from a
     /// publication that predates an edit, takes the last line.
-    package static func trackPosition(ofSourceLine line: UInt32, in content: GUIWindowContent, metrics: Metrics) -> Int? {
-        let lastLine = content.rowStore.mode.isResident ? max(content.rowStore.sourceLineCount - 1, 0) : Int.max
+    package static func trackPosition(ofSourceLine line: UInt32, in content: CommittedWindow, metrics: Metrics) -> Int? {
+        let lastLine = content.rowStoreMode.isResident ? max(content.sourceLineCount - 1, 0) : Int.max
         let clamped = min(Int(line), lastLine)
         switch metrics.coordinate {
         case .logicalLine:
@@ -161,7 +163,7 @@ package enum EditorScrollTrack {
             guard let shown = content.shownCountRow(ofSourceLine: clamped) else { return nil }
             return content.hiddenRows.visibleRank(ofStoreIndex: shown.storeIndex)
         case .visualRank:
-            return content.rowStore.group(containingSourceLine: clamped)?.firstRank
+            return content.group(containingSourceLine: clamped)?.firstRow
         }
     }
 

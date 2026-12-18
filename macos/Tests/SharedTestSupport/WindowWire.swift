@@ -3,7 +3,7 @@ import MingaProtocol
 
 /// Encodes an editor window and every update to it as the BEAM sends them (`docs/GUI_PROTOCOL.md`: `gui_window_content` 0x80, the overlay, viewport and rows deltas 0xA0 to 0xA2, and the `gui_resident_semantics` 0xA9 a resident window carries), so tests and previews deliver every window they show to the shared Rust core as wire bytes instead of handing Swift a value the core never saw.
 ///
-/// `content(_:)`, `semantics(_:)`, `rowsDelta(_:viewport:)` and `overlayDelta(_:)` are the ways in: each encodes the value, decodes the bytes through the Swift decoder and stops with the differing fields unless the decoded value is the one it was given. So a converted test still checks exactly the window it built, and the core reads the same bytes Swift decoded.
+/// `content(_:)`, `semantics(_:)`, `rowsDelta(_:viewport:)`, `overlayDelta(_:)` and `gutter(_:)` are the ways in. A whole window's bytes are checked against the core (`CoreWindowCheck`), the editor's only implementation; an update's bytes are checked to decode, through the Swift decoder, to the update that was built, until that decoder goes.
 enum WindowWire {
     /// A value the wire cannot carry as built: its bytes decode to another value, or not at all.
     struct Mismatch: Error, CustomStringConvertible {
@@ -15,78 +15,13 @@ enum WindowWire {
         }
     }
 
-    /// The bytes of `content` and the window the Swift decoder reads from them, which is checked to equal `content`.
+    /// The bytes of `content` and the window the Swift decoder reads from them. Whether the bytes carry the window is the core's to say: `CoreWindowCheck` reads them through a core of its own.
     static func content(_ content: GUIWindowContent) -> (bytes: Data, decoded: GUIWindowContent) {
-        do {
-            return try roundTrip(content)
-        } catch {
-            preconditionFailure("\(error)")
-        }
-    }
-
-    /// As `content(_:)`, throwing the mismatch instead of stopping.
-    static func roundTrip(_ content: GUIWindowContent) throws -> (bytes: Data, decoded: GUIWindowContent) {
         let bytes = encode(content)
-        let decoded: GUIWindowContent
-        do {
-            let frame = try decodeFrame(from: bytes)
-            guard frame.commands.count == 1, case .guiWindowContent(let value) = frame.commands[0].command else {
-                throw Mismatch(windowId: content.windowId, differences: ["the bytes decode to \(frame.commands.count) commands"])
-            }
-            decoded = value
-        } catch let mismatch as Mismatch {
-            throw mismatch
-        } catch {
-            throw Mismatch(windowId: content.windowId, differences: ["the bytes do not decode: \(error)"])
+        guard case .guiWindowContent(let decoded) = decodeOne(bytes, windowId: content.windowId) else {
+            preconditionFailure("\(Mismatch(windowId: content.windowId, differences: ["the bytes decode to another command"]))")
         }
-        let differences = differences(content, decoded)
-        guard differences.isEmpty else { throw Mismatch(windowId: content.windowId, differences: differences) }
         return (bytes, decoded)
-    }
-
-    /// The fields in which two windows differ, empty when they are the same window. A window's render identity and its store's operation counters describe the instance, not the window, so they are not compared.
-    static func differences(_ lhs: GUIWindowContent, _ rhs: GUIWindowContent) -> [String] {
-        var differences: [String] = []
-        func check<Value: Equatable>(_ name: String, _ left: Value, _ right: Value) {
-            if left != right { differences.append("\(name): \(left) != \(right)") }
-        }
-        check("windowId", lhs.windowId, rhs.windowId)
-        check("fullRefresh", lhs.fullRefresh, rhs.fullRefresh)
-        check("contentEpoch", lhs.contentEpoch, rhs.contentEpoch)
-        check("cursorVisible", lhs.cursorVisible, rhs.cursorVisible)
-        check("cursorRow", lhs.cursorRow, rhs.cursorRow)
-        check("cursorCol", lhs.cursorCol, rhs.cursorCol)
-        check("cursorShape", lhs.cursorShape, rhs.cursorShape)
-        check("scrollLeft", lhs.scrollLeft, rhs.scrollLeft)
-        check("rowStore.mode", lhs.rowStore.mode, rhs.rowStore.mode)
-        check("rows", allRows(lhs), allRows(rhs))
-        check("selection", lhs.selection, rhs.selection)
-        check("searchMatches", lhs.searchMatches, rhs.searchMatches)
-        check("diagnosticUnderlines", lhs.diagnosticUnderlines, rhs.diagnosticUnderlines)
-        check("documentHighlights", lhs.documentHighlights, rhs.documentHighlights)
-        check("lineAnnotations", lhs.lineAnnotations, rhs.lineAnnotations)
-        check("paneGeometry", lhs.paneGeometry, rhs.paneGeometry)
-        check("cursorline", lhs.cursorline, rhs.cursorline)
-        check("scrollPresentation", lhs.scrollPresentation, rhs.scrollPresentation)
-        check("hiddenRows", lhs.hiddenRows, rhs.hiddenRows)
-        check("fileIdentity", lhs.fileIdentity, rhs.fileIdentity)
-        check("fileIcon", lhs.fileIcon, rhs.fileIcon)
-        check("reviewSource", lhs.reviewSource, rhs.reviewSource)
-        check("mingaCursor", lhs.mingaCursor, rhs.mingaCursor)
-        check("mingaCursors", lhs.mingaCursors, rhs.mingaCursors)
-        check("accessibilityLabel", lhs.accessibilityLabel, rhs.accessibilityLabel)
-        check("accessibilityGeneration", lhs.accessibilityGeneration, rhs.accessibilityGeneration)
-        check("accessibilityCursor", lhs.accessibilityCursor, rhs.accessibilityCursor)
-        check("accessibilitySelectionRanges", lhs.accessibilitySelectionRanges, rhs.accessibilitySelectionRanges)
-        check("rowsUpdate", lhs.rowsUpdate, rhs.rowsUpdate)
-        check("sourceLineShifts", lhs.sourceLineShifts, rhs.sourceLineShifts)
-        check("residentAnchorRank", lhs.residentAnchorRank, rhs.residentAnchorRank)
-        check("resourceWeight", lhs.resourceWeight, rhs.resourceWeight)
-        return differences
-    }
-
-    private static func allRows(_ content: GUIWindowContent) -> [GUIVisualRow] {
-        content.rowStore.rows(in: 0..<content.rowStore.count).rows
     }
 
     /// The bytes of `update` and the semantics the Swift decoder reads from them, which are checked to equal `update`.
@@ -141,13 +76,107 @@ enum WindowWire {
         }
     }
 
+    /// `gui_gutter` as the BEAM encodes `update`: dense entries, or a resident identity with its overrides or a retain, and the overview and review marks it carries.
+    static func gutter(_ update: Wire.WindowGutterUpdate) -> Data {
+        var sections: [(UInt8, Data)] = []
+        var window = Data()
+        appendU16(update.windowId, to: &window)
+        appendU16(update.contentRow, to: &window)
+        appendU16(update.contentCol, to: &window)
+        appendU16(update.contentHeight, to: &window)
+        window.append(update.isActive ? 1 : 0)
+        appendU16(update.contentWidth, to: &window)
+        sections.append((0x01, window))
+        var config = Data()
+        appendU32(update.cursorLine, to: &config)
+        config.append(contentsOf: [update.lineNumberStyle.rawValue, update.lineNumberWidth, update.signColWidth])
+        sections.append((0x02, config))
+        func entries(_ list: [Wire.GutterEntry]) -> Data {
+            var body = Data()
+            appendU16(UInt16(list.count), to: &body)
+            for entry in list {
+                appendU32(entry.bufLine, to: &body)
+                body.append(contentsOf: [entry.displayType.rawValue, entry.signType.rawValue])
+                appendU32(entry.foldEndLine ?? .max, to: &body)
+                if entry.signType == .annotation {
+                    let text = Data(entry.signText.utf8)
+                    body.append(contentsOf: [UInt8((entry.signFg >> 16) & 0xFF), UInt8((entry.signFg >> 8) & 0xFF), UInt8(entry.signFg & 0xFF), UInt8(text.count)])
+                    body.append(text)
+                }
+            }
+            return body
+        }
+        func residentHeader(_ identity: Wire.ResidentGutterIdentity, retain: Bool) -> Data {
+            var body = Data()
+            appendU32(identity.contentEpoch, to: &body)
+            appendU32(identity.lineCount, to: &body)
+            body.append(retain ? 1 : 0)
+            return body
+        }
+        switch update.entryUpdate {
+        case .replace(let replacement):
+            if let identity = replacement.residentIdentity {
+                sections.append((0x04, residentHeader(identity, retain: false)))
+                sections.append((0x05, entries(replacement.residentOverrides ?? [])))
+            } else {
+                sections.append((0x03, entries(Array(replacement))))
+            }
+        case .retainResident(let identity):
+            sections.append((0x04, residentHeader(identity, retain: true)))
+        }
+        if let message = update.cursorDiagnostic {
+            let bytes = Data(message.utf8)
+            var body = Data()
+            appendU16(UInt16(bytes.count), to: &body)
+            body.append(bytes)
+            sections.append((0x09, body))
+        }
+        switch update.diagnosticOverviewUpdate {
+        case .replace(let overview):
+            var header = Data()
+            appendU64(overview.revision, to: &header)
+            header.append(0)
+            sections.append((0x0A, header))
+            var marks = Data()
+            appendU16(UInt16(overview.marks.count), to: &marks)
+            for mark in overview.marks {
+                appendU32(mark.line, to: &marks)
+                marks.append(mark.severity.rawValue)
+            }
+            sections.append((0x0B, marks))
+        case .retain(let revision):
+            var header = Data()
+            appendU64(revision, to: &header)
+            header.append(1)
+            sections.append((0x0A, header))
+        case nil:
+            break
+        }
+        if !update.reviewMarks.isEmpty {
+            var marks = Data()
+            appendU16(UInt16(update.reviewMarks.count), to: &marks)
+            for (rowID, mark) in update.reviewMarks.sorted(by: { $0.key < $1.key }) {
+                appendU64(rowID, to: &marks)
+                marks.append(mark.rawValue)
+            }
+            sections.append((0x0C, marks))
+        }
+        var data = Data([OP_GUI_GUTTER, UInt8(sections.count)])
+        for (id, body) in sections {
+            data.append(id)
+            appendU16(UInt16(body.count), to: &data)
+            data.append(body)
+        }
+        return data
+    }
+
     // MARK: - Encoding
 
     /// `gui_window_content` for `content`: `opcode(1) + payload_len(4) + section_count(1) + sections`, each section `id(1) + len(4) + body`. A section is written only when the window holds what it carries, as the BEAM omits empty overlays.
     static func encode(_ content: GUIWindowContent) -> Data {
         var sections: [(UInt8, Data)] = []
         sections.append((0x01, header(content)))
-        sections.append((0x02, rows(allRows(content))))
+        sections.append((0x02, rows(content.rows)))
         sections += overlaySections(Overlays(content))
         if !content.hiddenRows.isEmpty { sections.append((0x0D, hiddenRows(content.hiddenRows))) }
         if let identity = content.fileIdentity { sections.append((0x0E, fileIdentity(identity))) }
@@ -276,7 +305,7 @@ enum WindowWire {
         var flags: UInt8 = 0
         if content.fullRefresh { flags |= 0x01 }
         if content.cursorVisible { flags |= 0x02 }
-        switch content.rowStore.mode {
+        switch content.rowStoreMode {
         case .windowed: break
         case .resident: flags |= 0x04
         case .residentWrapped: flags |= 0x08

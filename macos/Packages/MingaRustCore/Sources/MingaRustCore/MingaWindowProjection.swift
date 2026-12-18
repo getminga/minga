@@ -207,7 +207,7 @@ public struct MingaWindowProjection: Sendable {
     public let mode: MingaStoreMode
     public let geometry: MingaPaneGeometry?
     public let scrollPresentation: MingaScrollPresentation?
-    public let hiddenRows: MingaHiddenRows
+    public private(set) var hiddenRows: MingaHiddenRows
     public let searchMatches: [MingaOverlayRange]
     public let diagnostics: [MingaOverlayRange]
     public let documentHighlights: [MingaOverlayRange]
@@ -259,11 +259,24 @@ public struct MingaWindowProjection: Sendable {
         lastTextLineRank = nil
         residentMaxTop = nil
         windowedLastTextLineIndex = nil
+        computeFrameFacts()
+    }
+
+    /// Computes the per-frame facts from what is set; each reads only the facts computed before it.
+    private mutating func computeFrameFacts() {
         residentAnchorRank = Self.residentAnchor(of: self)
         presentationRowOrigin = Self.origin(of: self)
         lastTextLineRank = Self.lastTextLineRank(of: self)
         residentMaxTop = Self.maxTop(of: self)
         windowedLastTextLineIndex = Self.windowedLastTextLineIndex(of: self)
+    }
+
+    /// This window drawn with `presented` hiding rows instead of the committed list, as a fold that is still opening or closing presents it for a moment. Nothing reads it as editor state.
+    public func presenting(hiddenRows presented: MingaHiddenRows) -> MingaWindowProjection {
+        var copy = self
+        copy.hiddenRows = presented
+        copy.computeFrameFacts()
+        return copy
     }
 
     // MARK: Window scalars

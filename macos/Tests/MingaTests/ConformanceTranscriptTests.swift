@@ -231,34 +231,33 @@ struct ConformanceTranscriptTests {
 
             case "frame":
                 frameReset = false
-                let expectsRejection = (step["expect"] as? [String: Any])?["store_rejected"] as? Bool == true
-                if expectsRejection {
-                    // The production decoder and final-store check must refuse the frame; the retained store stays.
-                    let refused = Self.productionRefusesStoreFrame(step, gui: gui, index: i, name: entry.name)
-                    #expect(refused, "\(entry.name) step \(i): store_rejected frame was accepted")
-                    if let expect = step["expect"] as? [String: Any] {
-                        Self.assertFrame(expect, gui: gui, windowId: Self.firstWindowId(in: step) ?? 1,
-                                         offsetDiscarded: frameReset, index: i, name: entry.name)
-                    }
-                    if refused { continue }
-                }
-                let commands = try Self.decodeCommands(step, index: i, name: entry.name)
+                let expect = step["expect"] as? [String: Any]
+                // A bare window command reaches the core in a transaction of its own, as the Rust reference replays it; the core must refuse it when the step says the store rejects it or holds no window.
+                let refusalExpected = expect?["store_rejected"] as? Bool == true || expect?["store_present"] as? Bool == false
+                // A frame the core must refuse may break a rule Swift's decoder already checks; it still reaches the core, which refuses it.
+                let decoded = Result { try Self.decodeCommands(step, index: i, name: entry.name) }
+                if case .failure = decoded, !refusalExpected { _ = try decoded.get() }
+                let commands = (try? decoded.get()) ?? []
+                let raw = try Self.payload(step, index: i, name: entry.name)
                 transactionResult = nil
+                let wrapped = focus == nil
+                    ? Self.wrappedWindowCommand(raw, commands: commands, dispatcher: dispatcher, undecodedWindowCommand: (try? decoded.get()) == nil)
+                    : nil
                 if focus != nil {
-                    dispatcher.dispatch(harness.recorded(try Self.payload(step, index: i, name: entry.name)))
+                    dispatcher.dispatch(harness.recorded(raw))
+                } else if let wrapped {
+                    dispatcher.dispatch(harness.recorded(wrapped))
                 } else {
                     for command in commands { dispatcher.applyForTesting(command) }
                 }
-                if focus != nil {
-                    switch transactionResult {
-                    case .applied: break
-                    default:
-                        Issue.record("\(entry.name) step \(i): frame expected committed got \(String(describing: transactionResult))")
-                    }
+                if focus != nil || wrapped != nil {
+                    let applied = if case .applied = transactionResult { true } else { false }
+                    #expect(applied != refusalExpected,
+                            "\(entry.name) step \(i): frame expected \(refusalExpected ? "refused" : "committed") got \(String(describing: transactionResult))")
                 }
                 try await focus?.settle()
                 if let expect = step["expect"] as? [String: Any] {
-                    let windowId = commands.compactMap(Self.windowId(of:)).first ?? 1
+                    let windowId = commands.compactMap(Self.windowId(of:)).first ?? Self.firstWindowId(in: step) ?? 1
                     Self.assertFrame(expect, gui: gui, windowId: windowId,
                                      offsetDiscarded: frameReset, index: i, name: entry.name)
                     Self.assertFirstResponder(expect, harness: focus, index: i, name: entry.name)
@@ -396,7 +395,7 @@ struct ConformanceTranscriptTests {
 
     @MainActor
     static func wheelOffset(gui: GUIState, window: UInt16, current: Int, delta: Int) -> Int {
-        let content = gui.windowContents[window]
+        let content = gui.committedWindow(window)
         let bounds = EditorNSView.presentationScrollBounds(for: content, scrollPresentation: content?.scrollPresentation)
         let translation = EditorNSView.presentationScrollTranslation(
             scrollPresentation: content?.scrollPresentation,
@@ -474,16 +473,16 @@ struct ConformanceTranscriptTests {
             #expect(dispatcher.lastCommittedFrameSeq == UInt32(last["frame_seq"] as? Int ?? 0))
         }
         if let count = expect["resident_rows"] as? Int {
-            #expect((gui.windowContents[1]?.rowStore.count ?? 0) == count)
+            #expect((gui.committedWindow(1)?.rowCount ?? 0) == count)
         }
         if let windows = expect["window_rows"] as? [String: [[String: Any]]] {
             #expect(gui.windowContents.count == windows.count, "\(name) step \(index): committed pane count")
             for (key, rows) in windows {
-                guard let id = UInt16(key), let window = gui.windowContents[id] else {
+                guard let id = UInt16(key), let window = gui.committedWindow(id) else {
                     Issue.record("\(name) step \(index): missing pane \(key)")
                     continue
                 }
-                assertRows(rows, rows: window.rows, index: index, name: "\(name) pane \(key)")
+                assertRows(rows, rows: window.renderRows, index: index, name: "\(name) pane \(key)")
             }
         }
         if let epochs = expect["content_epochs"] as? [String: Int] {
@@ -492,14 +491,14 @@ struct ConformanceTranscriptTests {
                     Issue.record("\(name) step \(index): invalid pane identity \(key)")
                     continue
                 }
-                #expect(gui.windowContents[id]?.contentEpoch == UInt32(epoch),
+                #expect(gui.committedWindow(id)?.contentEpoch == UInt32(epoch),
                         "\(name) step \(index): pane \(key) epoch")
             }
         }
         if let panes = expect["pane_rects"] as? [[String: Any]] {
             for pane in panes {
                 let id = UInt16(pane["window_id"] as? Int ?? 0)
-                guard let geometry = gui.windowContents[id]?.paneGeometry else {
+                guard let geometry = gui.committedWindow(id)?.paneGeometry else {
                     Issue.record("\(name) step \(index): missing pane geometry for \(id)")
                     continue
                 }
@@ -529,15 +528,15 @@ struct ConformanceTranscriptTests {
     @MainActor
     static func assertFrame(_ expect: [String: Any], gui: GUIState, windowId: UInt16,
                             offsetDiscarded: Bool, index: Int, name: String) {
-        let window = gui.windowContents[windowId]
+        let window = gui.committedWindow(windowId)
 
-        if let wantPresent = expect["store_present"] as? Bool {
-            #expect((window != nil) == wantPresent,
-                    "\(name) step \(index): store_present = \(window != nil), want \(wantPresent)")
+        // `store_present: false` names a frame the core refuses, which the frame step already checks; the window the last committed frame published stays, as the Rust reference reads it.
+        if expect["store_present"] as? Bool == true {
+            #expect(window != nil, "\(name) step \(index): store_present = false, want true")
         }
 
         if let want = expect["minga_cursor"] as? [String: Any] {
-            let got = window?.mingaCursor
+            let got = window?.mingaCursors.first
             #expect(String(got?.rowID ?? 0) == want["row_id"] as? String)
             #expect(Int(got?.column ?? 0) == want["column"] as? Int)
             #expect(Int(got?.labelColumn ?? 0) == want["label_column"] as? Int)
@@ -549,12 +548,12 @@ struct ConformanceTranscriptTests {
         }
 
         if let wantRows = expect["rows"] as? [[String: Any]] {
-            assertRows(wantRows, rows: window?.rows ?? [], index: index, name: name)
+            assertRows(wantRows, rows: window?.renderRows ?? [], index: index, name: name)
         }
 
         if let wantLineRanks = expect["line_ranks"] as? [[String: Any]] {
             if let window {
-                assertLineRanks(wantLineRanks, store: window.rowStore, index: index, name: name)
+                assertLineRanks(wantLineRanks, window: window, index: index, name: name)
             } else {
                 Issue.record("\(name) step \(index): line_ranks expected but window \(windowId) has no store")
             }
@@ -609,12 +608,12 @@ struct ConformanceTranscriptTests {
         }
 
         if let wantTypes = expect["row_types"] as? [Int], let window {
-            #expect(window.rows.map { Int($0.rowType.rawValue) } == wantTypes,
+            #expect(window.renderRows.map { Int($0.rowType.rawValue) } == wantTypes,
                     "\(name) step \(index): accessibility fixture row types mismatch")
         }
 
         if let wantText = expect["row_text"] as? [String], let window {
-            #expect(window.rows.map(\.text) == wantText,
+            #expect(window.renderRows.map(\.text) == wantText,
                     "\(name) step \(index): accessibility fixture row text mismatch")
         }
 
@@ -643,7 +642,7 @@ struct ConformanceTranscriptTests {
     }
 
     /// Asserts the committed anchor's rank and the last top rank a local scroll may reach.
-    static func assertScrollBounds(_ want: [String: Any], window: GUIWindowContent?, index: Int, name: String) {
+    static func assertScrollBounds(_ want: [String: Any], window: CommittedWindow?, index: Int, name: String) {
         guard let window, let wantAnchor = want["anchor_rank"] as? Int, let wantMaxTop = want["max_top_rank"] as? Int,
               let anchor = window.residentAnchorRank, let maxTop = window.residentMaxTop,
               let scroll = window.scrollPresentation else {
@@ -658,7 +657,7 @@ struct ConformanceTranscriptTests {
                 "\(name) step \(index): local bounds = {before:\(bounds.payloadBefore) after:\(bounds.payloadAfter)}, want before \(wantAnchor) and a top at most \(wantMaxTop)")
     }
 
-    static func assertRows(_ want: [[String: Any]], rows: [GUIVisualRow], index: Int, name: String) {
+    static func assertRows(_ want: [[String: Any]], rows: [RenderRow], index: Int, name: String) {
         guard rows.count == want.count else {
             Issue.record("\(name) step \(index): resident row count = \(rows.count), want \(want.count)")
             return
@@ -675,7 +674,7 @@ struct ConformanceTranscriptTests {
     }
 
     /// Asserts that each source line resolves to the expected first rank of its group and rank of its count-bearing row.
-    static func assertLineRanks(_ want: [[String: Any]], store: ResidentRowStore, index: Int, name: String) {
+    static func assertLineRanks(_ want: [[String: Any]], window: CommittedWindow, index: Int, name: String) {
         for entry in want {
             guard let line = entry["line"] as? Int,
                   let wantFirst = entry["group_first_rank"] as? Int,
@@ -683,10 +682,10 @@ struct ConformanceTranscriptTests {
                 Issue.record("\(name) step \(index): malformed line_ranks entry \(entry)")
                 continue
             }
-            let group = store.group(containingSourceLine: line)
-            #expect(group?.firstRank == wantFirst && group?.countRowRank == wantCount,
-                    "\(name) step \(index): line \(line) = {first:\(String(describing: group?.firstRank)) count:\(String(describing: group?.countRowRank))}, want {first:\(wantFirst) count:\(wantCount)}")
-            #expect(store.lowerBound(bufferLine: UInt32(line)) == wantFirst,
+            let group = window.group(containingSourceLine: line)
+            #expect(group?.firstRow == wantFirst && group?.countRow == wantCount,
+                    "\(name) step \(index): line \(line) = {first:\(String(describing: group?.firstRow)) count:\(String(describing: group?.countRow))}, want {first:\(wantFirst) count:\(wantCount)}")
+            #expect(window.lowerBound(bufferLine: UInt32(line)) == wantFirst,
                     "\(name) step \(index): lowerBound(\(line)) disagrees with group_first_rank \(wantFirst)")
         }
     }
@@ -765,35 +764,13 @@ struct ConformanceTranscriptTests {
         #expect(rows[0].text.utf8.count == wideTextBytes)
         let originalRows = rows
 
-        var store = try ResidentRowStore(rows: rows)
-        #expect(store.count == rowCount)
-        #expect(store.counters.fullResets == expectedCount("keyframe", "full_resets", operations))
-
-        var before = store.counters
+        // The store's own work per operation (resets, splices, rows validated, references resolved) is the shared Rust core's, which the Rust reference replays this fixture against; here the production dispatcher commits each operation's frame through that core.
         rows[editIndex] = GUIVisualRow(
             kind: .normal, rowId: rows[editIndex].rowId, bufLine: UInt32(editIndex),
             contentHash: rows[editIndex].contentHash &+ 1, text: "edited", spans: [])
-        try store.replace(at: editIndex, with: rows[editIndex])
-        var delta = store.counters - before
-        #expect(delta.fullResets == expectedCount("ordinary_edit", "full_resets", operations))
-        #expect(delta.splices == expectedCount("ordinary_edit", "splices", operations))
-        #expect(delta.changedRowsValidated == expectedCount("ordinary_edit", "changed_rows", operations))
-        #expect(delta.chunksTouched <= 4)
-
-        before = store.counters
         let inserted = GUIVisualRow(kind: .normal, rowId: UInt64.max - 1,
                                     bufLine: UInt32(structuralIndex), contentHash: 0xA11CE,
                                     text: "inserted-near-start", spans: [])
-        try store.splice(at: structuralIndex, removeCount: 0, inserting: [inserted])
-        delta = store.counters - before
-        #expect(delta.fullResets == expectedCount("structural_edit_near_start", "full_resets", operations))
-        #expect(delta.splices == expectedCount("structural_edit_near_start", "splices", operations))
-        #expect(delta.changedRowsValidated == expectedCount("structural_edit_near_start", "changed_rows", operations))
-
-        before = store.counters
-        _ = try store.resolve(rowID: rows[editIndex].rowId, contentHash: rows[editIndex].contentHash)
-        delta = store.counters - before
-        #expect(delta.idsResolved == expectedCount("retained_reference", "ids_resolved", operations))
 
         let epoch = UInt32(fixture["content_epoch"] as? Int ?? 0)
         let staleEpoch = UInt32(fixture["stale_content_epoch"] as? Int ?? 0)
@@ -861,7 +838,7 @@ struct ConformanceTranscriptTests {
             .guiWindowRowsDelta(data: retainedDelta),
             .commitFrame(frameSeq: 4, seq: 0),
         ], to: dispatcher)
-        #expect(gui.windowContents[1]?.rowStore.count == rowCount + 1)
+        #expect(gui.committedWindow(1)?.rowCount == rowCount + 1)
         let committedPublication = dispatcher.publicationCount
         #expect(committedPublication == keyframePublication + 3)
 
@@ -911,23 +888,12 @@ struct ConformanceTranscriptTests {
         #expect(expectedStatus("stale_content_epoch", operations) == staleEpochStatus)
         #expect(expectedStatus("stale_recovery_generation", operations) == staleGenerationStatus)
 
-        before = store.counters
-        try store.replaceAll(with: rows)
-        delta = store.counters - before
-        #expect(delta.fullResets == expectedCount("reset_full_recovery", "full_resets", operations))
-        #expect(store.count == rowCount)
-
         harness.send([
             .beginFrame(frameSeq: 8, baseFrameSeq: 0, generation: generation),
             .guiWindowContent(data: epochContent),
             .commitFrame(frameSeq: 8, seq: 0),
         ], to: dispatcher)
-        #expect(gui.windowContents[1]?.rowStore.count == rowCount)
-    }
-
-    static func expectedCount(_ operation: String, _ field: String,
-                              _ operations: [[String: Any]]) -> Int {
-        operations.first { $0["name"] as? String == operation }?[field] as? Int ?? 0
+        #expect(gui.committedWindow(1)?.rowCount == rowCount)
     }
 
     private static func productionPaneGeometry(rowCount: Int) -> GUIPaneGeometry {
@@ -966,7 +932,7 @@ struct ConformanceTranscriptTests {
     @MainActor
     static func assertPointer(_ step: [String: Any], gui: GUIState, windowId: UInt16,
                               rowOffset: Int, colOffset: Int, index: Int, name: String) {
-        guard let window = gui.windowContents[windowId],
+        guard let window = gui.committedWindow(windowId),
               let rect = window.paneGeometry?.contentRect,
               window.scrollPresentation != nil else {
             Issue.record("\(name) step \(index): pointer step needs a stored window with geometry and scroll")
@@ -986,7 +952,7 @@ struct ConformanceTranscriptTests {
         let normalizedRow = Int(clamped.y.rounded(.down))
         // The normalized row counts from the committed origin, so it resolves to a rank and then to that row's line.
         let hit = window.row(atPresentationRow: normalizedRow - Int(rect.row))
-        let bufferLine = hit.map { Int($0.row.bufLine) } ?? -1
+        let bufferLine = hit.map { Int($0.bufLine) } ?? -1
 
         if let expect = step["expect"] as? [String: Any], let want = expect["normalized_buffer_line"] as? Int {
             #expect(bufferLine == want,
@@ -999,28 +965,27 @@ struct ConformanceTranscriptTests {
         }
     }
 
-    /// Whether the production decoder, row-delta application or final-store check refuses a store frame, so a transaction would publish none of it.
+    /// A bare window command wrapped in a transaction of its own, as the Rust reference wraps it: a keyframe with a complete theme when nothing is committed, and otherwise the next delta on the committed frame. A wrapped resident window's content also carries the plain semantics keyframe its transaction would have. Nil for a step that is not one bare window command.
     @MainActor
-    static func productionRefusesStoreFrame(_ step: [String: Any], gui: GUIState, index: Int, name: String) -> Bool {
-        guard let commands = try? decodeCommands(step, index: index, name: name) else { return true }
-        var staged = gui.windowContents
-        var touched = Set<UInt16>()
-        for command in commands {
-            let candidate: GUIWindowContent
+    static func wrappedWindowCommand(_ raw: Data, commands: [RenderCommand], dispatcher: CommandDispatcher, undecodedWindowCommand: Bool = false) -> Data? {
+        let command = commands.first
+        if !undecodedWindowCommand {
+            guard commands.count == 1, let command else { return nil }
             switch command {
-            case .guiWindowContent(let content):
-                candidate = content
-            case .guiWindowRowsDelta(let delta), .guiWindowViewportDelta(let delta):
-                guard let current = staged[delta.windowId],
-                      case .success(let applied) = current.applyingRowsDeltaChecked(delta) else { return true }
-                candidate = applied
-            default:
-                continue
+            case .guiWindowContent, .guiWindowRowsDelta, .guiWindowViewportDelta, .guiWindowOverlayDelta: break
+            default: return nil
             }
-            staged[candidate.windowId] = candidate
-            touched.insert(candidate.windowId)
         }
-        return touched.contains { id in staged[id].map { $0.rowStore.mode.isResident && !$0.residentGeometryIsValid } ?? false }
+        let base = dispatcher.lastCommittedFrameSeq
+        let generation = max(dispatcher.lastCommittedGeneration, 1)
+        var payload = CoreFrameHarness.wire(.beginFrame(frameSeq: base + 1, baseFrameSeq: base, generation: generation))
+        if base == 0 { payload.append(CoreFrameHarness.theme(CoreFrameHarness.completeTheme())) }
+        payload.append(raw)
+        if case .guiWindowContent(let content)? = command, content.rowStoreMode == .residentWrapped {
+            payload.append(CoreWindowCheck.hydration(for: content))
+        }
+        payload.append(CoreFrameHarness.wire(.commitFrame(frameSeq: base + 1, seq: 0)))
+        return payload
     }
 
     /// The window a frame step names, decoded without failing the step.

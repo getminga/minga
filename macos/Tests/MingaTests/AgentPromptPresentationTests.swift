@@ -179,8 +179,8 @@ struct AgentPromptPresentationTests {
         dispatcher.fontManager = font
         let snapshot = try commit(content(texts, cursorRow: UInt16(count - 1), bufferLines: bufferLines), dispatcher: dispatcher, through: harness)
         let surface = try #require(snapshot.surface(for: 65534))
-        #expect(surface.content.rows.map(\.text) == texts)
-        #expect(surface.content.rowStore.mode == .windowed)
+        #expect(surface.content.renderRows.map(\.text) == texts)
+        #expect(surface.content.rowStoreMode == .windowed)
         #expect(surface.content.scrollLeft == 0)
         #expect(snapshot.metadata.textPresentations[65534] == generation)
         #expect(gui.agentChatState.promptVisibleRows == UInt8(count))
@@ -222,7 +222,7 @@ struct AgentPromptPresentationTests {
         let dispatcher = harness.makeDispatcher(cols: 60, rows: 30, guiState: gui)
         let snapshot = try commit(content([String(repeating: "x", count: 24), ""], cursorRow: 1), dispatcher: dispatcher, through: harness)
         let surface = try #require(snapshot.surface(for: 65534))
-        let sourceRows = surface.content.rows.enumerated().map { index, row in
+        let sourceRows = surface.content.renderRows.enumerated().map { index, row in
             PresentedTextLayout.Row(
                 rowIndex: UInt32(index), rowID: row.rowId, presentationRow: index,
                 composedUTF16Start: 0, composedUTF16End: row.text.utf16.count,
@@ -247,8 +247,8 @@ struct AgentPromptPresentationTests {
         #expect(narrow.cursor(windowID: 65534, row: 1, utf16: 0) == nil)
         let edge = try #require(narrow.hit(at: CGPoint(x: 600, y: 400), capturedWindowID: 65534))
         #expect(edge.target.rowID == 1 && edge.scrollY == 1)
-        #expect(surface.content.rows[0].text.count == 24)
-        #expect(surface.content.rows[1].text.isEmpty)
+        #expect(surface.content.renderRows[0].text.count == 24)
+        #expect(surface.content.renderRows[1].text.isEmpty)
     }
 
     @Test("rejected prompt geometry cannot publish new composer height")

@@ -733,7 +733,7 @@ struct MouseInputTests {
             lineNumberWidth: lineNumberWidth, signColWidth: 3,
             entries: [Wire.GutterEntry(bufLine: 0, displayType: .foldStart, signType: .none, foldEndLine: 5)]
         )
-        #expect(CoreTextMetalRenderer.foldColumnOffset(gutter) == markCell)
+        #expect(CoreTextMetalRenderer.foldColumnOffset(try committedGutter(gutter)) == markCell)
 
         for (column, toggles) in presses {
             let spy = SpyEncoder()
@@ -1084,7 +1084,7 @@ struct MouseInputTests {
     }
 
     @Test("mid-document wrapped scroll with no payload rows before does not bounce at top")
-    func midDocumentWrappedScrollWithoutPayloadBeforeDoesNotBounceAtTop() throws {
+    @MainActor func midDocumentWrappedScrollWithoutPayloadBeforeDoesNotBounceAtTop() throws {
         let geometry = GUIPaneGeometry(
             windowId: 1,
             totalRect: GUICellRect(row: 0, col: 0, width: 10, height: 5),
@@ -1109,7 +1109,7 @@ struct MouseInputTests {
             contentEpoch: 1,
             layoutGeneration: 1
         )
-        let content = try GUIWindowContent(
+        let content = try committed(GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 1, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0,
             rows: [
@@ -1119,7 +1119,7 @@ struct MouseInputTests {
             selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], lineAnnotations: [], paneGeometry: geometry, cursorline: nil,
             scrollPresentation: presentation
-        )
+        ))
 
         let payload = EditorNSView.presentationScrollPayloadOverscanBounds(for: content, scrollPresentation: presentation)
         let boundary = EditorNSView.presentationScrollBoundaryAvailability(for: content, scrollPresentation: presentation)

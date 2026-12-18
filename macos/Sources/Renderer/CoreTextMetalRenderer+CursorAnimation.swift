@@ -6,6 +6,7 @@ import AppKit
 import os.log
 import os.signpost
 import MingaProtocol
+import MingaRustCore
 
 extension CoreTextMetalRenderer {
     package func setCursorAnimateConfigEnabled(_ enabled: Bool) {
@@ -279,10 +280,10 @@ extension CoreTextMetalRenderer {
 
     /// Converts the semantic cursor column into the rendered column for the active cursor shape.
     /// Insert-mode beam cursors use the insertion point exactly. Normal-mode block cursors render over a character cell, so an end-of-line insertion point must draw over the final rendered character instead of the next empty cell.
-    package nonisolated static func resolvedSemanticCursorCol(_ content: GUIWindowContent) -> UInt16 {
+    package nonisolated static func resolvedSemanticCursorCol(_ content: CommittedWindow) -> UInt16 {
         guard content.cursorShape == .block else { return content.cursorCol }
         // The cursor row counts visible rows from the presentation origin; the lookup converts it to a store index.
-        guard let row = content.row(atPresentationRow: Int(content.cursorRow))?.row else { return content.cursorCol }
+        guard let row = content.row(atPresentationRow: Int(content.cursorRow)) else { return content.cursorCol }
 
         let width = displayWidth(row.text)
         guard width > 0, Int(content.cursorCol) >= width else { return content.cursorCol }

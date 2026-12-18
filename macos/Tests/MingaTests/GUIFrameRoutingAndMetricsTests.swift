@@ -33,11 +33,11 @@ struct GUIFrameRoutingTests {
             diagnosticUnderlines: [],
             documentHighlights: []
         )
-        let gui = GUIState(windowContents: [1: content])
-        let original = try #require(gui.editorInput.windowContent(for: 1)?.rowStore)
+        let gui = GUIState(windowContents: [1: try committed(content)])
+        let original = try #require(gui.editorInput.windowContent(for: 1))
 
-        let afterShell = try #require(gui.editorInput.windowContent(for: 1)?.rowStore)
-        #expect(afterShell.sharesStorage(with: original))
+        let afterShell = try #require(gui.editorInput.windowContent(for: 1))
+        #expect(afterShell === original)
 
         gui.completionState.update(
             visible: false,
@@ -47,8 +47,8 @@ struct GUIFrameRoutingTests {
             rawItems: [],
             documentation: []
         )
-        let afterOverlay = try #require(gui.editorInput.windowContent(for: 1)?.rowStore)
-        #expect(afterOverlay.sharesStorage(with: original))
+        let afterOverlay = try #require(gui.editorInput.windowContent(for: 1))
+        #expect(afterOverlay === original)
     }
 
     @Test("semantic impact maps focused and implicit cross-region commands")

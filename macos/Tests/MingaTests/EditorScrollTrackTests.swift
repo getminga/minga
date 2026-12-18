@@ -4,7 +4,7 @@ import CoreGraphics
 import MingaProtocol
 
 @Suite("Editor scroll-track geometry (issue #2358)")
-struct EditorScrollTrackTests {
+@MainActor struct EditorScrollTrackTests {
     private func unwrappedSurface(top: UInt32) throws -> PresentedWindowSurface {
         let viewport = GUIViewportSummary(
             top: top, left: 0, rows: 20, cols: 80,
@@ -24,13 +24,13 @@ struct EditorScrollTrackTests {
             overscanStartLine: 0, overscanEndLine: 100, contentEpoch: 7,
             layoutGeneration: 1
         )
-        let content = try GUIWindowContent(
+        let content = try committed(GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 7,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: [], selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], paneGeometry: geometry,
             scrollPresentation: presentation
-        )
+        ))
         return PresentedWindowSurface(
             content: content, gutter: .none, paneGeometry: geometry, indentGuides: nil
         )
@@ -59,9 +59,9 @@ struct EditorScrollTrackTests {
     @Test("a re-wrap that keeps the row count, epoch and layout generation still re-places the overview")
     func overviewPlacementFollowsRewrappedRows() throws {
         // Both stores hold eight rows under content epoch 8 and layout generation 1; lines 0 and 1 swap their wraps.
-        let before = try WrappedScrollFixture(groups: [3, 1, 4]).content(top: 0, continuation: 0)
-        let after = try WrappedScrollFixture(groups: [1, 3, 4]).content(top: 0, continuation: 0)
-        func placement(_ content: GUIWindowContent) throws -> (EditorScrollTrack.OverviewPlacementKey, Int?) {
+        let before = try committed(WrappedScrollFixture(groups: [3, 1, 4]).content(top: 0, continuation: 0))
+        let after = try committed(WrappedScrollFixture(groups: [1, 3, 4]).content(top: 0, continuation: 0))
+        func placement(_ content: CommittedWindow) throws -> (EditorScrollTrack.OverviewPlacementKey, Int?) {
             let geometry = try #require(content.paneGeometry)
             let surface = PresentedWindowSurface(content: content, gutter: .none, paneGeometry: geometry, indentGuides: nil)
             let metrics = try #require(EditorScrollTrack.metrics(surface: surface, localTransform: nil, rowPitch: 10))
@@ -105,7 +105,7 @@ struct EditorScrollTrackTests {
     @MainActor func wrappedThumbUsesResidentRank() throws {
         // Line 3, the last line, has two rows starting at rank 6.
         let fixture = WrappedScrollFixture(groups: [3, 1, 2, 2])
-        let content = try fixture.content(top: 0, continuation: 1)
+        let content = try committed(fixture.content(top: 0, continuation: 1))
         let geometry = try #require(content.paneGeometry)
         let surface = PresentedWindowSurface(content: content, gutter: .none, paneGeometry: geometry, indentGuides: nil)
         func metrics(windowID: UInt16, offset: CGFloat) throws -> EditorScrollTrack.Metrics {
@@ -134,7 +134,7 @@ struct EditorScrollTrackTests {
     @Test("windowed wrapping has no track without an absolute visual rank")
     @MainActor func windowedWrappedThumbIsUnavailable() throws {
         let fixture = WrappedScrollFixture(fittedRows: 2)
-        let content = try fixture.content(top: 1, continuation: 0, resident: false)
+        let content = try committed(fixture.content(top: 1, continuation: 0, resident: false))
         let geometry = try #require(content.paneGeometry)
         let surface = PresentedWindowSurface(content: content, gutter: .none, paneGeometry: geometry, indentGuides: nil)
         let local = EditorLocalPresentationTransform(windowId: 1, offset: CGPoint(x: 0, y: 20))

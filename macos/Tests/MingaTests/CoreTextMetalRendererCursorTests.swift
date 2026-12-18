@@ -8,7 +8,7 @@ import QuartzCore
 import MingaProtocol
 
 @Suite("CoreTextMetalRenderer cursor geometry")
-struct CoreTextMetalRendererCursorTests {
+@MainActor struct CoreTextMetalRendererCursorTests {
     @Test("semantic window cursor drives resolved cursor geometry")
     func semanticCursorOverridesLegacyCursor() throws {
         let cellW: Float = 7.5
@@ -120,7 +120,7 @@ struct CoreTextMetalRendererCursorTests {
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 1, signColWidth: 1),
             hitRegions: []
         )
-        let content = try GUIWindowContent(
+        let content = try committed(GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 1, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0, rows: [], selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], lineAnnotations: [], paneGeometry: geometry, cursorline: nil,
@@ -129,7 +129,7 @@ struct CoreTextMetalRendererCursorTests {
                 visibleStartLine: 10, visibleEndLine: 12, overscanStartLine: 10, overscanEndLine: 12,
                 contentEpoch: 1, layoutGeneration: 1
             )
-        )
+        ))
 
         let bounds = EditorNSView.presentationScrollBoundaryAvailability(for: content, scrollPresentation: content.scrollPresentation)
         #expect(bounds.before == 1)
@@ -172,7 +172,7 @@ struct CoreTextMetalRendererCursorTests {
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 1, signColWidth: 1),
             hitRegions: []
         )
-        let content = try GUIWindowContent(
+        let content = try committed(GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 1, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0,
             rows: [
@@ -187,7 +187,7 @@ struct CoreTextMetalRendererCursorTests {
                 visibleStartLine: 10, visibleEndLine: 12, overscanStartLine: 10, overscanEndLine: 12,
                 contentEpoch: 1, layoutGeneration: 1
             )
-        )
+        ))
 
         let payload = EditorNSView.presentationScrollPayloadOverscanBounds(for: content, scrollPresentation: content.scrollPresentation)
         #expect(payload.before == 1)
@@ -197,7 +197,7 @@ struct CoreTextMetalRendererCursorTests {
 
     @Test("payload overscan preserves line-delta rows before viewport")
     func payloadOverscanPreservesLineDeltaRowsBeforeViewport() throws {
-        let content = try GUIWindowContent(
+        let content = try committed(GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 1, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0,
             rows: [
@@ -212,7 +212,7 @@ struct CoreTextMetalRendererCursorTests {
                 visibleStartLine: 10, visibleEndLine: 12, overscanStartLine: 9, overscanEndLine: 12,
                 contentEpoch: 1, layoutGeneration: 1
             )
-        )
+        ))
 
         let payload = EditorNSView.presentationScrollPayloadOverscanBounds(for: content, scrollPresentation: content.scrollPresentation)
         #expect(payload.before == 1)
@@ -221,7 +221,7 @@ struct CoreTextMetalRendererCursorTests {
 
     @Test("payload overscan counts wrapped visual rows before viewport")
     func payloadOverscanCountsWrappedVisualRowsBeforeViewport() throws {
-        let content = try GUIWindowContent(
+        let content = try committed(GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 1, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0,
             rows: [
@@ -237,7 +237,7 @@ struct CoreTextMetalRendererCursorTests {
                 visibleStartLine: 10, visibleEndLine: 12, overscanStartLine: 9, overscanEndLine: 12,
                 contentEpoch: 1, layoutGeneration: 1
             )
-        )
+        ))
 
         let payload = EditorNSView.presentationScrollPayloadOverscanBounds(for: content, scrollPresentation: content.scrollPresentation)
         #expect(payload.before == 2)
@@ -245,7 +245,7 @@ struct CoreTextMetalRendererCursorTests {
     }
 
     @Test("right split gutter separator uses per-window screen coordinates")
-    func rightSplitGutterSeparatorUsesPerWindowScreenCoordinates() {
+    func rightSplitGutterSeparatorUsesPerWindowScreenCoordinates() throws {
         var frameState = FrameState(cols: 100, rows: 40)
         frameState.gutterSeparatorColor = 0x334455
         let windowGutters: [UInt16: Wire.WindowGutter] = [2: Wire.WindowGutter(
@@ -279,7 +279,7 @@ struct CoreTextMetalRendererCursorTests {
     }
 
     @Test("split panes use per-window text width for semantic clipping")
-    func splitPanesUsePerWindowTextWidthForSemanticClipping() {
+    func splitPanesUsePerWindowTextWidthForSemanticClipping() throws {
         let gutter = Wire.WindowGutter(
             windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 20,
             isActive: true, contentWidth: 40, cursorLine: 3, lineNumberStyle: .hybrid,
@@ -288,7 +288,7 @@ struct CoreTextMetalRendererCursorTests {
 
         #expect(CoreTextMetalRenderer.visibleTextCols(
             geometry: nil,
-            gutter: gutter,
+            gutter: try committedGutter(gutter),
             frameCols: 100,
             cellW: 8,
             scale: 2,
@@ -298,7 +298,7 @@ struct CoreTextMetalRendererCursorTests {
     }
 
     @Test("text bounds follow semantic geometry across line-number styles and display scales")
-    func textBoundsFollowSemanticGeometry() {
+    func textBoundsFollowSemanticGeometry() throws {
         let cases: [(style: Wire.LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, textCol: UInt16, cellW: Float, scale: Float, leftMargin: Float, padding: Float)] = [
             (.absolute, 4, 1, 9, 8, 1, 6, 14),
             (.relative, 4, 1, 9, 7.5, 2, 12, 28),
@@ -327,7 +327,7 @@ struct CoreTextMetalRendererCursorTests {
 
             let bounds = CoreTextMetalRenderer.textHorizontalBounds(
                 geometry: geometry,
-                gutter: gutter,
+                gutter: try committedGutter(gutter),
                 frameCols: 80,
                 cellW: testCase.cellW,
                 scale: testCase.scale,
@@ -344,7 +344,7 @@ struct CoreTextMetalRendererCursorTests {
     }
 
     @Test("committed visible rows prefer the pane geometry height")
-    func committedVisibleRowsPreferPaneGeometryHeight() {
+    func committedVisibleRowsPreferPaneGeometryHeight() throws {
         let geometry = GUIPaneGeometry(
             windowId: 1,
             totalRect: GUICellRect(row: 2, col: 4, width: 10, height: 14),
@@ -362,7 +362,7 @@ struct CoreTextMetalRendererCursorTests {
             lineNumberWidth: 4, signColWidth: 1, entries: []
         )
 
-        #expect(CoreTextMetalRenderer.committedVisibleRows(paneGeometry: geometry, gutter: gutter, fallback: 99) == 9)
+        #expect(CoreTextMetalRenderer.committedVisibleRows(paneGeometry: geometry, gutter: try committedGutter(gutter), fallback: 99) == 9)
     }
 
     @Test("pane vertical bounds use the pane text rect")
@@ -532,7 +532,7 @@ struct CoreTextMetalRendererCursorTests {
     }
 
     @Test("text horizontal bounds start at semantic text rect")
-    func textHorizontalBoundsStartAtSemanticTextRect() {
+    func textHorizontalBoundsStartAtSemanticTextRect() throws {
         let geometry = GUIPaneGeometry(
             windowId: 1,
             totalRect: GUICellRect(row: 0, col: 4, width: 20, height: 10),
@@ -552,7 +552,7 @@ struct CoreTextMetalRendererCursorTests {
 
         let bounds = CoreTextMetalRenderer.textHorizontalBounds(
             geometry: geometry,
-            gutter: gutter,
+            gutter: try committedGutter(gutter),
             frameCols: 80,
             cellW: 8,
             scale: 2,
@@ -566,7 +566,7 @@ struct CoreTextMetalRendererCursorTests {
     }
 
     @Test("smooth scroll target requires content column even for one row match")
-    func smoothScrollTargetRequiresContentColumnForSingleRowMatch() {
+    func smoothScrollTargetRequiresContentColumnForSingleRowMatch() throws {
         let gutters: [UInt16: Wire.WindowGutter] = [
             1: Wire.WindowGutter(
                 windowId: 1, contentRow: 0, contentCol: 10, contentHeight: 20,
@@ -574,14 +574,15 @@ struct CoreTextMetalRendererCursorTests {
                 lineNumberWidth: 4, signColWidth: 1, entries: []
             )
         ]
+        let committedGutters = try gutters.mapValues(committedGutter)
 
-        #expect(EditorNSView.smoothScrollTargetWindowId(row: 5, col: 9, windowGutters: gutters) == nil)
-        #expect(EditorNSView.smoothScrollTargetWindowId(row: 5, col: 10, windowGutters: gutters) == 1)
-        #expect(EditorNSView.smoothScrollTargetWindowId(row: 5, col: 40, windowGutters: gutters) == nil)
+        #expect(EditorNSView.smoothScrollTargetWindowId(row: 5, col: 9, windowGutters: committedGutters) == nil)
+        #expect(EditorNSView.smoothScrollTargetWindowId(row: 5, col: 10, windowGutters: committedGutters) == 1)
+        #expect(EditorNSView.smoothScrollTargetWindowId(row: 5, col: 40, windowGutters: committedGutters) == nil)
     }
 
     @Test("smooth scroll target chooses rightmost content hit for split panes")
-    func smoothScrollTargetChoosesRightmostContentHitForSplitPanes() {
+    func smoothScrollTargetChoosesRightmostContentHitForSplitPanes() throws {
         let gutters: [UInt16: Wire.WindowGutter] = [
             1: Wire.WindowGutter(
                 windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 20,
@@ -594,58 +595,60 @@ struct CoreTextMetalRendererCursorTests {
                 lineNumberWidth: 4, signColWidth: 1, entries: []
             )
         ]
+        let committedGutters = try gutters.mapValues(committedGutter)
 
-        #expect(EditorNSView.smoothScrollTargetWindowId(row: 5, col: 39, windowGutters: gutters) == 1)
-        #expect(EditorNSView.smoothScrollTargetWindowId(row: 5, col: 40, windowGutters: gutters) == 2)
-        #expect(EditorNSView.smoothScrollTargetWindowId(row: -1, col: 40, windowGutters: gutters) == nil)
+        #expect(EditorNSView.smoothScrollTargetWindowId(row: 5, col: 39, windowGutters: committedGutters) == 1)
+        #expect(EditorNSView.smoothScrollTargetWindowId(row: 5, col: 40, windowGutters: committedGutters) == 2)
+        #expect(EditorNSView.smoothScrollTargetWindowId(row: -1, col: 40, windowGutters: committedGutters) == nil)
     }
 
     @Test("semantic block cursor at end of line renders over final character")
     func semanticBlockCursorAtEndOfLineUsesFinalCharacterCell() throws {
-        let content = try GUIWindowContent(
+        let content = try committed(GUIWindowContent(
             windowId: 1, fullRefresh: true,
             cursorRow: 0, cursorCol: 4, cursorShape: .block,
             rows: [GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: "this", spans: [])],
             selection: nil,
             searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: []
-        )
+        ))
 
         #expect(CoreTextMetalRenderer.resolvedSemanticCursorCol(content) == 3)
     }
 
     @Test("semantic beam cursor at end of line keeps insertion point column")
     func semanticBeamCursorAtEndOfLineKeepsInsertionPointColumn() throws {
-        let content = try GUIWindowContent(
+        let content = try committed(GUIWindowContent(
             windowId: 1, fullRefresh: true,
             cursorRow: 0, cursorCol: 4, cursorShape: .beam,
             rows: [GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: "this", spans: [])],
             selection: nil,
             searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: []
-        )
+        ))
 
         #expect(CoreTextMetalRenderer.resolvedSemanticCursorCol(content) == 4)
     }
 
     @Test("semantic block cursor uses display width for wide characters")
     func semanticBlockCursorUsesDisplayWidthForWideCharacters() throws {
-        let content = try GUIWindowContent(
+        let content = try committed(GUIWindowContent(
             windowId: 1, fullRefresh: true,
             cursorRow: 0, cursorCol: 2, cursorShape: .block,
             rows: [GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: "界", spans: [])],
             selection: nil,
             searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: []
-        )
+        ))
 
         #expect(CoreTextMetalRenderer.resolvedSemanticCursorCol(content) == 1)
     }
 
     @Test("semantic block cursor accounts for overscan rows before the viewport")
     func semanticBlockCursorAccountsForOverscanRowsBeforeTheViewport() throws {
-        let content = try GUIWindowContent(
-            windowId: 1, fullRefresh: true,
+        // The window's epoch matches its scroll presentation's, as the wire requires.
+        let content = try committed(GUIWindowContent(
+            windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorRow: 0, cursorCol: 4, cursorShape: .block,
             rows: [
                 GUIVisualRow(kind: .normal, rowId: 1, bufLine: 9, contentHash: 1, text: "above", spans: []),
@@ -655,14 +658,14 @@ struct CoreTextMetalRendererCursorTests {
             searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [],
             scrollPresentation: GUIScrollPresentation(windowId: 1, resetRequired: false, anchorTop: 10, anchorLeft: 0, anchorVisualRowOffset: 0, visibleStartLine: 10, visibleEndLine: 11, overscanStartLine: 9, overscanEndLine: 11, contentEpoch: 1, layoutGeneration: 1)
-        )
+        ))
 
         #expect(CoreTextMetalRenderer.resolvedSemanticCursorCol(content) == 3)
     }
 
     @Test("wrapped block cursor uses anchored visual-row width at end of line")
     func wrappedBlockCursorUsesAnchoredVisualRowWidth() throws {
-        let content = try GUIWindowContent(
+        let content = try committed(GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorRow: 0, cursorCol: 4, cursorShape: .block,
             rows: [
@@ -678,7 +681,7 @@ struct CoreTextMetalRendererCursorTests {
                 overscanStartLine: 10, overscanEndLine: 11, contentEpoch: 1,
                 layoutGeneration: 1
             )
-        )
+        ))
 
         #expect(CoreTextMetalRenderer.resolvedSemanticCursorCol(content) == 0)
     }
@@ -1005,8 +1008,7 @@ struct CoreTextMetalRendererCursorTests {
 
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
         let cursor = CoreTextMetalRenderer.resolveCursor(
-            windowContents: snapshot.windowContents,
-            gutters: snapshot.windowGutters,
+            surfaces: snapshot.surfaces,
             cellW: 7.5,
             displayCellH: 16.0,
             scale: 2.0,

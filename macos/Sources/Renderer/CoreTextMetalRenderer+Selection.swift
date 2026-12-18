@@ -6,6 +6,7 @@ import AppKit
 import os.log
 import os.signpost
 import MingaProtocol
+import MingaRustCore
 
 /// Selection ranges indexed by presentation row once per prepared surface and frame.
 package struct AccessibilitySelectionOverlay {
@@ -101,7 +102,7 @@ extension CoreTextMetalRenderer {
     ///
     /// An end on a row a closed fold hides moves to the nearest row that shows inside the selection, and a character selection then continues across that row's edge. A selection that covers only hidden rows shows nothing.
     package nonisolated static func projectedSelection(
-        _ selection: GUIResidentSelection?, hiddenRows: HiddenRowRanges, visibleStart: Int, visibleRows: Int
+        _ selection: GUIResidentSelection?, hiddenRows: MingaHiddenRows, visibleStart: Int, visibleRows: Int
     ) -> SelectionSlice? {
         guard let selection, visibleRows > 0 else { return nil }
         let startIndex = Int(selection.startRow)

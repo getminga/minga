@@ -721,11 +721,11 @@ enum StoryboardCapture {
                 return []
             }
             var firstSourceRow = true
-            return surface.content.presentedRows(visibleRanks: surface.visibleRanks).rows.enumerated().compactMap { offset, row in
+            return surface.content.presentedRows(visibleRanks: surface.visibleRanks).rows.enumerated().compactMap { offset, row -> [String: Any]? in
                 guard row.showsSourceText else { return nil }
                 let pin = firstSourceRow
                 firstSourceRow = false
-                guard let mark = authored.mark(line: row.bufLine, pin: pin, continuation: row.rowType == .wrapContinuation) else {
+                guard let mark = authored.mark(line: row.bufLine, pin: pin, continuation: row.rowType == GUIVisualRowType.wrapContinuation.rawValue) else {
                     return nil
                 }
                 return ["row": Int(gutter.contentRow) + offset, "column": gutter.contentCol,

@@ -17,7 +17,7 @@ extension CoreTextMetalRenderer {
     /// WindowContentRenderer. Git signs are drawn as colored Metal quads.
     /// Diagnostic signs are rendered as CTLine textures.
     func renderGutterEntries(
-        gutter: Wire.WindowGutter,
+        gutter: CommittedGutter,
         authorship: MingaAuthorship?,
         cellW: Float, cellH: Float, scale: Float,
         textYOffset: Float,
@@ -32,8 +32,7 @@ extension CoreTextMetalRenderer {
         gutterHoverRowIndex: Int?,
         scrollOffsetY: Float,
         slice: RendererRowSlice,
-        rowStore: ResidentRowStore,
-        hiddenRows: HiddenRowRanges,
+        window: CommittedWindow,
         shownCursorLine: UInt32,
         foldMotion: FoldMotionFrame? = nil,
         atlas: LineTextureAtlas,
@@ -124,7 +123,7 @@ extension CoreTextMetalRenderer {
                 }
             }
 
-            let entry = gutter.entries.entry(visualRow: row, rowIndex: rowIndex)
+            let entry = gutter.entry(atStoreIndex: rowIndex)
             // Visual review marks may decorate a row with no source gutter entry.
             if let paint = Self.gutterNumberPaint(
                 row: row, entry: entry, gutter: gutter, shownCursorLine: shownCursorLine,
@@ -156,7 +155,7 @@ extension CoreTextMetalRenderer {
             // The fold control has its own cell and never displaces a sign.
             if signColWidth >= 3 {
                 appendFoldRangeHighlight(
-                    entry: entry, rowIndex: rowIndex, store: rowStore, hiddenRows: hiddenRows, yPos: yPos,
+                    entry: entry, rowIndex: rowIndex, window: window, yPos: yPos,
                     presentationRow: presentationRow, rowOrigin: rowOrigin, foldMotion: foldMotion,
                     gutter: gutter, xOffset: xOffset,
                     signColWidth: signColWidth,
@@ -335,9 +334,9 @@ extension CoreTextMetalRenderer {
     /// Draws a subtle range highlight while hovering an unfolded fold chevron.
     /// With a fold in motion it ends where the row after the range draws, so it never tints rows that slide below the fold.
     private func appendFoldRangeHighlight(
-        entry: Wire.GutterEntry, rowIndex: Int, store: ResidentRowStore, hiddenRows: HiddenRowRanges, yPos: Float,
+        entry: Wire.GutterEntry, rowIndex: Int, window: CommittedWindow, yPos: Float,
         presentationRow: Int, rowOrigin: Float, foldMotion: FoldMotionFrame?,
-        gutter: Wire.WindowGutter, xOffset: Float,
+        gutter: CommittedGutter, xOffset: Float,
         signColWidth: Int,
         cellW: Float, cellH: Float, scale: Float,
         frameState: FrameState,
@@ -354,7 +353,7 @@ extension CoreTextMetalRenderer {
         guard let foldEndLine = entry.foldEndLine, foldEndLine > entry.bufLine else { return }
 
         let rowsInRange = Self.foldRangeRowCount(
-            headerLine: entry.bufLine, foldEndLine: foldEndLine, headerIndex: rowIndex, store: store, hiddenRows: hiddenRows
+            headerLine: entry.bufLine, foldEndLine: foldEndLine, headerIndex: rowIndex, window: window
         )
         guard rowsInRange > 0 else { return }
 
@@ -372,8 +371,8 @@ extension CoreTextMetalRenderer {
 
     /// Offset of the row the cursor diagnostic follows: the last row of the cursor line, or of the fold header that hides it.
     ///
-    /// A hidden cursor line first resolves to its header's line, so the header's wrap continuations count as that line. A resident store holds the hidden line's own row, so its caller passes the line `GUIWindowContent.shownSourceLine(_:)` resolves to.
-    package nonisolated static func cursorDiagnosticRowOffset(in rows: [GUIVisualRow], cursorLine: UInt32) -> Int? {
+    /// A hidden cursor line first resolves to its header's line, so the header's wrap continuations count as that line. A resident store holds the hidden line's own row, so its caller passes the line `CommittedWindow.shownSourceLine(_:)` resolves to.
+    package nonisolated static func cursorDiagnosticRowOffset(in rows: [RenderRow], cursorLine: UInt32) -> Int? {
         guard let line = rows.first(where: { $0.showsSource(line: cursorLine) })?.bufLine else { return nil }
         return rows.lastIndex { $0.showsSourceText && $0.bufLine == line }
     }
@@ -389,10 +388,11 @@ extension CoreTextMetalRenderer {
     ///
     /// A resident store counts visible rows, so a nested closed fold, a wrap continuation or a virtual row inside the range is measured as drawn. A windowed store counts lines.
     package nonisolated static func foldRangeRowCount(
-        headerLine: UInt32, foldEndLine: UInt32, headerIndex: Int, store: ResidentRowStore, hiddenRows: HiddenRowRanges
+        headerLine: UInt32, foldEndLine: UInt32, headerIndex: Int, window: CommittedWindow
     ) -> Int {
-        guard store.mode.isResident else { return Int(foldEndLine) - Int(headerLine) + 1 }
-        let endIndex = store.lowerBound(bufferLine: UInt32(clamping: Int(foldEndLine) + 1))
+        guard window.rowStoreMode.isResident else { return Int(foldEndLine) - Int(headerLine) + 1 }
+        let hiddenRows = window.hiddenRows
+        let endIndex = window.lowerBound(bufferLine: UInt32(clamping: Int(foldEndLine) + 1))
         guard let headerRank = hiddenRows.visibleRank(ofStoreIndex: headerIndex),
               let endRank = hiddenRows.visibleRank(ofStoreIndex: hiddenRows.firstVisibleStoreIndex(atOrAfter: endIndex)) else { return 0 }
         return endRank - headerRank
@@ -400,7 +400,7 @@ extension CoreTextMetalRenderer {
 
     /// The gutter cell, counted from the gutter's left edge, that holds the fold mark: the last of the three
     /// sign-and-fold cells after the line numbers, so the mark sits clear of the digits and of the sign.
-    package static func foldColumnOffset(_ gutter: Wire.WindowGutter) -> Int {
+    package static func foldColumnOffset(_ gutter: CommittedGutter) -> Int {
         Int(gutter.lineNumberWidth) + max(Int(gutter.signColWidth) - 1, 0)
     }
 
@@ -426,7 +426,7 @@ extension CoreTextMetalRenderer {
         frameState: FrameState,
         isMouseInGutter: Bool,
         gutterHoverWindowId: UInt16?,
-        gutter: Wire.WindowGutter,
+        gutter: CommittedGutter,
         markTurn: Float? = nil,
         clipTop: Float, clipBottom: Float,
         bgQuads: inout [QuadGPU],
@@ -510,7 +510,7 @@ extension CoreTextMetalRenderer {
     nonisolated static func presentedSurface(_ surface: PresentedWindowSurface, foldMotion: FoldMotionFrame?) -> PresentedWindowSurface {
         guard let foldMotion, foldMotion.windowId == surface.windowId else { return surface }
         return PresentedWindowSurface(
-            content: foldMotion.content, residentSemantics: surface.residentSemantics, gutter: surface.gutter,
+            content: foldMotion.content, gutter: surface.gutter,
             paneGeometry: surface.paneGeometry, indentGuides: surface.indentGuides, authorship: surface.authorship
         )
     }
@@ -518,7 +518,7 @@ extension CoreTextMetalRenderer {
     /// The capsule span of a closed fold's header: the tinted span that holds the row's last `⋯`. The BEAM ends a window fold's
     /// row with the capsule or with the fold's closing word after it, and a decoration fold's with its count; neither holds an ellipsis, so a `⋯` in the line's own
     /// text comes first (`FoldSummary.capsule_column/1`).
-    package nonisolated static func foldCapsuleSpan(of row: GUIVisualRow) -> GUIHighlightSpan? {
+    package nonisolated static func foldCapsuleSpan(of row: RenderRow) -> GUIHighlightSpan? {
         guard row.rowType == .foldStart, let ellipsis = row.text.range(of: "⋯", options: .backwards) else { return nil }
         let utf16 = row.text.utf16.distance(from: row.text.utf16.startIndex, to: ellipsis.lowerBound)
         let column = GUIDisplayColumnMap(row.text).displayColumn(atUTF16Offset: utf16)
@@ -528,7 +528,7 @@ extension CoreTextMetalRenderer {
     /// The parts of a closed fold's tail after its capsule: the closing word's cells when a window fold has one, and the count's span
     /// on a decoration fold's row. The count is the last span when its text is a count ("6 lines"); every other span after the capsule
     /// is the closer's.
-    package nonisolated static func foldTailParts(of row: GUIVisualRow, after capsule: GUIHighlightSpan) -> (closer: Range<Int>?, count: Range<Int>?) {
+    package nonisolated static func foldTailParts(of row: RenderRow, after capsule: GUIHighlightSpan) -> (closer: Range<Int>?, count: Range<Int>?) {
         var after = row.spans.filter { $0.startCol >= capsule.endCol && $0.endCol > $0.startCol }
         var count: Range<Int>?
         if let last = after.last, isFoldCount(columnText(row.text, Int(last.startCol)..<Int(last.endCol))) {
@@ -605,7 +605,7 @@ extension CoreTextMetalRenderer {
     /// it meets the line's text. A decoration fold's row starts with its capsule and has no left margin. Nothing here moves
     /// a hit column: the row's text and cells stay as the BEAM sent them.
     package nonisolated static func foldTailMotion(
-        of row: GUIVisualRow, capsule: GUIHighlightSpan, widthFactor: Float
+        of row: RenderRow, capsule: GUIHighlightSpan, widthFactor: Float
     ) -> (capsuleLeft: Float, capsuleWidth: Float, tailStart: Int, tailShift: Float) {
         let parts = foldTailParts(of: row, after: capsule)
         let start = Int(capsule.startCol), end = Int(capsule.endCol)
@@ -676,7 +676,7 @@ extension CoreTextMetalRenderer {
 
     /// A closed fold's summary where the committed frame places `row` at `rowY`: its full-size capsule and count, or nil when `row` has no capsule or it is outside the clip.
     static func committedFoldSummary(
-        row: GUIVisualRow, rowOriginX: Float, rowY: Float, rowHeight: Float, textHeight: Float, cellWidth: Float,
+        row: RenderRow, rowOriginX: Float, rowY: Float, rowHeight: Float, textHeight: Float, cellWidth: Float,
         clipLeft: Float, clipRight: Float, clipTop: Float, clipBottom: Float, scale: Float
     ) -> PresentedEditorGeometry.FoldSummary? {
         guard let span = foldCapsuleSpan(of: row), span.endCol > span.startCol,
@@ -695,7 +695,7 @@ extension CoreTextMetalRenderer {
     /// the pane (`foldTailParts`). A window fold's header has its closer or nothing after the capsule; only a decoration fold, whose
     /// row starts with its capsule, has a count.
     nonisolated static func foldSummary(
-        capsule: CGRect, row: GUIVisualRow, rowOriginX: Float, rowY: Float, rowHeight: Float,
+        capsule: CGRect, row: RenderRow, rowOriginX: Float, rowY: Float, rowHeight: Float,
         cellWidth: Float, clipLeft: Float, clipRight: Float, clipTop: Float, clipBottom: Float, scale: Float
     ) -> PresentedEditorGeometry.FoldSummary? {
         guard let capsuleSpan = foldCapsuleSpan(of: row),
@@ -826,7 +826,7 @@ extension CoreTextMetalRenderer {
     /// through inline vertex bytes, as many instances per draw as Metal's 4 KB inline limit holds.
 
     private func renderGutterLineNumber(
-        paint: (text: String, fg: UInt32, bold: Bool), gutter: Wire.WindowGutter,
+        paint: (text: String, fg: UInt32, bold: Bool), gutter: CommittedGutter,
         atlasRow: UInt16, yPos: Float, xOffset: Float,
         cellW: Float, scale: Float,
         clipTop: Float, clipBottom: Float,
@@ -852,7 +852,7 @@ extension CoreTextMetalRenderer {
 
     /// Resolves number-column paint without manufacturing a source gutter entry for a virtual row.
     package nonisolated static func gutterNumberPaint(
-        row: GUIVisualRow, entry: Wire.GutterEntry?, gutter: Wire.WindowGutter,
+        row: RenderRow, entry: Wire.GutterEntry?, gutter: CommittedGutter,
         shownCursorLine: UInt32, colors: GutterThemeColors
     ) -> (text: String, fg: UInt32, bold: Bool)? {
         guard gutter.lineNumberStyle != .none, gutter.lineNumberWidth > 0 else { return nil }
@@ -973,7 +973,7 @@ extension CoreTextMetalRenderer {
     }
 
     package nonisolated static func gutterTextureDemand(
-        _ gutter: Wire.WindowGutter,
+        _ gutter: CommittedGutter,
         authorship: MingaAuthorship?,
         slice: RendererRowSlice
     ) -> Int {
@@ -982,7 +982,7 @@ extension CoreTextMetalRenderer {
         if gutter.isActive && gutter.cursorDiagnostic != nil && !slice.rows.isEmpty { demand += 1 }
         for (offset, row) in slice.rows.enumerated() {
             let rowIndex = slice.rowIndices[offset]
-            if let entry = gutter.entries.entry(visualRow: row, rowIndex: rowIndex) {
+            if let entry = gutter.entry(atStoreIndex: rowIndex) {
                 demand += lineNumberTextureDemand(gutter) + signTextureDemand(entry.signType)
             } else if gutter.reviewMarks[row.rowId] == .removed {
                 demand += lineNumberTextureDemand(gutter)
@@ -991,7 +991,7 @@ extension CoreTextMetalRenderer {
         return demand
     }
 
-    private nonisolated static func lineNumberTextureDemand(_ gutter: Wire.WindowGutter) -> Int {
+    private nonisolated static func lineNumberTextureDemand(_ gutter: CommittedGutter) -> Int {
         if gutter.lineNumberStyle != .none && gutter.lineNumberWidth > 0 {
             return 1
         }

@@ -5,8 +5,8 @@ import MingaRustCore
 import MingaUI
 import Testing
 
-/// The core-backed window projection answers every query as the window Swift's row store published for the same bytes, on large windows of every store mode and after the deltas that move their rows. Each frame goes through `CoreFrameHarness`, so the core reads the `WindowWire` bytes Swift decoded.
-@Suite("Core window projection parity")
+/// The window the dispatcher publishes from the core holds the document's rows and hidden rows, on large windows of every store mode and after the deltas that move their rows. Each frame goes through `CoreFrameHarness`, so the core reads the `WindowWire` bytes of the document.
+@Suite("Published core window matches its document")
 @MainActor
 struct CoreWindowProjectionParityTests {
     /// A document's rows as the BEAM would send them, with the source line each row is on worked out from the counts before it.
@@ -169,16 +169,15 @@ struct CoreWindowProjectionParityTests {
         )
     }
 
-    /// Compares the published window with the projection of the core's snapshot and returns how many queries agreed.
-    private func assertPublishedParity(_ harness: CoreFrameHarness, _ dispatcher: CommandDispatcher, frameSeq: UInt32, context: String, exhaustive: Bool = false) throws -> Int {
+    /// Compares the published window's rows and hidden rows with `document`'s and returns how many rows agreed.
+    private func assertPublishedParity(
+        _ document: Document, _ dispatcher: CommandDispatcher, frameSeq: UInt32, context: String
+    ) throws -> Int {
         #expect(dispatcher.lastCommittedFrameSeq == frameSeq, "\(context): frame \(frameSeq) committed")
         let surface = try #require(dispatcher.committedEditorSnapshot?.surface(for: 1), "\(context): published window")
-        let snapshot = harness.core.session.editorSnapshot()
-        // The harness hands gutters to Swift alone, so the core holds none here; the conformance corpora compare gutters, which reach both.
-        return WindowProjectionParity.assertParity(
-            content: surface.content, gutter: nil, snapshot: snapshot, context: context,
-            coverage: .init(exhaustive: exhaustive), semantics: surface.residentSemantics
-        )
+        let differences = CoreWindowCheck.rowDifferences(document.visualRows, hidden: document.hidden, surface.content.projection, sourceNumbered: true)
+        #expect(differences.isEmpty, "\(context): \(differences.prefix(5).joined(separator: "; "))")
+        return differences.isEmpty ? document.visualRows.count : 0
     }
 
     @Test("an unwrapped resident window with folds, virtual lines and blocks, and the splice and overlay deltas after it")
@@ -187,28 +186,28 @@ struct CoreWindowProjectionParityTests {
         let dispatcher = harness.makeDispatcher(guiState: GUIState())
         var document = Self.unwrapped(rows: 4_000)
         send([.guiWindowContent(data: try document.content())], keyframe: true, frameSeq: 1, harness: harness, dispatcher: dispatcher)
-        var compared = try assertPublishedParity(harness, dispatcher, frameSeq: 1, context: "keyframe")
+        var compared = try assertPublishedParity(document, dispatcher, frameSeq: 1, context: "keyframe")
 
         // Replace two rows above the first fold with five, which moves every fold's hidden rows down by three.
         let firstFold = try #require(document.hidden.first)
         let inserted: [(kind: GUIVisualRow.Kind, id: UInt64, text: String)] = (0..<5).map { (.normal, UInt64(90_000 + $0), "inserted \($0)") }
         let (spliced, delta) = document.splicing(at: firstFold.lowerBound - 10, deleteCount: 2, inserted: inserted, hidden: document.hidden.map { ($0.lowerBound + 3)..<($0.upperBound + 3) })
         send([.guiWindowRowsDelta(data: delta)], keyframe: false, frameSeq: 2, harness: harness, dispatcher: dispatcher)
-        compared += try assertPublishedParity(harness, dispatcher, frameSeq: 2, context: "splice")
+        compared += try assertPublishedParity(spliced, dispatcher, frameSeq: 2, context: "splice")
         document = spliced
 
         // Open the first fold: its rows show again and every later rank moves down.
         let opened = Array(document.hidden.dropFirst())
         let (unfolded, openDelta) = document.splicing(at: 0, deleteCount: 0, inserted: [], hidden: opened)
         send([.guiWindowRowsDelta(data: openDelta)], keyframe: false, frameSeq: 3, harness: harness, dispatcher: dispatcher)
-        compared += try assertPublishedParity(harness, dispatcher, frameSeq: 3, context: "fold opened")
+        compared += try assertPublishedParity(unfolded, dispatcher, frameSeq: 3, context: "fold opened")
         document = unfolded
 
         // An overlay delta moves only the cursor.
         send([.guiWindowOverlayDelta(data: GUIWindowOverlayDelta(
             windowId: 1, contentEpoch: document.epoch, cursorVisible: true, cursorRow: 5, cursorCol: 1, cursorShape: .beam, cursorline: nil
         ))], keyframe: false, frameSeq: 4, harness: harness, dispatcher: dispatcher)
-        compared += try assertPublishedParity(harness, dispatcher, frameSeq: 4, context: "overlay")
+        compared += try assertPublishedParity(document, dispatcher, frameSeq: 4, context: "overlay")
         #expect(compared > 5_000)
     }
 
@@ -220,7 +219,7 @@ struct CoreWindowProjectionParityTests {
         #expect(document.anchor.offset > 0)
         send([.guiWindowContent(data: try document.content()), .guiResidentSemantics(data: document.semantics())],
              keyframe: true, frameSeq: 1, harness: harness, dispatcher: dispatcher)
-        let compared = try assertPublishedParity(harness, dispatcher, frameSeq: 1, context: "wrapped keyframe")
+        let compared = try assertPublishedParity(document, dispatcher, frameSeq: 1, context: "wrapped keyframe")
         #expect(compared > 1_000)
         #expect(dispatcher.committedEditorSnapshot?.content(for: 1)?.wrappedResidentAnchor != nil)
     }
@@ -232,7 +231,7 @@ struct CoreWindowProjectionParityTests {
         var document = Self.unwrapped(rows: 600)
         document.anchor = (document.lineCount - 3, 0)
         send([.guiWindowContent(data: try document.content())], keyframe: true, frameSeq: 1, harness: harness, dispatcher: dispatcher)
-        _ = try assertPublishedParity(harness, dispatcher, frameSeq: 1, context: "near the end", exhaustive: true)
+        _ = try assertPublishedParity(document, dispatcher, frameSeq: 1, context: "near the end")
         let content = try #require(dispatcher.committedEditorSnapshot?.content(for: 1))
         #expect(content.residentMaxTop != nil)
     }
@@ -250,7 +249,7 @@ struct CoreWindowProjectionParityTests {
         var document = Document(rows: rows, mode: .windowed, anchor: (10, 0))
         document.wrappedWindowed = true
         send([.guiWindowContent(data: try document.content())], keyframe: true, frameSeq: 1, harness: harness, dispatcher: dispatcher)
-        _ = try assertPublishedParity(harness, dispatcher, frameSeq: 1, context: "windowed", exhaustive: true)
+        _ = try assertPublishedParity(document, dispatcher, frameSeq: 1, context: "windowed")
         #expect(dispatcher.committedEditorSnapshot?.content(for: 1)?.windowedLastTextLineIndex != nil)
     }
 

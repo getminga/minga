@@ -1,4 +1,6 @@
+import Foundation
 import MingaCore
+import MingaRustCore
 import CoreGraphics
 import simd
 import Testing
@@ -67,8 +69,17 @@ struct FoldedResidentFixture {
         }
     }
 
-    /// The window anchored on `anchorTop`. `hiddenRows` replaces the plan's list, for frames the transaction must reject.
+    /// The window anchored on `anchorTop`, as the core commits it.
+    @MainActor
     func content(
+        anchorTop: UInt32, anchorOffset: UInt16 = 0, mode: ResidentRowStoreMode = .resident, hiddenRows: HiddenRowRanges? = nil,
+        epoch: UInt32 = 3
+    ) throws -> CommittedWindow {
+        try #require(CoreFrameHarness.committedWindow(contentValue(anchorTop: anchorTop, anchorOffset: anchorOffset, mode: mode, hiddenRows: hiddenRows, epoch: epoch)))
+    }
+
+    /// The window anchored on `anchorTop` as the BEAM sends it. `hiddenRows` replaces the plan's list, for frames the core must reject.
+    func contentValue(
         anchorTop: UInt32, anchorOffset: UInt16 = 0, mode: ResidentRowStoreMode = .resident, hiddenRows: HiddenRowRanges? = nil,
         epoch: UInt32 = 3
     ) throws -> GUIWindowContent {
@@ -140,13 +151,13 @@ struct FoldedResidentFixture {
 
 @Suite("Unwrapped resident stores whose closed folds hide rows (#4388)")
 @MainActor struct FoldedResidentRanksTests {
-    private func bounds(_ content: GUIWindowContent) throws -> EditorNSView.PresentationScrollBounds {
+    private func bounds(_ content: CommittedWindow) throws -> EditorNSView.PresentationScrollBounds {
         EditorNSView.presentationScrollBounds(for: content, scrollPresentation: try #require(content.scrollPresentation))
     }
 
     /// The line a pointer row shows after a local scroll of `localRows` rows.
-    private func pointerLine(_ content: GUIWindowContent, row: Int, localRows: Int) -> UInt32? {
-        content.row(atPresentationRow: row + localRows)?.row.bufLine
+    private func pointerLine(_ content: CommittedWindow, row: Int, localRows: Int) -> UInt32? {
+        content.row(atPresentationRow: row + localRows)?.bufLine
     }
 
     @Test("scroll bounds and the max top count rows", arguments: [
@@ -205,7 +216,7 @@ struct FoldedResidentFixture {
         #expect(folded.residentMaxTop == 29)
         let travel = try bounds(folded).payloadAfter
         #expect(travel == 29 - 20)
-        #expect(folded.row(atPresentationRow: travel)?.row.bufLine == 49)
+        #expect(folded.row(atPresentationRow: travel)?.bufLine == 49)
     }
 
     @Test("a windowed pane that covers the document counts a fold below the top as one row at its last top")
@@ -226,14 +237,14 @@ struct FoldedResidentFixture {
             windowId: 1, resetRequired: false, anchorTop: 31, anchorLeft: 0, anchorVisualRowOffset: 0,
             visibleStartLine: 31, visibleEndLine: 50, overscanStartLine: 0, overscanEndLine: 50, contentEpoch: 3, layoutGeneration: 1
         )
-        let content = try GUIWindowContent(
+        let content = try committed(GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 3, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .windowed, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             paneGeometry: geometry, scrollPresentation: scroll, hiddenRows: .empty
-        )
+        ))
         // The BEAM's last top is the fold's header, the 41st visible line: nine rows on from line 31, not eighteen lines.
         #expect(try bounds(content).payloadAfter == 9)
-        #expect(content.row(atPresentationRow: 9)?.row.bufLine == 40)
+        #expect(content.row(atPresentationRow: 9)?.bufLine == 40)
     }
 
     @Test("a windowed pane that covers the document stops at the last line of text, not the empty line after a final newline", arguments: [
@@ -257,11 +268,11 @@ struct FoldedResidentFixture {
             windowId: 1, resetRequired: false, anchorTop: 31, anchorLeft: 0, anchorVisualRowOffset: 0,
             visibleStartLine: 31, visibleEndLine: 50, overscanStartLine: 0, overscanEndLine: 50, contentEpoch: 3, layoutGeneration: 1
         )
-        let content = try GUIWindowContent(
+        let content = try committed(GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 3, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .windowed, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             paneGeometry: geometry, scrollPresentation: scroll, hiddenRows: .empty
-        )
+        ))
         #expect(try bounds(content).payloadAfter == after)
     }
 
@@ -285,11 +296,11 @@ struct FoldedResidentFixture {
             windowId: 1, resetRequired: false, anchorTop: 31, anchorLeft: 0, anchorVisualRowOffset: 0,
             visibleStartLine: 31, visibleEndLine: 61, overscanStartLine: 0, overscanEndLine: 61, contentEpoch: 3, layoutGeneration: 1
         )
-        let content = try GUIWindowContent(
+        let content = try committed(GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 3, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .windowed, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             paneGeometry: geometry, scrollPresentation: scroll, hiddenRows: .empty
-        )
+        ))
         #expect(content.windowedLastTextLineIndex == 50)
         #expect(try bounds(content).payloadAfter == 50 - 31)
     }
@@ -327,18 +338,21 @@ struct FoldedResidentFixture {
         #expect(content.presentationRowOrigin == rank)
     }
 
-    @Test("an anchor on a hidden line has no rank, and presentation falls back to the fold header", arguments: [
-        // (fixture, hidden anchor line, header rank)
+    @Test("a hidden line has no rank, and the core refuses a committed anchor on one", arguments: [
+        // (fixture, hidden line, header rank)
         (FoldedResidentFixture.middle, UInt32(15), 10),
         (FoldedResidentFixture.start, UInt32(4), 0),
         (FoldedResidentFixture.end, UInt32(19), 10),
         (FoldedResidentFixture.adjacent, UInt32(8), 4),
     ])
     func hiddenAnchorHasNoRank(fixture: FoldedResidentFixture, line: UInt32, header: Int) throws {
-        let content = try fixture.content(anchorTop: line)
-        #expect(content.residentAnchorRank == nil)
+        // The fold's header shows; the line it hides has no rank of its own.
+        let content = try fixture.content(anchorTop: 0)
         #expect(content.residentRank(anchorLine: line, visualRowOffset: 0) == nil)
-        #expect(content.presentationRowOrigin == header)
+        let headerLine = try #require(content.row(atPresentationRow: header - content.presentationRowOrigin)?.bufLine)
+        #expect(content.residentRank(anchorLine: headerLine, visualRowOffset: 0) == header)
+        // A window never commits with its anchor hidden, so presentation never has to fall back from one.
+        #expect(CoreFrameHarness.committedWindow(try fixture.contentValue(anchorTop: line)) == nil)
     }
 
     @Test("a pointer row maps through the local offset to a rank and then to that row's line", arguments: [
@@ -361,7 +375,7 @@ struct FoldedResidentFixture {
     // MARK: - Re-basing a pending local offset
 
     /// The rank a pending target shows after `next` commits, measured directly in `next`'s resident store.
-    private func rebasedTop(pending: Int, from previous: GUIWindowContent, to next: GUIWindowContent) throws -> Int {
+    private func rebasedTop(pending: Int, from previous: CommittedWindow, to next: CommittedWindow) throws -> Int {
         let oldRank = try #require(previous.residentAnchorRank)
         let target = try #require(previous.scrollTarget(atVisibleRank: oldRank + pending))
         let newCommittedRank = try #require(next.residentAnchorRank)
@@ -380,19 +394,19 @@ struct FoldedResidentFixture {
     func closingFoldAboveKeepsTopRow() throws {
         let before = try FoldedResidentFixture.plain.content(anchorTop: 30)
         let after = try foldAboveViewport.content(anchorTop: 30)
-        #expect(before.rowStore.row(at: before.presentationRowOrigin + 3)?.bufLine == 33)
+        #expect(before.row(at: before.presentationRowOrigin + 3)?.bufLine == 33)
         let top = try rebasedTop(pending: 3, from: before, to: after)
         #expect(top == 24)
-        #expect(after.rowStore.row(at: after.hiddenRows.storeIndex(ofVisibleRank: top))?.bufLine == 33)
+        #expect(after.row(at: after.hiddenRows.storeIndex(ofVisibleRank: top))?.bufLine == 33)
     }
 
     @Test("opening a fold above the viewport keeps the shown top on the same buffer row")
     func openingFoldAboveKeepsTopRow() throws {
         let before = try foldAboveViewport.content(anchorTop: 30)
         let after = try FoldedResidentFixture.plain.content(anchorTop: 30)
-        #expect(before.row(atPresentationRow: 3)?.row.bufLine == 33)
+        #expect(before.row(atPresentationRow: 3)?.bufLine == 33)
         let top = try rebasedTop(pending: 3, from: before, to: after)
-        #expect(after.rowStore.row(at: after.hiddenRows.storeIndex(ofVisibleRank: top))?.bufLine == 33)
+        #expect(after.row(at: after.hiddenRows.storeIndex(ofVisibleRank: top))?.bufLine == 33)
     }
 
     @Test("a fold toggled above the viewport under an unchanged anchor leaves no residual motion", arguments: [false, true])
@@ -401,14 +415,14 @@ struct FoldedResidentFixture {
         let folded = try foldAboveViewport.content(anchorTop: 30)
         let (before, after) = closing ? (plain, folded) : (folded, plain)
         // The store keeps its size: only the header row and the hidden list change.
-        #expect(before.rowStore.count == after.rowStore.count)
+        #expect(before.rowCount == after.rowCount)
         let beforeRank = try #require(before.residentAnchorRank)
         let afterRank = try #require(after.residentAnchorRank)
         #expect(try rebasedTop(pending: 0, from: before, to: after) == afterRank)
         _ = beforeRank
         // The same rows show at the same presentation rows before and after.
         for row in -2...4 {
-            #expect(before.row(atPresentationRow: row)?.row.bufLine == after.row(atPresentationRow: row)?.row.bufLine)
+            #expect(before.row(atPresentationRow: row)?.bufLine == after.row(atPresentationRow: row)?.bufLine)
         }
     }
 
@@ -419,7 +433,7 @@ struct FoldedResidentFixture {
         let after = try FoldedResidentFixture.middle.content(anchorTop: 5)
         let top = try rebasedTop(pending: 4, from: before, to: after)
         #expect(top == 9)
-        #expect(after.rowStore.row(at: after.hiddenRows.storeIndex(ofVisibleRank: top))?.bufLine == 9)
+        #expect(after.row(at: after.hiddenRows.storeIndex(ofVisibleRank: top))?.bufLine == 9)
     }
 
     @Test("an echo across a closed fold lands on the resolved target rank")
@@ -460,10 +474,11 @@ struct FoldedResidentFixture {
             GUIVisualRow(kind: kind, rowId: id, bufLine: line, contentHash: UInt32(id), text: "row \(id)", spans: [])
         }
         // A wrapped fold header over lines 4 to 9, then line 10 wrapped once.
-        let rows = [
+        let rawRows = [
             row(.normal, 3, 1), row(.foldStart(sourceLines: 6), 4, 2), row(.wrapContinuation, 4, 3),
             row(.wrapContinuation, 4, 4), row(.virtualLine, 4, 5), row(.normal, 10, 6), row(.wrapContinuation, 10, 7),
         ]
+        let rows = rawRows.map(RenderRow.init)
         #expect(CoreTextMetalRenderer.cursorDiagnosticRowOffset(in: rows, cursorLine: 7) == 3)
         #expect(CoreTextMetalRenderer.cursorDiagnosticRowOffset(in: rows, cursorLine: 4) == 3)
         #expect(CoreTextMetalRenderer.cursorDiagnosticRowOffset(in: rows, cursorLine: 10) == 6)
@@ -485,36 +500,26 @@ struct FoldedResidentFixture {
     @Test("a resident fold header stands for its own line, and every hidden line keeps its own hidden row")
     func foldHeaderStandsForItsLine() throws {
         let content = try FoldedResidentFixture.middle.content(anchorTop: 5)
-        let header = try #require(content.rowStore.row(at: 10))
-        #expect(header.rowType == .foldStart)
+        let header = try #require(content.row(at: 10))
+        #expect(header.rowType == GUIVisualRowType.foldStart.rawValue)
         #expect(header.sourceLineCount == 1)
         #expect(header.showsSourceText)
         #expect(header.showsSource(line: 10))
         #expect(!header.showsSource(line: 11))
         for line in 11...30 {
-            #expect(content.rowStore.group(containingSourceLine: line)?.countRowRank == line)
+            #expect(content.group(containingSourceLine: line)?.countRow == line)
             #expect(content.hiddenRows.isHidden(storeIndex: line))
         }
-        #expect(content.rowStore.row(at: 31)?.bufLine == 31)
+        #expect(content.row(at: 31)?.bufLine == 31)
         #expect(content.hiddenRows.visibleRank(ofStoreIndex: 31) == 11)
-    }
-
-    @Test("an unwrapped resident store rejects a fold header that stands for more than its line")
-    func residentFoldHeaderCountsOne() throws {
-        let header = GUIVisualRow(kind: .foldStart(sourceLines: 3), rowId: 1, bufLine: 0, contentHash: 1, text: "fold", spans: [])
-        #expect(throws: ResidentRowStoreError.foldHeaderSpansLinesInUnwrappedStore(rowID: 1)) {
-            _ = try ResidentRowStore(rows: [header], mode: .resident)
-        }
-        // A windowed store keeps the v65 header that stands for its whole fold.
-        #expect(try ResidentRowStore(rows: [header], mode: .windowed).count == 1)
     }
 
     @Test("virtual rows show no source text and match no cursor line")
     func virtualRowsShowNoSource() throws {
         let content = try FoldedResidentFixture.virtual.content(anchorTop: 0)
         for rank in [0, 3] {
-            let row = try #require(content.rowStore.row(at: rank))
-            #expect(row.rowType == .virtualLine)
+            let row = try #require(content.row(at: rank))
+            #expect(row.rowType == GUIVisualRowType.virtualLine.rawValue)
             #expect(!row.showsSourceText)
             #expect(!row.showsSource(line: row.bufLine))
         }
@@ -522,19 +527,22 @@ struct FoldedResidentFixture {
 
     @Test("a fold header gets its line's gutter entry and virtual rows get none")
     func gutterEntriesOnFoldHeader() throws {
-        let content = try FoldedResidentFixture.virtual.content(anchorTop: 0)
+        let value = try FoldedResidentFixture.virtual.contentValue(anchorTop: 0)
         let entries = try #require(Wire.GutterEntries.resident(
             contentEpoch: 3, lineCount: FoldedResidentFixture.virtual.lineCount,
             overrides: [Wire.GutterEntry(bufLine: 3, displayType: .foldStart, signType: .none)]
         ))
+        let gutter = Wire.WindowGutter(
+            windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 3, isActive: true, contentWidth: 80, cursorLine: 0,
+            lineNumberStyle: .absolute, lineNumberWidth: 2, signColWidth: 0, entries: entries
+        )
+        let surface = committedSurface(content: value, gutter: gutter)
+        let content = surface.content
         let presented = content.presentedRows(visibleRanks: 0..<content.presentationRowCount)
-        let lines = zip(presented.rows, presented.storeIndices).map { row, index in
-            entries.entry(visualRow: row, rowIndex: index).map(\.bufLine)
-        }
+        let lines = presented.rows.map { surface.gutterEntry(atRowIndex: $0.storeIndex).map(\.bufLine) }
         #expect(lines == [nil, 0, 1, nil, 2, 3, 7])
-        #expect(presented.storeIndices == [0, 1, 2, 3, 4, 5, 9])
-        let header = try #require(content.rowStore.row(at: 5))
-        #expect(entries.entry(visualRow: header, rowIndex: 5)?.displayType == .foldStart)
+        #expect(presented.rows.map(\.storeIndex) == [0, 1, 2, 3, 4, 5, 9])
+        #expect(surface.gutterEntry(atRowIndex: 5)?.displayType == .foldStart)
     }
 
     @Test("the fold range highlight counts the visible rows of the range", arguments: [
@@ -548,14 +556,14 @@ struct FoldedResidentFixture {
     func foldRangeRows(fixture: FoldedResidentFixture, header: UInt32, end: UInt32, index: Int, rows: Int) throws {
         let content = try fixture.content(anchorTop: 0)
         #expect(CoreTextMetalRenderer.foldRangeRowCount(
-            headerLine: header, foldEndLine: end, headerIndex: index, store: content.rowStore, hiddenRows: content.hiddenRows
+            headerLine: header, foldEndLine: end, headerIndex: index, window: content
         ) == rows)
     }
 
     @Test("a windowed store keeps the line count for the fold range highlight")
     func windowedFoldRangeCountsLines() throws {
-        let store = try ResidentRowStore(rows: FoldedResidentFixture.plain.rows)
-        #expect(CoreTextMetalRenderer.foldRangeRowCount(headerLine: 4, foldEndLine: 9, headerIndex: 4, store: store, hiddenRows: .empty) == 6)
+        let window = try FoldedResidentFixture.plain.content(anchorTop: 0, mode: .windowed)
+        #expect(CoreTextMetalRenderer.foldRangeRowCount(headerLine: 4, foldEndLine: 9, headerIndex: 4, window: window) == 6)
     }
 
     // MARK: - Scroll track
@@ -601,7 +609,7 @@ struct FoldedResidentFixture {
 
     // MARK: - Plain files
 
-    private func trackMetrics(_ content: GUIWindowContent) throws -> EditorScrollTrack.Metrics? {
+    private func trackMetrics(_ content: CommittedWindow) throws -> EditorScrollTrack.Metrics? {
         let surface = PresentedWindowSurface(
             content: content, gutter: .none, paneGeometry: try #require(content.paneGeometry), indentGuides: nil
         )
@@ -637,8 +645,8 @@ struct FoldedResidentFixture {
 
     /// A surface over the middle fixture anchored on line 5, with resident semantics whose cursor, cursorline and selection name store indices.
     private func middleSurface(cursor: UInt32, selection: GUIResidentSelection? = nil) throws -> PresentedWindowSurface {
-        let content = try FoldedResidentFixture.middle.content(anchorTop: 5)
-        let count = UInt32(content.rowStore.count)
+        let content = try FoldedResidentFixture.middle.contentValue(anchorTop: 5)
+        let count = UInt32(content.rows.count)
         let update = GUIResidentSemanticsUpdate(
             version: 1, mode: 0, windowId: 1, contentEpoch: 3, baseRevision: 0, revision: 1, targetRowRevision: 1,
             rowCount: count, firstRowId: 1, lastRowId: UInt64(count),
@@ -649,7 +657,6 @@ struct FoldedResidentFixture {
             guideReplacements: [GUIResidentGuideReplacement(start: 0, end: count, runs: [GUIResidentGuideRun(start: 0, end: count, level: 1)])],
             diagnostics: .replace([]), annotations: .replace([])
         )
-        let semantics = try ResidentSemanticStore().applying(update, content: content)
         let entries = try #require(Wire.GutterEntries.resident(contentEpoch: 3, lineCount: FoldedResidentFixture.middle.lineCount, overrides: [
             Wire.GutterEntry(bufLine: 10, displayType: .foldStart, signType: .none),
         ]))
@@ -657,24 +664,19 @@ struct FoldedResidentFixture {
             windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 10, isActive: true, contentWidth: 80,
             cursorLine: 31, lineNumberStyle: .absolute, lineNumberWidth: 2, signColWidth: 0, entries: entries
         )
-        return PresentedWindowSurface(
-            content: content, residentSemantics: semantics, gutter: .present(gutter),
-            paneGeometry: try #require(content.paneGeometry), indentGuides: nil
-        )
+        return committedSurface(content: content, gutter: gutter, semantics: update)
     }
 
     @Test("drawn rows skip the rows a fold hides, keep their store index and count presentation rows visibly")
     func drawnRowsSkipHiddenRows() throws {
         let content = try FoldedResidentFixture.middle.content(anchorTop: 5)
-        let prepared = ResidentRenderPreparation.prepare(content: content, fallbackVisibleRows: 10, overscanRows: 2)
+        let prepared = RenderRowPreparation.prepare(window: content, fallbackVisibleRows: 10, overscanRows: 2)
         #expect(prepared.visibleRanks == 3..<17)
         #expect(prepared.commands.map(\.rowIndex) == [3, 4, 5, 6, 7, 8, 9, 10, 31, 32, 33, 34, 35, 36])
         #expect(prepared.commands.map(\.presentationRow) == Array(-2..<12))
         #expect(prepared.rows.map(\.bufLine) == [3, 4, 5, 6, 7, 8, 9, 10, 31, 32, 33, 34, 35, 36])
-        // One store read on each side of the fold; none of the 20 hidden rows is visited.
-        #expect(prepared.counters.rowsVisited == 14)
         // A local scroll travels in visible rows: two rows down from the header shows line 32.
-        let scrolled = ResidentRenderPreparation.prepare(content: content, fallbackVisibleRows: 10, overscanRows: 0, localOffsetRows: 7)
+        let scrolled = RenderRowPreparation.prepare(window: content, fallbackVisibleRows: 10, overscanRows: 0, localOffsetRows: 7)
         #expect(scrolled.commands.first?.rowIndex == 32)
         #expect(scrolled.commands.first?.presentationRow == 7)
     }
@@ -684,9 +686,9 @@ struct FoldedResidentFixture {
         let surface = try middleSurface(cursor: 31)
         let hit = try #require(surface.content.row(atPresentationRow: 6))
         #expect(hit.storeIndex == 31)
-        #expect(hit.row.rowId == 32)
-        #expect(hit.row.bufLine == 31)
-        let prepared = ResidentRenderPreparation.prepare(content: surface.content, fallbackVisibleRows: 10, overscanRows: 0)
+        #expect(hit.rowID == 32)
+        #expect(hit.bufLine == 31)
+        let prepared = RenderRowPreparation.prepare(window: surface.content, fallbackVisibleRows: 10, overscanRows: 0)
         let command = try #require(prepared.commands.first { $0.presentationRow == 6 })
         #expect(command.rowIndex == 31 && command.row.rowId == 32)
         // The gutter numbers jump from the header's line to the first line after the fold.
@@ -698,7 +700,7 @@ struct FoldedResidentFixture {
     @Test("the cursor and cursorline land on the visible row of their store index, and a hidden cursor is not drawn")
     func cursorUsesVisibleRank() throws {
         let surface = try middleSurface(cursor: 32)
-        let prepared = ResidentRenderPreparation.prepare(content: surface.content, fallbackVisibleRows: 10, overscanRows: 0)
+        let prepared = RenderRowPreparation.prepare(window: surface.content, fallbackVisibleRows: 10, overscanRows: 0)
         let presented = PreparedPresentedSurface(surface: surface, prepared: prepared)
         let cursor = CoreTextMetalRenderer.resolveCursor(
             preparedSurfaces: [presented], activeWindowId: 1, cellW: 8, displayCellH: 20, scale: 1, gutterLeftMarginPx: 0, gutterPaddingPx: 0
@@ -706,7 +708,7 @@ struct FoldedResidentFixture {
         // Store index 32 is visible rank 12, the eighth row from the origin at rank 5.
         #expect(cursor?.y == 140)
         let hidden = try middleSurface(cursor: 20)
-        let hiddenPrepared = ResidentRenderPreparation.prepare(content: hidden.content, fallbackVisibleRows: 10, overscanRows: 0)
+        let hiddenPrepared = RenderRowPreparation.prepare(window: hidden.content, fallbackVisibleRows: 10, overscanRows: 0)
         #expect(CoreTextMetalRenderer.resolveCursor(
             preparedSurfaces: [PreparedPresentedSurface(surface: hidden, prepared: hiddenPrepared)], activeWindowId: 1,
             cellW: 8, displayCellH: 20, scale: 1, gutterLeftMarginPx: 0, gutterPaddingPx: 0
@@ -720,7 +722,7 @@ struct FoldedResidentFixture {
         (UInt32(8), UInt32(25), 3, 5, true, false),
     ])
     func selectionAcrossFold(start: UInt32, end: UInt32, startRow: Int, endRow: Int, keepsStartCol: Bool, keepsEndCol: Bool) throws {
-        let hidden = FoldedResidentFixture.middle.hiddenRows
+        let hidden = MingaHiddenRows(ranges: FoldedResidentFixture.middle.hiddenRows.storeRanges)
         let selection = GUIResidentSelection(type: .char, startRow: start, startCol: 1, endRow: end, endCol: 2)
         let slice = try #require(CoreTextMetalRenderer.projectedSelection(selection, hiddenRows: hidden, visibleStart: 5, visibleRows: 10))
         #expect(slice.startRow == startRow)
@@ -733,7 +735,7 @@ struct FoldedResidentFixture {
     func selectionInsideFoldIsHidden() {
         let selection = GUIResidentSelection(type: .line, startRow: 12, startCol: 0, endRow: 20, endCol: 0)
         #expect(CoreTextMetalRenderer.projectedSelection(
-            selection, hiddenRows: FoldedResidentFixture.middle.hiddenRows, visibleStart: 5, visibleRows: 10
+            selection, hiddenRows: MingaHiddenRows(ranges: FoldedResidentFixture.middle.hiddenRows.storeRanges), visibleStart: 5, visibleRows: 10
         ) == nil)
     }
 
@@ -744,7 +746,7 @@ struct FoldedResidentFixture {
         #expect(content.shownSourceLine(30) == 10)
         #expect(content.shownSourceLine(31) == 31)
         #expect(content.shownCountRow(ofSourceLine: 20)?.storeIndex == 10)
-        let prepared = ResidentRenderPreparation.prepare(content: content, fallbackVisibleRows: 10, overscanRows: 0)
+        let prepared = RenderRowPreparation.prepare(window: content, fallbackVisibleRows: 10, overscanRows: 0)
         // The header is the sixth drawn row; the hidden line itself matches no drawn row.
         #expect(CoreTextMetalRenderer.cursorDiagnosticRowOffset(in: prepared.rows, cursorLine: content.shownSourceLine(20)) == 5)
         #expect(CoreTextMetalRenderer.cursorDiagnosticRowOffset(in: prepared.rows, cursorLine: 20) == nil)
@@ -872,27 +874,49 @@ struct HiddenRowRangesTests {
     /// The header row the BEAM sends when the fold opens: a new identity and its plain line.
     private let openHeader = GUIVisualRow(kind: .normal, rowId: 900_000, bufLine: 10, contentHash: 9000, text: "line 10", spans: [])
 
+    /// The frames that committed each window these tests made, so a delta can follow any of them in a core of its own.
+    private let history = WindowHistory()
+
+    /// `fixture`'s window anchored on `anchorTop`, committed alone in a keyframe.
+    private func window(_ fixture: FoldedResidentFixture, anchorTop: UInt32, epoch: UInt32 = 3) throws -> CommittedWindow {
+        try history.commit([.guiWindowContent(data: fixture.contentValue(anchorTop: anchorTop, epoch: epoch))], after: nil)
+    }
+
     /// Applies an A2 row splice to `content` that replaces `deleteCount` rows at `index`, names the resulting hidden-row list, and leaves the pane scrolled `scrollLeft` columns sideways.
     private func spliced(
-        _ content: GUIWindowContent, at index: Int, deleteCount: Int = 1, inserting rows: [GUIVisualRow],
+        _ content: CommittedWindow, at index: Int, deleteCount: Int = 1, inserting rows: [GUIVisualRow],
         hidden: [(startRow: UInt32, rowCount: UInt32)], scroll: GUIScrollPresentation? = nil, scrollLeft: UInt16 = 0
-    ) throws -> GUIWindowContent {
-        let base = UInt32(content.rowStore.count)
+    ) throws -> CommittedWindow {
+        let base = UInt32(content.rowCount)
+        let result = base + UInt32(rows.count) - UInt32(deleteCount)
+        // A splice that changes the store's size sends the pane whose viewport counts the new rows and lines, as the BEAM does.
+        let deletedLines = (index..<(index + deleteCount)).reduce(0) { $0 + Int(content.row(at: $1)?.sourceLineCount ?? 0) }
+        let lines = Int(content.sourceLineCount) - deletedLines + rows.reduce(0) { $0 + $1.sourceLineCount }
+        let geometry = try #require(content.paneGeometry)
+        let resized = result == base && lines == Int(content.sourceLineCount) ? nil : GUIPaneGeometry(
+            windowId: geometry.windowId, totalRect: geometry.totalRect, contentRect: geometry.contentRect, textRect: geometry.textRect,
+            gutterRect: geometry.gutterRect, clipRect: geometry.clipRect,
+            viewport: GUIViewportSummary(
+                top: geometry.viewport.top, left: geometry.viewport.left, rows: geometry.viewport.rows, cols: geometry.viewport.cols,
+                totalLines: UInt32(lines), visualRowOffset: geometry.viewport.visualRowOffset, totalVisualRows: result
+            ),
+            gutterMetrics: geometry.gutterMetrics, hitRegions: geometry.hitRegions
+        )
         let delta = GUIWindowRowsDelta(
             windowId: 1, contentEpoch: content.contentEpoch, cursorVisible: true, cursorRow: 0, cursorCol: 0,
             cursorShape: .block, scrollLeft: scrollLeft, baseRowCount: base,
-            resultRowCount: base + UInt32(rows.count) - UInt32(deleteCount),
+            resultRowCount: result,
             rowSplices: [GUIWindowRowSplice(startIndex: UInt32(index), deleteCount: UInt32(deleteCount), insertEntries: rows.map { .full($0) })],
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [],
-            paneGeometry: nil, cursorline: nil, scrollPresentation: scroll ?? content.scrollPresentation,
+            paneGeometry: resized, cursorline: nil, scrollPresentation: scroll ?? content.scrollPresentation,
             hiddenRows: hidden.isEmpty ? nil : try #require(HiddenRowRanges(ranges: hidden))
         )
-        return try content.applyingRowsDeltaChecked(delta).get()
+        return try history.commit([.guiWindowRowsDelta(data: delta)], after: content)
     }
 
     /// `content`'s scroll presentation with another anchor, layout generation or scroll sequence.
     private func scroll(
-        _ content: GUIWindowContent, anchorTop: UInt32? = nil, layoutGeneration: UInt32? = nil, scrollSeq: UInt32? = nil
+        _ content: CommittedWindow, anchorTop: UInt32? = nil, layoutGeneration: UInt32? = nil, scrollSeq: UInt32? = nil
     ) throws -> GUIScrollPresentation {
         let scroll = try #require(content.scrollPresentation)
         return GUIScrollPresentation(
@@ -904,13 +928,13 @@ struct HiddenRowRangesTests {
         )
     }
 
-    private func begin(_ previous: GUIWindowContent, _ next: GUIWindowContent, localMotion: Bool = false, reduceMotion: Bool = false) -> FoldTransition? {
+    private func begin(_ previous: CommittedWindow, _ next: CommittedWindow, localMotion: Bool = false, reduceMotion: Bool = false) -> FoldTransition? {
         FoldTransition.begin(from: previous, to: next, at: 5, localMotion: localMotion, reduceMotion: reduceMotion)
     }
 
     @Test("a fold that closes in a row splice closes over its own rows")
     func closingFoldAnimates() throws {
-        let previous = try open.content(anchorTop: 0)
+        let previous = try window(open, anchorTop: 0)
         let next = try spliced(previous, at: 10, inserting: [closedHeader], hidden: [(11, 6)])
         let transition = try #require(begin(previous, next))
         #expect(!transition.opens)
@@ -926,7 +950,7 @@ struct HiddenRowRangesTests {
 
     @Test("a fold that opens in a row splice opens from under its header")
     func openingFoldAnimates() throws {
-        let previous = try closed.content(anchorTop: 0)
+        let previous = try window(closed, anchorTop: 0)
         let next = try spliced(previous, at: 10, inserting: [openHeader], hidden: [])
         let transition = try #require(begin(previous, next))
         #expect(transition.opens)
@@ -940,7 +964,7 @@ struct HiddenRowRangesTests {
 
     @Test("a fold whose header is the top row still animates, because its header is the anchor in both frames")
     func headerAtTheTopAnimates() throws {
-        let previous = try closed.content(anchorTop: 10)
+        let previous = try window(closed, anchorTop: 10)
         let next = try spliced(previous, at: 10, inserting: [openHeader], hidden: [])
         let transition = try #require(begin(previous, next))
         #expect(transition.headerRow == 0)
@@ -949,7 +973,7 @@ struct HiddenRowRangesTests {
 
     @Test("an edit above a fold only moves its rows, so nothing animates")
     func editAboveFoldDoesNotAnimate() throws {
-        let previous = try closed.content(anchorTop: 0)
+        let previous = try window(closed, anchorTop: 0)
         let inserted = GUIVisualRow(kind: .normal, rowId: 2000, bufLine: 2, contentHash: 2000, text: "new line", spans: [])
         let next = try spliced(previous, at: 2, deleteCount: 0, inserting: [inserted], hidden: [(12, 6)])
         #expect(FoldTransition.changedFold(from: previous, to: next) == nil)
@@ -961,7 +985,7 @@ struct HiddenRowRangesTests {
         let twoFolds = FoldedResidentFixture(
             plan: Array(repeating: .line, count: 4) + [.fold(3), .line, .fold(3)] + Array(repeating: .line, count: 10), viewportRows: 20
         )
-        let previous = try twoFolds.content(anchorTop: 0)
+        let previous = try window(twoFolds, anchorTop: 0)
         let header = { (index: Int, id: UInt64) in
             GUIVisualRow(kind: .normal, rowId: id, bufLine: UInt32(index), contentHash: UInt32(id), text: "line", spans: [])
         }
@@ -976,12 +1000,12 @@ struct HiddenRowRangesTests {
 
     @Test("a keyframe, a new epoch, layout or scroll sequence, a moved anchor, a sideways scroll, a header out of view, a local scroll or Reduce Motion show the change at once")
     func snapConditions() throws {
-        let previous = try closed.content(anchorTop: 0)
+        let previous = try window(closed, anchorTop: 0)
         let opened = try spliced(previous, at: 10, inserting: [openHeader], hidden: [])
         #expect(begin(previous, opened) != nil, "the baseline animates")
 
-        #expect(begin(previous, try open.content(anchorTop: 0)) == nil, "a keyframe")
-        #expect(begin(try closed.content(anchorTop: 0, epoch: 4), opened) == nil, "a new epoch")
+        #expect(begin(previous, try window(open, anchorTop: 0)) == nil, "a keyframe")
+        #expect(begin(try window(closed, anchorTop: 0, epoch: 4), opened) == nil, "a new epoch")
         #expect(begin(previous, try spliced(previous, at: 10, inserting: [openHeader], hidden: [], scroll: try scroll(previous, layoutGeneration: 2))) == nil, "a new layout")
         #expect(begin(previous, try spliced(previous, at: 10, inserting: [openHeader], hidden: [], scroll: try scroll(previous, scrollSeq: 1))) == nil, "a scroll sequence step")
         #expect(begin(previous, try spliced(previous, at: 10, inserting: [openHeader], hidden: [], scroll: try scroll(previous, anchorTop: 1))) == nil, "a moved anchor")
@@ -990,23 +1014,23 @@ struct HiddenRowRangesTests {
         #expect(begin(previous, opened, reduceMotion: true) == nil, "Reduce Motion")
 
         let short = FoldedResidentFixture(plan: closed.plan, viewportRows: 5)
-        let hiddenHeader = try short.content(anchorTop: 0)
+        let hiddenHeader = try window(short, anchorTop: 0)
         #expect(begin(hiddenHeader, try spliced(hiddenHeader, at: 10, inserting: [openHeader], hidden: [])) == nil, "a header below the viewport")
     }
 
     @Test("newer content for the window ends the transition")
     func newerContentEndsTransition() throws {
-        let previous = try closed.content(anchorTop: 0)
+        let previous = try window(closed, anchorTop: 0)
         let next = try spliced(previous, at: 10, inserting: [openHeader], hidden: [])
         let transition = try #require(begin(previous, next))
-        let cursorMoved = try #require(next.applyingOverlayDelta(GUIWindowOverlayDelta(
+        let cursorMoved = try history.commit([.guiWindowOverlayDelta(data: GUIWindowOverlayDelta(
             windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 1, cursorCol: 0, cursorShape: .block, cursorline: nil
-        )))
+        ))], after: next)
         #expect(transition.continues(with: next))
         #expect(!transition.continues(with: cursorMoved))
         #expect(!transition.continues(with: nil))
-        // A cursor delta keeps the rows, so it keeps the frame kind that wrote them.
-        #expect(cursorMoved.rowsUpdate == .splices)
+        // A cursor delta keeps the rows, so it keeps the source line shifts of the splice that wrote them.
+        #expect(cursorMoved.sourceLineShiftsKnown)
     }
 
     /// CSS `ease-out`, `cubic-bezier(0, 0, 0.58, 1)`, at 0, 0.25, 0.5, 0.75 and 1, from a 200-step bisection outside Swift.
@@ -1030,7 +1054,7 @@ struct HiddenRowRangesTests {
 
     @Test("an opening fold widens its gap, fades and shrinks its capsule, closes up its tail and turns its mark over 160 ms", arguments: zip([0.0, 0.25, 0.5, 0.75, 1.0], eased))
     func openingFrames(progress: Double, eased: Float) throws {
-        let previous = try closed.content(anchorTop: 0)
+        let previous = try window(closed, anchorTop: 0)
         let transition = try #require(begin(previous, try spliced(previous, at: 10, inserting: [openHeader], hidden: [])))
         let frame = transition.frame(at: 5 + progress * FoldTransition.duration)
         #expect(abs(frame.gapRows - 6 * eased) < 0.0001)
@@ -1053,13 +1077,13 @@ struct HiddenRowRangesTests {
 
     @Test("an opening fold starts closed and lands open, and a closing fold the reverse")
     func motionEndsOnTheRestingStates() throws {
-        let closedContent = try closed.content(anchorTop: 0)
+        let closedContent = try window(closed, anchorTop: 0)
         let opening = try #require(begin(closedContent, try spliced(closedContent, at: 10, inserting: [openHeader], hidden: [])))
         let start = opening.frame(at: 5), end = opening.frame(at: 5 + FoldTransition.duration)
         #expect(start.capsuleOpacity == 1 && start.capsuleScale == 1 && start.capsuleWidth == 1 && start.markAngle == 0)
         #expect(end.capsuleOpacity == 0 && abs(end.capsuleScale - 0.6) < 0.0001 && end.capsuleWidth == 0)
         #expect(abs(end.markAngle - .pi / 2) < 0.0001)
-        let openContent = try open.content(anchorTop: 0)
+        let openContent = try window(open, anchorTop: 0)
         let closing = try #require(begin(openContent, try spliced(openContent, at: 10, inserting: [closedHeader], hidden: [(11, 6)])))
         let closingStart = closing.frame(at: 5), closingEnd = closing.frame(at: 5 + FoldTransition.duration)
         #expect(closingStart.capsuleOpacity == 0 && closingStart.capsuleWidth == 0 && abs(closingStart.markAngle - .pi / 2) < 0.0001)
@@ -1068,15 +1092,15 @@ struct HiddenRowRangesTests {
 
     @Test("with Reduce Motion a fold opens and closes at once: no transition, so the committed frame draws")
     func reduceMotionShowsTheFinalState() throws {
-        let closedContent = try closed.content(anchorTop: 0)
+        let closedContent = try window(closed, anchorTop: 0)
         #expect(begin(closedContent, try spliced(closedContent, at: 10, inserting: [openHeader], hidden: []), reduceMotion: true) == nil)
-        let openContent = try open.content(anchorTop: 0)
+        let openContent = try window(open, anchorTop: 0)
         #expect(begin(openContent, try spliced(openContent, at: 10, inserting: [closedHeader], hidden: [(11, 6)]), reduceMotion: true) == nil)
     }
 
     @Test("a closing fold narrows its gap, grows its capsule back and turns its mark back over 160 ms", arguments: zip([0.0, 0.25, 0.5, 0.75, 1.0], eased))
     func closingFrames(progress: Double, eased: Float) throws {
-        let previous = try open.content(anchorTop: 0)
+        let previous = try window(open, anchorTop: 0)
         let transition = try #require(begin(previous, try spliced(previous, at: 10, inserting: [closedHeader], hidden: [(11, 6)])))
         let frame = transition.frame(at: 5 + progress * FoldTransition.duration)
         let openness = 1 - eased
@@ -1092,12 +1116,12 @@ struct HiddenRowRangesTests {
 
     @Test("each drawn row maps to its committed place: a closing fold's rows have none, the rows after it keep theirs")
     func committedRows() throws {
-        let previous = try open.content(anchorTop: 0)
+        let previous = try window(open, anchorTop: 0)
         let closing = try #require(begin(previous, try spliced(previous, at: 10, inserting: [closedHeader], hidden: [(11, 6)]))).frame(at: 5)
         #expect(closing.committedRow(10) == 10)
         #expect(closing.committedRow(11) == nil)
         #expect(closing.committedRow(17) == 11)
-        let reopened = try closed.content(anchorTop: 0)
+        let reopened = try window(closed, anchorTop: 0)
         let opening = try #require(begin(reopened, try spliced(reopened, at: 10, inserting: [openHeader], hidden: []))).frame(at: 5)
         #expect(opening.committedRow(11) == 11)
         #expect(opening.committedRow(17) == 17)
@@ -1107,12 +1131,12 @@ struct HiddenRowRangesTests {
 
     @Test("a hovered fold's range tint ends where the row after its range draws, so an opening fold tints only its open part")
     func rangeTintEndsAtTheGap() throws {
-        let previous = try closed.content(anchorTop: 0)
+        let previous = try window(closed, anchorTop: 0)
         let transition = try #require(begin(previous, try spliced(previous, at: 10, inserting: [openHeader], hidden: [])))
         let frame = transition.frame(at: 5 + 0.25 * FoldTransition.duration)
         // The frame shows all six fold rows, so the range covers the header and those six.
         let rows = CoreTextMetalRenderer.foldRangeRowCount(
-            headerLine: 10, foldEndLine: 16, headerIndex: 10, store: transition.content.rowStore, hiddenRows: transition.content.hiddenRows
+            headerLine: 10, foldEndLine: 16, headerIndex: 10, window: transition.content
         )
         #expect(rows == 7)
         // With 10 px rows, the tint ends at the gap's bottom edge, the edge the fold's last row is cut at, not 70 px below the header.
@@ -1129,18 +1153,17 @@ struct HiddenRowRangesTests {
         let long = FoldedResidentFixture(
             plan: Array(repeating: .line, count: 10) + [.fold(10_001)] + Array(repeating: .line, count: 30), viewportRows: 20
         )
-        let previous = try long.content(anchorTop: 0)
+        let previous = try window(long, anchorTop: 0)
         let transition = try #require(begin(previous, try spliced(previous, at: 10, inserting: [openHeader], hidden: [])))
         // The header is row 10 of 20, so nine rows can show below it.
         #expect(transition.bodyRows == 9)
         #expect(transition.committedBodyRows == 10_000)
         #expect(transition.content.presentationRowCount == 10 + 1 + 9 + 30)
-        let prepared = ResidentRenderPreparation.prepare(
-            content: transition.content, fallbackVisibleRows: 20 + transition.bodyRows,
+        let prepared = RenderRowPreparation.prepare(
+            window: transition.content, fallbackVisibleRows: 20 + transition.bodyRows,
             overscanRows: RendererSignposts.configuredOverscanRows
         )
         #expect(prepared.commands.count <= 20 + 9 + 2 * RendererSignposts.configuredOverscanRows)
-        #expect(prepared.counters.rowsVisited <= 64, "visited \(prepared.counters.rowsVisited) rows")
         // At the start the first row after the fold draws right under the header.
         let frame = transition.frame(at: 5)
         let after = try #require(prepared.commands.first { $0.row.bufLine == 10_011 })
@@ -1164,10 +1187,10 @@ struct FoldCapsulePresentationTests {
     func capsuleOnlyTail() throws {
         let row = GUIVisualRow(kind: .foldStart(sourceLines: 1), rowId: 2, bufLine: 0, contentHash: 2, text: "def merge(a) do  ⋯ ",
                                spans: [span(16, 19, fg: 0xFFFFFF, bg: 0x4E5369)])
-        let capsule = try #require(CoreTextMetalRenderer.foldCapsuleSpan(of: row))
-        let parts = CoreTextMetalRenderer.foldTailParts(of: row, after: capsule)
+        let capsule = try #require(CoreTextMetalRenderer.foldCapsuleSpan(of: RenderRow(row)))
+        let parts = CoreTextMetalRenderer.foldTailParts(of: RenderRow(row), after: capsule)
         #expect(parts.closer == nil && parts.count == nil)
-        let tail = CoreTextMetalRenderer.foldTailMotion(of: row, capsule: capsule, widthFactor: 0.5)
+        let tail = CoreTextMetalRenderer.foldTailMotion(of: RenderRow(row), capsule: capsule, widthFactor: 0.5)
         #expect(tail.tailStart == 19)
         #expect(abs(tail.capsuleLeft - 15.5) < 0.0001 && abs(tail.capsuleWidth - 1.5) < 0.0001)
     }
@@ -1175,8 +1198,8 @@ struct FoldCapsulePresentationTests {
     @Test("a moving tail keeps its cells at rest and closes up to the line's text when open", arguments: [Float(1), 0.5, 0])
     func tailClosesUp(width: Float) throws {
         let row = header
-        let capsule = try #require(CoreTextMetalRenderer.foldCapsuleSpan(of: row))
-        let tail = CoreTextMetalRenderer.foldTailMotion(of: row, capsule: capsule, widthFactor: width)
+        let capsule = try #require(CoreTextMetalRenderer.foldCapsuleSpan(of: RenderRow(row)))
+        let tail = CoreTextMetalRenderer.foldTailMotion(of: RenderRow(row), capsule: capsule, widthFactor: width)
         // The capsule's box starts after the one-cell margin and keeps `width` of its three cells.
         #expect(abs(tail.capsuleLeft - (15 + width)) < 0.0001)
         #expect(abs(tail.capsuleWidth - 3 * width) < 0.0001)
@@ -1189,11 +1212,11 @@ struct FoldCapsulePresentationTests {
     func decorationTailClosesUpToTheRowStart() throws {
         let row = GUIVisualRow(kind: .foldStart(sourceLines: 7), rowId: 2, bufLine: 5, contentHash: 2, text: " ⋯  6 lines",
                                spans: [span(0, 3, fg: 0xFFFFFF, bg: 0x4E5369), span(4, 11, fg: 0x949CBB)])
-        let capsule = try #require(CoreTextMetalRenderer.foldCapsuleSpan(of: row))
-        let open = CoreTextMetalRenderer.foldTailMotion(of: row, capsule: capsule, widthFactor: 0)
+        let capsule = try #require(CoreTextMetalRenderer.foldCapsuleSpan(of: RenderRow(row)))
+        let open = CoreTextMetalRenderer.foldTailMotion(of: RenderRow(row), capsule: capsule, widthFactor: 0)
         #expect(open.capsuleLeft == 0 && open.capsuleWidth == 0)
         #expect(open.tailStart == 4 && open.tailShift == 4)
-        let closed = CoreTextMetalRenderer.foldTailMotion(of: row, capsule: capsule, widthFactor: 1)
+        let closed = CoreTextMetalRenderer.foldTailMotion(of: RenderRow(row), capsule: capsule, widthFactor: 1)
         #expect(closed.capsuleLeft == 0 && closed.capsuleWidth == 3 && closed.tailShift == 0)
     }
 
@@ -1262,7 +1285,9 @@ private struct SplitMix64: RandomNumberGenerator {
 }
 
 @Suite("Hidden row delta application (#4388)")
-struct HiddenRowDeltaApplicationTests {
+@MainActor struct HiddenRowDeltaApplicationTests {
+    private let history = WindowHistory()
+
     private func spliceDelta(hiddenRows: HiddenRowRanges?, rowCount: UInt32 = 50) -> GUIWindowRowsDelta {
         GUIWindowRowsDelta(
             windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
@@ -1274,38 +1299,63 @@ struct HiddenRowDeltaApplicationTests {
 
     @Test("an A2 delta names the complete list: a present section replaces it and an absent one clears it")
     func rowsDeltaReplacesHiddenRows() throws {
-        let content = try FoldedResidentFixture.middle.content(anchorTop: 5)
+        let content = try history.commit([.guiWindowContent(data: FoldedResidentFixture.middle.contentValue(anchorTop: 5))], after: nil)
         let other = try #require(HiddenRowRanges(ranges: [(startRow: 40, rowCount: 2)]))
-        let replaced = try content.applyingRowsDeltaChecked(spliceDelta(hiddenRows: other)).get()
-        #expect(replaced.hiddenRows == other)
+        let replaced = try history.commit([.guiWindowRowsDelta(data: spliceDelta(hiddenRows: other))], after: content)
+        #expect(replaced.hiddenRows.storeRanges == [40..<42])
         #expect(replaced.presentationRowCount == 48)
-        let cleared = try content.applyingRowsDeltaChecked(spliceDelta(hiddenRows: nil)).get()
-        #expect(cleared.hiddenRows == .empty)
+        let cleared = try history.commit([.guiWindowRowsDelta(data: spliceDelta(hiddenRows: nil))], after: content)
+        #expect(cleared.hiddenRows.storeRanges.isEmpty)
     }
 
-    @Test("A1 and A2 hidden rows are rejected on a store that is not unwrapped resident")
+    @Test("the core refuses A1 and A2 hidden rows on a store that is not unwrapped resident")
     func rowsDeltaRejectsHiddenRowsOutsideUnwrappedResident() throws {
-        let windowed = try FoldedResidentFixture.plain.content(anchorTop: 0, mode: .windowed)
-        #expect(throws: ResidentRowStoreError.hiddenRowsOutsideUnwrappedResidentStore) {
-            try windowed.applyingRowsDeltaChecked(spliceDelta(hiddenRows: .empty)).get()
-        }
-        let snapshot = GUIWindowRowsDelta(
-            windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
-            rows: [], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [],
-            paneGeometry: nil, cursorline: nil, hiddenRows: .empty
-        )
-        #expect(throws: ResidentRowStoreError.hiddenRowsOutsideUnwrappedResidentStore) {
-            try windowed.applyingRowsDeltaChecked(snapshot).get()
+        for delta in [
+            spliceDelta(hiddenRows: .empty),
+            GUIWindowRowsDelta(
+                windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+                rows: [], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [],
+                paneGeometry: nil, cursorline: nil, hiddenRows: .empty
+            ),
+        ] {
+            let core = CoreEditorFrames()
+            _ = try #require(core.keyframe([.guiWindowContent(data: FoldedResidentFixture.plain.contentValue(anchorTop: 0, mode: .windowed))]))
+            #expect(core.delta([.guiWindowRowsDelta(data: delta)]) == nil)
         }
     }
 
     @Test("an A0 cursor delta keeps the retained hidden rows")
     func overlayDeltaKeepsHiddenRows() throws {
-        let content = try FoldedResidentFixture.middle.content(anchorTop: 5)
-        let moved = try #require(content.applyingOverlayDelta(GUIWindowOverlayDelta(
+        let content = try history.commit([.guiWindowContent(data: FoldedResidentFixture.middle.contentValue(anchorTop: 5))], after: nil)
+        let moved = try history.commit([.guiWindowOverlayDelta(data: GUIWindowOverlayDelta(
             windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 2, cursorCol: 0, cursorShape: .block, cursorline: nil
-        )))
-        #expect(moved.hiddenRows == content.hiddenRows)
+        ))], after: content)
+        #expect(moved.hiddenRows.storeRanges == content.hiddenRows.storeRanges)
         #expect(moved.presentationRowCount == 30)
+    }
+}
+
+/// The frames that committed each window a test made, so a delta can follow any earlier window in a core of its own.
+@MainActor
+final class WindowHistory {
+    private var frames: [UUID: [[RenderCommand]]] = [:]
+
+    /// Commits `commands` for window 1, as a keyframe when `previous` is nil and otherwise as a delta on the frames that committed `previous`, and returns window 1 after them.
+    func commit(_ commands: [RenderCommand], after previous: CommittedWindow?) throws -> CommittedWindow {
+        let earlier = try previous.map { try #require(frames[$0.renderIdentity], "a window this history did not make") } ?? []
+        // The core draws only placed windows, so a window without pane geometry fills the frame.
+        let commands = commands.map { command -> RenderCommand in
+            guard case .guiWindowContent(let content) = command else { return command }
+            return .guiWindowContent(data: normalizedRendererContent(content, gutter: nil, frameState: FrameState(cols: 80, rows: 24)))
+        }
+        let core = CoreEditorFrames()
+        for (index, frame) in earlier.enumerated() {
+            _ = try #require(index == 0 ? core.keyframe(frame) : core.delta(frame))
+        }
+        let committed = earlier.isEmpty ? core.keyframe(commands) : core.delta(commands)
+        let snapshot = try #require(committed, "the core refused the frame: \(core.lastRefusal ?? "")")
+        let window = try #require(snapshot.surface(for: 1)?.content)
+        frames[window.renderIdentity] = earlier + [commands]
+        return window
     }
 }

@@ -97,11 +97,6 @@ package struct FrameState {
     // `EditorSnapshotMetadata.gutterCol`).
     package var gutterSeparatorColor: UInt32 = 0
 
-    // Cursorline
-    /// `0xFFFF` = no active cursorline (sentinel; set by gui_cursorline opcode).
-    package var cursorlineRow: UInt16 = 0xFFFF
-    package var cursorlineBg: UInt32 = 0
-
     // Gutter theme colors
     package var gutterColors: GutterThemeColors = GutterThemeColors()
 

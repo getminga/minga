@@ -571,7 +571,10 @@ defmodule Minga.Integration.GUIProtocolTest do
 
       assert decoded["window_id"] == 7
       assert decoded["full_refresh"] == true
-      assert decoded["rows"] |> Enum.map(& &1["buf_line"]) == [0, 1]
+      assert decoded["row_store_mode"] == "resident"
+
+      # The shared Rust core numbers a resident store's rows by source line; the Swift decoder passes each row's line as sent.
+      assert decoded["rows"] |> Enum.map(& &1["buf_line"]) == [41, 42]
       assert decoded["rows"] |> Enum.map(& &1["text"]) == ["first", "second"]
       assert decoded["hidden_rows"] == []
     end

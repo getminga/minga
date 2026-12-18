@@ -6,6 +6,7 @@ import AppKit
 import os.log
 import os.signpost
 import MingaProtocol
+import MingaRustCore
 
 extension CoreTextMetalRenderer {
     package nonisolated static func smoothScrollOffset(for windowId: UInt16?, targetWindowId: UInt16?, scrollOffsetPx: SIMD2<Float>) -> SIMD2<Float> {
@@ -24,7 +25,7 @@ extension CoreTextMetalRenderer {
     }
 
     /// Visible rows a local scroll may move up before the committed origin: the origin's visible rank.
-    package nonisolated static func presentationOverscanBeforeRows(_ content: GUIWindowContent) -> Int {
+    package nonisolated static func presentationOverscanBeforeRows(_ content: CommittedWindow) -> Int {
         content.presentationRowOrigin
     }
 
@@ -234,7 +235,7 @@ extension CoreTextMetalRenderer {
         return min(pitch, max(gapBelow, 0))
     }
 
-    package nonisolated static func committedVisibleRows(paneGeometry: GUIPaneGeometry?, gutter: Wire.WindowGutter, fallback: Int) -> Int {
+    package nonisolated static func committedVisibleRows(paneGeometry: GUIPaneGeometry?, gutter: CommittedGutter, fallback: Int) -> Int {
         if let paneGeometry {
             let rows = Int(paneGeometry.textRect.height)
             if rows > 0 { return rows }
@@ -324,7 +325,7 @@ extension CoreTextMetalRenderer {
         return (top, bottom)
     }
 
-    nonisolated static func windowWidthCols(gutter: Wire.WindowGutter, frameCols: UInt16) -> Int {
+    nonisolated static func windowWidthCols(gutter: CommittedGutter, frameCols: UInt16) -> Int {
         if gutter.contentWidth > 0 {
             return Int(gutter.contentWidth)
         }
@@ -334,7 +335,7 @@ extension CoreTextMetalRenderer {
 
     package nonisolated static func visibleTextCols(
         geometry: GUIPaneGeometry?,
-        gutter: Wire.WindowGutter,
+        gutter: CommittedGutter,
         frameCols: UInt16,
         cellW: Float,
         scale: Float,
@@ -356,7 +357,7 @@ extension CoreTextMetalRenderer {
 
     nonisolated static func windowHorizontalBounds(
         geometry: GUIPaneGeometry?,
-        gutter: Wire.WindowGutter,
+        gutter: CommittedGutter,
         frameCols: UInt16,
         cellW: Float,
         scale: Float,
@@ -375,7 +376,7 @@ extension CoreTextMetalRenderer {
 
     package nonisolated static func textHorizontalBounds(
         geometry: GUIPaneGeometry?,
-        gutter: Wire.WindowGutter,
+        gutter: CommittedGutter,
         frameCols: UInt16,
         cellW: Float,
         scale: Float,

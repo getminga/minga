@@ -1,4 +1,5 @@
 /// Container for stable protocol-backed GUI state and focused publication inputs.
+import Foundation
 import MingaProtocol
 import Observation
 
@@ -7,11 +8,48 @@ fileprivate final class GUIThemeBacking {
     var current = ThemeColors()
 }
 
+/// A committed editor window as the chrome in this module reads it. MingaCore's `CommittedWindow` reads it from the shared Rust core.
+nonisolated public protocol PaneWindowContent: AnyObject, Sendable {
+    /// Identity of this committed state of the window, kept across frames that do not change it.
+    var renderIdentity: UUID { get }
+    var windowId: UInt16 { get }
+    var paneGeometry: GUIPaneGeometry? { get }
+    var scrollLeft: UInt16 { get }
+    var fileIdentity: GUIFileIdentity? { get }
+    var cursorVisible: Bool { get }
+    var cursorRow: UInt16 { get }
+    var cursorCol: UInt16 { get }
+    var searchMatches: [GUISearchMatch] { get }
+    var selection: GUISelectionOverlay? { get }
+    /// Visible rank of the committed origin.
+    var presentationRowOrigin: Int { get }
+    /// Visible rank of store row `storeIndex`, or nil when a closed fold hides it.
+    func visibleRank(ofStoreIndex storeIndex: Int) -> Int?
+    /// The buffer line of the row drawn at `presentationRow`.
+    func bufferLine(atPresentationRow presentationRow: Int) -> UInt32?
+    /// The rows a run of visible ranks shows, in visible order.
+    func paneRows(visibleRanks ranks: Range<Int>) -> [PaneRow]
+}
+
+/// One row of a pane as the chrome reads it.
+nonisolated public struct PaneRow: Sendable {
+    public let bufLine: UInt32
+    /// Source lines the row stands for; 0 for a wrap continuation, virtual line or block row.
+    public let sourceLineCount: Int
+    public let text: String
+
+    public init(bufLine: UInt32, sourceLineCount: Int, text: String) {
+        self.bufLine = bufLine
+        self.sourceLineCount = sourceLineCount
+        self.text = text
+    }
+}
+
 @Observable
 fileprivate final class GUIWindowContentBacking {
-    var current: [UInt16: GUIWindowContent]
+    var current: [UInt16: any PaneWindowContent]
 
-    init(_ current: [UInt16: GUIWindowContent]) {
+    init(_ current: [UInt16: any PaneWindowContent]) {
         self.current = current
     }
 }
@@ -34,7 +72,7 @@ public final class GUIState {
         return true
     }
 
-    public init(windowContents: [UInt16: GUIWindowContent] = [:]) {
+    public init(windowContents: [UInt16: any PaneWindowContent] = [:]) {
         windowContentBacking = GUIWindowContentBacking(windowContents)
         localPresentationStore = LocalPresentationStore()
         fileTreeState = FileTreeState(localPresentationStore: localPresentationStore)
@@ -263,11 +301,8 @@ public final class GUIState {
     /// never routes through staging.
     public let resyncState = ResyncState()
 
-    /// Semantic window content from gui_window_content (0x80).
-    /// Keyed by windowId. NOT cleared between frames; the guiWindowContent
-    /// dispatch overwrites per-window data each frame. Stale entries serve
-    /// as fallback to prevent blank viewport flashes.
-    public var windowContents: [UInt16: GUIWindowContent] {
+    /// The committed editor windows, keyed by windowId, as the last published frame left them.
+    public var windowContents: [UInt16: any PaneWindowContent] {
         get { windowContentBacking.current }
         set { windowContentBacking.current = newValue }
     }
@@ -383,8 +418,8 @@ public final class EditorHostInput {
     public let extensionPanelState: ExtensionPanelState
 
     public var currentTheme: ThemeColors { theme.current }
-    public var currentWindowContents: [UInt16: GUIWindowContent] { windows.current }
-    public func windowContent(for windowID: UInt16) -> GUIWindowContent? { windows.current[windowID] }
+    public var currentWindowContents: [UInt16: any PaneWindowContent] { windows.current }
+    public func windowContent(for windowID: UInt16) -> (any PaneWindowContent)? { windows.current[windowID] }
 
     fileprivate init(
         theme: GUIThemeBacking, windows: GUIWindowContentBacking,
@@ -420,7 +455,7 @@ public final class EditorOverlayHostInput {
     public let extensionOverlayState: ExtensionOverlayState
 
     public var currentTheme: ThemeColors { theme.current }
-    public func windowContent(for windowID: UInt16) -> GUIWindowContent? { windows.current[windowID] }
+    public func windowContent(for windowID: UInt16) -> (any PaneWindowContent)? { windows.current[windowID] }
 
     fileprivate init(
         theme: GUIThemeBacking, windows: GUIWindowContentBacking,

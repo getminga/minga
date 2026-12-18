@@ -1,9 +1,11 @@
+import MingaCore
 import MingaProtocol
 import Testing
 
-/// Differential parity between shipping viewport clipping and a reference that always rebuilds the clipped row, so retained-row reuse cannot change output.
-@Suite("Resident clip reuse parity")
-struct ResidentClipParityTests {
+/// Differential parity between shipping viewport clipping and a reference that always rebuilds the clipped row, so drawing a row whole from the core's bytes cannot change output.
+@Suite("Render row clip parity")
+@MainActor
+struct RenderRowClipTests {
     private static let texts: [String] = [
         "", "a", "abcdef", "a界b", "界界abc", "é🙂z", "e\u{301}e\u{301}x", "👩‍👩‍👧z",
         "a\r\nb", "\r\n", "🇺🇸🇨🇦", "\tx y", "ｱ全角Ａ", "한글", "𠀀b", "x\u{20DD}y",
@@ -23,8 +25,8 @@ struct ResidentClipParityTests {
                 for scrollLeft in Self.scrollOffsets(displayWidth: width) {
                     for viewportCols in Self.viewportWidths(text: text, displayWidth: width) {
                         let expected = Self.referenceClip(row: row, scrollLeft: scrollLeft, viewportCols: viewportCols).row
-                        let actual = ResidentRenderPreparation.clip(row: row, scrollLeft: scrollLeft, viewportCols: viewportCols)
-                        if actual != expected, mismatches.count < 8 {
+                        let actual = RenderRowPreparation.clip(row: RenderRow(row), scrollLeft: scrollLeft, viewportCols: viewportCols)
+                        if !Self.same(actual, expected), mismatches.count < 8 {
                             mismatches.append("\(text.debugDescription) spans=\(spans.map { ($0.startCol, $0.endCol) }) left=\(scrollLeft) cols=\(viewportCols)")
                         }
                     }
@@ -45,10 +47,11 @@ struct ResidentClipParityTests {
                 windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
                 rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: []
             )
+            let window = try committed(content)
             for scrollLeft in [-3, 0, 1, 2, 5] {
                 for viewportCols in [-1, 0, 1, 2, 3, 4, 7, 80] {
-                    let prepared = ResidentRenderPreparation.prepare(
-                        content: content, fallbackVisibleRows: rows.count, overscanRows: 0,
+                    let prepared = RenderRowPreparation.prepare(
+                        window: window, fallbackVisibleRows: rows.count, overscanRows: 0,
                         scrollLeft: scrollLeft, viewportCols: viewportCols
                     )
                     #expect(prepared.commands.count == rows.count)
@@ -56,7 +59,7 @@ struct ResidentClipParityTests {
                         let expected = Self.referenceClip(
                             row: source, scrollLeft: scrollLeft, viewportCols: viewportCols, glyphAligned: true
                         )
-                        let matches = command.row == expected.row
+                        let matches = Self.same(command.row, expected.row)
                             && command.composedUTF16Start == expected.startUTF16
                             && command.composedUTF16End == expected.startUTF16 + expected.row.text.utf16.count
                             && command.composedStartColumn == expected.startColumn
@@ -76,12 +79,14 @@ struct ResidentClipParityTests {
         let row = Self.row(text: "a😀b", spans: [Self.span(3, 4)])
         let content = try GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 3, cursorShape: .block,
-            scrollLeft: 3, rowStoreMode: .resident, rows: [row], selection: nil,
+            scrollLeft: 3, rows: [row], selection: nil,
             searchMatches: [], diagnosticUnderlines: [], documentHighlights: []
         )
+        // A one-row windowed store: the core commits a resident store only with the pane geometry that places it, and clipping reads the row the same in either.
         // The renderer keeps one column of left overscan, so the clip starts at 2.
-        let command = try #require(ResidentRenderPreparation.prepare(
-            content: content, fallbackVisibleRows: 1, overscanRows: 0, scrollLeft: 2, viewportCols: 16
+        let window = try committed(content)
+        let command = try #require(RenderRowPreparation.prepare(
+            window: window, fallbackVisibleRows: 1, overscanRows: 0, scrollLeft: 2, viewportCols: 16
         ).commands.first)
         #expect(command.row.text == "😀b")
         #expect(command.composedStartColumn == 1)
@@ -99,11 +104,12 @@ struct ResidentClipParityTests {
         let row = Self.row(text: "a😀b", spans: [Self.span(1, 3)])
         let content = try GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
-            rowStoreMode: .resident, rows: [row], selection: nil,
+            rows: [row], selection: nil,
             searchMatches: [], diagnosticUnderlines: [], documentHighlights: []
         )
-        let command = try #require(ResidentRenderPreparation.prepare(
-            content: content, fallbackVisibleRows: 1, overscanRows: 0, viewportCols: 2
+        let window = try committed(content)
+        let command = try #require(RenderRowPreparation.prepare(
+            window: window, fallbackVisibleRows: 1, overscanRows: 0, viewportCols: 2
         ).commands.first)
         #expect(command.row.text == "a")
         #expect(command.row.spans.isEmpty)
@@ -126,7 +132,7 @@ struct ResidentClipParityTests {
                 ? random.next(below: width + 6) - 2
                 : text.utf8.count + random.next(below: 3) - 1
             let expected = Self.referenceClip(row: row, scrollLeft: scrollLeft, viewportCols: viewportCols).row
-            if ResidentRenderPreparation.clip(row: row, scrollLeft: scrollLeft, viewportCols: viewportCols) != expected,
+            if !Self.same(RenderRowPreparation.clip(row: RenderRow(row), scrollLeft: scrollLeft, viewportCols: viewportCols), expected),
                mismatches.count < 8 {
                 mismatches.append("\(text.debugDescription) spans=\(spans.map { ($0.startCol, $0.endCol) }) left=\(scrollLeft) cols=\(viewportCols)")
             }
@@ -137,24 +143,31 @@ struct ResidentClipParityTests {
     @Test("retained rows keep content while dropped, overflowing, and scrolled spans are normalized")
     func retainedAndNormalizedRows() {
         let plain = Self.row(text: "a界👩‍👩‍👧\r\n", spans: [])
-        #expect(ResidentRenderPreparation.clip(row: plain, scrollLeft: 0, viewportCols: plain.text.utf8.count) == plain)
-        #expect(ResidentRenderPreparation.clip(row: plain, scrollLeft: -4, viewportCols: 5) == plain)
-        #expect(ResidentRenderPreparation.clip(row: plain, scrollLeft: 0, viewportCols: 2).text == "a")
+        #expect(Self.same(RenderRowPreparation.clip(row: RenderRow(plain), scrollLeft: 0, viewportCols: plain.text.utf8.count), plain))
+        #expect(Self.same(RenderRowPreparation.clip(row: RenderRow(plain), scrollLeft: -4, viewportCols: 5), plain))
+        #expect(RenderRowPreparation.clip(row: RenderRow(plain), scrollLeft: 0, viewportCols: 2).text == "a")
 
         let styled = Self.row(text: "let x", spans: [Self.span(0, 3), Self.span(4, 5)])
-        #expect(ResidentRenderPreparation.clip(row: styled, scrollLeft: 0, viewportCols: 5) == styled)
+        #expect(Self.same(RenderRowPreparation.clip(row: RenderRow(styled), scrollLeft: 0, viewportCols: 5), styled))
 
-        let overflowing = ResidentRenderPreparation.clip(
-            row: Self.row(text: "let x", spans: [Self.span(0, 3), Self.span(4, 9), Self.span(2, 2), Self.span(4, 1)]),
+        let overflowing = RenderRowPreparation.clip(
+            row: RenderRow(Self.row(text: "let x", spans: [Self.span(0, 3), Self.span(4, 9), Self.span(2, 2), Self.span(4, 1)])),
             scrollLeft: 0, viewportCols: 80
         )
         #expect(overflowing.text == "let x")
         #expect(overflowing.spans.map { [$0.startCol, $0.endCol] } == [[0, 3], [4, 5]])
 
-        let scrolled = ResidentRenderPreparation.clip(row: styled, scrollLeft: 1, viewportCols: 80)
+        let scrolled = RenderRowPreparation.clip(row: RenderRow(styled), scrollLeft: 1, viewportCols: 80)
         #expect(scrolled.text == "et x")
-        #expect(scrolled == Self.referenceClip(row: styled, scrollLeft: 1, viewportCols: 80).row)
+        #expect(Self.same(scrolled, Self.referenceClip(row: styled, scrollLeft: 1, viewportCols: 80).row))
         #expect(scrolled.spans.map { [$0.startCol, $0.endCol] } == [[0, 2], [3, 4]])
+    }
+
+    /// Whether the clipped row draws as `expected`: the same identity, kind, content hash, text, spans and inline objects.
+    private static func same(_ row: RenderRow, _ expected: GUIVisualRow) -> Bool {
+        row.rowId == expected.rowId && row.bufLine == expected.bufLine && row.kind == expected.kind
+            && row.contentHash == expected.contentHash && row.text == expected.text && row.spans == expected.spans
+            && row.inlineObjects == expected.inlineObjects
     }
 
     // MARK: - Reference

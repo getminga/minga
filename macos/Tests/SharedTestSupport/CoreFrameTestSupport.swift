@@ -4,7 +4,7 @@ import MingaProtocol
 import MingaRustCore
 import MingaUI
 
-/// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. The commands the core reads for identity, theme and shell effects are encoded, and so is every editor window with each delta and resident semantics update to it (`WindowWire`), which Swift then takes as its decoder reads the bytes; other Swift-only content (menus, gutters) reaches Swift alone, which the core accepts because it does not judge that content.
+/// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. Every command the core reads is encoded: identity, theme and shell effects, every editor window with each delta and resident semantics update to it (`WindowWire`), which Swift then takes as its decoder reads the bytes, and the editor's gutters, indent guides, text presentations, separators and cursor shape, which the committed editor snapshot reads back from the core.
 /// Every keyframe carries the complete theme the core requires, as bytes after its `begin_frame`. `theme` replaces that for the packet's first frame (`Data()` for none); a delta carries a theme only through it.
 /// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory, the diagnostics, quickfix, output and install output drawers, notifications, the edit timeline, the project home, settings, the menu bar, extension overlays and panels, extension runtime messages, and the agent chat) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
 @MainActor
@@ -76,7 +76,7 @@ final class CoreFrameHarness {
         send([command], to: dispatcher)
     }
 
-    /// The packet the reader thread would deliver for `commands`. A window goes to the core as its `gui_window_content` bytes, and Swift gets the window its decoder reads from those bytes, which `WindowWire` checks is the window the test built.
+    /// The packet the reader thread would deliver for `commands`. A window goes to the core as its `gui_window_content` bytes, which `CoreWindowCheck` checks a core reads as the window the test built, and Swift gets the window its decoder reads from them.
     func packet(_ commands: [RenderCommand], coreOnly: Data = Data(), theme: Data? = nil, rawTail: Data = Data(), swiftFailure: DecodedFrameFailure? = nil) -> InboundPacket {
         let commands = commands.map(Self.delivered)
         let payload = Self.payload(commands, coreOnly: coreOnly, theme: theme) + rawTail
@@ -109,11 +109,21 @@ final class CoreFrameHarness {
             + content + [.commitFrame(frameSeq: frameSeq, seq: 0)]
     }
 
+    /// The wire bytes of `commands` as `packet` delivers them, each window checked against the core, for a test that feeds a core of its own.
+    static func bytes(_ commands: [RenderCommand]) -> Data {
+        commands.reduce(into: Data()) { $0.append(delivered($1).bytes) }
+    }
+
     /// A command as the packet delivers it: the command Swift stages and the bytes the core reads for it. A window, its deltas and its resident semantics are what Swift decodes from their bytes.
     private static func delivered(_ command: RenderCommand) -> (command: RenderCommand, bytes: Data) {
         switch command {
         case .guiWindowContent(let content):
             let window = WindowWire.content(content)
+            // A window the core refuses alone is a test's invalid window, whose refusal the frame under test reports; one it applies must read as built.
+            if let projection = CoreWindowCheck.projection(of: content, bytes: window.bytes, theme: theme(completeTheme())) {
+                let differences = CoreWindowCheck.differences(content, projection)
+                precondition(differences.isEmpty, "window \(content.windowId) does not survive the wire: " + differences.joined(separator: "; "))
+            }
             return (.guiWindowContent(data: window.decoded), window.bytes)
         case .guiWindowRowsDelta(let delta):
             let wire = WindowWire.rowsDelta(delta, viewport: false)
@@ -231,6 +241,68 @@ final class CoreFrameHarness {
             data.append(target)
             appendU32(UInt32(bytes.count), to: &data)
             data.append(bytes)
+        case .setCursorShape(let shape):
+            data.append(contentsOf: [OP_SET_CURSOR_SHAPE, shape.rawValue])
+        case .setLinkCursor(let active):
+            data.append(contentsOf: [OP_SET_LINK_CURSOR, active ? 1 : 0])
+        case .registerFont(let id, let family):
+            let bytes = Data(family.utf8)
+            data.append(contentsOf: [OP_REGISTER_FONT, id])
+            appendU16(UInt16(bytes.count), to: &data)
+            data.append(bytes)
+        case .guiGutterSeparator(let col, let r, let g, let b):
+            data.append(OP_GUI_GUTTER_SEP)
+            appendU16(col, to: &data)
+            data.append(contentsOf: [r, g, b])
+        case .guiCursorline(let row, let r, let g, let b):
+            data.append(OP_GUI_CURSORLINE)
+            appendU16(row, to: &data)
+            data.append(contentsOf: [r, g, b])
+        case .guiTextPresentation(let windowID, let presentationID):
+            data.append(OP_GUI_TEXT_PRESENTATION)
+            appendU16(windowID, to: &data)
+            appendU64(presentationID, to: &data)
+        case .presentationTarget(let target):
+            data.append(OP_PRESENTATION_TARGET)
+            appendU64(target.token, to: &data)
+            appendU16(target.windowID, to: &data)
+            appendU32(target.applicationRevision, to: &data)
+            data.append(target.focusRequired ? 1 : 0)
+        case .guiSplitSeparators(let color, let verticals, let horizontals):
+            data.append(OP_GUI_SPLIT_SEPARATORS)
+            data.append(contentsOf: [UInt8((color >> 16) & 0xFF), UInt8((color >> 8) & 0xFF), UInt8(color & 0xFF)])
+            data.append(UInt8(verticals.count))
+            for separator in verticals {
+                appendU16(separator.col, to: &data)
+                appendU16(separator.startRow, to: &data)
+                appendU16(separator.endRow, to: &data)
+            }
+            data.append(UInt8(horizontals.count))
+            for separator in horizontals {
+                appendU16(separator.row, to: &data)
+                appendU16(separator.col, to: &data)
+                appendU16(separator.width, to: &data)
+            }
+        case .guiIndentGuides(let guides):
+            var body = Data()
+            appendU16(guides.windowId, to: &body)
+            body.append(guides.tabWidth)
+            appendU16(guides.activeGuideCol, to: &body)
+            body.append(UInt8(guides.guideCols.count))
+            for col in guides.guideCols { appendU16(col, to: &body) }
+            if !guides.lineIndentLevels.isEmpty {
+                appendU16(UInt16(guides.lineIndentLevels.count), to: &body)
+                body.append(contentsOf: guides.lineIndentLevels)
+            }
+            data = length16(OP_GUI_INDENT_GUIDES, body)
+        case .guiLineSpacing(let spacing):
+            var body = Data()
+            appendU16(UInt16((spacing * 100).rounded()), to: &body)
+            data = length16(OP_GUI_LINE_SPACING, body)
+        case .guiCursorAnimation(let enabled):
+            data = length16(OP_GUI_CURSOR_ANIMATION, Data([enabled ? 1 : 0]))
+        case .guiGutter(let update):
+            data = WindowWire.gutter(update)
         default:
             break
         }
@@ -319,6 +391,45 @@ final class CoreFrameHarness {
         data.append(OP_GUI_WINDOW_CONTENT)
         appendU32(UInt32(payload.count), to: &data)
         data.append(payload)
+        return data
+    }
+
+    /// `update`'s `gui_gutter` with the authorship sections a resident gutter carries (`kind` 0 snapshot, 1 retain, 2 patch, and the regions it adds), for a frame that sends one gutter both sides read.
+    static func authoredGutter(
+        _ update: Wire.WindowGutterUpdate, authorship: (kind: UInt8, base: UInt64, revision: UInt64), added: [AuthoredRegion] = []
+    ) -> Data {
+        let plain = WindowWire.gutter(update)
+        var sections: [(UInt8, Data)] = []
+        var offset = 2
+        for _ in 0..<Int(plain[1]) {
+            let id = plain[offset]
+            let length = Int(plain[offset + 1]) << 8 | Int(plain[offset + 2])
+            sections.append((id, plain.subdata(in: (offset + 3)..<(offset + 3 + length))))
+            offset += 3 + length
+        }
+        var header = Data([authorship.kind])
+        appendU64(authorship.base, to: &header)
+        appendU64(authorship.revision, to: &header)
+        sections.append((0x06, header))
+        if !added.isEmpty {
+            var body = Data()
+            appendU16(UInt16(added.count), to: &body)
+            for region in added {
+                body.append(region.role)
+                appendU64(region.unit, to: &body)
+                appendU32(region.firstLine, to: &body)
+                appendU32(region.firstColumn, to: &body)
+                appendU32(region.lastLine, to: &body)
+            }
+            sections.append((0x07, body))
+        }
+        sections.sort { $0.0 < $1.0 }
+        var data = Data([OP_GUI_GUTTER, UInt8(sections.count)])
+        for (id, body) in sections {
+            data.append(id)
+            appendU16(UInt16(body.count), to: &data)
+            data.append(body)
+        }
         return data
     }
 
@@ -1659,6 +1770,7 @@ extension CoreFrameHarness: FrameCommitAuthority {
     func takeEffects() -> [MingaCoreEffect] { core.takeEffects() }
     func chromeSnapshot() -> MingaChromeSnapshot? { core.chromeSnapshot() }
     func conversationSnapshot() -> MingaConversationSnapshot? { core.conversationSnapshot() }
+    func editorSnapshot() -> MingaEditorSnapshot? { core.editorSnapshot() }
     func replaceConnection() { core.replaceConnection() }
 }
 
@@ -1675,4 +1787,12 @@ extension CommandDispatcher {
 @MainActor
 private final class StatusRecorder {
     var packets: [Data] = []
+}
+
+extension CoreFrameHarness {
+    /// `content` as the core commits it, alone in a keyframe: the window a renderer, scroll or accessibility test reads, built from the core's projection as the dispatcher builds it.
+    static func committedWindow(_ content: GUIWindowContent) -> CommittedWindow? {
+        CoreWindowCheck.projection(of: content, bytes: WindowWire.content(content).bytes, theme: theme(completeTheme()))
+            .map { CommittedWindow(projection: $0, fullRefresh: content.fullRefresh) }
+    }
 }

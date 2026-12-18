@@ -457,6 +457,27 @@ targets:
       - target: MingaUI
       - target: MingaCore
 
+  # The CPU render gate (`scripts/check_render_performance`): one ordinary edit applied by the shared Rust core and its rows prepared for drawing, timed on the calling thread.
+  RenderPerformance:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Tests/Performance/main.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWire.swift
+        type: file
+    settings:
+      base:
+        PRODUCT_NAME: minga-render-performance
+        GENERATE_INFOPLIST_FILE: "YES"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path @executable_path/PackageFrameworks"
+        OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
+    dependencies:
+      - package: MingaProtocol
+      - package: MingaRustCore
+      - target: MingaUI
+      - target: MingaCore
+
   PreviewHost:
     type: application
     platform: macOS
@@ -487,6 +508,8 @@ targets:
       - path: Tests/SharedTestSupport/CoreFrameTestSupport.swift
         type: file
       - path: Tests/SharedTestSupport/WindowWire.swift
+        type: file
+      - path: Tests/SharedTestSupport/CoreWindowCheck.swift
         type: file
       - path: Sources/Renderer/CoreTextShaders.metal
         type: file

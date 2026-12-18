@@ -284,8 +284,8 @@ struct KeyboardInputTests {
         window.contentView = view
         let probe = NSView(frame: NSRect(x: 8, y: 8, width: 120, height: 24))
         view.addSubview(probe)
-        let content = try GUIWindowContent(windowId: 7, fullRefresh: true, cursorRow: 0, cursorCol: 0,
-            cursorShape: .block, rows: [], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [])
+        let content = try committed(GUIWindowContent(windowId: 7, fullRefresh: true, cursorRow: 0, cursorCol: 0,
+            cursorShape: .block, rows: [], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: []))
         let node = Wire.TaskReview.Node(id: "selected", parentID: "file", kind: .change, line: 0, flags: 0, fields: [])
         let state = gui.taskReviewPaneState
         func present(_ offer: UInt64) throws {

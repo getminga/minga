@@ -190,7 +190,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         return result
 
     case .guiWindowContent(let data):
-        let decodedRows = data.rowStore.rows(in: 0..<data.rowStore.count).rows
+        let decodedRows = data.rows
         let rows: [[String: Any]] = decodedRows.map { row in
             visualRowJSON(row)
         }
@@ -200,6 +200,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             "cursor_row": Int(data.cursorRow), "cursor_col": Int(data.cursorCol),
             "cursor_shape": Int(data.cursorShape.rawValue),
             "rows": rows,
+            "row_store_mode": String(describing: data.rowStoreMode),
             "search_match_count": data.searchMatches.count,
             "diagnostic_count": data.diagnosticUnderlines.count,
             // An absent section and an empty one both mean no hidden rows, so a full snapshot always reports the list.

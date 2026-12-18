@@ -139,7 +139,7 @@ package enum DriverCapture {
             "windowId": Int(surface.windowId),
             "active": active,
             "buffer": content.accessibilityLabel,
-            "store": storeName(content.rowStore.mode),
+            "store": storeName(content.rowStoreMode),
             "viewport": viewportDict,
             "originRank": origin,
             "localOffsetRows": localOffsetRounded,
@@ -150,9 +150,9 @@ package enum DriverCapture {
             let firstRow = Int((localOffsetRows + 0.001).rounded(.down))
             var rows: [[String: Any]] = []
             for index in 0..<Int(viewport.rows) {
-                guard let (_, row) = content.row(atPresentationRow: firstRow + index) else { break }
+                guard let row = content.row(atPresentationRow: firstRow + index) else { break }
                 var entry: [String: Any] = ["line": Int(row.bufLine), "text": row.text]
-                if row.kind != .normal { entry["kind"] = kindName(row.kind) }
+                if let kind = GUIVisualRowType(rawValue: row.rowType), kind != .normal { entry["kind"] = kindName(kind) }
                 rows.append(entry)
             }
             pane["rows"] = rows
@@ -181,7 +181,7 @@ package enum DriverCapture {
         }
     }
 
-    private static func kindName(_ kind: GUIVisualRow.Kind) -> String {
+    private static func kindName(_ kind: GUIVisualRowType) -> String {
         switch kind {
         case .normal: "normal"
         case .foldStart: "foldStart"
