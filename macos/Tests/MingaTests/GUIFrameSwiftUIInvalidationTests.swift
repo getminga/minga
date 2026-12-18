@@ -636,27 +636,25 @@ struct GUIFrameSwiftUIInvalidationTests {
             owner: gui.editorInput,
             initialValue: "1",
             updatedValue: "2",
-            materialize: { String($0.windowContent(for: 1)?.contentEpoch ?? 0) }
+            materialize: { String(($0.windowContent(for: 1) as? CommittedWindow)?.contentEpoch ?? 0) }
         ) {
             gui.windowContents = [1: editorReplacement, 2: unchangedWindow]
         }
 
         let editorPreserved = try #require(gui.editorInput.windowContent(for: 2))
         #expect(editorPreserved === unchangedWindow)
-        #expect(editorPreserved.rowStore.sharesStorage(with: unchangedWindow.rowStore))
 
         await expectOnlyObservedBackingProbeUpdate(
             owner: gui.editorOverlayInput,
             initialValue: "2",
             updatedValue: "3",
-            materialize: { String($0.windowContent(for: 1)?.contentEpoch ?? 0) }
+            materialize: { String(($0.windowContent(for: 1) as? CommittedWindow)?.contentEpoch ?? 0) }
         ) {
             gui.windowContents = [1: overlayReplacement, 2: unchangedWindow]
         }
 
         let overlayPreserved = try #require(gui.editorOverlayInput.windowContent(for: 2))
         #expect(overlayPreserved === unchangedWindow)
-        #expect(overlayPreserved.rowStore.sharesStorage(with: unchangedWindow.rowStore))
     }
 
     @Test(
@@ -1011,7 +1009,7 @@ struct GUIFrameSwiftUIInvalidationTests {
         let themeBackingSource = guiState[themeBackingStart.lowerBound..<windowBackingStart.lowerBound]
         let windowBackingSource = guiState[windowBackingStart.lowerBound..<guiStateStart.lowerBound]
         #expect(themeBackingSource.contains("var current = ThemeColors()"))
-        #expect(windowBackingSource.contains("var current: [UInt16: GUIWindowContent]"))
+        #expect(windowBackingSource.contains("var current: [UInt16: any PaneWindowContent]"))
         #expect(!themeBackingSource.contains("@ObservationIgnored"))
         #expect(!windowBackingSource.contains("@ObservationIgnored"))
         #expect(!feedbackState.contains("onPresentationChanged"))
@@ -1209,7 +1207,7 @@ struct GUIFrameSwiftUIInvalidationTests {
     ) throws {
         let commands: [RenderCommand] = [
             .beginFrame(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation),
-            .guiWindowContent(data: try Self.windowContent(text: editorText, epoch: frameSeq)),
+            .guiWindowContent(data: try Self.windowValue(text: editorText, epoch: frameSeq)),
             .commitFrame(frameSeq: frameSeq, seq: 0),
         ]
         harness.send(
@@ -1439,7 +1437,13 @@ struct GUIFrameSwiftUIInvalidationTests {
         )
     }
 
-    private static func windowContent(text: String, epoch: UInt32) throws -> GUIWindowContent {
+    /// A one-row window as the core commits it.
+    @MainActor
+    private static func windowContent(text: String, epoch: UInt32) throws -> CommittedWindow {
+        try committed(windowValue(text: text, epoch: epoch))
+    }
+
+    private static func windowValue(text: String, epoch: UInt32) throws -> GUIWindowContent {
         let span = GUIHighlightSpan(
             startCol: 0,
             endCol: UInt16(clamping: text.count),

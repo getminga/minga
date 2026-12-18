@@ -1113,21 +1113,6 @@ public struct HiddenRowRanges: Sendable, Equatable {
     }
 }
 
-/// Rows a window presents for a run of visible ranks, read by `GUIWindowContent.presentedRows(visibleRanks:)`.
-///
-/// Row `i` shows visible rank `visibleRanks.lowerBound + i` and lives at store index `storeIndices[i]`. The store indices skip the rows closed folds hide.
-public struct PresentedRows: Sendable {
-    /// Visible ranks the rows show, clamped to the store.
-    public let visibleRanks: Range<Int>
-    /// The rows in visible order, each carrying its current source line.
-    public let rows: [GUIVisualRow]
-    /// Store index of each row.
-    public let storeIndices: [Int]
-    /// Store work spent reading the rows.
-    public let counters: ResidentRowStoreCounters
-}
-
-// MARK: - Window content
 
 /// Complete semantic content for one editor window.
 ///
@@ -1177,10 +1162,12 @@ public struct GUISourceLineShift: Sendable, Equatable {
 
 /// Decoded from the gui_window_content (0x80) opcode. During Phase 2,
 /// this is stored but not yet used for rendering (draw_text still active).
-/// Phase 3 will switch rendering to use this data directly.
+
+
+/// One `gui_window_content` (0x80) as Swift's decoder reads it, and the value tests and previews author a window with before `WindowWire` sends it to the shared Rust core as bytes.
+///
+/// Nothing draws from this value. The core holds every committed window, applies each delta to it and keeps its resident semantics; the renderer reads them through `MingaWindowProjection`. Slice 3D of #5800 deletes this decoder.
 public final class GUIWindowContent: Sendable {
-    /// Stable value identity for this immutable content instance without retaining it elsewhere.
-    public let renderIdentity: UUID
     public let windowId: UInt16
     public let fullRefresh: Bool
     public let contentEpoch: UInt32
@@ -1190,21 +1177,12 @@ public final class GUIWindowContent: Sendable {
     public let cursorRow: UInt16
     public let cursorCol: UInt16
     public let cursorShape: CursorShape
-    /// Horizontal scroll offset in display columns. When > 0, line textures
-    /// and overlay quads must be shifted left by `scrollLeft * cellWidth` pixels
-    /// so content past the viewport edge becomes visible.
+    /// Horizontal scroll offset in display columns.
     public let scrollLeft: UInt16
-    /// Chunked owner for both resident and explicitly windowed row content.
-    public let rowStore: ResidentRowStore
-    /// Work performed while producing this immutable content value. Lifetime
-    /// totals remain available from `rowStore.counters`.
-    public let rowStoreOperationCounters: ResidentRowStoreCounters
-
-    #if DEBUG
-    /// Compatibility view for protocol tests and non-rendering diagnostics.
-    /// Renderer hot paths must request a bounded slice from `rowStore`; Release builds do not expose full resident-document materialization.
-    public var rows: [GUIVisualRow] { rowStore.rows(in: 0..<rowStore.count).rows }
-    #endif
+    /// How the rows address the document: explicit buffer lines (`windowed`) or the whole document (`resident`, `residentWrapped`).
+    public let rowStoreMode: ResidentRowStoreMode
+    /// The rows as sent, in store order.
+    public let rows: [GUIVisualRow]
     public let selection: GUISelectionOverlay?
     public let searchMatches: [GUISearchMatch]
     public let diagnosticUnderlines: [GUIDiagnosticUnderline]
@@ -1213,293 +1191,8 @@ public final class GUIWindowContent: Sendable {
     public let paneGeometry: GUIPaneGeometry?
     public let cursorline: GUICursorline?
     public let scrollPresentation: GUIScrollPresentation?
-    /// Hidden store-row ranges of an unwrapped resident store. `.empty` for every other store, where store index and visible rank coincide.
+    /// Hidden store-row ranges of an unwrapped resident store. `.empty` for every other store.
     public let hiddenRows: HiddenRowRanges
-
-    /// The kind of frame that last wrote this window's rows. It never reaches the wire; the frontend reads it to tell a row splice from a replacement.
-    public enum RowsUpdate: Sendable, Equatable {
-        /// A complete 0x80 window content.
-        case keyframe
-        /// An A1 or legacy A2 complete row snapshot.
-        case snapshot
-        /// An A2 row splice against the previous store.
-        case splices
-    }
-
-    /// The frame that last wrote this window's rows. An A0 cursor delta keeps the rows, so it keeps this value.
-    public let rowsUpdate: RowsUpdate
-    /// Ordered source-line shifts produced by an A1 or A2 rows delta relative to the previous store.
-    public let sourceLineShifts: [GUISourceLineShift]
-
-    /// Rows the store presents: its size less the rows closed folds hide. Scroll bounds, the scrollbar and the rows drawn for a viewport count these.
-    public var presentationRowCount: Int { hiddenRows.visibleRowCount(storeRowCount: rowStore.count) }
-
-    /// Visible rank of the committed anchor in a resident store of either mode. Nil for a windowed store, an invalid anchor or an anchor a fold hides.
-    ///
-    /// Local scrolling in a resident store works in visible ranks, so this is the origin of every local top.
-    public let residentAnchorRank: Int?
-
-    /// The committed anchor's rank in a wrapped resident store. Paths that only wrapped residence takes gate on it. A wrapped store hides no rows, so its ranks are store indices too.
-    public var wrappedResidentAnchor: Int? {
-        rowStore.mode == .residentWrapped ? residentAnchorRank : nil
-    }
-
-    /// Visible rank of the committed origin, shared by rendering, pointer hits, and accessibility. Presentation row 0 is the row at this rank.
-    public var presentationRowOrigin: Int {
-        if rowStore.mode == .residentWrapped { return wrappedResidentAnchor ?? 0 }
-        guard let presentation = scrollPresentation else { return 0 }
-        let anchored = rowStore.lowerBound(bufferLine: presentation.anchorTop) + Int(presentation.anchorVisualRowOffset)
-        let origin = anchored < rowStore.count ? anchored : rowStore.lowerBound(bufferLine: presentation.visibleStartLine)
-        // A committed anchor is never hidden; a fallback line may be, and then it presents from the row that shows before the fold, normally its header.
-        let shown = origin < rowStore.count ? hiddenRows.lastVisibleStoreIndex(atOrBefore: origin) : origin
-        return hiddenRows.visibleRank(ofStoreIndex: shown) ?? 0
-    }
-
-    /// Last visible rank a local scroll may bring to the top in a resident store.
-    ///
-    /// Like Neovim, Zed and VS Code, a store may scroll past its end until the row that carries its last line of text is at the top, with wrap on or off: `lastTextLineRank`, the first screen row of a wrapped line. When the rows from there to the end do not fit the pane, it goes on until the last row is on the bottom row. A committed anchor further down, which following the cursor can leave in a short pane, stays where the BEAM put it. The BEAM stops a scroll at the same row (`Viewport.last_scroll_top/3`), so its echo never moves the view.
-    public var residentMaxTop: Int? {
-        guard let viewport = paneGeometry?.viewport else { return nil }
-        switch rowStore.mode {
-        case .windowed: return nil
-        case .resident, .residentWrapped:
-            let count = presentationRowCount
-            let lastLine = lastTextLineRank ?? max(count - 1, 0)
-            return max(lastLine, count - Int(viewport.rows), residentAnchorRank ?? 0, 0)
-        }
-    }
-
-    /// Visible rank of the row that carries the document's last line of text in a resident store, or nil for a windowed or empty store.
-    ///
-    /// A newline at the end of a document ends its last line instead of starting another, as in Neovim, though the store still shows the empty line after it. So when the last line's own row is empty and a line comes before it, that line is the last line of text, as `RenderSnapshot.last_text_line/1` decides on the BEAM. A line a closed fold hides answers with the row that shows it, normally the fold's header.
-    public var lastTextLineRank: Int? {
-        let lines = rowStore.sourceLineCount
-        guard rowStore.mode.isResident, lines > 0 else { return nil }
-        var line = lines - 1
-        if line > 0, let group = rowStore.group(containingSourceLine: line),
-           rowStore.row(at: group.countRowRank)?.text.isEmpty == true {
-            line -= 1
-        }
-        guard let shown = shownCountRow(ofSourceLine: line) else { return nil }
-        return hiddenRows.visibleRank(ofStoreIndex: shown.storeIndex)
-    }
-
-    /// Payload index of the row that carries the document's last line of text in a windowed store whose rows reach the end of the document, or nil.
-    ///
-    /// It applies the rule of `lastTextLineRank` to the payload's explicit buffer lines. The line before an empty last line shows in the nearest row before it that stands for a line: its own row, or the header of a closed fold that ends on it, as `FoldMap.buffer_to_visible/2` decides on the BEAM.
-    public var windowedLastTextLineIndex: Int? {
-        guard rowStore.mode == .windowed, let totalLines = paneGeometry?.viewport.totalLines, totalLines > 0 else { return nil }
-        let lastLine = totalLines - 1
-        let lastIndex = rowStore.lowerBound(bufferLine: lastLine)
-        guard let last = rowStore.row(at: lastIndex), last.bufLine == lastLine else { return nil }
-        guard lastLine > 0, last.text.isEmpty else { return lastIndex }
-        var index = lastIndex - 1
-        while index >= 0, let row = rowStore.row(at: index) {
-            if row.sourceLineCount > 0 { return row.showsSource(line: lastLine - 1) ? index : lastIndex }
-            index -= 1
-        }
-        return lastIndex
-    }
-
-    /// Store index of a source anchor in this content's resident store, or nil for a windowed store or an anchor the store cannot place. The row at the index may be hidden.
-    public func residentStoreIndex(anchorLine line: UInt32, visualRowOffset offset: Int) -> Int? {
-        Self.residentStoreIndex(in: rowStore, line: line, offset: offset)
-    }
-
-    /// Last text line index in a resident store (excluding a trailing empty line after final newline), or 0.
-    public var lastTextSourceLine: UInt32 {
-        Self.lastTextSourceLine(in: rowStore)
-    }
-
-    private static func lastTextSourceLine(in store: ResidentRowStore) -> UInt32 {
-        let lines = store.sourceLineCount
-        guard lines > 0 else { return 0 }
-        var line = lines - 1
-        if line > 0, let group = store.group(containingSourceLine: line),
-           store.row(at: group.countRowRank)?.text.isEmpty == true {
-            line -= 1
-        }
-        return UInt32(max(line, 0))
-    }
-
-    /// Resolves `(anchorLine, visualRowOffset)` to a visible rank in a resident store, clamping
-    /// `visualRowOffset` to the target line's group when a width change shrunk wrap rows, or returning
-    /// nil when the line itself is hidden inside a closed fold or the store is windowed/empty.
-    public func residentClampedRank(anchorLine line: UInt32, visualRowOffset offset: Int) -> (rank: Int, clampedOffset: UInt16)? {
-        guard rowStore.mode.isResident else { return nil }
-        let totalLines = rowStore.sourceLineCount
-        guard totalLines > 0 else { return nil }
-        let clampedLine = min(Int(line), max(totalLines - 1, 0))
-        guard let group = rowStore.group(containingSourceLine: clampedLine) else { return nil }
-        if hiddenRows.isHidden(storeIndex: group.countRowRank) { return nil }
-
-        let clampedOffset: Int
-        if rowStore.mode == .residentWrapped || (clampedLine == 0 && group.firstRank < group.countRowRank) {
-            var lastInGroup = group.firstRank
-            let targetBufLine = UInt32(group.firstLine)
-            var probe = group.firstRank + 1
-            while probe < rowStore.count,
-                  let row = rowStore.row(at: probe),
-                  row.bufLine == targetBufLine {
-                lastInGroup = probe
-                probe += 1
-            }
-            let maxOffset = max(0, lastInGroup - group.firstRank)
-            clampedOffset = min(max(offset, 0), maxOffset)
-        } else {
-            clampedOffset = 0
-        }
-        let storeIndex = group.firstRank + clampedOffset
-        guard !hiddenRows.isHidden(storeIndex: storeIndex),
-              let visibleRank = hiddenRows.visibleRank(ofStoreIndex: storeIndex) else { return nil }
-        return (visibleRank, UInt16(clamping: clampedOffset))
-    }
-
-    /// Converts a visible rank in the committed store into a versioned `(line, offset, rowID)` scroll target.
-    public func scrollTarget(atVisibleRank rank: Int) -> (line: UInt32, offset: UInt16, rowID: UInt64)? {
-        let count = presentationRowCount
-        guard count > 0 else { return nil }
-        if !rowStore.mode.isResident && (rank < 0 || rank >= count) {
-            return nil
-        }
-        let clampedRank = min(max(rank, 0), count - 1)
-        let storeIndex = hiddenRows.storeIndex(ofVisibleRank: clampedRank)
-        guard let row = rowStore.row(at: storeIndex) else { return nil }
-        if rowStore.mode.isResident {
-            let group = rowStore.group(containingSourceLine: Int(row.bufLine))
-            let firstRank = group?.firstRank ?? storeIndex
-            let offset: UInt16
-            if rowStore.mode == .residentWrapped || (row.bufLine == 0 && storeIndex < (group?.countRowRank ?? storeIndex)) {
-                offset = UInt16(clamping: max(0, storeIndex - firstRank))
-            } else {
-                offset = 0
-            }
-            return (row.bufLine, offset, row.rowId)
-        }
-        if scrollPresentation?.isWrapped == true {
-            let firstIdx = rowStore.lowerBound(bufferLine: row.bufLine)
-            guard let firstRow = rowStore.row(at: firstIdx), firstRow.bufLine == row.bufLine else { return nil }
-            return (row.bufLine, UInt16(clamping: max(0, storeIndex - firstIdx)), row.rowId)
-        }
-        return (row.bufLine, 0, row.rowId)
-    }
-
-    /// Visible rank of a source anchor in this content's resident store, or nil for a windowed store, an anchor the store cannot place, or an anchor a fold hides.
-    ///
-    /// Wheel reconciliation resolves both the previous and the new anchor in the new store, so a fold that opens or closes above the viewport is not read as scroll movement.
-    public func residentRank(anchorLine line: UInt32, visualRowOffset offset: Int) -> Int? {
-        residentStoreIndex(anchorLine: line, visualRowOffset: offset).flatMap { hiddenRows.visibleRank(ofStoreIndex: $0) }
-    }
-
-    /// The rows shown at the visible ranks `ranks`, clamped to the rows the store presents. It reads one bounded store range per visible run and never visits a hidden row.
-    public func presentedRows(visibleRanks ranks: Range<Int>) -> PresentedRows {
-        let count = presentationRowCount
-        let lower = min(max(ranks.lowerBound, 0), count)
-        let upper = min(max(ranks.upperBound, lower), count)
-        var rows: [GUIVisualRow] = []
-        var storeIndices: [Int] = []
-        rows.reserveCapacity(upper - lower)
-        storeIndices.reserveCapacity(upper - lower)
-        var counters = ResidentRowStoreCounters()
-        for run in hiddenRows.storeRuns(showingVisibleRanks: lower..<upper) {
-            let read = rowStore.rows(in: run)
-            rows.append(contentsOf: read.rows)
-            storeIndices.append(contentsOf: run)
-            counters = counters + read.counters
-        }
-        return PresentedRows(visibleRanks: lower..<upper, rows: rows, storeIndices: storeIndices, counters: counters)
-    }
-
-    /// The row shown at a presentation row, with its store index. `presentationRow` counts visible rows from the committed origin and includes any local scroll, so it may leave the committed viewport.
-    ///
-    /// The row's buffer line is its projected source line.
-    public func row(atPresentationRow presentationRow: Int) -> (storeIndex: Int, row: GUIVisualRow)? {
-        let storeIndex = hiddenRows.storeIndex(ofVisibleRank: presentationRowOrigin + presentationRow)
-        return rowStore.row(at: storeIndex).map { (storeIndex, $0) }
-    }
-
-    /// Where a scroll to a source line lands for a visible top rank in an unwrapped resident store: the visible rank of the first row of the rank's group and that group's line.
-    ///
-    /// The BEAM scrolls an unwrapped buffer by line, so a top on a group's later row snaps to the group's first row, which a scroll to its line commits exactly. A row whose line a closed fold hides, such as a row above the first line after the fold, snaps to the line that shows the fold, normally its header.
-    public func residentLineScrollTarget(nearRank rank: Int) -> (rank: Int, line: UInt32)? {
-        guard rowStore.mode == .resident, let row = rowStore.row(at: hiddenRows.storeIndex(ofVisibleRank: rank)),
-              let shown = shownCountRow(ofSourceLine: Int(row.bufLine)) else { return nil }
-        let groupStart = rowStore.lowerBound(bufferLine: shown.row.bufLine)
-        guard let groupRank = hiddenRows.visibleRank(ofStoreIndex: hiddenRows.firstVisibleStoreIndex(atOrAfter: groupStart)) else { return nil }
-        return (groupRank, shown.row.bufLine)
-    }
-
-    /// The source line whose drawn row shows `line`: the line itself, or when a closed fold hides its row, the line of the fold header. The cursor line's gutter highlight and its cursor diagnostic follow this line.
-    public func shownSourceLine(_ line: UInt32) -> UInt32 {
-        shownCountRow(ofSourceLine: Int(line))?.row.bufLine ?? line
-    }
-
-    /// The count-bearing row that shows source line `line`: the line's own row, or when a closed fold hides it, the count row of the row that shows just before the hidden range, normally the fold header. Nil for a line the store does not hold.
-    ///
-    /// It reads only the hidden-row list, so the frontend learns nothing about folds beyond the rows the BEAM hid.
-    public func shownCountRow(ofSourceLine line: Int) -> (storeIndex: Int, row: GUIVisualRow)? {
-        guard var group = rowStore.group(containingSourceLine: line) else { return nil }
-        if hiddenRows.isHidden(storeIndex: group.countRowRank) {
-            let before = hiddenRows.lastVisibleStoreIndex(atOrBefore: group.countRowRank)
-            guard let row = rowStore.row(at: before), let shown = rowStore.group(containingSourceLine: Int(row.bufLine)) else { return nil }
-            group = shown
-        }
-        return rowStore.row(at: group.countRowRank).map { (group.countRowRank, $0) }
-    }
-
-    private static func residentAnchor(in store: ResidentRowStore, hiddenRows: HiddenRowRanges, presentation: GUIScrollPresentation?) -> Int? {
-        guard let presentation else { return nil }
-        switch store.mode {
-        case .windowed:
-            return nil
-        case .resident:
-            guard !presentation.isWrapped else { return nil }
-        case .residentWrapped:
-            guard presentation.isWrapped else { return nil }
-        }
-        return residentStoreIndex(in: store, line: presentation.anchorTop, offset: Int(presentation.anchorVisualRowOffset))
-            .flatMap { hiddenRows.visibleRank(ofStoreIndex: $0) }
-    }
-
-    private static func residentStoreIndex(in store: ResidentRowStore, line: UInt32, offset: Int) -> Int? {
-        guard store.mode.isResident else { return nil }
-        if store.isEmpty { return line == 0 && offset == 0 ? 0 : nil }
-        return store.anchorRank(sourceLine: Int(line), visualRowOffset: offset)
-    }
-    /// Whether this content is a valid final store, the check a frame transaction makes before it publishes a window. Every check reads cached totals or makes one tree descent, so no rows are scanned.
-    ///
-    /// The source-line counts must sum to the document's lines and the rows must match its visual rows, which counts every store row, hidden or not. A store with lines therefore has a count-bearing row. Every wrap continuation must follow its line, which also limits a leading run that stands for no line to virtual and block rows.
-    ///
-    /// The hidden-row ranges of an unwrapped store must lie inside the store and must not hide the committed anchor's row. The decoder already checked the list's own order and spacing.
-    public var residentGeometryIsValid: Bool {
-        let store = rowStore
-        guard let viewport = paneGeometry?.viewport,
-              store.count == Int(viewport.totalVisualRows),
-              store.sourceLineCount == Int(viewport.totalLines),
-              store.continuationsFollowTheirLines,
-              hiddenRows.fits(storeRowCount: store.count) else {
-            return false
-        }
-        switch store.mode {
-        case .windowed:
-            return hiddenRows.isEmpty
-        case .resident:
-            guard scrollPresentation?.isWrapped != true else { return false }
-            guard !store.isEmpty else { return true }
-            let line = scrollPresentation?.anchorTop ?? viewport.top
-            let offset = scrollPresentation.map { Int($0.anchorVisualRowOffset) } ?? Int(viewport.visualRowOffset)
-            guard let anchor = store.anchorRank(sourceLine: Int(line), visualRowOffset: offset) else { return false }
-            return !hiddenRows.isHidden(storeIndex: anchor)
-        case .residentWrapped:
-            guard hiddenRows.isEmpty, let scroll = scrollPresentation,
-                  scroll.belongsTo(windowId: windowId, contentEpoch: contentEpoch),
-                  viewport.top == scroll.anchorTop, viewport.visualRowOffset == UInt32(scroll.anchorVisualRowOffset),
-                  let anchor = wrappedResidentAnchor else {
-                return false
-            }
-            return anchor < max(store.count, 1)
-        }
-    }
 
     /// Pane-local identity captured with the window's rows and geometry.
     public let fileIdentity: GUIFileIdentity?
@@ -1516,7 +1209,7 @@ public final class GUIWindowContent: Sendable {
     public let accessibilityCursor: GUIAccessibilityCursor?
     /// BEAM-resolved row-local UTF-16 ranges for the visible selection.
     public let accessibilitySelectionRanges: [GUIAccessibilityRange]
-    /// Exact immutable ownership retained by this published window.
+    /// What the decoded value owns, charged against the decoder's resource policy.
     public let resourceWeight: FrameResourceWeight
 
     public init(windowId: UInt16, fullRefresh: Bool, contentEpoch: UInt32 = 0, cursorVisible: Bool = true,
@@ -1543,8 +1236,7 @@ public final class GUIWindowContent: Sendable {
          mingaCursors: [GUIMingaCursor]? = nil,
          residentLimit: FrameResourceWeight = FrameResourcePolicy.default.resident.weightPerWindow) throws {
         let resolvedCursors = mingaCursors ?? mingaCursor.map { [$0] } ?? []
-        let resolvedPrimaryCursor = resolvedCursors.first
-        let rowWeight = try ResidentRowStore.weight(of: rows)
+        let rowWeight = try Self.weight(of: rows)
         let completeWeight = try Self.resourceWeight(
             rowWeight: rowWeight, selection: selection, searchMatches: searchMatches,
             diagnosticUnderlines: diagnosticUnderlines,
@@ -1557,11 +1249,6 @@ public final class GUIWindowContent: Sendable {
             accessibilitySelectionRanges: accessibilitySelectionRanges
         )
         try Self.validate(completeWeight, limit: residentLimit)
-        let store = try ResidentRowStore(
-            decodedRows: rows, resourceWeight: rowWeight,
-            mode: rowStoreMode, limit: residentLimit
-        )
-        self.renderIdentity = UUID()
         self.windowId = windowId
         self.fullRefresh = fullRefresh
         self.contentEpoch = contentEpoch
@@ -1570,8 +1257,8 @@ public final class GUIWindowContent: Sendable {
         self.cursorCol = cursorCol
         self.cursorShape = cursorShape
         self.scrollLeft = scrollLeft
-        self.rowStore = store
-        self.rowStoreOperationCounters = store.counters
+        self.rowStoreMode = rowStoreMode
+        self.rows = rows
         self.selection = selection
         self.searchMatches = searchMatches
         self.diagnosticUnderlines = diagnosticUnderlines
@@ -1581,13 +1268,10 @@ public final class GUIWindowContent: Sendable {
         self.cursorline = cursorline
         self.scrollPresentation = scrollPresentation
         self.hiddenRows = hiddenRows
-        self.rowsUpdate = .keyframe
-        self.sourceLineShifts = []
-        self.residentAnchorRank = Self.residentAnchor(in: store, hiddenRows: hiddenRows, presentation: scrollPresentation)
         self.fileIdentity = fileIdentity
         self.fileIcon = fileIcon
         self.reviewSource = reviewSource
-        self.mingaCursor = resolvedPrimaryCursor
+        self.mingaCursor = resolvedCursors.first
         self.mingaCursors = resolvedCursors
         self.accessibilityLabel = accessibilityLabel
         self.accessibilityGeneration = accessibilityGeneration
@@ -1596,519 +1280,23 @@ public final class GUIWindowContent: Sendable {
         self.resourceWeight = completeWeight
     }
 
-    private init(renderIdentity: UUID = UUID(), windowId: UInt16, fullRefresh: Bool, contentEpoch: UInt32,
-         cursorVisible: Bool, cursorRow: UInt16, cursorCol: UInt16, cursorShape: CursorShape,
-         scrollLeft: UInt16, rowStore: ResidentRowStore,
-         rowStoreOperationCounters: ResidentRowStoreCounters,
-         selection: GUISelectionOverlay?, searchMatches: [GUISearchMatch],
-         diagnosticUnderlines: [GUIDiagnosticUnderline], documentHighlights: [GUIDocumentHighlight],
-         lineAnnotations: [GUILineAnnotation], paneGeometry: GUIPaneGeometry?,
-         cursorline: GUICursorline?, scrollPresentation: GUIScrollPresentation?,
-         accessibilityLabel: String, accessibilityGeneration: UInt64,
-         accessibilityCursor: GUIAccessibilityCursor?,
-         accessibilitySelectionRanges: [GUIAccessibilityRange],
-         hiddenRows: HiddenRowRanges,
-         fileIdentity: GUIFileIdentity?,
-         fileIcon: GUIFileIcon?,
-         reviewSource: GUIReviewSource?,
-         mingaCursor: GUIMingaCursor?,
-         mingaCursors: [GUIMingaCursor],
-         rowsUpdate: RowsUpdate,
-         sourceLineShifts: [GUISourceLineShift] = [],
-         resourceWeight: FrameResourceWeight) {
-        self.renderIdentity = renderIdentity
-        self.windowId = windowId
-        self.fullRefresh = fullRefresh
-        self.contentEpoch = contentEpoch
-        self.cursorVisible = cursorVisible
-        self.cursorRow = cursorRow
-        self.cursorCol = cursorCol
-        self.cursorShape = cursorShape
-        self.scrollLeft = scrollLeft
-        self.rowStore = rowStore
-        self.rowStoreOperationCounters = rowStoreOperationCounters
-        self.selection = selection
-        self.searchMatches = searchMatches
-        self.diagnosticUnderlines = diagnosticUnderlines
-        self.documentHighlights = documentHighlights
-        self.lineAnnotations = lineAnnotations
-        self.paneGeometry = paneGeometry
-        self.cursorline = cursorline
-        self.scrollPresentation = scrollPresentation
-        self.hiddenRows = hiddenRows
-        self.rowsUpdate = rowsUpdate
-        self.sourceLineShifts = sourceLineShifts
-        self.residentAnchorRank = Self.residentAnchor(in: rowStore, hiddenRows: hiddenRows, presentation: scrollPresentation)
-        self.accessibilityLabel = accessibilityLabel
-        self.fileIdentity = fileIdentity
-        self.fileIcon = fileIcon
-        self.reviewSource = reviewSource
-        self.mingaCursor = mingaCursor
-        self.mingaCursors = mingaCursors
-        self.accessibilityGeneration = accessibilityGeneration
-        self.accessibilityCursor = accessibilityCursor
-        self.accessibilitySelectionRanges = accessibilitySelectionRanges
-        self.resourceWeight = resourceWeight
-    }
-
-    /// Returns the same immutable content while replacing per-frame operation counters.
-    public func reportingOperationCounters(_ counters: ResidentRowStoreCounters) -> GUIWindowContent {
-        guard counters != rowStoreOperationCounters else { return self }
-        return GUIWindowContent(
-            renderIdentity: renderIdentity,
-            windowId: windowId, fullRefresh: fullRefresh, contentEpoch: contentEpoch,
-            cursorVisible: cursorVisible, cursorRow: cursorRow, cursorCol: cursorCol,
-            cursorShape: cursorShape, scrollLeft: scrollLeft, rowStore: rowStore,
-            rowStoreOperationCounters: counters, selection: selection,
-            searchMatches: searchMatches, diagnosticUnderlines: diagnosticUnderlines,
-            documentHighlights: documentHighlights, lineAnnotations: lineAnnotations,
-            paneGeometry: paneGeometry, cursorline: cursorline,
-            scrollPresentation: scrollPresentation, accessibilityLabel: accessibilityLabel,
-            accessibilityGeneration: accessibilityGeneration,
-            accessibilityCursor: accessibilityCursor,
-            accessibilitySelectionRanges: accessibilitySelectionRanges,
-            hiddenRows: hiddenRows,
-            fileIdentity: fileIdentity,
-            fileIcon: fileIcon,
-            reviewSource: reviewSource,
-            mingaCursor: mingaCursor,
-            mingaCursors: mingaCursors,
-            rowsUpdate: rowsUpdate,
-            sourceLineShifts: sourceLineShifts,
-            resourceWeight: resourceWeight
+    /// What one decoded row owns.
+    static func weight(of row: GUIVisualRow) -> FrameResourceWeight {
+        FrameResourceWeight(
+            ownedUTF8Bytes: row.text.utf8.count,
+            arrayEntries: row.spans.count,
+            rows: 1,
+            spans: row.spans.count,
+            locatorEntries: 1
         )
     }
 
-    /// The same rows and overlays with another hidden-row list, for a frontend-local presentation such as a fold that is still opening or closing. Nothing reads it as editor state.
-    public func presenting(hiddenRows presentedRows: HiddenRowRanges) -> GUIWindowContent {
-        GUIWindowContent(
-            windowId: windowId, fullRefresh: fullRefresh, contentEpoch: contentEpoch,
-            cursorVisible: cursorVisible, cursorRow: cursorRow, cursorCol: cursorCol,
-            cursorShape: cursorShape, scrollLeft: scrollLeft, rowStore: rowStore,
-            rowStoreOperationCounters: .init(), selection: selection,
-            searchMatches: searchMatches, diagnosticUnderlines: diagnosticUnderlines,
-            documentHighlights: documentHighlights, lineAnnotations: lineAnnotations,
-            paneGeometry: paneGeometry, cursorline: cursorline,
-            scrollPresentation: scrollPresentation, accessibilityLabel: accessibilityLabel,
-            accessibilityGeneration: accessibilityGeneration,
-            accessibilityCursor: accessibilityCursor,
-            accessibilitySelectionRanges: accessibilitySelectionRanges,
-            hiddenRows: presentedRows,
-            fileIdentity: fileIdentity,
-            fileIcon: fileIcon,
-            reviewSource: reviewSource,
-            mingaCursor: mingaCursor,
-            mingaCursors: mingaCursors,
-            rowsUpdate: rowsUpdate,
-            sourceLineShifts: sourceLineShifts,
-            resourceWeight: resourceWeight
-        )
-    }
-
-    /// Applies an A0 cursor delta. A0 carries no hidden-row section, so the retained list stays.
-    public func applyingOverlayDelta(_ delta: GUIWindowOverlayDelta) -> GUIWindowContent? {
-        guard delta.windowId == windowId, delta.contentEpoch == contentEpoch else {
-            return nil
-        }
-
-        let highlights = rowStore.mode.isResident ? delta.documentHighlights : documentHighlights
-        let difference = highlights.count - documentHighlights.count
-        let nextWeight: FrameResourceWeight
-        if difference == 0 {
-            nextWeight = resourceWeight
-        } else {
-            let change = FrameResourceWeight(arrayEntries: abs(difference), overlays: abs(difference))
-            guard let weight = try? (difference > 0 ? resourceWeight.adding(change) : resourceWeight.subtracting(change)) else {
-                return nil
-            }
-            nextWeight = weight
-        }
-
-        return GUIWindowContent(
-            windowId: windowId,
-            fullRefresh: false,
-            contentEpoch: contentEpoch,
-            cursorVisible: delta.cursorVisible,
-            cursorRow: delta.cursorRow,
-            cursorCol: delta.cursorCol,
-            cursorShape: delta.cursorShape,
-            scrollLeft: scrollLeft,
-            rowStore: rowStore,
-            rowStoreOperationCounters: .init(),
-            selection: selection,
-            searchMatches: searchMatches,
-            diagnosticUnderlines: diagnosticUnderlines,
-            documentHighlights: highlights,
-            lineAnnotations: lineAnnotations,
-            paneGeometry: paneGeometry,
-            cursorline: delta.cursorline,
-            scrollPresentation: scrollPresentation,
-            accessibilityLabel: accessibilityLabel,
-            accessibilityGeneration: accessibilityGeneration,
-            accessibilityCursor: delta.accessibilityCursorUTF16.map {
-                GUIAccessibilityCursor(row: delta.cursorRow, utf16: $0)
-            },
-            accessibilitySelectionRanges: accessibilitySelectionRanges,
-            hiddenRows: hiddenRows,
-            fileIdentity: fileIdentity,
-            fileIcon: fileIcon,
-            reviewSource: reviewSource,
-            mingaCursor: mingaCursor,
-            mingaCursors: mingaCursors,
-            rowsUpdate: rowsUpdate,
-            resourceWeight: nextWeight
-        )
-    }
-
-    public func applyingRowsDelta(_ delta: GUIWindowRowsDelta) -> GUIWindowContent? {
-        try? applyingRowsDeltaChecked(delta).get()
-    }
-
-    /// Exact ownership retained by this immutable window value in O(1).
-    public func exactResourceWeight() -> FrameResourceWeight { resourceWeight }
-
-    /// Applies A1/A2 entries directly to a COW store copy. References resolve
-    /// through durable IDs; no second full resident-row array is materialized.
-    public func applyingRowsDeltaChecked(
-        _ delta: GUIWindowRowsDelta,
-        residentLimit: FrameResourceWeight? = nil,
-        stagingLimit: FrameResourceWeight? = nil
-    ) -> Result<GUIWindowContent, ResidentRowStoreError> {
-        let effectiveResidentLimit = residentLimit ?? FrameResourcePolicy.default.resident.weightPerWindow
-        let effectiveStagingLimit = stagingLimit ?? FrameResourcePolicy.default.staging.weight
-        guard delta.windowId == windowId, delta.contentEpoch == contentEpoch else {
-            return .failure(.invalidRange(index: 0, removeCount: 0, rowCount: rowStore.count))
-        }
-        // Only an unwrapped resident store hides rows. A1 and A2 inherit the committed mode, so the section is checked here.
-        guard delta.hiddenRows == nil || rowStore.mode == .resident else {
-            return .failure(.hiddenRowsOutsideUnwrappedResidentStore)
-        }
-        if delta.rowSplices != nil {
-            return applyingRowSplices(
-                delta, residentLimit: effectiveResidentLimit, stagingLimit: effectiveStagingLimit
-            )
-        }
-        guard rowStore.mode != .residentWrapped else {
-            return .failure(.invalidRange(index: 0, removeCount: 0, rowCount: rowStore.count))
-        }
-
-        let stagingUsage = FrameResourceUsageBuilder(limit: effectiveStagingLimit)
-        var sourceStore = rowStore
-        var nextStore = rowStore
-        var lineShifts: [GUISourceLineShift] = []
-        do {
-            // Validate the complete result against the immutable base using
-            // identity/hash/order metadata only. Keeping metadata here avoids
-            // constructing a second document-sized GUIVisualRow array.
-            try stagingUsage.reserve(.arrayEntries, delta.rows.count)
-            try stagingUsage.reserve(.arrayEntries, delta.rows.count)
-            try stagingUsage.reserve(.rows, delta.rows.count)
-            var metadata: [ResidentRowMetadata] = []
-            metadata.reserveCapacity(delta.rows.count)
-            var seenRowIDs = Set<UInt64>()
-            seenRowIDs.reserveCapacity(delta.rows.count)
-            var previousBufferLine: UInt32?
-
-            for entry in delta.rows {
-                sourceStore.recordRowsVisited(1)
-                let item: ResidentRowMetadata
-                switch entry {
-                case .reference(let rowID, let contentHash):
-                    item = try sourceStore.inspectReference(rowID: rowID, contentHash: contentHash)
-                case .full(let row):
-                    item = ResidentRowMetadata(
-                        rowID: row.rowId,
-                        contentHash: row.contentHash,
-                        bufferLine: row.bufLine
-                    )
-                }
-
-                guard seenRowIDs.insert(item.rowID).inserted else {
-                    throw ResidentRowStoreError.duplicateRowID(item.rowID)
-                }
-                if rowStore.mode == .windowed,
-                   let previousBufferLine, previousBufferLine > item.bufferLine {
-                    throw ResidentRowStoreError.unsortedBufferLine(
-                        previous: previousBufferLine,
-                        next: item.bufferLine
-                    )
-                }
-                previousBufferLine = item.bufferLine
-                metadata.append(item)
-            }
-
-            // Identity plus content hash is the retained-reference wire contract.
-            // Full entries remain authoritative for positional metadata such as
-            // bufLine, so they are unchanged only when their payload also matches.
-            var prefix = 0
-            while prefix < min(rowStore.count, metadata.count) {
-                sourceStore.recordRowsVisited(1)
-                guard let base = rowStore.row(at: prefix),
-                      base.rowId == metadata[prefix].rowID,
-                      base.contentHash == metadata[prefix].contentHash else { break }
-                if case .full(let row) = delta.rows[prefix], row != base { break }
-                prefix += 1
-            }
-
-            var suffix = 0
-            while suffix < rowStore.count - prefix, suffix < metadata.count - prefix {
-                let baseIndex = rowStore.count - suffix - 1
-                let finalIndex = metadata.count - suffix - 1
-                sourceStore.recordRowsVisited(1)
-                guard let base = rowStore.row(at: baseIndex),
-                      base.rowId == metadata[finalIndex].rowID,
-                      base.contentHash == metadata[finalIndex].contentHash else { break }
-                if case .full(let row) = delta.rows[finalIndex], row != base { break }
-                suffix += 1
-            }
-
-            let removedCount = rowStore.count - prefix - suffix
-            let insertedEnd = metadata.count - suffix
-            if removedCount > 0 || prefix < insertedEnd {
-                try stagingUsage.reserve(.arrayEntries, insertedEnd - prefix)
-                var insertedRows: [GUIVisualRow] = []
-                insertedRows.reserveCapacity(insertedEnd - prefix)
-                for entry in delta.rows[prefix..<insertedEnd] {
-                    switch entry {
-                    case .reference(let rowID, let contentHash):
-                        insertedRows.append(try sourceStore.resolve(rowID: rowID, contentHash: contentHash))
-                    case .full(let row):
-                        insertedRows.append(row)
-                    }
-                }
-                if rowStore.mode.isResident {
-                    let startLine = prefix < rowStore.count
-                        ? (rowStore.row(at: prefix)?.bufLine ?? 0)
-                        : UInt32(rowStore.sourceLineCount)
-                    let deletedLines = removedCount > 0
-                        ? rowStore.rows(in: prefix..<(prefix + removedCount)).rows.reduce(0) { $0 + Int($1.sourceLineCount) }
-                        : 0
-                    let insertedLines = insertedRows.reduce(0) { $0 + Int($1.sourceLineCount) }
-                    if deletedLines != insertedLines {
-                        lineShifts.append(GUISourceLineShift(
-                            startLine: startLine,
-                            deletedLines: deletedLines,
-                            insertedLines: insertedLines,
-                            previousLastTextLine: lastTextSourceLine
-                        ))
-                    }
-                }
-                try nextStore.splice(
-                    at: prefix, removeCount: removedCount, inserting: insertedRows,
-                    limit: effectiveResidentLimit
-                )
-            }
-
-            if rowStore.mode.isResident, lineShifts.isEmpty {
-                let oldLast = lastTextSourceLine
-                let newLast = Self.lastTextSourceLine(in: nextStore)
-                if oldLast != newLast {
-                    lineShifts.append(GUISourceLineShift(
-                        startLine: oldLast,
-                        deletedLines: 1,
-                        insertedLines: 1,
-                        previousLastTextLine: oldLast
-                    ))
-                }
-            }
-
-            nextStore.recordStagingCounters(sourceStore.counters - rowStore.counters)
-        } catch let error as ResidentRowStoreError {
-            return .failure(error)
-        } catch is FrameResourceError {
-            return .failure(.resourcePolicy)
-        } catch {
-            return .failure(.invalidRange(index: 0, removeCount: 0, rowCount: rowStore.count))
-        }
-
-        let nextScrollPresentation = delta.scrollPresentation?.belongsTo(
-            windowId: windowId, contentEpoch: contentEpoch
-        ) == true ? delta.scrollPresentation : nil
-
-        do {
-            return .success(try content(
-                afterApplying: delta, store: nextStore,
-                scrollPresentation: nextScrollPresentation,
-                sourceLineShifts: lineShifts,
-                residentLimit: effectiveResidentLimit
-            ))
-        } catch {
-            return .failure(.resourcePolicy)
+    static func weight(of rows: [GUIVisualRow]) throws -> FrameResourceWeight {
+        try rows.reduce(into: FrameResourceWeight()) { result, row in
+            result = try result.adding(weight(of: row))
         }
     }
 
-    private func applyingRowSplices(
-        _ delta: GUIWindowRowsDelta,
-        residentLimit: FrameResourceWeight,
-        stagingLimit: FrameResourceWeight
-    ) -> Result<GUIWindowContent, ResidentRowStoreError> {
-        guard let baseRowCount = delta.baseRowCount,
-              let resultRowCount = delta.resultRowCount,
-              let wireSplices = delta.rowSplices else {
-            return .failure(.invalidRange(index: 0, removeCount: 0, rowCount: rowStore.count))
-        }
-
-        let stagingUsage = FrameResourceUsageBuilder(limit: stagingLimit)
-        var sourceStore = rowStore
-        var resolvedSplices: [ResidentRowSplice] = []
-        var lineShifts: [GUISourceLineShift] = []
-        do {
-            try stagingUsage.reserve(.arrayEntries, wireSplices.count)
-            try stagingUsage.reserve(.spliceEntries, wireSplices.count)
-            resolvedSplices.reserveCapacity(wireSplices.count)
-            for splice in wireSplices {
-                try stagingUsage.reserve(.arrayEntries, splice.insertEntries.count)
-                try stagingUsage.reserve(.rows, splice.insertEntries.count)
-                try stagingUsage.reserve(.locatorEntries, splice.insertEntries.count)
-                var rows: [GUIVisualRow] = []
-                rows.reserveCapacity(splice.insertEntries.count)
-                for entry in splice.insertEntries {
-                    sourceStore.recordRowsVisited(1)
-                    switch entry {
-                    case .reference(let rowID, let contentHash):
-                        rows.append(try sourceStore.resolve(rowID: rowID, contentHash: contentHash))
-                    case .full(let row):
-                        rows.append(row)
-                    }
-                }
-                let startIndex = Int(splice.startIndex)
-                let deleteCount = Int(splice.deleteCount)
-                resolvedSplices.append(ResidentRowSplice(
-                    startIndex: startIndex,
-                    deleteCount: deleteCount,
-                    insertedRows: rows
-                ))
-            }
-
-            var nextStore = rowStore
-            try nextStore.applyBatch(
-                resolvedSplices,
-                baseRowCount: Int(baseRowCount),
-                resultRowCount: Int(resultRowCount),
-                limit: residentLimit
-            )
-            if rowStore.mode.isResident {
-                var stepStore = rowStore
-                var coordinateAdjustment = 0
-                var cumulativeLineDelta = 0
-                for (index, splice) in resolvedSplices.enumerated() {
-                    let preStartLine = splice.startIndex < rowStore.count
-                        ? Int(rowStore.row(at: splice.startIndex)?.bufLine ?? 0)
-                        : rowStore.sourceLineCount
-                    let stepStartLine = UInt32(max(0, preStartLine + cumulativeLineDelta))
-                    let stepIndex = splice.startIndex + coordinateAdjustment
-                    let deletedLines = splice.deleteCount > 0
-                        ? stepStore.rows(in: stepIndex..<(stepIndex + splice.deleteCount)).rows.reduce(0) { $0 + Int($1.sourceLineCount) }
-                        : 0
-                    let insertedLines = splice.insertedRows.reduce(0) { $0 + Int($1.sourceLineCount) }
-                    let stepOldLast = Self.lastTextSourceLine(in: stepStore)
-                    let stepNewLast: UInt32
-                    if resolvedSplices.count == 1 {
-                        stepNewLast = Self.lastTextSourceLine(in: nextStore)
-                    } else {
-                        try stepStore.splice(
-                            at: stepIndex,
-                            removeCount: splice.deleteCount,
-                            inserting: splice.insertedRows,
-                            limit: nil
-                        )
-                        stepNewLast = index + 1 == resolvedSplices.count
-                            ? Self.lastTextSourceLine(in: nextStore)
-                            : Self.lastTextSourceLine(in: stepStore)
-                    }
-                    coordinateAdjustment += splice.insertedRows.count - splice.deleteCount
-                    cumulativeLineDelta += insertedLines - deletedLines
-                    if deletedLines != insertedLines || stepOldLast != stepNewLast {
-                        lineShifts.append(GUISourceLineShift(
-                            startLine: stepStartLine,
-                            deletedLines: deletedLines,
-                            insertedLines: insertedLines,
-                            previousLastTextLine: stepOldLast,
-                            newLastTextLine: stepNewLast
-                        ))
-                    }
-                }
-            }
-            nextStore.recordStagingCounters(sourceStore.counters - rowStore.counters)
-            let nextScroll = delta.scrollPresentation?.belongsTo(
-                windowId: windowId, contentEpoch: contentEpoch
-            ) == true ? delta.scrollPresentation : nil
-            return .success(try content(
-                afterApplying: delta, store: nextStore,
-                scrollPresentation: nextScroll,
-                sourceLineShifts: lineShifts,
-                residentLimit: residentLimit
-            ))
-        } catch let error as ResidentRowStoreError {
-            return .failure(error)
-        } catch is FrameResourceError {
-            return .failure(.resourcePolicy)
-        } catch {
-            return .failure(.invalidRange(index: 0, removeCount: 0, rowCount: rowStore.count))
-        }
-    }
-
-    private func content(
-        afterApplying delta: GUIWindowRowsDelta, store: ResidentRowStore,
-        scrollPresentation: GUIScrollPresentation?,
-        sourceLineShifts: [GUISourceLineShift] = [],
-        residentLimit: FrameResourceWeight
-    ) throws -> GUIWindowContent {
-        let nextPaneGeometry = delta.paneGeometry ?? paneGeometry
-        let nextFileIdentity = if let update = delta.fileIdentityUpdate { update.identity } else { fileIdentity }
-        let nextFileIcon = if let update = delta.fileIconUpdate { update.fileIcon } else { fileIcon }
-        let nextReviewSource = if let update = delta.reviewSourceUpdate { update.source } else { reviewSource }
-        let nextMingaCursors = if let update = delta.mingaCursorUpdate { update.cursors } else { mingaCursors }
-        let nextMingaCursor = nextMingaCursors.first
-        let resultingWeight = try Self.resourceWeight(
-            rowWeight: store.resourceWeight, selection: delta.selection,
-            searchMatches: delta.searchMatches,
-            diagnosticUnderlines: delta.diagnosticUnderlines,
-            documentHighlights: delta.documentHighlights,
-            lineAnnotations: delta.lineAnnotations, paneGeometry: nextPaneGeometry,
-            accessibilityLabel: delta.accessibilityLabel,
-            fileIdentity: nextFileIdentity,
-            fileIcon: nextFileIcon,
-            reviewSource: nextReviewSource,
-            mingaCursors: nextMingaCursors,
-            accessibilitySelectionRanges: delta.accessibilitySelectionRanges
-        )
-        try Self.validate(resultingWeight, limit: residentLimit)
-        return GUIWindowContent(
-            windowId: windowId,
-            fullRefresh: false,
-            contentEpoch: contentEpoch,
-            cursorVisible: delta.cursorVisible,
-            cursorRow: delta.cursorRow,
-            cursorCol: delta.cursorCol,
-            cursorShape: delta.cursorShape,
-            scrollLeft: delta.scrollLeft,
-            rowStore: store,
-            rowStoreOperationCounters: store.counters - rowStore.counters,
-            selection: delta.selection,
-            searchMatches: delta.searchMatches,
-            diagnosticUnderlines: delta.diagnosticUnderlines,
-            documentHighlights: delta.documentHighlights,
-            lineAnnotations: delta.lineAnnotations,
-            paneGeometry: nextPaneGeometry,
-            cursorline: delta.cursorline,
-            scrollPresentation: scrollPresentation,
-            accessibilityLabel: delta.accessibilityLabel,
-            accessibilityGeneration: delta.accessibilityGeneration,
-            accessibilityCursor: delta.accessibilityCursor,
-            accessibilitySelectionRanges: delta.accessibilitySelectionRanges,
-            // An A1 or A2 frame names the complete list; an absent section means no hidden rows.
-            hiddenRows: delta.hiddenRows ?? .empty,
-            fileIdentity: nextFileIdentity,
-            fileIcon: nextFileIcon,
-            reviewSource: nextReviewSource,
-            mingaCursor: nextMingaCursor,
-            mingaCursors: nextMingaCursors,
-            rowsUpdate: delta.rowSplices == nil ? .snapshot : .splices,
-            sourceLineShifts: sourceLineShifts,
-            resourceWeight: resultingWeight
-        )
-    }
 
     private static func resourceWeight(
         rowWeight: FrameResourceWeight, selection: GUISelectionOverlay?,

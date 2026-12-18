@@ -199,10 +199,18 @@ unsafe fn assert_parity(session: &mut Session, snapshot: *const MingaEditorSnaps
                     read(|out| minga_editor_snapshot_row_by_id(snapshot, id, row.row_id(), out));
                 assert!(by_id.is_some());
                 assert_eq!(view.span_count, row.spans().len());
-                for (s, span) in row.spans().iter().enumerate() {
-                    let got =
-                        read(|out| minga_editor_snapshot_row_span(snapshot, id, index, s, out))
-                            .unwrap();
+                let mut spans = vec![MingaRowSpan::default(); view.span_count];
+                assert_eq!(
+                    minga_editor_snapshot_row_spans(
+                        snapshot,
+                        id,
+                        index,
+                        spans.as_mut_ptr(),
+                        spans.len()
+                    ),
+                    row.spans().len()
+                );
+                for (got, span) in spans.iter().zip(row.spans().iter()) {
                     assert_eq!(
                         (
                             got.start_col,
@@ -671,15 +679,27 @@ unsafe fn assert_parity(session: &mut Session, snapshot: *const MingaEditorSnaps
                     g.overview_revision
                 );
                 assert_eq!(got.overview_mark_count, g.overview_marks.len());
-                for (i, m) in g.overview_marks.iter().enumerate() {
-                    let r = read(|out| minga_editor_snapshot_overview_mark(snapshot, id, i, out))
-                        .unwrap();
+                let mut overview = vec![MingaOverviewMark::default(); got.overview_mark_count];
+                let written = minga_editor_snapshot_overview_marks(
+                    snapshot,
+                    id,
+                    overview.as_mut_ptr(),
+                    overview.len(),
+                );
+                assert_eq!(written, g.overview_marks.len());
+                for (r, m) in overview.iter().zip(g.overview_marks.iter()) {
                     assert_eq!((r.line, r.severity), (m.line, m.severity));
                 }
                 assert_eq!(got.review_mark_count, g.review_marks.len());
-                for (i, m) in g.review_marks.iter().enumerate() {
-                    let r = read(|out| minga_editor_snapshot_review_mark(snapshot, id, i, out))
-                        .unwrap();
+                let mut review = vec![MingaReviewMark::default(); got.review_mark_count];
+                let written = minga_editor_snapshot_review_marks(
+                    snapshot,
+                    id,
+                    review.as_mut_ptr(),
+                    review.len(),
+                );
+                assert_eq!(written, g.review_marks.len());
+                for (r, m) in review.iter().zip(g.review_marks.iter()) {
                     assert_eq!((r.row_id, r.kind), (m.row_id, m.kind));
                 }
                 assert_eq!(
@@ -853,6 +873,53 @@ unsafe fn assert_line_index(
         assert!(
             read(|out| minga_editor_snapshot_row_line(snapshot, id, store.len() as u64, out))
                 .is_none()
+        );
+        // A run of row headers reads as the rows and their lines one by one do, from any start, and stops at the store's end.
+        let len = store.len();
+        for start in [0, 1, 2, len / 3, len / 2, len.saturating_sub(3)] {
+            let mut headers = vec![MingaRowHeader::default(); 64];
+            let written = minga_editor_snapshot_row_headers(
+                snapshot,
+                id,
+                start,
+                headers.as_mut_ptr(),
+                headers.len(),
+            );
+            assert_eq!(written, len.saturating_sub(start).min(64));
+            for (offset, got) in headers[..written].iter().enumerate() {
+                let index = start + offset;
+                let row = store.row(index).unwrap();
+                let line =
+                    read(|out| minga_editor_snapshot_row_line(snapshot, id, index as u64, out))
+                        .unwrap();
+                assert_eq!(
+                    (
+                        got.row_id,
+                        got.line,
+                        got.content_hash,
+                        got.source_lines,
+                        got.row_type
+                    ),
+                    (
+                        row.row_id(),
+                        line,
+                        row.content_hash(),
+                        row.source_lines(),
+                        row.row_type()
+                    ),
+                    "header of row {index} read from {start}"
+                );
+            }
+        }
+        assert_eq!(
+            minga_editor_snapshot_row_headers(
+                snapshot,
+                id,
+                len,
+                [MingaRowHeader::default()].as_mut_ptr(),
+                1
+            ),
+            0
         );
         for line in 0..=scan.total() {
             let group = read(|out| minga_editor_snapshot_line_group(snapshot, id, line, out));
@@ -1115,8 +1182,12 @@ fn ffi_editor_snapshot_reads_the_pane_chrome_and_outlives_the_frames_after_it() 
             (2, 2, 1)
         );
         assert_eq!(text(gutter.cursor_diagnostic), [b'x', 0xFE]);
-        let review = read(|out| minga_editor_snapshot_review_mark(first, 1, 0, out)).unwrap();
-        assert_eq!((review.row_id, review.kind), (9, 2));
+        let mut review = [MingaReviewMark::default(); 1];
+        assert_eq!(
+            minga_editor_snapshot_review_marks(first, 1, review.as_mut_ptr(), 1),
+            1
+        );
+        assert_eq!((review[0].row_id, review[0].kind), (9, 2));
         let guides = read(|out| minga_editor_snapshot_indent_guides(first, 1, out)).unwrap();
         assert_eq!((guides.guide_col_count, guides.level_count), (2, 3));
         let editor = read(|out| minga_editor_snapshot_chrome(first, out)).unwrap();
@@ -1149,6 +1220,45 @@ fn ffi_editor_snapshot_reads_the_pane_chrome_and_outlives_the_frames_after_it() 
         // The target named only its own frame.
         assert!(!editor.has_presentation_target);
         minga_editor_snapshot_free(later);
+        minga_editor_snapshot_free(first);
+    }
+}
+
+#[test]
+fn ffi_gutter_mark_ids_stay_while_the_marks_are_kept_and_change_with_new_marks() {
+    let mut session = Session::new();
+    assert!(session.apply(&decorated_keyframe(1, &["one", "two", "three"])));
+    let first = session.snapshot();
+    // A frame that sends no gutter keeps the committed marks.
+    assert!(session.apply(&delta(2, Vec::new())));
+    let kept = session.snapshot();
+    // A frame that sends the gutter again sends its marks again.
+    assert!(session.apply(&decorated_keyframe(3, &["one", "two", "three"])));
+    let resent = session.snapshot();
+    // SAFETY: every snapshot is live until freed below.
+    unsafe {
+        let ids = |snapshot| {
+            let g = read(|out| minga_editor_snapshot_gutter(snapshot, 1, out)).unwrap();
+            (g.overview_marks_id, g.review_marks_id)
+        };
+        assert_eq!(ids(first), ids(kept));
+        assert_ne!(ids(kept).0, ids(resent).0);
+        assert_ne!(ids(kept).1, ids(resent).1);
+        let mut overview = [MingaOverviewMark::default(); 4];
+        assert_eq!(
+            minga_editor_snapshot_overview_marks(resent, 1, overview.as_mut_ptr(), 4),
+            2
+        );
+        assert_eq!(
+            minga_editor_snapshot_overview_marks(resent, 1, overview.as_mut_ptr(), 1),
+            1
+        );
+        assert_eq!(
+            minga_editor_snapshot_overview_marks(resent, 9, overview.as_mut_ptr(), 4),
+            0
+        );
+        minga_editor_snapshot_free(resent);
+        minga_editor_snapshot_free(kept);
         minga_editor_snapshot_free(first);
     }
 }

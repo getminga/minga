@@ -39,19 +39,25 @@ struct PresentedTextLayoutTests {
             kind: .wrapContinuation, rowId: 6, bufLine: 2, contentHash: 60,
             text: "éé  界😀z", spans: []
         )
-        let original = try fixture.content(top: 2, continuation: 1, rowPayload: rows)
+        let history = WindowHistory()
+        let original = try history.commit([.guiWindowContent(data: fixture.content(top: 2, continuation: 1, rowPayload: rows))], after: nil)
         let grown = WrappedScrollFixture(groups: [3, 1, 1, 4])
         let inserted = GUIVisualRow(kind: .normal, rowId: 20, bufLine: 1, contentHash: 20, text: "new", spans: [])
-        let adjusted = try original.applyingRowsDeltaChecked(grown.delta(
-            top: 3, continuation: 1, baseRowCount: 8,
-            rowSplices: [GUIWindowRowSplice(startIndex: 3, deleteCount: 0, insertEntries: [.full(inserted)])]
-        )).get()
+        var grownRows = rows
+        grownRows.insert(inserted, at: 3)
+        let adjusted = try history.commit([
+            .guiWindowRowsDelta(data: grown.delta(
+                top: 3, continuation: 1, baseRowCount: 8,
+                rowSplices: [GUIWindowRowSplice(startIndex: 3, deleteCount: 0, insertEntries: [.full(inserted)])]
+            )),
+            .guiResidentSemantics(data: grown.semantics(rows: grownRows, splices: [GUIResidentRowSplice(start: 3, deleteCount: 0, insertCount: 1)])),
+        ], after: original)
 
         for (content, lease, rank, sourceLine) in [
             (original, UInt64(44), UInt32(5), UInt32(2)),
             (adjusted, UInt64(45), UInt32(6), UInt32(3))
         ] {
-            let prepared = ResidentRenderPreparation.prepare(content: content, fallbackVisibleRows: 3, overscanRows: 0)
+            let prepared = RenderRowPreparation.prepare(window: content, fallbackVisibleRows: 3, overscanRows: 0)
             let command = try #require(prepared.commands.first)
             #expect(command.row.bufLine == sourceLine)
             let displayed = row(

@@ -103,7 +103,7 @@ pub struct Settlement {
     pub core_verdict: Option<Option<FrameRejectionReason>>,
     /// Swift's verdict for the frame, when Swift had one.
     pub swift_verdict: Option<Option<FrameRejectionReason>>,
-    /// Both validators reached a content verdict and disagreed on whether the frame commits. The frame was rejected.
+    /// Swift refused, other than under its resource policy, a frame whose content the core accepted. The frame was rejected.
     pub disagreement: bool,
 }
 
@@ -171,14 +171,15 @@ fn window_ref_miss(status: Option<Outbound>, missed_window_ref: Option<u16>) -> 
     }
 }
 
-/// Whether two content verdicts disagree on commit. A refusal only Swift can make (its resource policy) is a check the core does not have, not a disagreement.
+/// Whether the two sides read the frame's bytes differently. The core alone judges a frame's content, so a content refusal only the core makes is never a disagreement. A decode failure on either side, on a frame the other side read, is one: Swift could not read bytes the core accepted, or Swift staged a frame whose bytes the core could not read. The two sides count resource weight differently, so either may reach the limit first, and a resource refusal is never one.
 fn disagree(core: Option<FrameRejectionReason>, swift: Option<FrameRejectionReason>) -> bool {
-    match (core, swift) {
-        // The two sides count resource weight differently, so either may reach the limit first.
-        (None, Some(FrameRejectionReason::ResourcePolicy))
-        | (Some(FrameRejectionReason::ResourcePolicy), None) => false,
-        (core, swift) => core.is_some() != swift.is_some(),
-    }
+    matches!(
+        (core, swift),
+        (None, Some(reason)) if reason != FrameRejectionReason::ResourcePolicy
+    ) || matches!(
+        (core, swift),
+        (Some(FrameRejectionReason::DecodeFailure), None)
+    )
 }
 
 impl MingaCore {
@@ -587,10 +588,11 @@ fn _frame_type_marker(_frame: &Frame<'_>) {}
 
 #[cfg(test)]
 mod tests {
-    use super::MingaCore;
+    use super::{MingaCore, disagree};
     use minga_frontend_core::Effect;
     use minga_wire::codec::{write_string16, write_u16, write_u32};
     use minga_wire::generated::enums::ApplicationQuitOutcome;
+    use minga_wire::generated::enums::FrameRejectionReason;
     use minga_wire::generated::opcodes;
 
     fn packet4(body: &[u8]) -> Vec<u8> {
@@ -613,6 +615,21 @@ mod tests {
         write_u16(&mut cmd, payload.len() as u16);
         cmd.extend_from_slice(&payload);
         packet4(&cmd)
+    }
+
+    #[test]
+    fn a_decode_failure_on_either_side_is_a_disagreement_and_a_content_refusal_is_not() {
+        use FrameRejectionReason::{DecodeFailure, InvalidRetainedRows, ResourcePolicy};
+        // Swift could not read bytes the core accepted.
+        assert!(disagree(None, Some(DecodeFailure)));
+        // The core could not read bytes Swift decoded and staged.
+        assert!(disagree(Some(DecodeFailure), None));
+        // The core alone judges content.
+        assert!(!disagree(Some(InvalidRetainedRows), None));
+        assert!(!disagree(Some(DecodeFailure), Some(DecodeFailure)));
+        // Either side may reach the resource limit first.
+        assert!(!disagree(None, Some(ResourcePolicy)));
+        assert!(!disagree(Some(ResourcePolicy), None));
     }
 
     #[test]

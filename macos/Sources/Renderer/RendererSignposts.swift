@@ -1,16 +1,18 @@
 import MingaProtocol
+import MingaRustCore
 
-/// Deterministic resident-row work recorded at the renderer boundary.
-package struct RendererRowSlice: Sendable, Equatable {
+/// Deterministic row work recorded at the renderer boundary.
+package struct RendererRowSlice: Sendable {
     /// Visible ranks of `rows`.
     package let visibleRanks: Range<Int>
-    package let rows: [GUIVisualRow]
+    package let rows: [RenderRow]
     /// Store index of each row in `rows`; rows a closed fold hides are skipped.
     package let rowIndices: [Int]
     /// Visible rank of the committed origin.
     package let originRank: Int
     package let overscanBeforeRows: Int
-    package let counters: ResidentRowStoreCounters
+    /// Rows read from the core for this slice.
+    package var rowsVisited: Int { rows.count }
 }
 
 /// Shared instrumentation and test seam for bounded renderer row preparation.
@@ -19,67 +21,36 @@ package enum RendererSignposts {
 
     /// Selects only visible rows plus fixed visual-row overscan.
     package static func visibleSlice(
-        for content: GUIWindowContent,
+        for window: CommittedWindow,
         fallbackVisibleRows: Int,
         overscanRows: Int = configuredOverscanRows
     ) -> RendererRowSlice {
-        let prepared = ResidentRenderPreparation.prepare(
-            content: content,
+        let prepared = RenderRowPreparation.prepare(
+            window: window,
             fallbackVisibleRows: fallbackVisibleRows,
             overscanRows: overscanRows
         )
         return rowSlice(for: prepared)
     }
 
-    /// Adapts shared preparation output for gutter and atlas range consumers
-    /// without traversing the resident store again.
-    package static func rowSlice(for prepared: ResidentRenderPreparationResult) -> RendererRowSlice {
+    /// Adapts shared preparation output for gutter and atlas range consumers without reading the core again.
+    package static func rowSlice(for prepared: RenderPreparationResult) -> RendererRowSlice {
         RendererRowSlice(
             visibleRanks: prepared.visibleRanks,
             rows: prepared.rows,
             rowIndices: prepared.commands.map { Int($0.rowIndex) },
             originRank: prepared.originRank,
-            overscanBeforeRows: prepared.overscanBeforeRows,
-            counters: prepared.counters
+            overscanBeforeRows: prepared.overscanBeforeRows
         )
     }
 
-    /// Returns staging work once for each immutable content value. Reusing the
-    /// same value on an idle frame therefore reports zero reset/reference work.
-    package static func operationCounters(
-        for content: GUIWindowContent,
-        lastContentIdentities: inout [UInt16: ObjectIdentifier]
-    ) -> ResidentRowStoreCounters {
-        let identity = ObjectIdentifier(content)
-        guard lastContentIdentities[content.windowId] != identity else { return .init() }
-        lastContentIdentities[content.windowId] = identity
-        return content.rowStoreOperationCounters
-    }
-
-    /// Dense gutter entries share the exact range and row origin selected for windowed content, which hides no rows. The returned range is bounded without scanning entries.
-    package static func gutterRange(for gutter: Wire.WindowGutter, slice: RendererRowSlice) -> Range<Int> {
-        let lower = min(max(slice.visibleRanks.lowerBound, 0), gutter.entries.count)
-        let upper = min(max(slice.visibleRanks.upperBound, lower), gutter.entries.count)
-        return lower..<upper
-    }
-
-    /// Records visible-range traversal separately from semantic update work.
+    /// Records visible-range traversal.
     package static func recordVisibleSlice(_ slice: RendererRowSlice, in metrics: inout FrameMetrics) {
-        metrics.editorRowsVisited += slice.counters.rowsVisited
+        metrics.editorRowsVisited += slice.rowsVisited
     }
 
     /// Counts overlay records the renderer's decoration passes traverse.
-    package static func decorationCount(for content: GUIWindowContent) -> Int {
-        ResidentRenderPreparation.decorationCount(content: content)
-    }
-
-    package static func recordOperation(_ counters: ResidentRowStoreCounters, in metrics: inout FrameMetrics) {
-        metrics.residentRowsVisited += counters.rowsVisited
-        metrics.residentChunksTouched += counters.chunksTouched
-        metrics.residentIDsResolved += counters.idsResolved
-        metrics.residentSplices += counters.splices
-        metrics.residentChangedRowsValidated += counters.changedRowsValidated
-        metrics.residentLocatorNodesCopied += counters.locatorNodesCopied
-        metrics.residentFullResets += counters.fullResets
+    package static func decorationCount(for window: CommittedWindow) -> Int {
+        RenderRowPreparation.decorationCount(window: window)
     }
 }

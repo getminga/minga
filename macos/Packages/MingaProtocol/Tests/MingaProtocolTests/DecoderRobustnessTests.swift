@@ -408,7 +408,7 @@ struct DecoderScrollPresentationScrollSeqTests {
         #expect(content.scrollPresentation?.canPanHorizontally == false)
         #expect(content.scrollPresentation?.resetRequired == false)
         #expect(content.scrollPresentation?.scrollSeq == 99)
-        #expect(content.rowStore.mode.isResident == (headerFlags == 0x0B))
+        #expect(content.rowStoreMode.isResident == (headerFlags == 0x0B))
     }
 
     @Test("gui_window_content rejects mutually exclusive residency bits")

@@ -154,7 +154,7 @@ public struct MingaWindowRow: Sendable {
     public var text: String { withText { String(decoding: $0, as: UTF8.self) } }
 
     /// The row's highlight spans.
-    public var spans: [RowSpan] { spanCount == 0 ? [] : snapshot.rowSpans(windowID: windowID, index: storeIndex) }
+    public var spans: [RowSpan] { snapshot.rowSpans(windowID: windowID, index: storeIndex, count: spanCount) }
 
     /// The row's inline objects.
     public var inlineObjects: [MingaInlineObject] {
@@ -182,6 +182,18 @@ public struct MingaPresentedRows: Sendable {
     public let rows: [MingaWindowRow]
 }
 
+/// One store row read without its text or spans: where it is, and what identifies its rendering.
+public struct MingaPresentedRowHeader: Sendable, Equatable {
+    public let storeIndex: Int
+    /// The row's current source line, as `MingaWindowRow.bufLine` gives it.
+    public let line: UInt32
+    public let rowID: UInt64
+    public let contentHash: UInt32
+    /// The wire row type: 0 normal, 1 fold start, 2 virtual line, 3 block, 4 wrap continuation.
+    public let rowType: UInt8
+    public let sourceLines: UInt32
+}
+
 /// What a resident window's semantics hold for a range of store rows: the cursor and cursor line when they fall in it, and the selection.
 public struct MingaSemanticSlice: Sendable, Equatable {
     public let range: Range<Int>
@@ -207,7 +219,7 @@ public struct MingaWindowProjection: Sendable {
     public let mode: MingaStoreMode
     public let geometry: MingaPaneGeometry?
     public let scrollPresentation: MingaScrollPresentation?
-    public let hiddenRows: MingaHiddenRows
+    public private(set) var hiddenRows: MingaHiddenRows
     public let searchMatches: [MingaOverlayRange]
     public let diagnostics: [MingaOverlayRange]
     public let documentHighlights: [MingaOverlayRange]
@@ -259,11 +271,24 @@ public struct MingaWindowProjection: Sendable {
         lastTextLineRank = nil
         residentMaxTop = nil
         windowedLastTextLineIndex = nil
+        computeFrameFacts()
+    }
+
+    /// Computes the per-frame facts from what is set; each reads only the facts computed before it.
+    private mutating func computeFrameFacts() {
         residentAnchorRank = Self.residentAnchor(of: self)
         presentationRowOrigin = Self.origin(of: self)
         lastTextLineRank = Self.lastTextLineRank(of: self)
         residentMaxTop = Self.maxTop(of: self)
         windowedLastTextLineIndex = Self.windowedLastTextLineIndex(of: self)
+    }
+
+    /// This window drawn with `presented` hiding rows instead of the committed list, as a fold that is still opening or closing presents it for a moment. Nothing reads it as editor state.
+    public func presenting(hiddenRows presented: MingaHiddenRows) -> MingaWindowProjection {
+        var copy = self
+        copy.hiddenRows = presented
+        copy.computeFrameFacts()
+        return copy
     }
 
     // MARK: Window scalars
@@ -320,30 +345,56 @@ public struct MingaWindowProjection: Sendable {
 
     /// The rows shown at the visible ranks `ranks`, clamped to the rows the store presents. Each visible run costs one line lookup and then walks its rows, so it never visits a hidden row and never sums the rows above it.
     public func presentedRows(visibleRanks ranks: Range<Int>) -> MingaPresentedRows {
-        let count = presentationRowCount
-        let lower = min(max(ranks.lowerBound, 0), count)
-        let upper = min(max(ranks.upperBound, lower), count)
+        let shown = clampedVisibleRanks(ranks)
         var rows: [MingaWindowRow] = []
-        rows.reserveCapacity(upper - lower)
-        for run in hiddenRows.storeRuns(showingVisibleRanks: lower..<upper) {
-            appendRows(of: run, to: &rows)
+        rows.reserveCapacity(shown.count)
+        forEachPresentedRow(visibleRanks: shown) { index, line, _ in
+            guard let made = makeRow(index, line: line) else { return true }
+            rows.append(made)
+            return true
         }
-        return MingaPresentedRows(visibleRanks: lower..<upper, rows: rows)
+        return MingaPresentedRows(visibleRanks: shown, rows: rows)
     }
 
-    /// Reads the store rows `run`, carrying each one's source line forward from the first.
-    private func appendRows(of run: Range<Int>, to rows: inout [MingaWindowRow]) {
-        guard let first = run.first, var line = snapshot.rowLine(windowID: windowID, index: first) else { return }
-        var linesBefore = mode.isResident ? snapshot.linesBefore(windowID: windowID, index: first) : 0
-        for index in run {
-            guard let row = snapshot.withRow(windowID: windowID, index: index, { view, _ in view }) else { return }
-            if mode.isResident {
-                if row.sourceLines > 0 { line = UInt32(clamping: linesBefore) }
-                linesBefore += Int(row.sourceLines)
-            } else {
-                line = row.bufLine
+    /// The header of each row the visible ranks `ranks` show, with its store index and current source line, in visible order, read with one call for each run of rows a closed fold does not split, without their text or spans. A reader that already holds a row's rendering by its id and content hash reads nothing more for it.
+    public func presentedRowHeaders(visibleRanks ranks: Range<Int>) -> [MingaPresentedRowHeader] {
+        let shown = clampedVisibleRanks(ranks)
+        var headers: [MingaPresentedRowHeader] = []
+        headers.reserveCapacity(shown.count)
+        for run in hiddenRows.storeRuns(showingVisibleRanks: shown) {
+            snapshot.appendRowHeaders(windowID: windowID, rows: run, to: &headers)
+        }
+        return headers
+    }
+
+    /// Store row `storeIndex` on source line `line`, as `presentedRowHeaders(visibleRanks:)` placed it.
+    public func row(at storeIndex: Int, line: UInt32) -> MingaWindowRow? {
+        guard storeIndex >= 0, storeIndex < rowCount else { return nil }
+        return makeRow(storeIndex, line: line)
+    }
+
+    /// The visible ranks of `ranks` the store has.
+    public func clampedVisibleRanks(_ ranks: Range<Int>) -> Range<Int> {
+        let count = presentationRowCount
+        let lower = min(max(ranks.lowerBound, 0), count)
+        return lower..<min(max(ranks.upperBound, lower), count)
+    }
+
+    /// Visits each store row the visible ranks show, carrying each run's source line forward from its first row, until `body` returns false. A run stops at a row it cannot read.
+    private func forEachPresentedRow(visibleRanks ranks: Range<Int>, _ body: (Int, UInt32, WindowRowView) -> Bool) {
+        runs: for run in hiddenRows.storeRuns(showingVisibleRanks: ranks) {
+            guard let first = run.first, var line = snapshot.rowLine(windowID: windowID, index: first) else { continue }
+            var linesBefore = mode.isResident ? snapshot.linesBefore(windowID: windowID, index: first) : 0
+            for index in run {
+                guard let row = snapshot.withRow(windowID: windowID, index: index, { view, _ in view }) else { continue runs }
+                if mode.isResident {
+                    if row.sourceLines > 0 { line = UInt32(clamping: linesBefore) }
+                    linesBefore += Int(row.sourceLines)
+                } else {
+                    line = row.bufLine
+                }
+                guard body(index, line, row) else { return }
             }
-            if let made = makeRow(index, line: line) { rows.append(made) }
         }
     }
 

@@ -77,11 +77,11 @@ struct TaskReviewPaneTests {
         #expect(folded.selectedLine == nil)
         #expect(Wire.TaskReviewDocument(update: update(generation: 2, replace: false), previous: original) == nil)
         let hidden = try #require(HiddenRowRanges(ranges: [(startRow: 1, rowCount: 1)]))
-        let content = try windowContent(anchor: 0, hidden: hidden, resident: true)
+        let content = try committed(windowContent(anchor: 0, hidden: hidden, resident: true))
         let pane = TaskReviewPane(document: folded, content: content)
         #expect(pane.bodyRows(capacity: 2).map { $0.node.line } == [0, 2])
         #expect(pane.bodyRows(capacity: 2).map(\.viewportRow) == [0, 1])
-        let scrolled = TaskReviewPane(document: folded, content: try windowContent(anchor: 2, hidden: hidden, resident: true))
+        let scrolled = TaskReviewPane(document: folded, content: try committed(try windowContent(anchor: 2, hidden: hidden, resident: true)))
         #expect(scrolled.bodyRows(capacity: 2).map { $0.node.line } == [2])
         #expect(scrolled.bodyRows(capacity: 2).first?.viewportRow == 0)
         #expect(pane.selectedFileID == "file:a")
@@ -114,7 +114,7 @@ struct TaskReviewPaneTests {
                                                  verticalSeparators: [.init(col: 60, startRow: 0, endRow: 32)])
         let viewport = CGSize(width: 1200, height: 633.5)
         let document = try #require(Wire.TaskReviewDocument(update: update(), previous: nil))
-        let pane = TaskReviewPane(document: document, content: try windowContent(anchor: 0, rect: rect))
+        let pane = TaskReviewPane(document: document, content: try committed(try windowContent(anchor: 0, rect: rect)))
 
         let frame = try #require(pane.frame(in: placement, viewport: viewport, displayScale: 2))
 
@@ -173,7 +173,7 @@ struct TaskReviewPaneTests {
         #expect(gui.taskReviewPaneState.panes.isEmpty)
     }
 
-    @Test("A review-only frame republishes the panes without the prior frame's presentation target or text presentation")
+    @Test("A review-only frame republishes the panes without the prior frame's presentation target, and keeps the window's text presentation")
     func reviewOnlyFrameDropsPresentationMetadata() throws {
         let gui = GUIState()
         let harness = CoreFrameHarness()
@@ -198,13 +198,14 @@ struct TaskReviewPaneTests {
         #expect(republished.frameSeq == 2)
         #expect(republished.surface(for: 7)?.review?.offer == 202)
         #expect(republished.metadata.presentationTarget == nil)
-        #expect(republished.metadata.textPresentations.isEmpty)
+        // The core keeps a window's text presentation until the next one names it.
+        #expect(republished.metadata.textPresentations == [7: 39])
     }
 
     @Test("A fresh review selection cannot acquire an old draw witness, including the keep-all toolbar")
     func staleDraw() throws {
         let state = TaskReviewPaneState()
-        let content = try windowContent(anchor: 0)
+        let content = try committed(windowContent(anchor: 0))
         let old = try #require(Wire.TaskReviewDocument(update: update(), previous: nil))
         state.publish([TaskReviewPane(document: old, content: content)])
         let witness = try #require(state.presentation(for: 7))
@@ -235,7 +236,7 @@ struct TaskReviewPaneTests {
         func view(_ pane: TaskReviewPane) -> TaskReviewPaneView {
             TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors()) { sent.append($0) }
         }
-        let content = try windowContent(anchor: 0, resident: true)
+        let content = try committed(windowContent(anchor: 0, resident: true))
         let original = try #require(Wire.TaskReviewDocument(update: update(), previous: nil))
         let first = TaskReviewPane(document: original, content: content)
         state.publish([first])
@@ -256,7 +257,7 @@ struct TaskReviewPaneTests {
 
         // Wheel away without changing the selection or offer. Even a delayed
         // activation of the old toolbar control must not decide the hidden row.
-        let scrolled = TaskReviewPane(document: original, content: try windowContent(anchor: 2, resident: true))
+        let scrolled = TaskReviewPane(document: original, content: try committed(try windowContent(anchor: 2, resident: true)))
         state.publish([scrolled])
         selected.removeFromSuperview()
         #expect(scrolled.bodyRows(capacity: 3).map(\.node.line) == [2])
@@ -298,7 +299,7 @@ struct TaskReviewPaneTests {
     @Test("The mounted Review repaints the witness when a decision replaces the selected row at the same line")
     func replacementSelectionDraw() async throws {
         let state = TaskReviewPaneState()
-        let content = try windowContent(anchor: 0, resident: true)
+        let content = try committed(windowContent(anchor: 0, resident: true))
         let original = try #require(Wire.TaskReviewDocument(update: update(), previous: nil))
         let next = try #require(Wire.TaskReviewDocument(
             update: update(generation: 2, offer: 202, changeID: "change:b"),
@@ -489,7 +490,7 @@ struct TaskReviewPaneTests {
             selectedLine: 1, closedGroups: [], replaceNodes: true,
             nodes: original.nodes.map { $0.kind == .actions ? actions : $0 }), previous: nil))
         let state = TaskReviewPaneState()
-        let pane = TaskReviewPane(document: document, content: try windowContent(anchor: 0, resident: true))
+        let pane = TaskReviewPane(document: document, content: try committed(try windowContent(anchor: 0, resident: true)))
         state.publish([pane])
         let host = NSHostingView(rootView: TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors(), sendAction: nil))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 300),
@@ -574,7 +575,7 @@ struct TaskReviewPaneTests {
             "+ new_line()"
         ]
         let state = TaskReviewPaneState()
-        let pane = TaskReviewPane(document: doc, content: try windowContent(anchor: 0, resident: true, texts: texts))
+        let pane = TaskReviewPane(document: doc, content: try committed(try windowContent(anchor: 0, resident: true, texts: texts)))
         state.publish([pane])
         var sent: [TaskReviewPaneView.Action] = []
         let host = NSHostingView(rootView: TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors()) {

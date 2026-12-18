@@ -490,7 +490,7 @@ struct ContentViewTests {
         )))
         dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
-        #expect(snapshot.content(for: 1)?.rowStore.mode.isResident == false)
+        #expect(snapshot.content(for: 1)?.rowStoreMode.isResident == false)
         dispatcher.promoteVisibleEditorSnapshot(snapshot)
         let width = editor.cellWidth
         let point = editor.convert(NSPoint(x: width * 8, y: editor.cellHeight * 6), to: nil)
@@ -922,7 +922,7 @@ struct ContentViewTests {
         ([1], true, 0),
         ([1, 1], true, 0),
     ])
-    func lastTopIsTheLastLineOfText(groups: [Int], emptyLast: Bool, maxTop: Int) throws {
+    @MainActor func lastTopIsTheLastLineOfText(groups: [Int], emptyLast: Bool, maxTop: Int) throws {
         let fixture = WrappedScrollFixture(groups: groups)
         var rows = fixture.rows
         if emptyLast {
@@ -933,7 +933,7 @@ struct ContentViewTests {
                 rows[index] = GUIVisualRow(kind: row.kind, rowId: row.rowId, bufLine: row.bufLine, contentHash: row.contentHash, text: "", spans: [])
             }
         }
-        let content = try fixture.content(top: 0, continuation: 0, rowPayload: rows)
+        let content = try committed(fixture.content(top: 0, continuation: 0, rowPayload: rows))
         #expect(content.residentMaxTop == maxTop)
     }
 
@@ -1155,7 +1155,7 @@ struct ContentViewTests {
         )
 
         func click(row: CGFloat) throws {
-            let point = NSPoint(x: foldMarkCenterX(gutter, cellWidth: editor.cellWidth), y: row * editor.cellHeight)
+            let point = NSPoint(x: try foldMarkCenterX(gutter, cellWidth: editor.cellWidth), y: row * editor.cellHeight)
             editor.mouseDown(with: try #require(mouseEvent(
                 type: .leftMouseDown, locationInWindow: editor.convert(point, to: nil), windowNumber: 0
             )))
@@ -1205,7 +1205,7 @@ struct ContentViewTests {
         let eof = try #require(dispatcher.committedEditorSnapshot)
         let surface = try #require(eof.surface(for: 1))
         #expect(surface.visibleRanks == 0..<3)
-        #expect(surface.content.rowStore.row(at: 0)?.rowId == 6)
+        #expect(surface.content.row(at: 0)?.rowID == 6)
         #expect((editor.prepareLocalScrollPresentationForTesting(committedSnapshot: eof).presentation?.offset.y ?? 0) == 0)
     }
 
@@ -1409,8 +1409,9 @@ struct ContentViewTests {
     }
 
     /// The centre x of a gutter's fold-mark cell, placed as `foldChevronEntry` places it, so a press lands on the mark.
-    private func foldMarkCenterX(_ gutter: Wire.WindowGutter, cellWidth: CGFloat) -> CGFloat {
-        let foldCell = CGFloat(CoreTextMetalRenderer.foldColumnOffset(gutter)) + 0.5
+    @MainActor
+    private func foldMarkCenterX(_ gutter: Wire.WindowGutter, cellWidth: CGFloat) throws -> CGFloat {
+        let foldCell = CGFloat(CoreTextMetalRenderer.foldColumnOffset(try committedGutter(gutter))) + 0.5
         return CGFloat(gutter.contentCol) * cellWidth + CoreTextMetalRenderer.gutterLeftMarginPt + foldCell * cellWidth
     }
 
@@ -1986,7 +1987,7 @@ struct ContentViewTests {
         let closed = FoldedResidentFixture(
             plan: Array(repeating: .line, count: 10) + [.fold(7)] + Array(repeating: .line, count: 13), viewportRows: 20
         )
-        let previous = try closed.content(anchorTop: 0)
+        let previous = try closed.contentValue(anchorTop: 0)
         fixture.dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         fixture.dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         fixture.dispatcher.deliver(.guiWindowContent(data: previous))
@@ -1996,7 +1997,7 @@ struct ContentViewTests {
 
         // The A2 the BEAM sends for `zo` on line 10: the header row replaced and no hidden rows.
         let header = GUIVisualRow(kind: .normal, rowId: 900_000, bufLine: 10, contentHash: 9000, text: "line 10", spans: [])
-        let count = UInt32(previous.rowStore.count)
+        let count = UInt32(previous.rows.count)
         fixture.dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         fixture.dispatcher.deliver(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
             windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
@@ -2077,7 +2078,7 @@ struct ContentViewTests {
 
     /// Commits `folds` with gutter and text presentation, then the A2 the BEAM sends for `zo` on the fold whose header is store row 10, leaving `stillHidden` hidden, and puts the slide's first frame on screen, so a press is hit-tested against it.
     private func putFoldSlideOnScreen(_ fixture: NativeSaturationFixture, folds: FoldedResidentFixture, stillHidden: HiddenRowRanges) throws {
-        let previous = try folds.content(anchorTop: 0)
+        let previous = try folds.contentValue(anchorTop: 0)
         fixture.dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         fixture.dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         fixture.dispatcher.deliver(.guiWindowContent(data: previous))
@@ -2088,7 +2089,7 @@ struct ContentViewTests {
         fixture.view.draw(fixture.view.bounds)
 
         let header = GUIVisualRow(kind: .normal, rowId: 900_000, bufLine: 10, contentHash: 9000, text: "line 10", spans: [])
-        let count = UInt32(previous.rowStore.count)
+        let count = UInt32(previous.rows.count)
         fixture.dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         fixture.dispatcher.deliver(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
             windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
@@ -2251,7 +2252,7 @@ struct ContentViewTests {
             let targets = textPressTargets(spy)
             #expect(targets.map(\.rowIndex) == [17], "the press hit \(targets)")
         case .foldMark:
-            try pressDuringSlide(fixture, x: foldMarkCenterX(gutter, cellWidth: view.cellWidth), row: 14.5)
+            try pressDuringSlide(fixture, x: try foldMarkCenterX(gutter, cellWidth: view.cellWidth), row: 14.5)
             let generation = fixture.dispatcher.visibleEditorSnapshot?.content(for: 1)?.accessibilityGeneration ?? 0
             #expect(spy.actions.contains(.foldToggleAtLine(windowID: 1, generation: generation, bufferLine: 20)), "\(spy.actions)")
         }
@@ -2310,30 +2311,32 @@ struct ContentViewTests {
         let header = GUIVisualRow(kind: .foldStart(sourceLines: 1), rowId: 1, bufLine: 0, contentHash: 1,
                                   text: "a = [\" ⋯ \"  ⋯  ]",
                                   spans: [span(6, 9, bg: 0x444444), span(11, 14, fg: 0xFFFFFF, bg: 0x333333), span(15, 16)])
-        let capsule = try #require(CoreTextMetalRenderer.foldCapsuleSpan(of: header))
+        let capsule = try #require(CoreTextMetalRenderer.foldCapsuleSpan(of: RenderRow(header)))
         #expect(capsule.startCol == 11)
-        let tail = CoreTextMetalRenderer.foldTailParts(of: header, after: capsule)
+        let tail = CoreTextMetalRenderer.foldTailParts(of: RenderRow(header), after: capsule)
         #expect(tail.closer == 15..<16)
         #expect(tail.count == nil, "a window fold draws no count")
 
         // A decoration fold's row starts with its capsule and ends with its count.
         let decoration = GUIVisualRow(kind: .foldStart(sourceLines: 7), rowId: 2, bufLine: 0, contentHash: 2,
                                       text: " ⋯  6 lines", spans: [span(0, 3, fg: 0xFFFFFF, bg: 0x333333), span(4, 11, fg: 0x999999)])
-        let counted = CoreTextMetalRenderer.foldTailParts(of: decoration, after: try #require(CoreTextMetalRenderer.foldCapsuleSpan(of: decoration)))
+        let counted = CoreTextMetalRenderer.foldTailParts(
+            of: RenderRow(decoration), after: try #require(CoreTextMetalRenderer.foldCapsuleSpan(of: RenderRow(decoration)))
+        )
         #expect(counted.closer == nil)
         #expect(counted.count == 4..<11)
     }
 
     @Test("a press at a row's start only places the cursor on a line's row or a fold header whose capsule follows its text")
     func rowStartPressPlacesCursorOnlyWhereALineStarts() {
-        func row(_ kind: GUIVisualRow.Kind, capsuleStart: UInt16? = nil) -> GUIVisualRow {
+        func row(_ kind: GUIVisualRow.Kind, capsuleStart: UInt16? = nil) -> RenderRow {
             let spans = capsuleStart.map { start in
                 // A decoration fold's row starts with its capsule and keeps a count; a window fold's row ends with its capsule.
                 [GUIHighlightSpan(startCol: start, endCol: start + 3, fg: 0xFFFFFF, bg: 0x333333, attrs: 0, fontWeight: 0, fontId: 0)]
                     + (start == 0 ? [GUIHighlightSpan(startCol: 4, endCol: 11, fg: 0x999999, bg: 0, attrs: 0, fontWeight: 0, fontId: 0)] : [])
             } ?? []
             let text = capsuleStart == 0 ? " ⋯  6 lines" : "def f  ⋯ "
-            return GUIVisualRow(kind: kind, rowId: 1, bufLine: 0, contentHash: 1, text: text, spans: spans)
+            return RenderRow(GUIVisualRow(kind: kind, rowId: 1, bufLine: 0, contentHash: 1, text: text, spans: spans))
         }
         #expect(EditorNSView.rowStartPressPlacesCursor(row(.normal)))
         #expect(EditorNSView.rowStartPressPlacesCursor(row(.foldStart(sourceLines: 1), capsuleStart: 6)))
@@ -2411,7 +2414,7 @@ struct ContentViewTests {
         /// An A2 delta from a store of `base` rows to `target`'s shape and hidden rows, anchored at `anchorTop`.
         func splice(_ frameSeq: UInt32, base: FoldedResidentFixture, to target: FoldedResidentFixture, anchorTop: UInt32,
                     _ splices: [GUIWindowRowSplice]) throws -> CommittedEditorSnapshot {
-            let shape = try target.content(anchorTop: anchorTop)
+            let shape = try target.contentValue(anchorTop: anchorTop)
             begin(frameSeq)
             dispatcher.deliver(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
                 windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
@@ -2427,12 +2430,12 @@ struct ContentViewTests {
             let draw = editorView.prepareLocalScrollPresentationForTesting(committedSnapshot: snapshot)
             guard let content = snapshot.content(for: 1) else { return nil }
             let rows = Int(((draw.presentation?.offset.y ?? 0) / draw.cellHeight).rounded())
-            return content.row(atPresentationRow: rows)?.row.bufLine
+            return content.row(atPresentationRow: rows)?.bufLine
         }
 
         begin(1)
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.deliver(.guiWindowContent(data: try plain.content(anchorTop: 30)))
+        dispatcher.deliver(.guiWindowContent(data: try plain.contentValue(anchorTop: 30)))
         let start = try commit(1)
         dispatcher.promoteVisibleEditorSnapshot(start)
         editorView.seedTrackpadReconciliationForTesting(windowId: 1, unconfirmedLines: 3, confirmedAnchorTop: 30, settling: false)
@@ -2443,7 +2446,7 @@ struct ContentViewTests {
         let closed = try splice(2, base: plain, to: folded, anchorTop: 30, [
             GUIWindowRowSplice(startIndex: 5, deleteCount: 1, insertEntries: [.full(foldRow)])
         ])
-        #expect(closed.content(for: 1)?.rowStore.count == 50)
+        #expect(closed.content(for: 1)?.rowCount == 50)
         #expect(closed.content(for: 1)?.residentAnchorRank == 21)
         #expect(editorView.prepareLocalScrollPresentationForTesting(committedSnapshot: closed).unconfirmedLines == 3)
         #expect(shownTopLine(closed) == 33)
@@ -2479,7 +2482,7 @@ struct ContentViewTests {
         func commit(_ frameSeq: UInt32, anchorTop: UInt32) throws -> CommittedEditorSnapshot {
             dispatcher.deliver(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
             if frameSeq == 1 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
-            dispatcher.deliver(.guiWindowContent(data: try FoldedResidentFixture.middle.content(anchorTop: anchorTop)))
+            dispatcher.deliver(.guiWindowContent(data: try FoldedResidentFixture.middle.contentValue(anchorTop: anchorTop)))
             dispatcher.deliver(.commitFrame(frameSeq: frameSeq, seq: 0))
             return try #require(dispatcher.committedEditorSnapshot)
         }
@@ -2511,7 +2514,7 @@ struct ContentViewTests {
         let folded = FoldedResidentFixture(plan: Array(repeating: .line, count: 18) + [.fold(13)] + Array(repeating: .line, count: 19))
         dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.deliver(.guiWindowContent(data: try plain.content(anchorTop: 20)))
+        dispatcher.deliver(.guiWindowContent(data: try plain.contentValue(anchorTop: 20)))
         dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let start = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorSnapshot(start)
@@ -2519,7 +2522,7 @@ struct ContentViewTests {
 
         // The BEAM applies the three rows (top line 23) and closes a fold over lines 18 to 30 in the same commit.
         // Line 23 is hidden then, so the committed anchor is the fold header's line.
-        let shape = try folded.content(anchorTop: 18)
+        let shape = try folded.contentValue(anchorTop: 18)
         let foldRow = GUIVisualRow(kind: .foldStart(sourceLines: 1), rowId: 1_001, bufLine: 18, contentHash: 1_001, text: "fold 18", spans: [])
         dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.deliver(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
@@ -2548,7 +2551,7 @@ struct ContentViewTests {
         func commit(_ frameSeq: UInt32, anchorTop: UInt32) throws -> CommittedEditorSnapshot {
             dispatcher.deliver(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
             if frameSeq == 1 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
-            dispatcher.deliver(.guiWindowContent(data: try FoldedResidentFixture.plain.content(anchorTop: anchorTop)))
+            dispatcher.deliver(.guiWindowContent(data: try FoldedResidentFixture.plain.contentValue(anchorTop: anchorTop)))
             dispatcher.deliver(.commitFrame(frameSeq: frameSeq, seq: 0))
             return try #require(dispatcher.committedEditorSnapshot)
         }
@@ -2895,7 +2898,7 @@ struct ContentViewTests {
 
         dispatcher.promoteVisibleEditorPresentation(snapshot: visibleSnapshot, localTransform: nil)
         let foldPoint = NSPoint(
-            x: foldMarkCenterX(nativeFoldGutter(foldLine: 101), cellWidth: editorView.cellWidth),
+            x: try foldMarkCenterX(nativeFoldGutter(foldLine: 101), cellWidth: editorView.cellWidth),
             y: editorView.cellHeight * 0.5
         )
         let foldEvent = try #require(mouseEvent(

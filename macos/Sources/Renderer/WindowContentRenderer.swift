@@ -1,6 +1,6 @@
 /// Renders semantic window content (from 0x80 opcode) into Metal textures.
 ///
-/// Converts `GUIVisualRow` data into `NSAttributedString` via CoreText,
+/// Converts `RenderRow` data into `NSAttributedString` via CoreText,
 /// rasterizes via `BitmapRasterizer`, and caches textures in `LineTextureAtlas`.
 /// Styled runs come from pre-resolved `GUIHighlightSpan` structs (BEAM-computed
 /// colors) rather than cell-grid draw_text commands.
@@ -170,7 +170,7 @@ package final class WindowContentRenderer {
     }
 
     /// The text layout is retained beside the raster cache so input never reshapes a displayed line.
-    package func textLayout(row: GUIVisualRow, windowId: UInt16, contentEpoch: UInt32) -> CTLine {
+    package func textLayout(row: RenderRow, windowId: UInt16, contentEpoch: UInt32) -> CTLine {
         let key = AtlasKey.bufferRow(windowId: windowId, rowId: row.rowId)
         let hash = epochContentHash(row.contentHash, contentEpoch)
         if var cached = lineLayoutCache[key], cached.contentHash == hash {
@@ -187,7 +187,7 @@ package final class WindowContentRenderer {
 
     /// The row's text with each inline object's label drawn clear. The label keeps its place, so wrapping, cursor columns and pointer
     /// mapping stay the BEAM's; the renderer draws the object's capsule, icon and label over those cells instead (#5297).
-    nonisolated static func concealingInlineObjects(in attributed: NSAttributedString, row: GUIVisualRow) -> NSAttributedString {
+    nonisolated static func concealingInlineObjects(in attributed: NSAttributedString, row: RenderRow) -> NSAttributedString {
         let concealed = NSMutableAttributedString(attributedString: attributed)
         let columns = GUIDisplayColumnMap(row.text)
         for object in row.inlineObjects {
@@ -290,12 +290,12 @@ package final class WindowContentRenderer {
     }
 
     /// Rasterization and pointer mapping consume the same shaped line.
-    package func renderRowToAtlas(displayRow _: UInt16, row: GUIVisualRow, windowId: UInt16, contentEpoch: UInt32 = 0,
+    package func renderRowToAtlas(displayRow _: UInt16, row: RenderRow, windowId: UInt16, contentEpoch: UInt32 = 0,
                           atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
         let ctLine = textLayout(row: row, windowId: windowId, contentEpoch: contentEpoch)
         let hash = epochContentHash(row.contentHash, contentEpoch)
         let key = AtlasKey.bufferRow(windowId: windowId, rowId: row.rowId)
-        guard !row.text.isEmpty else { return nil }
+        guard !row.isTextEmpty else { return nil }
         guard let lookup = atlas.lookupOrReserve(key: key, contentHash: hash) else { return nil }
         switch lookup {
         case .hit(let entry):
@@ -310,7 +310,7 @@ package final class WindowContentRenderer {
         Int(contentHash) &* 31 &+ Int(contentEpoch)
     }
 
-    private func rasterizeRowToAtlas(row: GUIVisualRow, ctLine: CTLine, reservation: Reservation,
+    private func rasterizeRowToAtlas(row: RenderRow, ctLine: CTLine, reservation: Reservation,
                                      atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
         let lineWidth = CTLineGetTypographicBounds(ctLine, nil, nil, nil)
 
@@ -652,8 +652,8 @@ package final class WindowContentRenderer {
     /// Drops `scrollLeft` display columns from the start and keeps at most
     /// `viewportCols` display columns. Span boundaries are adjusted to
     /// the clipped coordinate system (0-based from the visible left edge).
-    package func clipRowToViewport(_ row: GUIVisualRow, scrollLeft: Int, viewportCols: Int) -> GUIVisualRow {
-        ResidentRenderPreparation.clip(
+    package func clipRowToViewport(_ row: RenderRow, scrollLeft: Int, viewportCols: Int) -> RenderRow {
+        RenderRowPreparation.clip(
             row: row, scrollLeft: scrollLeft, viewportCols: viewportCols
         )
     }

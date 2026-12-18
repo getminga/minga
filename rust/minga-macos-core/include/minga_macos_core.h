@@ -2475,7 +2475,7 @@ typedef struct MingaTaskCursor {
     MingaBytes label;
 } MingaTaskCursor;
 
-/** Window `window_id`'s committed gutter. `line_number_style` is the wire byte. A resident gutter's entries are the exceptions to its defaults, keyed by source line; a dense gutter's are keyed by the line each entry names, the first entry for a line winning. The overview and review marks are read by index. */
+/** Window `window_id`'s committed gutter. `line_number_style` is the wire byte. A resident gutter's entries are the exceptions to its defaults, keyed by source line; a dense gutter's are keyed by the line each entry names, the first entry for a line winning. The overview and review marks are read in bulk, each with one call; their ids let a reader keep the marks it already read. */
 typedef struct MingaEditorGutter {
     uint16_t content_row;
     uint16_t content_col;
@@ -2497,7 +2497,11 @@ typedef struct MingaEditorGutter {
     bool has_overview;
     uint64_t overview_revision;
     size_t overview_mark_count;
+    /** The identity of the committed overview marks. Two snapshots alive at the same time report the same id exactly when they share the marks, as a retain or a frame that sent no gutter keeps them. */
+    size_t overview_marks_id;
     size_t review_mark_count;
+    /** The identity of the committed review marks, compared as `overview_marks_id` is. */
+    size_t review_marks_id;
     bool has_authorship;
 } MingaEditorGutter;
 
@@ -2592,8 +2596,8 @@ bool minga_editor_snapshot_row(const MingaEditorSnapshot *snapshot, uint16_t win
 /** Writes the row of window `window_id` whose id is `row_id`. */
 bool minga_editor_snapshot_row_by_id(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint64_t row_id, MingaWindowRowView *out);
 
-/** Writes highlight span `span` of store row `index` of window `window_id`. */
-bool minga_editor_snapshot_row_span(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, size_t span, MingaRowSpan *out);
+/** Writes up to `capacity` of the highlight spans of store row `index` of window `window_id` into `out`, in the order sent, and returns how many it wrote. Size `out` by the row's `span_count`. */
+size_t minga_editor_snapshot_row_spans(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaRowSpan *out, size_t capacity);
 
 /** Writes inline object `object` of store row `index` of window `window_id`. */
 bool minga_editor_snapshot_row_inline_object(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, size_t object, MingaInlineObject *out);
@@ -2617,6 +2621,20 @@ bool minga_editor_snapshot_resolve_anchor(const MingaEditorSnapshot *snapshot, u
 
 /** Writes the source line store row `index` of `window_id` is on now: the line it was sent with in a windowed store, the first line of its group in a resident one. False for a row the store does not hold. Logarithmic in the row count. */
 bool minga_editor_snapshot_row_line(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint64_t index, uint64_t *out);
+
+/** One store row's header: what identifies its rendering, and the source line it is on now. */
+typedef struct MingaRowHeader {
+    uint64_t row_id;
+    /** The source line the row is on now, as `minga_editor_snapshot_row_line` reports it. */
+    uint64_t line;
+    uint32_t content_hash;
+    uint32_t source_lines;
+    /** 0=normal, 1=fold_start, 2=virtual, 3=block_decoration, 4=wrap_continuation. */
+    uint8_t row_type;
+} MingaRowHeader;
+
+/** Writes the headers of up to `capacity` store rows of `window_id`, from store index `start` on, into `out`, and returns how many it wrote, which is fewer at the end of the store. One call reads a run of rows without their text or spans: logarithmic in the row count to find the first, and constant for each row after it. */
+size_t minga_editor_snapshot_row_headers(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t start, MingaRowHeader *out, size_t capacity);
 
 /** The first store row of source line `line` in `window_id`, or the row count when no row has it; 0 for a window the snapshot does not hold. */
 uint64_t minga_editor_snapshot_first_row_of_line(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t line);
@@ -2661,11 +2679,11 @@ bool minga_editor_snapshot_gutter_entry(const MingaEditorSnapshot *snapshot, uin
 /** Writes entry `index` of `window_id`'s dense gutter, in the order sent: the entry for store row `index` of its windowed rows. False for a resident gutter. */
 bool minga_editor_snapshot_gutter_dense_entry(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaGutterEntry *out);
 
-/** Writes diagnostic overview mark `index` of window `window_id`'s gutter, ascending by line. */
-bool minga_editor_snapshot_overview_mark(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaOverviewMark *out);
+/** Writes up to `capacity` of window `window_id`'s diagnostic overview marks into `out`, ascending by line, and returns how many it wrote. Size `out` by the gutter's `overview_mark_count`. */
+size_t minga_editor_snapshot_overview_marks(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaOverviewMark *out, size_t capacity);
 
-/** Writes review mark `index` of window `window_id`'s gutter, in the order sent. */
-bool minga_editor_snapshot_review_mark(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaReviewMark *out);
+/** Writes up to `capacity` of window `window_id`'s review marks into `out`, in the order sent, and returns how many it wrote. Size `out` by the gutter's `review_mark_count`. */
+size_t minga_editor_snapshot_review_marks(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaReviewMark *out, size_t capacity);
 
 /** Window `window_id`'s committed authorship, or NULL when its gutter carries none. Read it with the `minga_authorship_*` accessors; it borrows from the snapshot. */
 const MingaAuthorship *minga_editor_snapshot_authorship(const MingaEditorSnapshot *snapshot, uint16_t window_id);

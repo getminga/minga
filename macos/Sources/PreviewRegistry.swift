@@ -456,8 +456,6 @@ enum PreviewRegistry {
             dispatcher: dispatcher,
             defaultBg: 0x282C34,
             gutterSeparatorColor: 0x3E4452,
-            cursorlineRow: 5,
-            cursorlineBg: 0x2C323C,
             totalLineCount: 1250,
             scrollIndicatorColor: 0x5C6370,
             cursorShape: .beam,
@@ -544,15 +542,13 @@ enum PreviewRegistry {
 
     /// Publishes a preview editor keyframe through the real begin/commit path so
     /// `dispatcher.committedEditorSnapshot` is populated for `draw`. Chrome-only
-    /// `FrameState` fields (background, cursorline band, totals, scroll indicator)
+    /// `FrameState` fields (background, totals, scroll indicator)
     /// are seeded directly because they still live on `FrameState`; editor
     /// authority is carried by the dispatched commands (#2999 AC6).
     private static func commitPreviewEditorFrame(
         dispatcher: CommandDispatcher,
         defaultBg: UInt32,
         gutterSeparatorColor: UInt32,
-        cursorlineRow: UInt16,
-        cursorlineBg: UInt32,
         totalLineCount: UInt32,
         scrollIndicatorColor: UInt32,
         cursorShape: CursorShape,
@@ -562,8 +558,6 @@ enum PreviewRegistry {
     ) {
         dispatcher.frameState.defaultBg = defaultBg
         dispatcher.frameState.gutterSeparatorColor = gutterSeparatorColor
-        dispatcher.frameState.cursorlineRow = cursorlineRow
-        dispatcher.frameState.cursorlineBg = cursorlineBg
         dispatcher.frameState.totalLineCount = totalLineCount
         dispatcher.frameState.scrollIndicatorRGB = scrollIndicatorColor
 
@@ -727,8 +721,6 @@ enum PreviewRegistry {
             dispatcher: dispatcher,
             defaultBg: 0x282C34,
             gutterSeparatorColor: 0x3E4452,
-            cursorlineRow: 5,
-            cursorlineBg: 0x2C323C,
             totalLineCount: 1250,
             scrollIndicatorColor: 0x5C6370,
             cursorShape: .beam,
@@ -803,5 +795,6 @@ private final class PreviewFrameAuthority: FrameCommitAuthority {
     func takeEffects() -> [MingaCoreEffect] { harness.core.takeEffects() }
     func chromeSnapshot() -> MingaChromeSnapshot? { nil }
     func conversationSnapshot() -> MingaConversationSnapshot? { nil }
+    func editorSnapshot() -> MingaEditorSnapshot? { harness.core.editorSnapshot() }
     func replaceConnection() { harness.core.replaceConnection() }
 }

@@ -221,7 +221,7 @@ package final class CommandDispatcher {
         return currentLine
     }
 
-    private func recordScrollTransition(windowId: UInt16, previous: GUIWindowContent?, next: GUIWindowContent, reset: Bool) {
+    private func recordScrollTransition(windowId: UInt16, previous: CommittedWindow?, next: CommittedWindow, reset: Bool) {
         if reset {
             scrollEditHistory.removeValue(forKey: windowId)
             return
@@ -238,7 +238,7 @@ package final class CommandDispatcher {
             toBufferSequence: nextSeq,
             shifts: next.sourceLineShifts,
             newLastTextLine: next.lastTextSourceLine,
-            shiftsKnown: next.rowStore.mode.isResident && next.rowsUpdate == .splices
+            shiftsKnown: next.rowStoreMode.isResident && next.sourceLineShiftsKnown
         )
         var list = scrollEditHistory[windowId, default: []]
         if let last = list.last, last.toBufferSequence != prevSeq {
@@ -401,9 +401,6 @@ package final class CommandDispatcher {
     /// The open `FrameStage` signpost interval. One interval covers the builder seed and every staged command of a frame within one packet; it closes at commit, rejection, or the end of the packet, so it never includes time spent waiting for the next packet.
     private var openStageInterval: OSSignpostIntervalState?
 
-    /// Font resources known to the publisher. Font id 0 is the primary font.
-    private var registeredFontIds: Set<UInt8> = [0]
-
     /// Reports how the core settled each frame, after Swift published or rejected it. The core has already queued the status; this only observes it.
     package var onTransactionResult: ((FrameTransactionResult) -> Void)?
 
@@ -509,7 +506,6 @@ package final class CommandDispatcher {
         openGeneration = 0
         endStageInterval()
         transactionBuilder = nil
-        registeredFontIds = [0]
         lastPublicationOperationCounts = nil
         lastCommittedInputSeq = 0
         swiftFailureReason = nil
@@ -692,23 +688,13 @@ package final class CommandDispatcher {
         openBaseFrameSeq = baseFrameSeq
         openGeneration = generation
         openPresentationTarget = nil
-        // Seed the builder from the prior committed editor snapshot — the single
-        // semantic authority — never from the resident-window backing or mutable
-        // FrameState mirrors (#2999 AC6). Base-0 keyframes start empty regardless.
+        // The core holds the editor and applies the frame to it; Swift stages only what it applies itself.
         beginStageInterval(frameSeq: frameSeq)
-        let priorSnapshot = committedEditorSnapshot
         transactionBuilder = PreparedFrameTransactionBuilder(
             frameSeq: frameSeq,
             baseFrameSeq: baseFrameSeq,
             generation: generation,
-            committedWindows: priorSnapshot?.windowContents ?? [:],
-            committedResidentSemantics: priorSnapshot?.windowResidentSemantics ?? [:],
-            committedGutters: priorSnapshot?.windowGutters ?? [:],
-            committedIndentGuides: priorSnapshot?.windowIndentGuides ?? [:],
-            committedMetadata: priorSnapshot?.metadata ?? .empty,
-            registeredFontIds: registeredFontIds,
-            stagingLimit: resourcePolicy.staging.weight,
-            residentLimit: resourcePolicy.resident.weightPerWindow
+            stagingLimit: resourcePolicy.staging.weight
         )
     }
 
@@ -724,7 +710,7 @@ package final class CommandDispatcher {
         openPresentationTarget = nil
     }
 
-    /// Freezes the open transaction into Swift's content verdict and has the core settle the frame with it. The frozen transaction publishes only when the core applied the frame. A `commit_frame` with no open transaction is the core's to ignore.
+    /// Freezes the open transaction and has the core settle the frame with Swift's refusal, if any. The frozen transaction publishes only when the core applied the frame. A `commit_frame` with no open transaction is the core's to ignore.
     private func commitTransaction(frameSeq: UInt32, inputSeq: UInt32) {
         endStageInterval()
         guard let open = openFrameSeq, let transactionBuilder else {
@@ -740,7 +726,7 @@ package final class CommandDispatcher {
         openPresentationTarget = nil
 
         let freezeInterval = frameTransactionSignposter.beginInterval("FrameFreeze", id: .exclusive, "frame=\(open, privacy: .public)")
-        let frozen = transactionBuilder.freeze(frameState: frameState, themeColors: guiState.themeColors)
+        let frozen = transactionBuilder.freeze()
         frameTransactionSignposter.endInterval("FrameFreeze", freezeInterval)
         let pending: PendingFrame
         switch frozen {
@@ -758,13 +744,13 @@ package final class CommandDispatcher {
         let staged: StagedFrameIdentity
         let inputSeq: UInt32
         let target: PresentationTarget?
-        var transaction: PreparedFrameTransaction?
+        let transaction: PreparedFrameTransaction?
         let refusal: PreparedFrameRejection?
     }
 
     /// Settles the core's waiting deliveries in wire order until it settles `pending` (or, for an unstaged input, until none is left). After each settlement Swift publishes or rejects, the core's statuses are written, and the effects it queued run once.
     private func settle(_ input: MingaSwiftFrameInput, staged staging: PendingFrame?) {
-        var pending = staging
+        let pending = staging
         // An effect or callback can run a nested run loop (a modal alert) that retires or replaces the connection. Everything after that belongs to the old connection and must not run or be answered.
         let connection = deliveryEpoch
         while true {
@@ -776,11 +762,8 @@ package final class CommandDispatcher {
                 }
                 return
             case .outOfBand:
+                // A background set before the frame in wire order sets `frameState.defaultBg`, which the frame's editor snapshot draws on when the core applies it.
                 let effects = frameAuthority.takeEffects()
-                // A background set before the frame in wire order is the background the frame draws on, even though Swift froze the frame before the core settled the commands ahead of it.
-                if let rgb = effects.lastWindowBackground, let transaction = pending?.transaction {
-                    pending?.transaction = transaction.withDefaultBackground(rgb)
-                }
                 for effect in effects {
                     apply(effect)
                     guard deliveryEpoch == connection else { return }
@@ -800,8 +783,12 @@ package final class CommandDispatcher {
                     // A background committed with the frame is part of what the frame draws.
                     if let rgb = effects.lastWindowBackground {
                         frameState.defaultBg = rgb
-                        transaction = transaction.withDefaultBackground(rgb)
                     }
+                    // The editor the core committed with the frame, read once it applied it.
+                    transaction = transaction.committing(
+                        editor: frameAuthority.editorSnapshot(), prior: committedEditorSnapshot,
+                        frameState: frameState, themeColors: guiState.themeColors
+                    )
                     // The chrome the core committed with the frame: gutter authorship it draws, and the focus owner and search state it publishes.
                     let chrome = frameAuthority.chromeSnapshot()
                     // The conversation the core committed with the same frame, taken at the same settlement so the chat and the chrome never come from different frames.
@@ -934,13 +921,18 @@ package final class CommandDispatcher {
                 pendingEditorPresentationFrame = committed
             }
             // The resident-window backing is a read-only projection of the snapshot consumed by extension overlays (chrome-only GUI state); it is never the seed for the next transaction. Metadata-only snapshots do not rewrite an identical observable projection.
-            if let changedWindowIds = transaction.residentProjectionWindowIds {
-                projectResidentWindows(
-                    from: snapshot,
-                    priorSnapshot: priorSnapshot,
-                    changedWindowIds: changedWindowIds,
-                    effects: &effects
-                )
+            if let editor = transaction.editor, transaction.editorSnapshot != nil {
+                // A keyframe projects every window; a delta only when it changed a window.
+                let changed = editor.contentChangedWindowIds.map { $0.union(editor.chromeChangedWindowIds) } ?? snapshot.windowIds
+                if editor.contentChangedWindowIds == nil || !changed.isEmpty {
+                    // Only a frame that sent a window's content or one of its deltas can move its scroll presentation; a gutter, text presentation or resident-semantics change leaves it, so it neither resets nor re-fires a retained reset.
+                    projectResidentWindows(
+                        from: snapshot,
+                        priorSnapshot: priorSnapshot,
+                        scrollChangedWindowIds: editor.contentChangedWindowIds == nil ? snapshot.windowIds : editor.stateChangedWindowIds,
+                        effects: &effects
+                    )
+                }
             }
         }
         if let metadata = transaction.metadata {
@@ -1047,10 +1039,10 @@ package final class CommandDispatcher {
     private func projectResidentWindows(
         from snapshot: CommittedEditorSnapshot,
         priorSnapshot: CommittedEditorSnapshot?,
-        changedWindowIds: Set<UInt16>,
+        scrollChangedWindowIds: Set<UInt16>,
         effects: inout [CommitEffect]
     ) {
-        for surface in snapshot.surfaces where changedWindowIds.contains(surface.windowId) {
+        for surface in snapshot.surfaces where scrollChangedWindowIds.contains(surface.windowId) {
             let previous = priorSnapshot?.content(for: surface.windowId)
             let reset = shouldResetScrollPresentation(previous: previous, next: surface.content)
             recordScrollTransition(windowId: surface.windowId, previous: previous, next: surface.content, reset: reset)
@@ -1299,7 +1291,6 @@ package final class CommandDispatcher {
 
         case .registerFont(let id, let family):
             fontManager?.registerFont(id: id, name: family)
-            registeredFontIds.insert(id)
 
         case .guiIndentGuides:
             // Indent guides are owned by the committed snapshot's surfaces; the
@@ -1318,52 +1309,10 @@ package final class CommandDispatcher {
         case .guiCursorAnimation(let enabled):
             effects.append(.application(.cursorAnimationChanged(enabled)))
 
-        case .guiGutterSeparator(_, let r, let g, let b):
-            let rgb: UInt32 = (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
-            // Use the gutter fg color for the scroll indicator. The active gutter
-            // column now lives on the committed snapshot's metadata (#2999 AC6).
-            frameState.scrollIndicatorColor = rgb
-            frameState.gutterSeparatorColor = rgb
-
-        case .guiCursorline(let row, let r, let g, let b):
-            let rgb: UInt32 = (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
-            frameState.cursorlineRow = row
-            frameState.cursorlineBg = rgb
-
-        case .guiGutter, .guiTextPresentation, .guiResidentSemantics:
-            // Gutter geometry and the active window are owned by the committed
-            // snapshot's surfaces and metadata; publication never mirrors them
-            // back into FrameState (#2999 AC6).
+        case .guiGutterSeparator, .guiCursorline, .guiGutter, .guiTextPresentation, .guiResidentSemantics,
+             .guiWindowContent, .guiWindowOverlayDelta, .guiWindowViewportDelta, .guiWindowRowsDelta:
+            // The core holds the editor's windows, gutters and editor chrome; the committed snapshot reads them from it.
             break
-
-        case .guiWindowContent(let data):
-            let previous = guiState.windowContents[data.windowId]
-            guiState.windowContents[data.windowId] = data
-            let reset = shouldResetScrollPresentation(previous: previous, next: data)
-            recordScrollTransition(windowId: data.windowId, previous: previous, next: data, reset: reset)
-            if reset {
-                effects.append(.application(.scrollPresentationReset(windowID: data.windowId)))
-            }
-
-        case .guiWindowOverlayDelta(let delta):
-            guard let current = guiState.windowContents[delta.windowId] else { break }
-            guard let updated = current.applyingOverlayDelta(delta) else { break }
-            guiState.windowContents[delta.windowId] = updated
-
-        case .guiWindowViewportDelta(let delta), .guiWindowRowsDelta(let delta):
-            guard let current = guiState.windowContents[delta.windowId] else { break }
-            guard current.contentEpoch == delta.contentEpoch else { break }
-            guard let updated = current.applyingRowsDelta(delta) else {
-                guiState.windowContents.removeValue(forKey: delta.windowId)
-                scrollEditHistory.removeValue(forKey: delta.windowId)
-                break
-            }
-            guiState.windowContents[delta.windowId] = updated
-            let reset = shouldResetScrollPresentation(previous: current, next: updated)
-            recordScrollTransition(windowId: delta.windowId, previous: current, next: updated, reset: reset)
-            if reset {
-                effects.append(.application(.scrollPresentationReset(windowID: delta.windowId)))
-            }
 
         case .guiSplitSeparators:
             // Split separator geometry is frozen into the committed snapshot's
@@ -1380,7 +1329,7 @@ package final class CommandDispatcher {
         case identity
     }
 
-    private func shouldResetScrollPresentation(previous: GUIWindowContent?, next: GUIWindowContent) -> Bool {
+    private func shouldResetScrollPresentation(previous: CommittedWindow?, next: CommittedWindow) -> Bool {
         if next.scrollPresentation?.resetRequired == true { return true }
         guard let previous, previous !== next else { return false }
         guard let prev = previous.scrollPresentation else { return false }

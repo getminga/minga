@@ -27,6 +27,8 @@ package protocol FrameCommitAuthority: AnyObject {
     func chromeSnapshot() -> MingaChromeSnapshot?
     /// The agent conversation the last committed frame left, taken beside `chromeSnapshot()` at the same settlement, from which `CommandDispatcher` applies the agent chat. Nil when the authority has no core.
     func conversationSnapshot() -> MingaConversationSnapshot?
+    /// The editor the last committed frame left: every window with its rows, overlays, resident semantics, gutter and indent guides, and the editor chrome no window owns. The renderer reads it through `MingaWindowProjection`. Nil when the authority has no core.
+    func editorSnapshot() -> MingaEditorSnapshot?
     /// A new BEAM connection replaced the old one.
     func replaceConnection()
 }
@@ -75,6 +77,10 @@ package final class EditorCoreSession: FrameCommitAuthority {
 
     package func conversationSnapshot() -> MingaConversationSnapshot? {
         session.conversationSnapshot()
+    }
+
+    package func editorSnapshot() -> MingaEditorSnapshot? {
+        session.editorSnapshot()
     }
 
     package func replaceConnection() {
@@ -141,6 +147,9 @@ package final class LocalPreviewFrameAuthority: FrameCommitAuthority {
 
     /// A preview has no core, so it has no committed agent chat.
     package func conversationSnapshot() -> MingaConversationSnapshot? { nil }
+
+    /// A preview has no core, so it commits no editor.
+    package func editorSnapshot() -> MingaEditorSnapshot? { nil }
 
     package func replaceConnection() {
         committedFrame = nil

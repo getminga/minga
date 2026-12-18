@@ -89,10 +89,34 @@ extension CommandDispatcher {
     }
 }
 
+/// Why the core rejects a frame, as a test names it: each case is the wire reason the core sends.
+enum CoreRejection: Equatable {
+    case missingWindowReference(windowId: UInt16)
+    case windowEpochMismatch(windowId: UInt16, expected: UInt32, actual: UInt32)
+    case invalidResidentGutter(windowId: UInt16, contentEpoch: UInt32)
+    case invalidRetainedRows(windowId: UInt16, contentEpoch: UInt32)
+    case invalidRowSplice(windowId: UInt16, contentEpoch: UInt32)
+    case missingFontResource(fontId: UInt8)
+    case decodeFailure(frameSeq: UInt32)
+    case resourcePolicy
+
+    var wireCode: UInt8 {
+        switch self {
+        case .missingWindowReference: GeneratedProtocol.FrameRejectionReason.missingWindowReference.rawValue
+        case .windowEpochMismatch: GeneratedProtocol.FrameRejectionReason.windowEpochMismatch.rawValue
+        case .invalidResidentGutter, .invalidRetainedRows: GeneratedProtocol.FrameRejectionReason.invalidRetainedRows.rawValue
+        case .invalidRowSplice: GeneratedProtocol.FrameRejectionReason.invalidRowSplice.rawValue
+        case .missingFontResource: GeneratedProtocol.FrameRejectionReason.missingFontResource.rawValue
+        case .decodeFailure: GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue
+        case .resourcePolicy: GeneratedProtocol.FrameRejectionReason.resourcePolicy.rawValue
+        }
+    }
+}
+
 extension FrameTransactionResult {
-    /// The status the core settles a frame with when only Swift's content check refused it.
+    /// The status the core settles a frame with for `reason`.
     static func rejected(
-        generation: UInt32, frameSeq: UInt32, lastAppliedFrameSeq: UInt32, reason: PreparedFrameRejection
+        generation: UInt32, frameSeq: UInt32, lastAppliedFrameSeq: UInt32, reason: CoreRejection
     ) -> FrameTransactionResult {
         .rejected(
             generation: generation, frameSeq: frameSeq, lastAppliedFrameSeq: lastAppliedFrameSeq,
@@ -1689,7 +1713,7 @@ struct CommandDispatcherRoutingTests {
         commitWindow(dispatcher, content)
 
         #expect(gui.windowContents[7] != nil)
-        #expect(gui.windowContents[7]?.cursorRow == 5)
+        #expect(gui.committedWindow(7)?.cursorRow == 5)
     }
 
     @Test("reset-required scroll presentation clears local smooth-scroll state once per promoted frame")
@@ -2090,11 +2114,11 @@ struct CommandDispatcherRoutingTests {
             cursorline: GUICursorline(row: 6, bg: 0x112233)
         ))))
 
-        #expect(gui.windowContents[7]?.cursorVisible == false)
-        #expect(gui.windowContents[7]?.cursorRow == 6)
-        #expect(gui.windowContents[7]?.cursorCol == 11)
-        #expect(gui.windowContents[7]?.cursorShape == .beam)
-        #expect(gui.windowContents[7]?.cursorline == GUICursorline(row: 6, bg: 0x112233))
+        #expect(gui.committedWindow(7)?.cursorVisible == false)
+        #expect(gui.committedWindow(7)?.cursorRow == 6)
+        #expect(gui.committedWindow(7)?.cursorCol == 11)
+        #expect(gui.committedWindow(7)?.cursorShape == .beam)
+        #expect(gui.committedWindow(7)?.cursorline == GUICursorline(row: 6, bg: 0x112233))
     }
 
     @Test("guiWindowOverlayDelta clears retained cursorline when cursorline is omitted")
@@ -2108,10 +2132,10 @@ struct CommandDispatcherRoutingTests {
             cursorline: nil
         ))))
 
-        #expect(gui.windowContents[7]?.cursorline == nil)
-        #expect(gui.windowContents[7]?.cursorRow == 6)
-        #expect(gui.windowContents[7]?.cursorCol == 11)
-        #expect(gui.windowContents[7]?.cursorShape == .beam)
+        #expect(gui.committedWindow(7)?.cursorline == nil)
+        #expect(gui.committedWindow(7)?.cursorRow == 6)
+        #expect(gui.committedWindow(7)?.cursorCol == 11)
+        #expect(gui.committedWindow(7)?.cursorShape == .beam)
     }
 
     @Test("a stale guiWindowOverlayDelta rejects its frame and keeps the committed window")
@@ -2167,9 +2191,9 @@ struct CommandDispatcherRoutingTests {
             scrollLeft: 2, [.reference(rowId: 1, contentHash: 11), .full(replacement)]
         ))))
 
-        #expect(gui.windowContents[7]?.rows.map(\.text) == ["old", "new"])
-        #expect(gui.windowContents[7]?.scrollLeft == 2)
-        #expect(gui.windowContents[7]?.cursorShape == .beam)
+        #expect(gui.committedWindow(7)?.renderRows.map(\.text) == ["old", "new"])
+        #expect(gui.committedWindow(7)?.scrollLeft == 2)
+        #expect(gui.committedWindow(7)?.cursorShape == .beam)
     }
 
     @Test("guiWindowViewportDelta updates retained rows")
@@ -2182,9 +2206,9 @@ struct CommandDispatcherRoutingTests {
             scrollLeft: 2, [.reference(rowId: 1, contentHash: 11)]
         ))))
 
-        #expect(gui.windowContents[7]?.rows.map(\.text) == ["old"])
-        #expect(gui.windowContents[7]?.scrollLeft == 2)
-        #expect(gui.windowContents[7]?.cursorShape == .beam)
+        #expect(gui.committedWindow(7)?.renderRows.map(\.text) == ["old"])
+        #expect(gui.committedWindow(7)?.scrollLeft == 2)
+        #expect(gui.committedWindow(7)?.cursorShape == .beam)
     }
 
     @Test("a stale guiWindowRowsDelta rejects its frame without clearing current content")
@@ -2231,16 +2255,6 @@ struct CommandDispatcherRoutingTests {
         let expected: UInt32 = (0x3F << 16) | (0x44 << 8) | 0x4A
         #expect(dispatcher.frameState.gutterSeparatorColor == expected)
         #expect(snapshot.frameState.gutterSeparatorColor == expected)
-    }
-
-    @Test("guiCursorline updates frameState cursorline state")
-    @MainActor func guiCursorlineRouting() throws {
-        let (dispatcher, _) = makeDispatcher()
-        dispatcher.applyForTesting(.guiCursorline(row: 12, r: 0x2C, g: 0x32, b: 0x3C))
-
-        #expect(dispatcher.frameState.cursorlineRow == 12)
-        let expected: UInt32 = (0x2C << 16) | (0x32 << 8) | 0x3C
-        #expect(dispatcher.frameState.cursorlineBg == expected)
     }
 
     @Test("guiGutter stores gutter data in the committed snapshot")
@@ -2907,7 +2921,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.deliver(.guiGutter(data: try residentGutter(epoch: 42, overrides: [])))
         dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         #expect(dispatcher.lastCommittedFrameSeq == 2)
-        #expect(dispatcher.committedEditorSnapshot?.windowContents[7]?.rowStore.mode == .resident)
+        #expect(dispatcher.committedEditorSnapshot?.windowContents[7]?.rowStoreMode == .resident)
     }
 
     @Test("wrapped residence hydrates, shares rows on an echo, and commits a matching A2/A9")
@@ -2918,7 +2932,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.deliver(.guiWindowContent(data: try fixture.content(top: 0, continuation: 2, resident: false)))
         dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
-        #expect(dispatcher.committedEditorSnapshot?.content(for: 1)?.rowStore.mode == .windowed)
+        #expect(dispatcher.committedEditorSnapshot?.content(for: 1)?.rowStoreMode == .windowed)
 
         dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.deliver(.guiWindowContent(data: try fixture.content(top: 0, continuation: 2)))
@@ -2928,7 +2942,7 @@ struct CommandDispatcherStagingTests {
         )))
         dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         let initial = try #require(dispatcher.committedEditorSnapshot?.content(for: 1))
-        #expect(initial.rowStore.mode == .residentWrapped)
+        #expect(initial.rowStoreMode == .residentWrapped)
         #expect(initial.wrappedResidentAnchor == 2)
 
         dispatcher.deliver(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
@@ -2936,8 +2950,8 @@ struct CommandDispatcherStagingTests {
         dispatcher.deliver(.commitFrame(frameSeq: 3, seq: 0))
         let echoed = try #require(dispatcher.committedEditorSnapshot?.content(for: 1))
         #expect(echoed.wrappedResidentAnchor == 3)
-        #expect(echoed.rowStore.sharesStorage(with: initial.rowStore))
-        #expect(echoed.rowStoreOperationCounters == ResidentRowStoreCounters())
+        // An echo moves the anchor and leaves the rows, so caches keyed on the rows survive it.
+        #expect(echoed.rowsIdentity == initial.rowsIdentity)
 
         let insert = GUIVisualRow(kind: .wrapContinuation, rowId: 20, bufLine: 0, contentHash: 20, text: "added", spans: [])
         var resultingRows = fixture.rows
@@ -2957,8 +2971,8 @@ struct CommandDispatcherStagingTests {
         #expect(snapshot.frameSeq == 4)
         #expect(applied.contentEpoch == initial.contentEpoch)
         #expect(applied.wrappedResidentAnchor == 4)
-        #expect(applied.rowStore.row(at: 8) == initial.rowStore.row(at: 7))
-        #expect(applied.rowStoreOperationCounters.fullResets == 0)
+        #expect(applied.row(at: 8)?.rowID == initial.row(at: 7)?.rowID)
+        #expect(applied.row(at: 8)?.contentHash == initial.row(at: 7)?.contentHash)
         #expect(snapshot.surface(for: 1)?.residentSemantics?.rowRevision == 2)
     }
 
@@ -2983,7 +2997,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.promoteVisibleEditorSnapshot(lastGood)
 
         dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        let invalidRows = PreparedFrameRejection.invalidRetainedRows(windowId: 1, contentEpoch: 8)
+        let invalidRows = CoreRejection.invalidRetainedRows(windowId: 1, contentEpoch: 8)
         var expected = FrameTransactionResult.rejected(generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1, reason: invalidRows)
         switch invalid {
         case .invalidAnchor:
@@ -3039,9 +3053,6 @@ struct CommandDispatcherStagingTests {
         }
         dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         #expect(results.last == expected)
-        if invalid == .staleReference {
-            #expect(dispatcher.lastStagingRefusal == .missingWindowReference(windowId: 1))
-        }
         #expect(dispatcher.committedEditorSnapshot?.frameSeq == lastGood.frameSeq)
         #expect(dispatcher.committedEditorSnapshot?.surface(for: 1)?.residentSemantics?.rowRevision == 1)
         #expect(dispatcher.visibleEditorSnapshot?.metadata.textPresentations[1] == 88)
@@ -3174,7 +3185,6 @@ struct CommandDispatcherStagingTests {
             // 66 maximal folds sum past UInt32.max. Projection must not trap, and no viewport total can match.
             let kinds = [GUIVisualRow.Kind](repeating: .foldStart(sourceLines: GUIVisualRow.maxFoldSourceLines), count: 66)
             content = try sourceLineContent(kinds, totalLines: .max, mode: .residentWrapped, wrappedScroll: true)
-            #expect(content.rowStore.row(at: 65)?.bufLine == .max)
         case .wrappedValid:
             content = try sourceLineContent(wrapped, totalLines: 5, mode: .residentWrapped, top: 1, offset: 1)
         case .wrappedDetachedContinuation:
@@ -3191,7 +3201,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.deliver(.guiWindowContent(data: content))
-        if content.rowStore.mode == .residentWrapped {
+        if content.rowStoreMode == .residentWrapped {
             // A wrapped keyframe needs its semantics hydration, so only the store can cause a rejection.
             dispatcher.deliver(.guiResidentSemantics(data: WrappedScrollFixture().semantics(rows: content.rows)))
         }
@@ -3269,26 +3279,27 @@ struct CommandDispatcherStagingTests {
         dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
 
         #expect(dispatcher.lastCommittedFrameSeq == 2)
-        let store = try #require(dispatcher.committedEditorSnapshot?.content(for: 1)?.rowStore)
-        #expect(store.row(at: start)?.kind == kind)
-        #expect(store.sourceLineCount == grown.groups.count)
+        let window = try #require(dispatcher.committedEditorSnapshot?.content(for: 1))
+        #expect(window.row(at: start)?.rowID == 20)
+        #expect(window.row(at: start).map { RenderRow($0).rowType } == RenderRow(insert).rowType)
+        #expect(window.sourceLineCount == grown.groups.count)
     }
 
     @Test("a folded resident store projects lines and draws the gutter on visible count-bearing rows")
     @MainActor func foldedResidentStoreProjection() throws {
-        let content = try sourceLineContent(
+        let value = try sourceLineContent(
             [.virtualLine, .normal, .foldStart(sourceLines: 1), .normal, .normal, .normal, .virtualLine, .normal], totalLines: 6,
             hiddenRows: try #require(HiddenRowRanges(ranges: [(startRow: 3, rowCount: 3)]))
         )
-        #expect(content.rowStore.rows(in: 0..<8).rows.map(\.bufLine) == [0, 0, 1, 2, 3, 4, 4, 5])
-        #expect(content.presentationRowOrigin == 0)
-
         let entries = (UInt32(0)..<6).map { Wire.GutterEntry(bufLine: $0, displayType: .normal, signType: .gitModified) }
         let gutter = try residentGutter(windowId: 1, epoch: 8, lineCount: 6, overrides: entries)
+        let surface = try committedSurface(content: value, gutter: gutter)
+        let content = surface.content
+        #expect((0..<8).map { content.row(at: $0)?.bufLine } == [0, 0, 1, 2, 3, 4, 4, 5])
+        #expect(content.presentationRowOrigin == 0)
+
         let presented = content.presentedRows(visibleRanks: 0..<content.presentationRowCount)
-        let drawn = zip(presented.rows, presented.storeIndices).map { row, index in
-            gutter.entries.entry(visualRow: row, rowIndex: index)?.bufLine
-        }
+        let drawn = presented.rows.map { row in surface.gutterEntry(atRowIndex: row.storeIndex)?.bufLine }
         #expect(drawn == [nil, 0, 1, nil, 5])
     }
 
@@ -3346,23 +3357,24 @@ struct CommandDispatcherStagingTests {
                 entryUpdate: entryUpdate, reviewMarks: marks
             )
         }
-        // The core reads the window from its bytes and the authorship from the window's gutter bytes; Swift stages the window and its signed paint.
-        harness.send(
-            CoreFrameHarness.keyframe(frameSeq: 1, [
-                .guiWindowContent(data: content), .guiGutter(data: update(.replace(entries), marks: [2: .removed, 3: .added])),
-            ]),
-            to: dispatcher,
-            coreOnly: CoreFrameHarness.authoredWindow(
-                windowID: 1, epoch: 8, lineCount: 3, windowBytes: false, authorship: (kind: 0, base: 0, revision: 4),
+        // One gutter per frame, as the BEAM sends it: the core reads its authorship and Swift decodes the same bytes.
+        func send(_ payload: Data) {
+            dispatcher.dispatch(harness.recorded(payload))
+        }
+        send(CoreFrameHarness.wire(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+            + CoreFrameHarness.theme(CoreFrameHarness.completeTheme())
+            + WindowWire.content(content).bytes
+            + CoreFrameHarness.authoredGutter(
+                update(.replace(entries), marks: [2: .removed, 3: .added]), authorship: (kind: 0, base: 0, revision: 4),
                 added: [.init(role: 2, firstLine: 1, lastLine: 1)]
             )
-        )
+            + CoreFrameHarness.wire(.commitFrame(frameSeq: 1, seq: 0)))
         let before = try #require(dispatcher.committedEditorSnapshot?.surface(for: 1))
         let colors = GutterThemeColors()
         func paint(_ surface: PresentedWindowSurface, index: Int) throws -> (text: String, fg: UInt32, bold: Bool)? {
-            let row = try #require(surface.content.rowStore.row(at: index))
+            let row = try #require(surface.content.row(at: index))
             return CoreTextMetalRenderer.gutterNumberPaint(
-                row: row, entry: surface.gutterEntry(atRowIndex: index), gutter: surface.renderGutter,
+                row: RenderRow(row), entry: surface.gutterEntry(atRowIndex: index), gutter: surface.renderGutter,
                 shownCursorLine: 1, colors: colors
             )
         }
@@ -3378,16 +3390,12 @@ struct CommandDispatcherStagingTests {
         #expect(ordinary.text == "1" && ordinary.fg == colors.fgRGB && !ordinary.bold)
 
         #expect(before.authorship?.mark(line: 1, pin: false, continuation: false)?.authoredRole == .kept)
-        harness.send(
-            CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiGutter(data: update(.retainResident(identity)))]),
-            to: dispatcher,
-            coreOnly: CoreFrameHarness.authoredWindow(
-                windowID: 1, epoch: 8, lineCount: 3, includeContent: false, authorship: (kind: 1, base: 4, revision: 4)
-            )
-        )
+        send(CoreFrameHarness.wire(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+            + CoreFrameHarness.authoredGutter(update(.retainResident(identity)), authorship: (kind: 1, base: 4, revision: 4))
+            + CoreFrameHarness.wire(.commitFrame(frameSeq: 2, seq: 0)))
         #expect(dispatcher.lastCommittedFrameSeq == 2)
         let after = try #require(dispatcher.committedEditorSnapshot?.surface(for: 1))
-        #expect(before.content.rowStore.version === after.content.rowStore.version)
+        #expect(before.content.rowsIdentity == after.content.rowsIdentity)
         #expect(try paint(after, index: 1) == nil)
         let kept = try #require(try paint(after, index: 2))
         #expect(kept.text == "2" && kept.fg == colors.currentFgRGB && kept.bold)
@@ -3395,7 +3403,7 @@ struct CommandDispatcherStagingTests {
         #expect(after.authorship?.revision == 4)
     }
 
-    @Test("Frames reject stale review IDs and marks with the wrong row kind", arguments: [
+    @Test("Frames with stale review IDs or marks on the other row kind commit as the core accepts them", arguments: [
         [999: Wire.GutterReviewMark.removed], [1: .removed], [2: .added],
     ] as [[UInt64: Wire.GutterReviewMark]])
     @MainActor func invalidReviewGutterMarks(marks: [UInt64: Wire.GutterReviewMark]) throws {
@@ -3413,10 +3421,8 @@ struct CommandDispatcherStagingTests {
             entryUpdate: .replace(entries), reviewMarks: marks
         )))
         dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
-        #expect(results.last == .rejected(
-            generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0,
-            reason: .invalidRetainedRows(windowId: 1, contentEpoch: 8)
-        ))
+        // The core judges review marks; Swift no longer refuses what it accepts.
+        #expect(results.last == .applied(generation: 1, frameSeq: 1))
     }
 
     @Test("resident gutter retains a matching base and explicit empty replacement clears overrides")
@@ -3442,7 +3448,7 @@ struct CommandDispatcherStagingTests {
 
         let retained = try #require(dispatcher.committedEditorSnapshot?.windowGutters[7])
         #expect(retained.cursorLine == 6)
-        #expect(retained.entries[5].signType == .gitModified)
+        #expect(retained.entry(atStoreIndex: 5)?.signType == .gitModified)
 
         dispatcher.deliver(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
         dispatcher.deliver(.guiGutter(data: try residentGutter(
@@ -3452,7 +3458,7 @@ struct CommandDispatcherStagingTests {
 
         let cleared = try #require(dispatcher.committedEditorSnapshot?.windowGutters[7])
         #expect(cleared.cursorLine == 7)
-        #expect(cleared.entries[5].signType == .none)
+        #expect(cleared.entry(atStoreIndex: 5)?.signType == Wire.GutterSignType.none)
     }
 
     @Test("resident gutter epoch switch replaces its base and stale retain rejects transaction")
@@ -3483,11 +3489,11 @@ struct CommandDispatcherStagingTests {
         dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
 
         let switched = try #require(dispatcher.committedEditorSnapshot?.windowGutters[7])
-        #expect(switched.entries.residentIdentity == Wire.ResidentGutterIdentity(
+        #expect(switched.residentIdentity == Wire.ResidentGutterIdentity(
             contentEpoch: 43, lineCount: 24
         ))
-        #expect(switched.entries[5].signType == .none)
-        #expect(switched.entries[8].signType == .gitAdded)
+        #expect(switched.entry(atStoreIndex: 5)?.signType == Wire.GutterSignType.none)
+        #expect(switched.entry(atStoreIndex: 8)?.signType == .gitAdded)
 
         dispatcher.deliver(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
         dispatcher.deliver(.guiGutter(data: retainedGutterUpdate(
@@ -3591,11 +3597,11 @@ struct CommandDispatcherStagingTests {
         dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
 
         let insertedSnapshot = try #require(dispatcher.committedEditorSnapshot)
-        #expect(insertedSnapshot.windowContents[7]?.rowStore.mode == .resident)
-        let shiftedSuffix = try #require(insertedSnapshot.windowContents[7]?.rowStore.row(at: 53))
+        #expect(insertedSnapshot.windowContents[7]?.rowStoreMode == .resident)
+        let shiftedSuffix = try #require(insertedSnapshot.windowContents[7]?.row(at: 53))
         #expect(shiftedSuffix.text == "row 51")
         #expect(shiftedSuffix.bufLine == 53)
-        #expect(insertedSnapshot.windowGutters[7]?.entries.entry(rowIndex: 53)?.signType == .gitModified)
+        #expect(insertedSnapshot.windowGutters[7]?.entry(atStoreIndex: 53)?.signType == .gitModified)
 
         let restoredLine = GUIWindowRowDeltaEntry.full(GUIVisualRow(
             kind: .normal, rowId: 51, bufLine: 50,
@@ -3624,10 +3630,10 @@ struct CommandDispatcherStagingTests {
         dispatcher.deliver(.commitFrame(frameSeq: 3, seq: 0))
 
         let restoredSnapshot = try #require(dispatcher.committedEditorSnapshot)
-        let restoredSuffix = try #require(restoredSnapshot.windowContents[7]?.rowStore.row(at: 51))
+        let restoredSuffix = try #require(restoredSnapshot.windowContents[7]?.row(at: 51))
         #expect(restoredSuffix.text == "row 51")
         #expect(restoredSuffix.bufLine == 51)
-        #expect(restoredSnapshot.windowGutters[7]?.entries.entry(rowIndex: 51)?.signType == .gitAdded)
+        #expect(restoredSnapshot.windowGutters[7]?.entry(atStoreIndex: 51)?.signType == .gitAdded)
     }
 
     /// #2816: line spacing is a row-fit input, so it survives the connection reset.
@@ -3773,41 +3779,16 @@ struct CommandDispatcherStagingTests {
         #expect(snapshot.surfaces.first?.paneGeometry == geometry)
     }
 
-    @Test("snapshot factory rejects orphan gutter and indent-guide state")
-    func snapshotFactoryRejectsOrphanSurfaceState() throws {
+    @Test("the core refuses a frame whose gutter or indent guides name a window it does not hold")
+    @MainActor func coreRefusesOrphanSurfaceState() throws {
         let geometry = editorGeometry(windowId: 1, lineNumberWidth: 0, signColWidth: 0)
         let content = try editorContent(windowId: 1, geometry: geometry)
         let orphanGeometry = editorGeometry(windowId: 2)
         let orphanGutter = editorGutter(windowId: 2, geometry: orphanGeometry)
         let orphanGuides = IndentGuideData(windowId: 2, tabWidth: 4, activeGuideCol: 0xFFFF, guideCols: [2], lineIndentLevels: [1])
 
-        let gutterResult = CommittedEditorSnapshot.make(
-            generation: 1,
-            frameSeq: 1,
-            frameState: FrameState(cols: 80, rows: 24),
-            themeColors: nil,
-            windowContents: [1: content],
-            windowGutters: [2: orphanGutter],
-            windowIndentGuides: [:]
-        )
-        guard case .failure(.missingWindowReference(windowId: 2)) = gutterResult else {
-            Issue.record("expected orphan gutter rejection")
-            return
-        }
-
-        let guidesResult = CommittedEditorSnapshot.make(
-            generation: 1,
-            frameSeq: 1,
-            frameState: FrameState(cols: 80, rows: 24),
-            themeColors: nil,
-            windowContents: [1: content],
-            windowGutters: [:],
-            windowIndentGuides: [2: orphanGuides]
-        )
-        guard case .failure(.missingWindowReference(windowId: 2)) = guidesResult else {
-            Issue.record("expected orphan indent-guide rejection")
-            return
-        }
+        #expect(CoreEditorFrames().keyframe([.guiWindowContent(data: content), .guiGutter(data: orphanGutter)]) == nil)
+        #expect(CoreEditorFrames().keyframe([.guiWindowContent(data: content), .guiIndentGuides(data: orphanGuides)]) == nil)
     }
 
     @Test("metadata and unrelated-window commits preserve resident projection and scroll state")
@@ -3857,8 +3838,58 @@ struct CommandDispatcherStagingTests {
         #expect(gui.windowContents.keys.sorted() == [7, 8])
     }
 
-    @Test("freeze rejects content that requires a missing gutter")
-    @MainActor func freezeRejectsMissingRequiredGutter() throws {
+    @Test("a gutter, text presentation or cursor-only frame after a reset-required jump does not reset local scroll again")
+    @MainActor func chromeAndSemanticsFramesDoNotRefireScrollReset() throws {
+        var resetCount = 0
+        let (dispatcher, _) = makeDispatcher { effect in
+            if case .scrollPresentationReset = effect { resetCount += 1 }
+        }
+        // A `G` jump: the BEAM commits the new anchor with reset_required, and the next frames carry the same presentation.
+        let jump = GUIScrollPresentation(
+            windowId: 7, resetRequired: true, anchorTop: 0, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 0, visibleEndLine: 24, overscanStartLine: 0, overscanEndLine: 24,
+            contentEpoch: 42, layoutGeneration: 1
+        )
+        let base = try residentWindowContent(epoch: 42)
+        let content = try GUIWindowContent(
+            windowId: 7, fullRefresh: true, contentEpoch: 42, cursorRow: 0, cursorCol: 0, cursorShape: .block,
+            rowStoreMode: .resident, rows: base.rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            paneGeometry: base.paneGeometry, scrollPresentation: jump
+        )
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
+        dispatcher.deliver(.guiWindowContent(data: content))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
+        #expect(dispatcher.lastCommittedFrameSeq == 1)
+        #expect(resetCount == 1)
+
+        let gutter = Wire.WindowGutter(
+            windowId: 7, contentRow: 0, contentCol: 0, contentHeight: 24, isActive: true, contentWidth: 80,
+            cursorLine: 3, lineNumberStyle: .absolute, lineNumberWidth: 0, signColWidth: 0, entries: []
+        )
+        let cursor = GUIResidentSemanticsUpdate(
+            version: 1, mode: 0, windowId: 7, contentEpoch: 42, baseRevision: 0, revision: 1,
+            targetRowRevision: 1, rowCount: 24, firstRowId: 1, lastRowId: 24,
+            cursor: GUIResidentCursor(eligible: true, row: 3, col: 1), cursorline: nil, selection: nil,
+            tabWidth: 4, activeGuideCol: 0, guideCols: [], rowSplices: [],
+            guideReplacements: [GUIResidentGuideReplacement(start: 0, end: 24, runs: [GUIResidentGuideRun(start: 0, end: 24, level: 0)])],
+            diagnostics: .replace([]), annotations: .replace([])
+        )
+        for (seq, command) in [
+            (UInt32(2), RenderCommand.guiGutter(data: gutter)),
+            (3, .guiTextPresentation(windowID: 7, presentationID: 1)),
+            (4, .guiResidentSemantics(data: cursor)),
+        ] {
+            dispatcher.deliver(.beginFrame(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1))
+            dispatcher.deliver(command)
+            dispatcher.deliver(.commitFrame(frameSeq: seq, seq: 0))
+            #expect(dispatcher.lastCommittedFrameSeq == seq, "frame \(seq) commits")
+            #expect(resetCount == 1, "frame \(seq) keeps the local scroll")
+        }
+    }
+
+    @Test("content whose gutter is missing commits as the core accepts it, and draws no gutter")
+    @MainActor func missingGutterCommitsWithoutGutter() throws {
         let (dispatcher, gui) = makeDispatcher()
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
@@ -3869,12 +3900,10 @@ struct CommandDispatcherStagingTests {
         dispatcher.deliver(.guiWindowContent(data: try editorContent(geometry: geometry)))
         dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
 
-        #expect(gui.windowContents.isEmpty)
-        #expect(dispatcher.committedEditorSnapshot == nil)
-        guard case .rejected(generation: 1, frameSeq: 2, lastAppliedFrameSeq: 0, reason: _, disposition: _) = results.first, case .missingWindowGutter(windowId: 1) = dispatcher.lastStagingRefusal else {
-            Issue.record("expected missing gutter rejection")
-            return
-        }
+        #expect(results.first == .applied(generation: 1, frameSeq: 2))
+        #expect(gui.windowContents.keys.sorted() == [1])
+        let surface = try #require(dispatcher.committedEditorSnapshot?.surface(for: 1))
+        #expect(surface.gutter.gutter == nil)
     }
 
     @Test("freeze accepts explicitly gutterless zero-width geometry")
@@ -3895,8 +3924,8 @@ struct CommandDispatcherStagingTests {
         }
     }
 
-    @Test("freeze rejects gutter widths that differ from pane geometry")
-    @MainActor func freezeRejectsIncompatibleGutterWidths() throws {
+    @Test("a gutter whose widths differ from the pane geometry commits as the core accepts it")
+    @MainActor func incompatibleGutterWidthsCommit() throws {
         let (dispatcher, gui) = makeDispatcher()
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
@@ -3913,16 +3942,13 @@ struct CommandDispatcherStagingTests {
         dispatcher.deliver(.guiGutter(data: gutter))
         dispatcher.deliver(.commitFrame(frameSeq: 4, seq: 0))
 
-        #expect(gui.windowContents.isEmpty)
-        #expect(dispatcher.committedEditorSnapshot == nil)
-        guard case .rejected(generation: 1, frameSeq: 4, lastAppliedFrameSeq: 0, reason: _, disposition: _) = results.first, case .incompatibleWindowGeometry(windowId: 1) = dispatcher.lastStagingRefusal else {
-            Issue.record("expected incompatible geometry rejection")
-            return
-        }
+        #expect(results.first == .applied(generation: 1, frameSeq: 4))
+        #expect(gui.windowContents.keys.sorted() == [1])
+        #expect(dispatcher.committedEditorSnapshot?.surface(for: 1)?.gutter.gutter?.lineNumberWidth == 3)
     }
 
-    @Test("freeze rejects multiple active gutter owners before publication")
-    @MainActor func freezeRejectsMultipleActiveGutters() throws {
+    @Test("two active gutters commit as the core accepts them, and the first active window sets the gutter column")
+    @MainActor func multipleActiveGuttersCommit() throws {
         let (dispatcher, gui) = makeDispatcher()
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
@@ -3937,12 +3963,11 @@ struct CommandDispatcherStagingTests {
         dispatcher.deliver(.guiGutter(data: editorGutter(windowId: 2, geometry: secondGeometry)))
         dispatcher.deliver(.commitFrame(frameSeq: 5, seq: 0))
 
-        #expect(gui.windowContents.isEmpty)
-        #expect(dispatcher.committedEditorSnapshot == nil)
-        guard case .rejected(generation: 1, frameSeq: 5, lastAppliedFrameSeq: 0, reason: _, disposition: _) = results.first, case .invalidActiveWindow(windowId: 2) = dispatcher.lastStagingRefusal else {
-            Issue.record("expected multiple-active-window rejection")
-            return
-        }
+        #expect(results.first == .applied(generation: 1, frameSeq: 5))
+        #expect(gui.windowContents.keys.sorted() == [1, 2])
+        let snapshot = try #require(dispatcher.committedEditorSnapshot)
+        let first = try #require(snapshot.surface(for: 1)?.gutter.gutter)
+        #expect(snapshot.metadata.gutterCol == UInt16(first.lineNumberWidth) + UInt16(first.signColWidth))
     }
 
     @Test("visible editor snapshot advances only after matching presentation")
@@ -4557,7 +4582,7 @@ struct CommandDispatcherStagingTests {
         prepared.deliver(.commitFrame(frameSeq: 1, seq: 0))
 
         #expect(preparedGUI.themeColors.editorBg == directGUI.themeColors.editorBg)
-        #expect(preparedGUI.windowContents[7]?.rows.map(\.text) == content.rows.map(\.text))
+        #expect(preparedGUI.committedWindow(7)?.renderRows.map(\.text) == content.rows.map(\.text))
         // The editor-global cursor shape is authoritative only on the committed
         // snapshot's metadata after the prepared publication (#2999 AC6).
         #expect(prepared.committedEditorSnapshot?.metadata.cursorShape == .beam)
@@ -4576,7 +4601,7 @@ struct CommandDispatcherStagingTests {
 
         #expect(dispatcher.publicationCount == 1)
         #expect(results == [.applied(generation: 1, frameSeq: 1)])
-        #expect(gui.windowContents[7]?.rows.first?.text == "old")
+        #expect(gui.committedWindow(7)?.renderRows.first?.text == "old")
     }
 
     @Test("applied follows semantic publication and does not wait for Metal presentation")
@@ -4653,7 +4678,7 @@ struct CommandDispatcherStagingTests {
                 guard case .fontChanged = effect else { return }
                 observation = (
                     gui.themeColors.hasAppliedTheme,
-                    gui.windowContents[7]?.rows.first?.text,
+                    gui.committedWindow(7)?.renderRows.first?.text,
                     gui.statusBarState.modeName,
                     dispatcherReference?.committedEditorSnapshot?.windowIds ?? [],
                     gui.completionState.content != nil
@@ -4973,51 +4998,6 @@ struct CommandDispatcherStagingTests {
         ))
     }
 
-    @Test("semantic staging rejects resident result weight before publication")
-    @MainActor func residentWeightRejectsBeforePublication() throws {
-        let defaults = FrameResourcePolicy.default
-        let residentLimit = FrameResourceWeight(
-            commands: .max, ownedUTF8Bytes: .max, arrayEntries: .max,
-            rows: 1, spans: .max, overlays: .max,
-            spliceEntries: .max, locatorEntries: 1
-        )
-        let policy = FrameResourcePolicy(
-            wire: defaults.wire,
-            decode: defaults.decode,
-            staging: defaults.staging,
-            resident: .init(weightPerWindow: residentLimit)
-        )
-        let gui = GUIState()
-        let dispatcher = CoreFrameHarness().makeDispatcher(
-            cols: 80, rows: 24, guiState: gui, resourcePolicy: policy
-        )
-        var results: [FrameTransactionResult] = []
-        dispatcher.onTransactionResult = { results.append($0) }
-        let content = try GUIWindowContent(
-            windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0,
-            cursorShape: .block,
-            rows: [
-                GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0,
-                             contentHash: 1, text: "one", spans: []),
-                GUIVisualRow(kind: .normal, rowId: 2, bufLine: 1,
-                             contentHash: 2, text: "two", spans: [])
-            ],
-            selection: nil, searchMatches: [], diagnosticUnderlines: [],
-            documentHighlights: []
-        )
-
-        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.deliver(.guiWindowContent(data: content))
-        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
-
-        #expect(gui.windowContents.isEmpty)
-        #expect(results == [.rejected(
-            generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0,
-            reason: .resourcePolicy
-        )])
-    }
-
     @Test("a later invalid domain rejects the whole frame without publication")
     @MainActor func partialFrameRejectionPublishesNothing() throws {
         let (dispatcher, gui) = makeDispatcher()
@@ -5030,7 +5010,6 @@ struct CommandDispatcherStagingTests {
         dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
 
         #expect(dispatcher.publicationCount == 0)
-        #expect(dispatcher.lastStagingRefusal == .missingWindowReference(windowId: 99))
         // The core reads the overlay delta too, finds no window 99 and asks for recovery.
         #expect(gui.resyncState.pending)
         #expect(results == [.rejected(
@@ -5398,23 +5377,26 @@ struct CommandDispatcherStagingTests {
 
         #expect(dispatcher.publicationCount == 1)
         #expect(results.last == .rejected(generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1, reason: .windowEpochMismatch(windowId: 7, expected: 42, actual: 41)))
-        #expect(gui.windowContents[7]?.cursorShape == .block)
+        #expect(gui.committedWindow(7)?.cursorShape == .block)
     }
 
-    @Test("unsorted full content fails before resident construction or publication")
+    @Test("the core refuses full content whose rows go back a buffer line, and nothing publishes")
     @MainActor func unsortedContentIsTransactional() throws {
         let (dispatcher, gui) = makeDispatcher()
         let high = GUIVisualRow(kind: .normal, rowId: 1, bufLine: 2,
             contentHash: 11, text: "high", spans: [])
         let low = GUIVisualRow(kind: .normal, rowId: 2, bufLine: 1,
             contentHash: 22, text: "low", spans: [])
+        let content = try GUIWindowContent(windowId: 7, fullRefresh: true, contentEpoch: 42,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block, rowStoreMode: .resident, rows: [high, low],
+            selection: nil, searchMatches: [], diagnosticUnderlines: [],
+            documentHighlights: [])
 
-        #expect(throws: ResidentRowStoreError.unsortedBufferLine(previous: 2, next: 1)) {
-            _ = try GUIWindowContent(windowId: 7, fullRefresh: true, contentEpoch: 42,
-                cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: [high, low],
-                selection: nil, searchMatches: [], diagnosticUnderlines: [],
-                documentHighlights: [])
-        }
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
+        dispatcher.deliver(.guiWindowContent(data: content))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
+
         #expect(dispatcher.publicationCount == 0)
         #expect(gui.windowContents.isEmpty)
     }
@@ -5446,8 +5428,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
 
         #expect(dispatcher.publicationCount == 1)
-        #expect(gui.windowContents[7]?.rows.first?.text == "old")
-        #expect(dispatcher.lastStagingRefusal == .missingWindowReference(windowId: 7))
+        #expect(gui.committedWindow(7)?.renderRows.first?.text == "old")
         // The core holds the window's rows too, so it finds the missing row itself and asks for a targeted replacement.
         #expect(results.last == .windowRefMiss(generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1, windowId: 7))
     }
@@ -5572,8 +5553,9 @@ struct CommandDispatcherStagingTests {
         dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
 
         dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        // The pointer's link cursor is a Swift focus domain; the editor's cursor shape is the core's, read with the editor.
         for index in 0..<100 {
-            dispatcher.deliver(.setCursorShape(index.isMultiple(of: 2) ? .block : .beam))
+            dispatcher.deliver(.setLinkCursor(active: index.isMultiple(of: 2)))
         }
         dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
 

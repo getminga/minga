@@ -5,6 +5,7 @@ import os
 import Synchronization
 import MetalKit
 import MingaProtocol
+import MingaRustCore
 
 @MainActor
 extension EditorNSView {
@@ -19,7 +20,7 @@ extension EditorNSView {
     ///
     /// A window's newly committed content is compared with the content it drew last. Newer content for the animating window ends the transition at its final state, and may start the next one.
 
-    func scrollTrackTarget(atY y: CGFloat, metrics: EditorScrollTrack.Metrics, content: GUIWindowContent) -> UInt32 {
+    func scrollTrackTarget(atY y: CGFloat, metrics: EditorScrollTrack.Metrics, content: CommittedWindow) -> UInt32 {
         let position = if let scrollIndicatorDragOffset {
             EditorScrollTrack.target(
                 forDraggedY: y, dragOffset: scrollIndicatorDragOffset, viewHeight: bounds.height, metrics: metrics
@@ -164,10 +165,10 @@ extension EditorNSView {
                   committed.hasSameAuthority(as: basis) else { return nil }
             return committed
         }
-        return Self.committedThumbDrag(content: content, coordinate: content.rowStore.mode == .resident ? .residentRow : .logicalLine)
+        return Self.committedThumbDrag(content: content, coordinate: content.rowStoreMode == .resident ? .residentRow : .logicalLine)
     }
 
-    private static func committedThumbDrag(content: GUIWindowContent, coordinate: EditorScrollTrack.Coordinate) -> ThumbDragSession.Committed? {
+    private static func committedThumbDrag(content: CommittedWindow, coordinate: EditorScrollTrack.Coordinate) -> ThumbDragSession.Committed? {
         guard let sp = content.scrollPresentation else { return nil }
         let top: UInt32
         switch coordinate {
@@ -175,7 +176,7 @@ extension EditorNSView {
             guard let rank = content.wrappedResidentAnchor else { return nil }
             top = UInt32(rank)
         case .residentRow:
-            guard content.rowStore.mode == .resident, let rank = content.residentAnchorRank else { return nil }
+            guard content.rowStoreMode == .resident, let rank = content.residentAnchorRank else { return nil }
             top = UInt32(rank)
         case .logicalLine:
             guard !sp.isWrapped else { return nil }
@@ -432,7 +433,7 @@ extension EditorNSView {
         let targetLine: UInt32
         let targetOffset: UInt16
         let targetRowID: UInt64
-        let isResident = content?.rowStore.mode.isResident == true
+        let isResident = content?.rowStoreMode.isResident == true
         if isResident, let content, let anchorRank = content.residentAnchorRank,
            let resolved = content.scrollTarget(atVisibleRank: max(0, anchorRank + unconfirmedLines)) {
             targetLine = resolved.line
@@ -569,7 +570,7 @@ extension EditorNSView {
         needsDisplay = true
     }
 
-    private func applyHorizontalWheelDelta(_ deltaX: CGFloat, content: GUIWindowContent, scroll: GUIScrollPresentation) {
+    private func applyHorizontalWheelDelta(_ deltaX: CGFloat, content: CommittedWindow, scroll: GUIScrollPresentation) {
         if scrollHorizontalWindowId != content.windowId {
             resetHorizontalScrollPresentation()
             scrollHorizontalWindowId = content.windowId
@@ -617,7 +618,7 @@ extension EditorNSView {
         }
     }
 
-    private func horizontalPanOffset(for content: GUIWindowContent, residual: CGFloat) -> CGFloat {
+    private func horizontalPanOffset(for content: CommittedWindow, residual: CGFloat) -> CGFloat {
         let columns = pendingHorizontalPans[content.windowId]?.columns(from: content.scrollLeft) ?? 0
         return CGFloat(columns) * cellWidth + residual
     }
@@ -638,7 +639,7 @@ extension EditorNSView {
         }
     }
 
-    private func applyVerticalTrackpadDelta(_ deltaY: CGFloat, row: Int16, col: Int16, mods: UInt8, targetContent: GUIWindowContent?) {
+    private func applyVerticalTrackpadDelta(_ deltaY: CGFloat, row: Int16, col: Int16, mods: UInt8, targetContent: CommittedWindow?) {
         if let targetContent { reconcilePendingVerticalScroll(against: targetContent) }
         let suppressLocalOffset = scrollTargetWindowId == nil || isSelectionDragActive
         let events = scrollAccumulator.accumulateVertical(deltaY: deltaY, cellHeight: effectiveCellHeight)
@@ -784,7 +785,7 @@ extension EditorNSView {
     private func sendAnchoredVerticalScrollIntent(
         windowId: UInt16,
         wireDelta: Int16,
-        in content: GUIWindowContent?,
+        in content: CommittedWindow?,
         suppressLocalPrediction: Bool
     ) {
         let direction: UInt8 = wireDelta > 0 ? 0 : 1
@@ -800,7 +801,7 @@ extension EditorNSView {
         let requested = Int(wireDelta)
 
         let target: (line: UInt32, offset: UInt16, rowID: UInt64)?
-        if let content, content.rowStore.mode.isResident {
+        if let content, content.rowStoreMode.isResident {
             let maxRank = max(content.residentMaxTop ?? shownRank, shownRank)
             let nextRank = min(max(shownRank + requested, 0), maxRank)
             target = content.scrollTarget(atVisibleRank: nextRank)
@@ -826,7 +827,7 @@ extension EditorNSView {
         guard sent.wasAccepted else { return }
         verticalScrollDirections[windowId] = wireDelta > 0 ? 1 : -1
 
-        guard !suppressLocalPrediction || content?.rowStore.mode.isResident == true else {
+        guard !suppressLocalPrediction || content?.rowStoreMode.isResident == true else {
             return
         }
         if let target {
@@ -868,7 +869,7 @@ extension EditorNSView {
         }
     }
 
-    private func pendingMatches(_ pending: PendingVerticalScroll, content: GUIWindowContent?) -> Bool {
+    private func pendingMatches(_ pending: PendingVerticalScroll, content: CommittedWindow?) -> Bool {
         guard let content else { return true }
         guard let scroll = content.scrollPresentation else { return false }
         if scroll.authoritativeScrollSeq != pending.authoritativeScrollSeq { return false }
@@ -878,7 +879,7 @@ extension EditorNSView {
 
     /// Reconciles `pendingVerticalScrolls[windowId]` against a committed frame using explicit BEAM `scrollAck`
     /// and splice-based line rebasing (`Scroll.tla` `Receive`), eliminating anchor-delta guessing.
-    private func reconcilePendingVerticalScroll(against content: GUIWindowContent) {
+    private func reconcilePendingVerticalScroll(against content: CommittedWindow) {
         let windowId = content.windowId
         guard let scroll = content.scrollPresentation else {
             pendingVerticalScrolls.removeValue(forKey: windowId)
@@ -898,7 +899,7 @@ extension EditorNSView {
 
         if scroll.bufferSequence != pending.bufferSequence {
             let maxLine: UInt32
-            if content.rowStore.mode.isResident {
+            if content.rowStoreMode.isResident {
                 if let maxRank = content.residentMaxTop,
                    let target = content.scrollTarget(atVisibleRank: maxRank) {
                     maxLine = target.line
@@ -919,7 +920,7 @@ extension EditorNSView {
             pending.bufferSequence = scroll.bufferSequence
         }
 
-        if content.rowStore.mode.isResident {
+        if content.rowStoreMode.isResident {
             guard let resolved = content.residentClampedRank(
                 anchorLine: pending.anchorLine,
                 visualRowOffset: Int(pending.anchorOffset)
@@ -935,12 +936,12 @@ extension EditorNSView {
         pendingVerticalScrolls[windowId] = pending
     }
 
-    private func pendingVerticalLineOffset(for windowId: UInt16, in content: GUIWindowContent?) -> Int {
+    private func pendingVerticalLineOffset(for windowId: UInt16, in content: CommittedWindow?) -> Int {
         guard !isSelectionDragActive,
               let pending = pendingVerticalScrolls[windowId],
               let content,
               pendingMatches(pending, content: content) else { return 0 }
-        if content.rowStore.mode.isResident {
+        if content.rowStoreMode.isResident {
             guard let committedRank = content.residentAnchorRank,
                   let resolved = content.residentClampedRank(
                       anchorLine: pending.anchorLine,
@@ -962,7 +963,7 @@ extension EditorNSView {
 
     /// Clamp the content at the visual EOF/top while keeping reachable movement
     /// pending. Extraneous precise input belongs only to the elastic transform.
-    private func applyWrappedTrackpadOffset(_ requestedY: CGFloat, content: GUIWindowContent, deltaY: CGFloat) {
+    private func applyWrappedTrackpadOffset(_ requestedY: CGFloat, content: CommittedWindow, deltaY: CGFloat) {
         let bounded = boundedScrollOffset(requestedY, content: content)
         let excess = requestedY - bounded
         scrollPixelOffset.y = bounded
@@ -1052,7 +1053,7 @@ extension EditorNSView {
     }
 
     /// Projects a reconciled offset without repeating an input event's elastic pull.
-    private func boundedScrollOffset(_ offsetY: CGFloat, content: GUIWindowContent?) -> CGFloat {
+    private func boundedScrollOffset(_ offsetY: CGFloat, content: CommittedWindow?) -> CGFloat {
         guard !isSelectionDragActive else { return 0 }
         guard let content, let presentation = content.scrollPresentation else { return offsetY }
         if presentation.isWrapped {
@@ -1072,7 +1073,7 @@ extension EditorNSView {
     /// Applies the pure translation decision to the live presentation offset and rubber band.
     private func applyPresentationTranslation(
         _ translation: ScrollTranslation,
-        content: GUIWindowContent?,
+        content: CommittedWindow?,
         pendingLines: Int,
         suppressLocalOffset: Bool
     ) {
@@ -1270,7 +1271,7 @@ extension EditorNSView {
     }
 
     package nonisolated static func presentationScrollBounds(
-        for windowContent: GUIWindowContent?,
+        for windowContent: CommittedWindow?,
         scrollPresentation: GUIScrollPresentation?
     ) -> PresentationScrollBounds {
         guard let scrollPresentation else { return .zero }
@@ -1334,10 +1335,10 @@ extension EditorNSView {
     ///
     /// An unwrapped resident store counts visible ranks, so a closed fold is one row. A windowed pane whose overscan covers the document counts lines. Other panes return nil.
     nonisolated static func wholeDocumentScrollRange(
-        for windowContent: GUIWindowContent?,
+        for windowContent: CommittedWindow?,
         scrollPresentation: GUIScrollPresentation
     ) -> (top: Int, lastTop: Int)? {
-        if let windowContent, windowContent.rowStore.mode == .resident,
+        if let windowContent, windowContent.rowStoreMode == .resident,
            let rank = windowContent.residentAnchorRank, let lastTop = windowContent.residentMaxTop {
             return (rank, lastTop)
         }
@@ -1354,7 +1355,7 @@ extension EditorNSView {
     }
 
     package nonisolated static func presentationScrollBoundaryAvailability(
-        for windowContent: GUIWindowContent?,
+        for windowContent: CommittedWindow?,
         scrollPresentation: GUIScrollPresentation?
     ) -> (before: Int, after: Int) {
         let bounds = presentationScrollBounds(for: windowContent, scrollPresentation: scrollPresentation)
@@ -1362,14 +1363,14 @@ extension EditorNSView {
     }
 
     package nonisolated static func presentationScrollPayloadOverscanBounds(
-        for windowContent: GUIWindowContent?,
+        for windowContent: CommittedWindow?,
         scrollPresentation: GUIScrollPresentation?
     ) -> (before: Int, after: Int) {
         let bounds = presentationScrollBounds(for: windowContent, scrollPresentation: scrollPresentation)
         return (bounds.payloadBefore, bounds.payloadAfter)
     }
 
-    nonisolated static func presentationPayloadVisibleRows(for windowContent: GUIWindowContent) -> Int {
+    nonisolated static func presentationPayloadVisibleRows(for windowContent: CommittedWindow) -> Int {
         if let geometry = windowContent.paneGeometry {
             let textRows = Int(geometry.textRect.height)
             if textRows > 0 { return textRows }
@@ -1382,13 +1383,13 @@ extension EditorNSView {
     }
 
     nonisolated static func presentationScrollOverscanBounds(
-        for windowContent: GUIWindowContent?,
+        for windowContent: CommittedWindow?,
         scrollPresentation: GUIScrollPresentation?
     ) -> (before: Int, after: Int) {
         presentationScrollBoundaryAvailability(for: windowContent, scrollPresentation: scrollPresentation)
     }
 
-    package nonisolated static func smoothScrollTargetWindowId(row: Int16, col: Int16, windowGutters: [UInt16: Wire.WindowGutter]) -> UInt16? {
+    package nonisolated static func smoothScrollTargetWindowId(row: Int16, col: Int16, windowGutters: [UInt16: CommittedGutter]) -> UInt16? {
         guard row >= 0, col >= 0 else { return nil }
         let rowValue = Int(row)
         let colValue = Int(col)

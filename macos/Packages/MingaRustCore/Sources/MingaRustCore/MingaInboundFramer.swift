@@ -114,7 +114,7 @@ public struct MingaFrameSettlement: Sendable, Equatable {
     public let coreVerdict: UInt8?
     /// Swift's verdict, when it had one: 0 accepted, otherwise a reason byte.
     public let swiftVerdict: UInt8?
-    /// Both validators reached a content verdict and disagreed on commit; the frame was rejected.
+    /// Swift refused, other than under its resource policy, a frame whose content the core accepted; the frame was rejected.
     public let disagreement: Bool
 
     public init(

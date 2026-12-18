@@ -274,6 +274,28 @@ private func legalPayloadLongLineContent(geometry: GUIPaneGeometry) throws -> GU
     )
 }
 
+/// The surface the core commits for `content` alone, through the production path.
+@MainActor
+private func committedSurface(_ content: GUIWindowContent) -> PresentedWindowSurface {
+    let dispatcher = CommandDispatcher(
+        cols: viewportCols, rows: viewportRows, guiState: GUIState(),
+        frameAuthority: EditorCoreSession { _ in }, applicationEffectSink: { _ in }
+    )
+    var payload = Data([OP_BEGIN_FRAME])
+    for value: UInt32 in [1, 0, 1] { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
+    payload.append(contentsOf: [OP_GUI_THEME, UInt8(CommandDispatcher.requiredThemeSlots.count)])
+    for (slot, r, g, b) in completeThemeSlots() { payload.append(contentsOf: [slot, r, g, b]) }
+    payload.append(WindowWire.content(content).bytes)
+    payload.append(OP_COMMIT_FRAME)
+    for value: UInt32 in [1, 0] { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
+    dispatcher.dispatch(RecordedPacketFramer().packet(payload))
+    guard let surface = dispatcher.committedEditorSnapshot?.surface(for: content.windowId) else {
+        preconditionFailure("the accessibility fixture window must commit")
+    }
+    return surface
+}
+
+@MainActor
 private func measureAccessibility(
     caseName: String,
     content: GUIWindowContent,
@@ -281,7 +303,8 @@ private func measureAccessibility(
     paneCount: Int,
     sourceUTF8Bytes: Int
 ) -> AccessibilityPerformanceFixture {
-    let surface = PresentedWindowSurface(content: content, gutter: .none, paneGeometry: geometry, indentGuides: nil)
+    precondition(content.paneGeometry == geometry, "the fixture window carries its pane geometry")
+    let surface = committedSurface(content)
     var checksum = 0
     for _ in 0..<accessibilityWarmupCount {
         for paneIndex in 0..<paneCount {
@@ -310,7 +333,7 @@ private func measureAccessibility(
     return AccessibilityPerformanceFixture(
         caseName: caseName,
         paneCount: paneCount,
-        residentRows: content.rowStore.count,
+        residentRows: content.rows.count,
         sourceUTF8Bytes: sourceUTF8Bytes,
         rowsVisitedPerQuery: rowsVisited,
         utf16UnitsVisitedPerQuery: utf16UnitsVisited,
@@ -319,6 +342,7 @@ private func measureAccessibility(
     )
 }
 
+@MainActor
 private func accessibilityMeasurement() throws -> AccessibilityPerformanceMeasurement {
     let geometry = paneGeometry()
     let small = try residentContent(geometry: geometry, rowCount: 5_000)
@@ -366,7 +390,7 @@ private func gutter(geometry: GUIPaneGeometry) -> Wire.WindowGutter {
     )
 }
 
-/// Commits the benchmark window through the shared Rust core as the BEAM sends it: the core and Swift's decoder both read the frame, its theme and the window from wire bytes, and Swift also stages the window's gutter, which the core does not judge.
+/// Commits the benchmark window and its gutter through the shared Rust core as the BEAM sends them: the core and Swift's decoder both read the frame, its theme, the window and the gutter from wire bytes.
 @MainActor
 private func commitKeyframe(
     framer: RecordedPacketFramer,
@@ -379,18 +403,12 @@ private func commitKeyframe(
     payload.append(contentsOf: [OP_GUI_THEME, UInt8(CommandDispatcher.requiredThemeSlots.count)])
     for (slot, r, g, b) in completeThemeSlots() { payload.append(contentsOf: [slot, r, g, b]) }
     payload.append(WindowWire.content(content).bytes)
+    payload.append(WindowWire.gutter(Wire.WindowGutterUpdate(replacing: gutter)))
     payload.append(OP_COMMIT_FRAME)
     for value: UInt32 in [1, 0] { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
     let packet = framer.packet(payload)
-    guard case .frame(let decoded) = packet.decoded else { preconditionFailure("the benchmark keyframe must decode") }
-    var commands = decoded.commands
-    let gutterCommand = RenderCommand.guiGutter(data: gutter)
-    let gutterWeight = (try? FrameResourceWeight.measuringOwnedPayload(gutterCommand)) ?? FrameResourceWeight()
-    commands.insert(DecodedCommand(command: gutterCommand, opcode: OP_GUI_GUTTER, resourceWeight: gutterWeight), at: commands.count - 1)
-    dispatcher.dispatch(InboundPacket(
-        deliveries: packet.deliveries,
-        decoded: .frame(DecodedFrame(commands: commands, envelope: decoded.envelope, resourceWeight: decoded.resourceWeight, metrics: decoded.metrics))
-    ))
+    guard case .frame = packet.decoded else { preconditionFailure("the benchmark keyframe must decode") }
+    dispatcher.dispatch(packet)
     precondition(dispatcher.committedEditorSnapshot?.frameSeq == 1, "the benchmark keyframe must commit")
 }
 

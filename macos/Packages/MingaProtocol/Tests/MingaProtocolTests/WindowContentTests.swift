@@ -564,22 +564,9 @@ struct WindowContentDecoderTests {
             return
         }
 
-        #expect(content.rowStore.mode == .resident)
-        #expect(content.rowStore.row(at: 0)?.bufLine == 0)
-    }
-
-    @Test("an unwrapped resident keyframe with a wrap continuation fails to decode")
-    func unwrappedResidentRejectsContinuation() {
-        var builder = WindowContentBuilder()
-        builder.flags = 0x07
-        builder.rows = [
-            .init(rowType: 0, rowId: 1, text: "first"),
-            .init(rowType: 4, rowId: 2, text: "wrap"),
-        ]
-        #expect(throws: (any Error).self) { try decodeCommand(data: builder.build(), offset: 0) }
-
-        builder.flags = 0x0B
-        #expect(throws: Never.self) { try decodeCommand(data: builder.build(), offset: 0) }
+        #expect(content.rowStoreMode == .resident)
+        // The decoded row keeps the line the BEAM sent; the core works out a resident row's current line.
+        #expect(content.rows.first?.bufLine == 99)
     }
 
     @Test("Decode accessibility pane label")
@@ -669,61 +656,6 @@ struct WindowContentDecoderTests {
         #expect(delta.accessibilityCursorUTF16 == 9)
     }
 
-    @Test("Resident hover source decodes, applies, and clears without replacing text")
-    func residentHoverSourceOverlay() throws {
-        let clear = Data([OP_GUI_WINDOW_OVERLAY_DELTA, 0, 9, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff])
-        var data = clear
-        data[7] = 4
-        data.append(contentsOf: [0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 4])
-        let length = data.count
-        data.append(OP_COMMIT_FRAME)
-
-        let (command, size) = try decodeCommand(data: data, offset: 0)
-        let (clearCommand, _) = try decodeCommand(data: clear, offset: 0)
-        #expect(size == length)
-        guard case .guiWindowOverlayDelta(let overlay) = command,
-              case .guiWindowOverlayDelta(let dismissal) = clearCommand else {
-            Issue.record("Expected overlay deltas")
-            return
-        }
-        let row = GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 11, text: "word", spans: [])
-        let content = try GUIWindowContent(
-            windowId: 9, fullRefresh: true, contentEpoch: 42,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block, rowStoreMode: .resident,
-            rows: [row], selection: nil, searchMatches: [],
-            diagnosticUnderlines: [], documentHighlights: []
-        )
-        let shown = try #require(content.applyingOverlayDelta(overlay))
-        #expect(shown.documentHighlights == [GUIDocumentHighlight(startRow: 0, startCol: 0, endRow: 0, endCol: 3, kind: .hover)])
-        #expect(shown.resourceWeight.overlays == content.resourceWeight.overlays + 1)
-        let hidden = try #require(shown.applyingOverlayDelta(dismissal))
-        #expect(hidden.documentHighlights.isEmpty)
-        #expect(hidden.resourceWeight == content.resourceWeight)
-        #expect(hidden.rows.first == row)
-    }
-
-    @Test("Overlay delta replaces the retained accessibility cursor")
-    func overlayDeltaUpdatesAccessibilityCursor() throws {
-        let row = GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 11, text: "a🙂b", spans: [])
-        let content = try GUIWindowContent(
-            windowId: 9, fullRefresh: true, contentEpoch: 42,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block,
-            rows: [row], selection: nil, searchMatches: [],
-            diagnosticUnderlines: [], documentHighlights: [],
-            accessibilityLabel: "buffer", accessibilityGeneration: 73,
-            accessibilityCursor: GUIAccessibilityCursor(row: 0, utf16: 0)
-        )
-        let delta = GUIWindowOverlayDelta(
-            windowId: 9, contentEpoch: 42, cursorVisible: true,
-            cursorRow: 0, cursorCol: 2, cursorShape: .beam,
-            cursorline: nil, accessibilityCursorUTF16: 3
-        )
-
-        let updated = try #require(content.applyingOverlayDelta(delta))
-        #expect(updated.accessibilityGeneration == 73)
-        #expect(updated.accessibilityCursor == GUIAccessibilityCursor(row: 0, utf16: 3))
-    }
-
     @Test("Decode cursor_visible flag from flags byte bit 1")
     func decodeCursorVisible() throws {
         // flags = 0x03: full_refresh (bit 0) + cursor_visible (bit 1)
@@ -781,100 +713,7 @@ struct WindowContentDecoderTests {
         #expect(geometry.gutterMetrics.lineNumberWidth == 2)
         #expect(geometry.gutterMetrics.signColWidth == 3)
         #expect(geometry.hitRegions.map(\.kind) == [.text, .foldControl])
-        #expect(content.exactResourceWeight().arrayEntries == 2)
-    }
-
-    @Test("Cached window weight includes annotation bytes and pane hit regions")
-    func cachedExactWindowWeight() throws {
-        let row = GUIVisualRow(
-            kind: .normal, rowId: 1, bufLine: 0, contentHash: 1,
-            text: "row", spans: []
-        )
-        let geometry = resourceTestGeometry(hitRegionCount: 2)
-        let content = try GUIWindowContent(
-            windowId: 7, fullRefresh: true,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block,
-            rows: [row], selection: nil, searchMatches: [],
-            diagnosticUnderlines: [], documentHighlights: [],
-            lineAnnotations: [GUILineAnnotation(
-                row: 0, kind: .inlineText, fg: 0, bg: 0, text: "😀"
-            )],
-            paneGeometry: geometry
-        )
-
-        let expected = FrameResourceWeight(
-            ownedUTF8Bytes: 7, arrayEntries: 3, rows: 1,
-            overlays: 1, locatorEntries: 1
-        )
-        #expect(content.resourceWeight == expected)
-        #expect(content.exactResourceWeight() == expected)
-        #expect(content.exactResourceWeight() == content.resourceWeight)
-        let reported = content.reportingOperationCounters(.init())
-        #expect(reported.exactResourceWeight() == expected)
-        #expect(reported.renderIdentity == content.renderIdentity)
-    }
-
-    @Test("Full content rejects complete weight before row-store construction")
-    func fullContentRejectsBeforeStoreConstruction() {
-        let duplicate = GUIVisualRow(
-            kind: .normal, rowId: 1, bufLine: 0, contentHash: 1,
-            text: "x", spans: []
-        )
-        let limit = FrameResourceWeight(
-            commands: .max, ownedUTF8Bytes: .max, arrayEntries: 0,
-            rows: 2, spans: .max, overlays: .max,
-            spliceEntries: .max, locatorEntries: 2
-        )
-
-        #expect(throws: FrameResourceError.self) {
-            _ = try GUIWindowContent(
-                windowId: 7, fullRefresh: true,
-                cursorRow: 0, cursorCol: 0, cursorShape: .block,
-                rows: [duplicate, duplicate], selection: nil, searchMatches: [],
-                diagnosticUnderlines: [], documentHighlights: [],
-                paneGeometry: resourceTestGeometry(hitRegionCount: 1),
-                residentLimit: limit
-            )
-        }
-    }
-
-    @Test("Rows delta rejects complete resulting weight without changing prior content")
-    func rowsDeltaCompleteWeightRollback() throws {
-        let row = GUIVisualRow(
-            kind: .normal, rowId: 1, bufLine: 0, contentHash: 1,
-            text: "ok", spans: []
-        )
-        let content = try GUIWindowContent(
-            windowId: 7, fullRefresh: true, contentEpoch: 42,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block,
-            rows: [row], selection: nil, searchMatches: [],
-            diagnosticUnderlines: [], documentHighlights: []
-        )
-        let priorWeight = content.exactResourceWeight()
-        let limit = FrameResourceWeight(
-            commands: .max, ownedUTF8Bytes: 2, arrayEntries: .max,
-            rows: 1, spans: .max, overlays: .max,
-            spliceEntries: .max, locatorEntries: 1
-        )
-        let delta = GUIWindowRowsDelta(
-            windowId: 7, contentEpoch: 42, cursorVisible: true,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
-            rows: [.reference(rowId: 1, contentHash: 1)],
-            selection: nil, searchMatches: [], diagnosticUnderlines: [],
-            documentHighlights: [],
-            lineAnnotations: [GUILineAnnotation(
-                row: 0, kind: .inlineText, fg: 0, bg: 0, text: "overflow"
-            )],
-            paneGeometry: nil, cursorline: nil
-        )
-
-        if case .failure(.resourcePolicy) = content.applyingRowsDeltaChecked(
-            delta, residentLimit: limit
-        ) {} else {
-            Issue.record("Expected complete resulting window weight rejection")
-        }
-        #expect(content.rows == [row])
-        #expect(content.exactResourceWeight() == priorWeight)
+        #expect(content.resourceWeight.arrayEntries == 2)
     }
 
     @Test("Decode scroll presentation metadata")
@@ -1011,16 +850,6 @@ struct WindowContentDecoderTests {
         #expect(content.mingaCursor?.label == "Fix auth lookup")
         #expect(content.mingaCursors[1].label == "Add retry")
         #expect(content.mingaCursors[1].target == "open_minga_cursor:7:<0.1.0>:retry")
-
-        // Explicit 0x11 clear clears all cursors via delta.
-        let cleared = try #require(content.applyingRowsDelta(GUIWindowRowsDelta(
-            windowId: 7, contentEpoch: 0, cursorVisible: true, cursorRow: 0, cursorCol: 0,
-            cursorShape: .block, scrollLeft: 0, rows: [], selection: nil, searchMatches: [],
-            diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [],
-            paneGeometry: nil, cursorline: nil, mingaCursorUpdate: .clear
-        )))
-        #expect(cleared.mingaCursor == nil)
-        #expect(cleared.mingaCursors.isEmpty)
     }
 
     @Test("Decode all row types")
@@ -1413,341 +1242,6 @@ struct WindowContentDecoderTests {
         }
     }
 
-    @Test("Rows delta clears stale scroll presentation when payload is absent")
-    func rowsDeltaClearsStaleScrollPresentation() throws {
-        let retained = GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 11, text: "old", spans: [])
-        let replacement = GUIVisualRow(kind: .normal, rowId: 2, bufLine: 1, contentHash: 22, text: "new", spans: [])
-        let baseline = GUIScrollPresentation(windowId: 7, resetRequired: true, anchorTop: 10, anchorLeft: 2, anchorVisualRowOffset: 0, visibleStartLine: 10, visibleEndLine: 20, overscanStartLine: 9, overscanEndLine: 21, contentEpoch: 42, layoutGeneration: 11)
-
-        let content = try GUIWindowContent(windowId: 7, fullRefresh: true, contentEpoch: 42, cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: [retained], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], scrollPresentation: baseline)
-        let delta = GUIWindowRowsDelta(windowId: 7, contentEpoch: 42, cursorVisible: true, cursorRow: 1, cursorCol: 2, cursorShape: .beam, scrollLeft: 3, rows: [.reference(rowId: 1, contentHash: 11), .full(replacement)], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [], paneGeometry: nil, cursorline: nil)
-
-        guard let updated = content.applyingRowsDelta(delta) else {
-            Issue.record("Expected rows delta to apply")
-            return
-        }
-        #expect(updated.rows.map { $0.text } == ["old", "new"])
-        #expect(updated.scrollPresentation == nil)
-    }
-
-    @Test("Rows delta replaces scroll presentation when identity matches")
-    func rowsDeltaReplacesMatchingScrollPresentation() throws {
-        let retained = GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 11, text: "old", spans: [])
-        let replacement = GUIVisualRow(kind: .normal, rowId: 2, bufLine: 1, contentHash: 22, text: "new", spans: [])
-        let baseline = GUIScrollPresentation(windowId: 7, resetRequired: true, anchorTop: 10, anchorLeft: 2, anchorVisualRowOffset: 0, visibleStartLine: 10, visibleEndLine: 20, overscanStartLine: 9, overscanEndLine: 21, contentEpoch: 42, layoutGeneration: 11)
-        let next = GUIScrollPresentation(windowId: 7, resetRequired: false, anchorTop: 12, anchorLeft: 3, anchorVisualRowOffset: 1, visibleStartLine: 12, visibleEndLine: 22, overscanStartLine: 11, overscanEndLine: 23, contentEpoch: 42, layoutGeneration: 12)
-
-        let content = try GUIWindowContent(windowId: 7, fullRefresh: true, contentEpoch: 42, cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: [retained], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], scrollPresentation: baseline)
-        let delta = GUIWindowRowsDelta(windowId: 7, contentEpoch: 42, cursorVisible: true, cursorRow: 1, cursorCol: 2, cursorShape: .beam, scrollLeft: 3, rows: [.reference(rowId: 1, contentHash: 11), .full(replacement)], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [], paneGeometry: nil, cursorline: nil, scrollPresentation: next)
-
-        guard let updated = content.applyingRowsDelta(delta) else {
-            Issue.record("Expected rows delta to apply")
-            return
-        }
-        #expect(updated.rows.map { $0.text } == ["old", "new"])
-        #expect(updated.scrollPresentation == next)
-    }
-
-    @Test("Rows delta resolves retained refs and full replacement rows")
-    func rowsDeltaAppliesRefsAndFullRows() throws {
-        let retained = GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 11, text: "old", spans: [])
-        let replacement = GUIVisualRow(kind: .normal, rowId: 2, bufLine: 1, contentHash: 22, text: "new", spans: [])
-
-        let content = try GUIWindowContent(
-            windowId: 7,
-            fullRefresh: true,
-            contentEpoch: 42,
-            cursorRow: 0,
-            cursorCol: 0,
-            cursorShape: .block,
-            rows: [retained],
-            selection: nil,
-            searchMatches: [],
-            diagnosticUnderlines: [],
-            documentHighlights: [],
-            accessibilityLabel: "old label"
-        )
-
-        let delta = GUIWindowRowsDelta(
-            windowId: 7,
-            contentEpoch: 42,
-            cursorVisible: true,
-            cursorRow: 1,
-            cursorCol: 2,
-            cursorShape: .beam,
-            scrollLeft: 3,
-            rows: [.reference(rowId: 1, contentHash: 11), .full(replacement)],
-            selection: nil,
-            searchMatches: [],
-            diagnosticUnderlines: [],
-            documentHighlights: [],
-            lineAnnotations: [],
-            paneGeometry: nil,
-            cursorline: nil,
-            accessibilityLabel: "new label",
-            accessibilityGeneration: 73,
-            accessibilityCursor: GUIAccessibilityCursor(row: 1, utf16: 5),
-            accessibilitySelectionRanges: [
-                GUIAccessibilityRange(row: 1, startUTF16: 2, endUTF16: 4)
-            ]
-        )
-
-        guard let updated = content.applyingRowsDelta(delta) else {
-            Issue.record("Expected rows delta to apply")
-            return
-        }
-        #expect(updated.rows.map { $0.text } == ["old", "new"])
-        #expect(updated.cursorShape == CursorShape.beam)
-        #expect(updated.cursorRow == 1)
-        #expect(updated.scrollLeft == 3)
-        #expect(updated.accessibilityLabel == "new label")
-        #expect(updated.accessibilityGeneration == 73)
-        #expect(updated.accessibilityCursor == GUIAccessibilityCursor(row: 1, utf16: 5))
-        #expect(updated.accessibilitySelectionRanges == [
-            GUIAccessibilityRange(row: 1, startUTF16: 2, endUTF16: 4)
-        ])
-    }
-
-    @Test("Rows delta fails when a retained ref is missing")
-    func rowsDeltaMissingRefReturnsNil() throws {
-        let retained = GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 11, text: "old", spans: [])
-
-        let content = try GUIWindowContent(
-            windowId: 7,
-            fullRefresh: true,
-            contentEpoch: 42,
-            cursorRow: 0,
-            cursorCol: 0,
-            cursorShape: .block,
-            rows: [retained],
-            selection: nil,
-            searchMatches: [],
-            diagnosticUnderlines: [],
-            documentHighlights: []
-        )
-
-        let delta = GUIWindowRowsDelta(
-            windowId: 7,
-            contentEpoch: 42,
-            cursorVisible: true,
-            cursorRow: 0,
-            cursorCol: 0,
-            cursorShape: .block,
-            scrollLeft: 0,
-            rows: [.reference(rowId: 999, contentHash: 11)],
-            selection: nil,
-            searchMatches: [],
-            diagnosticUnderlines: [],
-            documentHighlights: [],
-            lineAnnotations: [],
-            paneGeometry: nil,
-            cursorline: nil
-        )
-
-        #expect(content.applyingRowsDelta(delta) == nil)
-    }
-
-    @Test("Rows delta supports front and middle deletion plus retained moves")
-    func rowsDeltaStructuralChanges() throws {
-        let a = GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 11, text: "A", spans: [])
-        let b = GUIVisualRow(kind: .normal, rowId: 2, bufLine: 1, contentHash: 22, text: "B", spans: [])
-        let c = GUIVisualRow(kind: .normal, rowId: 3, bufLine: 2, contentHash: 33, text: "C", spans: [])
-        let content = try GUIWindowContent(windowId: 7, fullRefresh: true, contentEpoch: 42,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: [a, b, c], selection: nil,
-            searchMatches: [], diagnosticUnderlines: [], documentHighlights: [])
-
-        let front = GUIWindowRowsDelta(windowId: 7, contentEpoch: 42, cursorVisible: true,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
-            rows: [.reference(rowId: 2, contentHash: 22), .reference(rowId: 3, contentHash: 33)],
-            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
-            lineAnnotations: [], paneGeometry: nil, cursorline: nil)
-        let frontResult = try content.applyingRowsDeltaChecked(front).get()
-        #expect(frontResult.rows.map(\.rowId) == [2, 3])
-
-        let middle = GUIWindowRowsDelta(windowId: 7, contentEpoch: 42, cursorVisible: true,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
-            rows: [.reference(rowId: 1, contentHash: 11), .reference(rowId: 3, contentHash: 33)],
-            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
-            lineAnnotations: [], paneGeometry: nil, cursorline: nil)
-        #expect(try content.applyingRowsDeltaChecked(middle).get().rows.map(\.rowId) == [1, 3])
-
-        let wrap = GUIVisualRow(kind: .wrapContinuation, rowId: 4, bufLine: 1, contentHash: 44, text: "wrap", spans: [])
-        let movable = try GUIWindowContent(windowId: 7, fullRefresh: true, contentEpoch: 42,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: [b, wrap], selection: nil,
-            searchMatches: [], diagnosticUnderlines: [], documentHighlights: [])
-        let move = GUIWindowRowsDelta(windowId: 7, contentEpoch: 42, cursorVisible: true,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
-            rows: [.reference(rowId: 4, contentHash: 44), .reference(rowId: 2, contentHash: 22)],
-            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
-            lineAnnotations: [], paneGeometry: nil, cursorline: nil)
-        #expect(try movable.applyingRowsDeltaChecked(move).get().rows.map(\.rowId) == [4, 2])
-    }
-
-    @Test("65,536 retained references validate without reset or chunk rewrite")
-    func rowsDeltaLargeNoOpReferences() throws {
-        let count = 65_536
-        var rows: [GUIVisualRow] = []
-        rows.reserveCapacity(count)
-        for index in 0..<count {
-            rows.append(GUIVisualRow(
-                kind: .normal, rowId: UInt64(index + 1), bufLine: UInt32(index),
-                contentHash: UInt32(index + 1), text: "row", spans: []
-            ))
-        }
-        let content = try GUIWindowContent(
-            windowId: 7, fullRefresh: true, contentEpoch: 42,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block,
-            rows: rows, selection: nil, searchMatches: [],
-            diagnosticUnderlines: [], documentHighlights: []
-        )
-        let references: [GUIWindowRowDeltaEntry] = rows.map {
-            GUIWindowRowDeltaEntry.reference(rowId: $0.rowId, contentHash: $0.contentHash)
-        }
-        let delta = GUIWindowRowsDelta(
-            windowId: 7, contentEpoch: 42, cursorVisible: true,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
-            rows: references,
-            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
-            lineAnnotations: [], paneGeometry: nil, cursorline: nil
-        )
-
-        let updated = try content.applyingRowsDeltaChecked(delta).get()
-        #expect(updated.rowStore.count == count)
-        #expect(updated.rowStoreOperationCounters.rowsVisited == count * 2)
-        #expect(updated.rowStoreOperationCounters.idsResolved == count)
-        #expect(updated.rowStoreOperationCounters.chunksTouched == 0)
-        #expect(updated.rowStoreOperationCounters.fullResets == 0)
-    }
-
-    @Test("large changed middle rewrites only bounded chunks")
-    func rowsDeltaLargeChangedMiddle() throws {
-        let count = 65_536
-        let middle = count / 2
-        var rows: [GUIVisualRow] = []
-        rows.reserveCapacity(count)
-        for index in 0..<count {
-            rows.append(GUIVisualRow(
-                kind: .normal, rowId: UInt64(index + 1), bufLine: UInt32(index),
-                contentHash: UInt32(index + 1), text: "row", spans: []
-            ))
-        }
-        let content = try GUIWindowContent(
-            windowId: 7, fullRefresh: true, contentEpoch: 42,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block,
-            rows: rows, selection: nil, searchMatches: [],
-            diagnosticUnderlines: [], documentHighlights: []
-        )
-        let replacement = GUIVisualRow(
-            kind: .normal, rowId: UInt64(count + 1), bufLine: UInt32(middle),
-            contentHash: UInt32(count + 1), text: "changed", spans: []
-        )
-        var entries = rows.map { GUIWindowRowDeltaEntry.reference(rowId: $0.rowId, contentHash: $0.contentHash) }
-        entries[middle] = GUIWindowRowDeltaEntry.full(replacement)
-        let delta = GUIWindowRowsDelta(
-            windowId: 7, contentEpoch: 42, cursorVisible: true,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
-            rows: entries, selection: nil, searchMatches: [], diagnosticUnderlines: [],
-            documentHighlights: [], lineAnnotations: [], paneGeometry: nil, cursorline: nil
-        )
-
-        let updated = try content.applyingRowsDeltaChecked(delta).get()
-        #expect(updated.rowStore.row(at: middle) == replacement)
-        #expect(updated.rowStoreOperationCounters.idsResolved == count - 1)
-        #expect(updated.rowStoreOperationCounters.chunksTouched <= 4)
-        #expect(updated.rowStoreOperationCounters.fullResets == 0)
-    }
-
-    @Test("Rows delta rejects duplicate final IDs and late missing refs atomically")
-    func rowsDeltaValidationRollback() throws {
-        let a = GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 11, text: "A", spans: [])
-        let b = GUIVisualRow(kind: .normal, rowId: 2, bufLine: 1, contentHash: 22, text: "B", spans: [])
-        let content = try GUIWindowContent(windowId: 7, fullRefresh: true, contentEpoch: 42,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: [a, b], selection: nil,
-            searchMatches: [], diagnosticUnderlines: [], documentHighlights: [])
-        let beforeRows = content.rows
-        let beforeCounters = content.rowStore.counters
-
-        func delta(_ rows: [GUIWindowRowDeltaEntry]) -> GUIWindowRowsDelta {
-            GUIWindowRowsDelta(windowId: 7, contentEpoch: 42, cursorVisible: true,
-                cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0, rows: rows,
-                selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
-                lineAnnotations: [], paneGeometry: nil, cursorline: nil)
-        }
-
-        if case .failure(.duplicateRowID(1)) = content.applyingRowsDeltaChecked(delta([
-            .reference(rowId: 1, contentHash: 11), .reference(rowId: 1, contentHash: 11)
-        ])) {} else { Issue.record("Expected duplicate final row identity rejection") }
-        if case .failure(.missingRowID(999)) = content.applyingRowsDeltaChecked(delta([
-            .reference(rowId: 1, contentHash: 11), .reference(rowId: 999, contentHash: 99)
-        ])) {} else { Issue.record("Expected late missing reference rejection") }
-        #expect(content.rows == beforeRows)
-        #expect(content.rowStore.counters == beforeCounters)
-    }
-
-    @Test("V11 row splices apply disjoint changes and keep one-row work document-size independent")
-    func applyBoundedRowSplices() throws {
-        let count = 65_536
-        var rows: [GUIVisualRow] = []
-        rows.reserveCapacity(count)
-        for index in 0..<count {
-            let rowID = UInt64(index + 1)
-            let bufferLine = UInt32(index)
-            let contentHash = UInt32(index + 1)
-            rows.append(GUIVisualRow(
-                kind: .normal, rowId: rowID, bufLine: bufferLine,
-                contentHash: contentHash, text: "row", spans: []
-            ))
-        }
-        let content = try GUIWindowContent(
-            windowId: 7, fullRefresh: true, contentEpoch: 42,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: rows,
-            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
-            accessibilityLabel: "old label"
-        )
-        let middle = count / 2
-        let front = GUIVisualRow(
-            kind: .normal, rowId: UInt64(count + 3), bufLine: 0,
-            contentHash: 999_000, text: "front", spans: []
-        )
-        let replacement = GUIVisualRow(
-            kind: .normal, rowId: UInt64(count + 1), bufLine: UInt32(middle),
-            contentHash: 999_001, text: "changed", spans: []
-        )
-        let tail = GUIVisualRow(
-            kind: .normal, rowId: UInt64(count + 2), bufLine: UInt32(count - 1),
-            contentHash: 999_002, text: "tail", spans: []
-        )
-        let delta = GUIWindowRowsDelta(
-            windowId: 7, contentEpoch: 42, cursorVisible: true,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
-            baseRowCount: UInt32(count), resultRowCount: UInt32(count),
-            rowSplices: [
-                GUIWindowRowSplice(startIndex: 0, deleteCount: 1,
-                                   insertEntries: [.full(front)]),
-                GUIWindowRowSplice(startIndex: UInt32(middle), deleteCount: 1,
-                                   insertEntries: [.full(replacement)]),
-                GUIWindowRowSplice(startIndex: UInt32(count - 1), deleteCount: 1,
-                                   insertEntries: [.full(tail)])
-            ],
-            selection: nil, searchMatches: [], diagnosticUnderlines: [],
-            documentHighlights: [], lineAnnotations: [], paneGeometry: nil, cursorline: nil,
-            accessibilityLabel: "new label"
-        )
-
-        let updated = try content.applyingRowsDeltaChecked(delta).get()
-        #expect(updated.rowStore.row(at: 0) == front)
-        #expect(updated.rowStore.row(at: middle) == replacement)
-        #expect(updated.rowStore.row(at: count - 1) == tail)
-        #expect(updated.accessibilityLabel == "new label")
-        #expect(updated.rowStoreOperationCounters.splices == 3)
-        #expect(updated.rowStoreOperationCounters.changedRowsValidated == 3)
-        #expect(updated.rowStoreOperationCounters.idsResolved == 0)
-        #expect(updated.rowStoreOperationCounters.rowsVisited < 3_000)
-        #expect(updated.rowStoreOperationCounters.chunksTouched <= 12)
-        #expect(updated.rowStoreOperationCounters.locatorNodesCopied < 40_000)
-        #expect(updated.rowStoreOperationCounters.fullResets == 0)
-    }
-
     @Test("Complete window with all sections decodes correctly")
     func decodeCompleteWindow() throws {
         var builder = WindowContentBuilder(windowId: 7, cursorRow: 1, cursorCol: 3, cursorShape: 1)
@@ -1836,73 +1330,10 @@ extension WindowContentDecoderTests {
             kind: .fileLabel, rect: GUICellRect(row: 1, col: 2, width: 40, height: 1), windowId: 7
         ))
 
-        let overlay = GUIWindowOverlayDelta(windowId: 7, contentEpoch: 42, cursorVisible: false,
-                                            cursorRow: 0, cursorCol: 0, cursorShape: .block, cursorline: nil)
-        #expect(content.applyingOverlayDelta(overlay)?.fileIdentity == identity)
-        #expect(content.applyingOverlayDelta(overlay)?.reviewSource == content.reviewSource)
         builder.fileIdentityPayload = nil
         #expect(try decodedContent(builder).fileIdentity == nil)
         builder.fileIdentityPayload = Data([0, 0, 1, 0xFF, 0, 0, 0, 0])
         #expect(throws: ProtocolDecodeError.self) { try decodedContent(builder) }
-    }
-
-    @Test("Viewport and row deltas retain omitted identity, replace it, and clear it explicitly", arguments: [false, true])
-    func fileIdentityDelta(splices: Bool) throws {
-        var builder = WindowContentBuilder(windowId: 7, contentEpoch: 42)
-        builder.fileIdentityPayload = WindowContentBuilder.fileIdentityPayload(
-            flags: 5, basename: "config.ex", directory: "api", qualifier: "api"
-        )
-        let path = "/project/Ω/config.ex"
-        var source = Data()
-        deltaAppendU32(&source, 2)
-        deltaAppendU32(&source, 3)
-        deltaAppendU16(&source, UInt16(path.utf8.count))
-        source.append(contentsOf: path.utf8)
-        builder.reviewSourcePayload = source
-        let base = try decodedContent(builder)
-        var header = Data()
-        deltaAppendU16(&header, 7)
-        deltaAppendU32(&header, 42)
-        header.append(0)
-        deltaAppendU16(&header, 0)
-        deltaAppendU16(&header, 0)
-        header.append(0)
-        deltaAppendU16(&header, 0)
-        let rows = Data(repeating: 0, count: splices ? 12 : 4)
-
-        func apply(_ payload: Data?, review: Data? = nil, to content: GUIWindowContent) throws -> GUIWindowContent {
-            var sections = [deltaSection(0x01, header), deltaSection(splices ? 0x0B : 0x02, rows)]
-            if let payload { sections.append(deltaSection(0x0E, payload)) }
-            if let review { sections.append(deltaSection(0x0F, review)) }
-            var packet = Data([splices ? OP_GUI_WINDOW_ROWS_DELTA : OP_GUI_WINDOW_VIEWPORT_DELTA, UInt8(sections.count)])
-            for section in sections { packet.append(section) }
-            let (command, bytes) = try decodeCommand(data: packet, offset: 0)
-            #expect(bytes == packet.count)
-            switch command {
-            case .guiWindowRowsDelta(let delta)?, .guiWindowViewportDelta(let delta)?:
-                return try content.applyingRowsDeltaChecked(delta).get()
-            default:
-                throw ProtocolDecodeError.malformed
-            }
-        }
-
-        #expect(try apply(nil, to: base).fileIdentity == base.fileIdentity)
-        #expect(try apply(nil, to: base).reviewSource == base.reviewSource)
-        let noSource = try apply(nil, review: Data(repeating: 0, count: 10), to: base)
-        #expect(noSource.reviewSource == nil)
-        #expect(noSource.fileIdentity == base.fileIdentity)
-        let replacement = try apply(WindowContentBuilder.fileIdentityPayload(
-            flags: 6, basename: "config.ex", directory: "web", qualifier: "web"
-        ), to: base)
-        #expect(replacement.fileIdentity == GUIFileIdentity(basename: "config.ex", directory: "web",
-                                                          qualifier: "web", isFocused: false, isModified: true, showsLabel: true))
-        let cleared = try apply(Data(repeating: 0, count: 7), to: replacement)
-        #expect(cleared.fileIdentity == nil)
-        #expect(cleared.reviewSource == base.reviewSource)
-        #expect(cleared.exactResourceWeight().ownedUTF8Bytes == path.utf8.count)
-        let noLabels = try apply(nil, review: Data(repeating: 0, count: 10), to: cleared)
-        #expect(noLabels.reviewSource == nil)
-        #expect(noLabels.exactResourceWeight().ownedUTF8Bytes == 0)
     }
 
     @Test("0x80 section 0x0D sets the hidden rows of an unwrapped resident store, before or after the header", arguments: [false, true])
@@ -1910,17 +1341,16 @@ extension WindowContentDecoderTests {
         var builder = foldedBuilder()
         builder.hiddenRowsFirst = sectionFirst
         let content = try decodedContent(builder)
-        #expect(content.rowStore.mode == .resident)
-        #expect(content.rowStore.count == 5)
+        #expect(content.rowStoreMode == .resident)
+        #expect(content.rows.count == 5)
         #expect(content.hiddenRows.storeRanges == [2..<4])
-        #expect(content.presentationRowCount == 3)
     }
 
     @Test("an absent 0x0D section means no hidden rows")
     func absentHiddenRowsMeansNone() throws {
         let content = try decodedContent(foldedBuilder(hidden: nil))
         #expect(content.hiddenRows == .empty)
-        #expect(content.presentationRowCount == 5)
+        #expect(content.rows.count == 5)
     }
 
     @Test("0x80 rejects a hidden-row list that breaks the wire rules", arguments: [
@@ -1952,15 +1382,6 @@ extension WindowContentDecoderTests {
     @Test("0x80 rejects hidden rows on a windowed or wrapped store, even an empty list", arguments: [UInt8(0x03), UInt8(0x0B)])
     func rejectsHiddenRowsOutsideUnwrappedResident(flags: UInt8) {
         #expect(throws: ProtocolDecodeError.self) { try decodedContent(foldedBuilder(flags: flags, hidden: [])) }
-    }
-
-    @Test("an unwrapped resident fold header must stand for its own line only, while a windowed one keeps its range")
-    func residentHeaderCountsOne() throws {
-        var builder = foldedBuilder(hidden: nil)
-        builder.rows = [.init(rowId: 1, bufLine: 0, text: "line 0"), .init(rowType: 1, rowId: 2, bufLine: 1, sourceLines: 3, text: "fold 1")]
-        #expect(throws: (any Error).self) { try decodedContent(builder) }
-        builder.flags = 0x03
-        #expect(try decodedContent(builder).rows[1].sourceLineCount == 3)
     }
 
     @Test("A2 carries section 0x0D into the delta, and A1 does too", arguments: [true, false])

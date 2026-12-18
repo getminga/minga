@@ -129,8 +129,30 @@ public final class MingaEditorSnapshot: @unchecked Sendable {
 
     /// The highlight spans of store row `index` of `windowID`.
     public func rowSpans(windowID: UInt16, index: Int) -> [RowSpan] {
-        guard let row = withRow(windowID: windowID, index: index, { view, _ in view }) else { return [] }
-        return list(row.spanCount, CMingaMacosCore.MingaRowSpan(), { minga_editor_snapshot_row_span(handle, windowID, index, $0, &$1) }, RowSpan.init)
+        guard let count = withRow(windowID: windowID, index: index, { view, _ in view.spanCount }) else { return [] }
+        return rowSpans(windowID: windowID, index: index, count: count)
+    }
+
+    /// Appends the headers of store rows `rows` of `windowID` to `headers`, read in one call; a row past the store's end has none.
+    func appendRowHeaders(windowID: UInt16, rows: Range<Int>, to headers: inout [MingaPresentedRowHeader]) {
+        guard rows.lowerBound >= 0, !rows.isEmpty else { return }
+        let count = rows.count
+        var raw = [CMingaMacosCore.MingaRowHeader](repeating: .init(), count: count)
+        let written = raw.withUnsafeMutableBufferPointer { minga_editor_snapshot_row_headers(handle, windowID, rows.lowerBound, $0.baseAddress, count) }
+        for (offset, header) in raw.prefix(written).enumerated() {
+            headers.append(MingaPresentedRowHeader(
+                storeIndex: rows.lowerBound + offset, line: UInt32(clamping: header.line), rowID: header.row_id,
+                contentHash: header.content_hash, rowType: header.row_type, sourceLines: header.source_lines
+            ))
+        }
+    }
+
+    /// The `count` highlight spans of store row `index` of `windowID`, read in one call; `count` is the row's `spanCount`.
+    func rowSpans(windowID: UInt16, index: Int, count: Int) -> [RowSpan] {
+        guard count > 0, index >= 0 else { return [] }
+        var raw = [CMingaMacosCore.MingaRowSpan](repeating: .init(), count: count)
+        let written = raw.withUnsafeMutableBufferPointer { minga_editor_snapshot_row_spans(handle, windowID, index, $0.baseAddress, count) }
+        return raw.prefix(written).map(RowSpan.init)
     }
 
     /// The inline objects of store row `index` of `windowID`.
@@ -226,16 +248,32 @@ public final class MingaEditorSnapshot: @unchecked Sendable {
         return MingaPaneChrome(raw, accessibilityRanges: ranges, taskCursors: cursors)
     }
 
-    /// `windowID`'s committed gutter with its marks, or `nil` when the window has none.
+    /// `windowID`'s committed gutter, or `nil` when the window has none. Its marks are read apart, with `overviewMarks(windowID:)` and `reviewMarks(windowID:)`, so a reader that kept them by id reads nothing more.
     public func gutter(windowID: UInt16) -> MingaEditorGutter? {
-        guard let raw = read(CMingaMacosCore.MingaEditorGutter(), { minga_editor_snapshot_gutter(handle, windowID, &$0) }) else { return nil }
-        let overview = list(raw.overview_mark_count, CMingaMacosCore.MingaOverviewMark(), { minga_editor_snapshot_overview_mark(handle, windowID, $0, &$1) }) {
-            MingaOverviewMark(line: $0.line, severity: $0.severity)
+        read(CMingaMacosCore.MingaEditorGutter(), { minga_editor_snapshot_gutter(handle, windowID, &$0) }).map(MingaEditorGutter.init)
+    }
+
+    /// `windowID`'s diagnostic overview marks, ascending by line, read in one call.
+    public func overviewMarks(windowID: UInt16) -> [MingaOverviewMark] {
+        guard let count = gutter(windowID: windowID)?.overviewMarkCount, count > 0 else { return [] }
+        // A document's thousands of diagnostics are copied once, from the core's buffer into the marks.
+        return withUnsafeTemporaryAllocation(of: CMingaMacosCore.MingaOverviewMark.self, capacity: count) { raw in
+            let written = minga_editor_snapshot_overview_marks(handle, windowID, raw.baseAddress, count)
+            return Array(unsafeUninitializedCapacity: written) { marks, made in
+                for index in 0..<written {
+                    (marks.baseAddress! + index).initialize(to: MingaOverviewMark(line: raw[index].line, severity: raw[index].severity))
+                }
+                made = written
+            }
         }
-        let review = list(raw.review_mark_count, CMingaMacosCore.MingaReviewMark(), { minga_editor_snapshot_review_mark(handle, windowID, $0, &$1) }) {
-            MingaReviewMark(rowID: $0.row_id, kind: $0.kind)
-        }
-        return MingaEditorGutter(raw, overviewMarks: overview, reviewMarks: review)
+    }
+
+    /// `windowID`'s review marks, in the order sent, read in one call.
+    public func reviewMarks(windowID: UInt16) -> [MingaReviewMark] {
+        guard let count = gutter(windowID: windowID)?.reviewMarkCount, count > 0 else { return [] }
+        var raw = [CMingaMacosCore.MingaReviewMark](repeating: .init(), count: count)
+        let written = raw.withUnsafeMutableBufferPointer { minga_editor_snapshot_review_marks(handle, windowID, $0.baseAddress, count) }
+        return raw.prefix(written).map { MingaReviewMark(rowID: $0.row_id, kind: $0.kind) }
     }
 
     /// The gutter entry `windowID`'s gutter holds for source line `line`: a resident gutter's exception to its defaults, or a dense gutter's first entry for the line.
@@ -712,11 +750,15 @@ public struct MingaEditorGutter: Sendable, Equatable {
     public let resident: (contentEpoch: UInt32, lineCount: UInt32)?
     public let cursorDiagnostic: String?
     public let overviewRevision: UInt64?
-    public let overviewMarks: [MingaOverviewMark]
-    public let reviewMarks: [MingaReviewMark]
+    public let overviewMarkCount: Int
+    /// The identity of the committed overview marks: two gutters read from snapshots alive at the same time have the same id exactly when they share the marks, as a retain or a frame that sent no gutter keeps them. Compare it only against a gutter whose snapshot is still alive.
+    public let overviewMarksID: UInt
+    public let reviewMarkCount: Int
+    /// The identity of the committed review marks, compared as `overviewMarksID` is.
+    public let reviewMarksID: UInt
     public let hasAuthorship: Bool
 
-    init(_ raw: CMingaMacosCore.MingaEditorGutter, overviewMarks: [MingaOverviewMark], reviewMarks: [MingaReviewMark]) {
+    init(_ raw: CMingaMacosCore.MingaEditorGutter) {
         contentRow = raw.content_row
         contentCol = raw.content_col
         contentHeight = raw.content_height
@@ -731,8 +773,10 @@ public struct MingaEditorGutter: Sendable, Equatable {
         resident = raw.is_resident ? (raw.resident_content_epoch, raw.resident_line_count) : nil
         cursorDiagnostic = raw.has_cursor_diagnostic ? MingaText.display(raw.cursor_diagnostic) : nil
         overviewRevision = raw.has_overview ? raw.overview_revision : nil
-        self.overviewMarks = overviewMarks
-        self.reviewMarks = reviewMarks
+        overviewMarkCount = raw.overview_mark_count
+        overviewMarksID = UInt(raw.overview_marks_id)
+        reviewMarkCount = raw.review_mark_count
+        reviewMarksID = UInt(raw.review_marks_id)
         hasAuthorship = raw.has_authorship
     }
 
@@ -744,7 +788,8 @@ public struct MingaEditorGutter: Sendable, Equatable {
             && lhs.signColWidth == rhs.signColWidth && lhs.entryCount == rhs.entryCount && lhs.denseEntryCount == rhs.denseEntryCount
             && lhs.resident?.contentEpoch == rhs.resident?.contentEpoch && lhs.resident?.lineCount == rhs.resident?.lineCount
             && lhs.cursorDiagnostic == rhs.cursorDiagnostic && lhs.overviewRevision == rhs.overviewRevision
-            && lhs.overviewMarks == rhs.overviewMarks && lhs.reviewMarks == rhs.reviewMarks
+            && lhs.overviewMarkCount == rhs.overviewMarkCount && lhs.overviewMarksID == rhs.overviewMarksID
+            && lhs.reviewMarkCount == rhs.reviewMarkCount && lhs.reviewMarksID == rhs.reviewMarksID
             && lhs.hasAuthorship == rhs.hasAuthorship
     }
 }
