@@ -5121,6 +5121,8 @@ extension SwiftRustDifferentialTests {
         #expect(UInt64(chat.paneLabel) == UInt64(paneLabel), "\(label) pane label")
         expectText(chat.modelPill, object(expected["ModelPill"])?["Label"], "\(label) model pill")
         expectText(chat.stopKeyHint, object(expected["StopKeyHint"])?["Key"], "\(label) stop key hint")
+        expectText(chat.replyReviewKey, object(expected["ReplyChrome"])?["ReviewKey"], "\(label) review key")
+        #expect(UInt64(chat.sessionStartedAtUnixMs) == (object(expected["ReplyChrome"]).map { number($0["SessionStartedAtUnixMs"]) } ?? 0), "\(label) clock anchor")
         if let target = object(expected["PaneTarget"]) {
             #expect(chrome.agentPaneTarget.map { [UInt64($0.windowID), $0.generation] }
                 == [number(target["WindowID"]), number(target["Generation"])], "\(label) pane target")
@@ -5218,7 +5220,7 @@ extension SwiftRustDifferentialTests {
         #expect(first.chat.model == "first" && resent.chat.visible)
     }
 
-    @Test("Suite 3k: the core holds chat text that is not UTF-8 as sent and never refuses the frame; display text shows U+FFFD, identities read as empty, and the last stop key hint wins")
+    @Test("Suite 3k: the core holds chat text that is not UTF-8 as sent and never refuses the frame; display text shows U+FFFD, identities read as empty, and the last stop key hint wins; the reply chrome holds its clock anchor and Review shortcut")
     func agentChatTextThatIsNotUTF8() throws {
         let bad = Self.shellInvalid
         let shown = Self.shellInvalidShown
@@ -5253,6 +5255,7 @@ extension SwiftRustDifferentialTests {
             (0x17, string16(bad)),
             (0x1A, string16(Data("Esc".utf8))),
             (0x1A, string16(bad)),
+            (0x19, Data([0, 0, 0x01, 0xA3, 0x18, 0x5C, 0x50, 0x00]) + string16(bad)),
         ]
         var command = Data([OP_GUI_AGENT_CHAT, UInt8(sections.count)])
         for (id, payload) in sections {
@@ -5266,8 +5269,9 @@ extension SwiftRustDifferentialTests {
         #expect(status.ok && status.framesCommitted == 1 && status.framesRejected == 0, "chat text that is not UTF-8 commits")
         let chat = rust.conversationSnapshot().chat
         #expect(chat.visible)
-        #expect([chat.model, chat.prompt, chat.title, chat.pendingModelChange, chat.modelPill, chat.stopKeyHint]
-            == Array(repeating: shown, count: 6), "display text shows U+FFFD")
+        #expect([chat.model, chat.prompt, chat.title, chat.pendingModelChange, chat.modelPill, chat.stopKeyHint, chat.replyReviewKey]
+            == Array(repeating: shown, count: 7), "display text shows U+FFFD")
+        #expect(chat.sessionStartedAtUnixMs == 1_800_000_000_000, "the reply chrome's clock anchor is held as sent")
         #expect(chat.thinkingLevel == "", "the thinking level is an identity and reads as empty")
         #expect(chat.contextUsage == MingaAgentChatPair(first: shown, second: shown))
         #expect(chat.thinkingOptions == [MingaAgentChatPair(first: "", second: shown)], "an option's level reads as empty and its label shows U+FFFD")

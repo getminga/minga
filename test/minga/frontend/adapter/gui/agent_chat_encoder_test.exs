@@ -271,6 +271,24 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(encode(working), 0x1A) == nil
     end
 
+    test "the reply chrome section carries the clock anchor and the review key, and is omitted with neither" do
+      chat = %AgentChat{visible?: true, status: :thinking}
+
+      assert section!(
+               encode(%{
+                 chat
+                 | session_started_at_unix_ms: 1_800_000_000_000,
+                   reply_review_key: "SPC c r"
+               }),
+               0x19
+             ) == <<1_800_000_000_000::64, byte_size("SPC c r")::16, "SPC c r">>
+
+      assert section!(encode(%{chat | reply_review_key: "SPC c r"}), 0x19) ==
+               <<0::64, byte_size("SPC c r")::16, "SPC c r">>
+
+      assert section!(encode(chat), 0x19) == nil
+    end
+
     test "draft attachment section carries the count and offer, and is omitted with neither" do
       for {count, offer} <- [{2, 90_000_000_000}, {0, 90_000_000_001}] do
         chat = %AgentChat{

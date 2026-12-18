@@ -44,6 +44,10 @@ pub struct MingaAgentChat {
     pub model_pill: MingaBytes,
     /// The Stop shortcut the current keyboard scope advertises, as sent; empty for none (section 0x1A).
     pub stop_key_hint: MingaBytes,
+    /// The live conversation split's clock anchor in Unix milliseconds; zero for none (section 0x19).
+    pub session_started_at_unix_ms: u64,
+    /// The active Review shortcut, as sent; empty for none (section 0x19).
+    pub reply_review_key: MingaBytes,
 }
 
 impl Default for MingaAgentChat {
@@ -70,6 +74,8 @@ impl Default for MingaAgentChat {
             pane_label: 0,
             model_pill: NO_BYTES,
             stop_key_hint: NO_BYTES,
+            session_started_at_unix_ms: 0,
+            reply_review_key: NO_BYTES,
         }
     }
 }
@@ -292,6 +298,8 @@ pub unsafe extern "C" fn minga_conversation_snapshot_chat(
                 },
                 model_pill: bytes(&chat.model_pill),
                 stop_key_hint: bytes(&chat.stop_key_hint),
+                session_started_at_unix_ms: chat.session_started_at_unix_ms,
+                reply_review_key: bytes(&chat.reply_review_key),
             })
         })
     }

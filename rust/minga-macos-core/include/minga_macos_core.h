@@ -1718,6 +1718,10 @@ typedef struct MingaAgentChat {
     MingaBytes model_pill;
     /** The Stop shortcut the keyboard scope advertises, as sent; empty for none. */
     MingaBytes stop_key_hint;
+    /** The live conversation split's clock anchor in Unix milliseconds; zero for none (section 0x19). */
+    uint64_t session_started_at_unix_ms;
+    /** The active Review shortcut, as sent; empty for none (section 0x19). */
+    MingaBytes reply_review_key;
 } MingaAgentChat;
 
 /** The prompt's completion popup; `kind` is 0 an `@` mention, 1 a slash command. */

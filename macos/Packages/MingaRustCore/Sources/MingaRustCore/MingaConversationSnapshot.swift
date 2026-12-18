@@ -51,7 +51,9 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
                 ? MingaAgentChatPair(usage, first: MingaText.display, second: MingaText.display) : nil,
             pendingModelChange: MingaText.display(raw.pending_model_change), thinkingOptions: thinkingOptions,
             paneLabel: raw.pane_label, modelPill: MingaText.display(raw.model_pill),
-            stopKeyHint: MingaText.display(raw.stop_key_hint)
+            stopKeyHint: MingaText.display(raw.stop_key_hint),
+            sessionStartedAtUnixMs: raw.session_started_at_unix_ms,
+            replyReviewKey: MingaText.display(raw.reply_review_key)
         )
     }
 
@@ -158,6 +160,10 @@ public struct MingaAgentChat: Sendable, Equatable {
     public let modelPill: String
     /// The Stop shortcut the keyboard scope advertises, empty for none. It names a shortcut only while `stopTarget` is set.
     public let stopKeyHint: String
+    /// The live conversation split's clock anchor in Unix milliseconds, 0 for none (section 0x19).
+    public let sessionStartedAtUnixMs: UInt64
+    /// The active Review shortcut, empty when no shortcut reaches Review (section 0x19). Display text: the shell shows it and never sends it back.
+    public let replyReviewKey: String
 
     /// The chat a fresh session starts with.
     static let hidden = MingaAgentChat(
@@ -165,7 +171,8 @@ public struct MingaAgentChat: Sendable, Equatable {
         promptCursorCol: 0, promptVimMode: 0, promptVisibleRows: 1, inputFocused: false, completion: nil,
         draftAttachmentCount: 0, draftAttachmentOffer: 0, question: nil, stopTarget: nil, promptPresentation: 0,
         queueTarget: nil, lifecycle: nil, composerHints: [], continueTarget: nil, title: "", contextUsage: nil,
-        pendingModelChange: "", thinkingOptions: [], paneLabel: 0, modelPill: "", stopKeyHint: ""
+        pendingModelChange: "", thinkingOptions: [], paneLabel: 0, modelPill: "", stopKeyHint: "",
+        sessionStartedAtUnixMs: 0, replyReviewKey: ""
     )
 }
 

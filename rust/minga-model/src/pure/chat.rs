@@ -60,6 +60,10 @@ pub struct Chat {
     pub model_pill: Vec<u8>,
     /// The last section 0x1A's key, held as sent: the Stop shortcut the current keyboard scope advertises. Absent or empty: none. It names a shortcut only while `stop_target` is set (`docs/GUI_PROTOCOL.md` 0xB9: draw it only when the conversation has an active Stop target and the scope advertises it).
     pub stop_key_hint: Vec<u8>,
+    /// The last section 0x19's clock anchor: the Unix milliseconds the live conversation split's elapsed time counts from. Absent or zero: none.
+    pub session_started_at_unix_ms: u64,
+    /// The last section 0x19's Review shortcut, held as sent. Absent or empty: no shortcut reaches Review.
+    pub reply_review_key: Vec<u8>,
 }
 
 impl Default for Chat {
@@ -94,6 +98,8 @@ impl Default for Chat {
             pane_label: None,
             model_pill: Vec::new(),
             stop_key_hint: Vec::new(),
+            session_started_at_unix_ms: 0,
+            reply_review_key: Vec::new(),
         }
     }
 }
@@ -158,6 +164,10 @@ fn read_section(chat: &mut Chat, section: &AgentChatSection) {
             chat.model_pill = pill.label.clone();
         }
         AgentChatSection::PaneTarget(_) => {}
+        AgentChatSection::ReplyChrome(reply) => {
+            chat.session_started_at_unix_ms = reply.session_started_at_unix_ms;
+            chat.reply_review_key = reply.review_key.clone();
+        }
         AgentChatSection::StopKeyHint(hint) => chat.stop_key_hint = hint.key.clone(),
     }
 }

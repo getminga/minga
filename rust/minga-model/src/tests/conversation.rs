@@ -8,7 +8,7 @@ use minga_reference::generate_conversation::{
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
     GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPendingModelChange,
-    GuiAgentChatStopKeyHint, GuiAgentChatThinkingOptions, ThinkingOption,
+    GuiAgentChatReplyChrome, GuiAgentChatStopKeyHint, GuiAgentChatThinkingOptions, ThinkingOption,
 };
 use minga_wire::hand::agent_conversation::{MessageBody, StyledLine, StyledRun, TranscriptMessage};
 use minga_wire::hand::gui_agent_chat::{
@@ -442,6 +442,54 @@ fn proto_107_to_109_chat_sections_hold_text_as_sent_and_pane_label() {
     assert!(chat.thinking_options.is_empty());
     assert_eq!(chat.pane_label, Some(true));
     assert_eq!(chat.model_pill, b"bad \xFE".to_vec());
+}
+
+/// The reply chrome (0x19) is held as sent: the clock anchor and the Review shortcut of the last section in a chat, a shortcut that is not UTF-8 never refuses the frame, and a chat without the section holds neither, so omitting it clears both (`docs/GUI_PROTOCOL.md` section 0x19).
+#[test]
+fn the_reply_chrome_is_held_as_sent_and_a_chat_without_it_clears_it() {
+    let mut model = model_with_transcript();
+    let reply = |started: u64, key: &[u8]| {
+        AgentChatSection::ReplyChrome(GuiAgentChatReplyChrome {
+            session_started_at_unix_ms: started,
+            review_key: key.to_vec(),
+        })
+    };
+    let held = |model: &Model| {
+        let chat = model.committed().conversation().chat();
+        (
+            chat.session_started_at_unix_ms,
+            chat.reply_review_key.clone(),
+        )
+    };
+    assert_eq!(held(&model), (0, Vec::new()));
+
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![chat_command(vec![
+                visible_header(1),
+                reply(1, b"SPC a r"),
+                reply(1_800_000_000_000, b"SPC c r"),
+            ])],
+        ),
+    ));
+    assert_eq!(held(&model), (1_800_000_000_000, b"SPC c r".to_vec()));
+
+    applied(apply(
+        &mut model,
+        &delta(
+            3,
+            vec![chat_command(vec![visible_header(1), reply(0, b"SPC \xFF")])],
+        ),
+    ));
+    assert_eq!(held(&model), (0, b"SPC \xFF".to_vec()));
+
+    applied(apply(
+        &mut model,
+        &delta(4, vec![chat_command(vec![visible_header(1)])]),
+    ));
+    assert_eq!(held(&model), (0, Vec::new()));
 }
 
 /// The stop key hint (0x1A) is held as sent, the last one in a chat wins, an empty one advertises none, and a hint that is not UTF-8 never refuses the frame. A chat without the section, or a hidden chat, holds none.

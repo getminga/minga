@@ -111,6 +111,8 @@ fn chat(chat: &Chat) -> neutral::Chat {
         pane_label: _,
         model_pill: _,
         stop_key_hint: _,
+        session_started_at_unix_ms: _,
+        reply_review_key: _,
     } = chat.clone();
     neutral::Chat {
         visible,

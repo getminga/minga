@@ -4180,9 +4180,9 @@ mod ffi_tests {
         frame
     }
 
-    /// Chat display text and the stop key hint that are not UTF-8 commit and are held as sent, so the shell can show U+FFFD; the core refuses no frame for them. The stop key hint is the last 0x1A in the chat.
+    /// Chat display text, the stop key hint and the Review shortcut that are not UTF-8 commit and are held as sent, so the shell can show U+FFFD; the core refuses no frame for them. The stop key hint is the last 0x1A in the chat, and the reply chrome the last 0x19 with its clock anchor.
     #[test]
-    fn ffi_chat_text_that_is_not_utf8_is_held_as_sent_with_the_stop_key_hint() {
+    fn ffi_chat_text_that_is_not_utf8_is_held_as_sent_with_the_stop_key_hint_and_reply_chrome() {
         // SAFETY: every pointer is valid for this test, and borrows are read before their snapshot is freed.
         unsafe {
             let text = |b: MingaBytes| {
@@ -4222,6 +4222,11 @@ mod ffi_tests {
                 (0x17, s16(bad)),
                 (0x1A, s16(b"Esc")),
                 (0x1A, s16(b"\xE2\x8C\x98\xFF")),
+                (0x19, {
+                    let mut reply = 1_800_000_000_000u64.to_be_bytes().to_vec();
+                    reply.extend(s16(b"SPC \xFF"));
+                    reply
+                }),
             ]);
             let handle = minga_core_new();
             let mut status = MingaFeedStatus::default();
@@ -4248,6 +4253,8 @@ mod ffi_tests {
             }
             assert_eq!(text(held.thinking_level), b"\xFFhigh".to_vec());
             assert_eq!(text(held.stop_key_hint), b"\xE2\x8C\x98\xFF".to_vec());
+            assert_eq!(held.session_started_at_unix_ms, 1_800_000_000_000);
+            assert_eq!(text(held.reply_review_key), b"SPC \xFF".to_vec());
             let mut candidate = MingaAgentChatCompletionCandidate::default();
             assert!(minga_conversation_snapshot_chat_completion_candidate(
                 snapshot,
@@ -4287,7 +4294,7 @@ mod ffi_tests {
             );
             minga_conversation_snapshot_free(snapshot);
 
-            // A chat without 0x1A advertises no Stop shortcut.
+            // A chat without 0x1A advertises no Stop shortcut, and one without 0x19 has no clock anchor and no Review shortcut.
             let packet = packet4(&delta_with(
                 2,
                 1,
@@ -4303,6 +4310,8 @@ mod ffi_tests {
             let snapshot = minga_core_conversation_snapshot(handle);
             assert!(minga_conversation_snapshot_chat(snapshot, &mut held));
             assert_eq!(held.stop_key_hint.len, 0);
+            assert_eq!(held.session_started_at_unix_ms, 0);
+            assert_eq!(held.reply_review_key.len, 0);
             minga_conversation_snapshot_free(snapshot);
             minga_core_free(handle);
         }

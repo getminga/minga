@@ -1759,6 +1759,7 @@ extension CommandDispatcher {
             state.setThinkingOptions(chat.thinkingOptions)
             state.setPaneLabel(chat.paneLabel)
             state.setPaneTarget(chat.paneTarget)
+            state.setReplyChrome(chat.replyChrome)
             state.setModelPill(chat.modelPill)
         } else {
             state.hide()
@@ -1809,6 +1810,7 @@ struct AgentChatProjection: Sendable {
     let thinkingOptions: [AgentThinkingOption]
     let paneLabel: AgentPaneLabel
     let paneTarget: AgentPaneTarget?
+    let replyChrome: AgentChatReplyChrome
     let modelPill: String
 
     /// The chat `conversation` holds, or nil while it is hidden. The pane target is the one `chrome` holds for the same command; a window id of 0 names none.
@@ -1837,6 +1839,10 @@ struct AgentChatProjection: Sendable {
             paneTarget: chrome?.agentPaneTarget.flatMap { target in
                 target.windowID > 0 ? AgentPaneTarget(windowID: target.windowID, generation: target.generation) : nil
             },
+            replyChrome: AgentChatReplyChrome(
+                sessionStartedAtUnixMs: chat.sessionStartedAtUnixMs == 0 ? nil : chat.sessionStartedAtUnixMs,
+                reviewKey: chat.replyReviewKey.isEmpty ? nil : chat.replyReviewKey
+            ),
             modelPill: chat.modelPill
         )
     }

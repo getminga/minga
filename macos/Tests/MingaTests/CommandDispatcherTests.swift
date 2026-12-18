@@ -1534,6 +1534,34 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.agentChatState.stopTarget == nil)
     }
 
+    @Test("The committed chat's reply chrome gives the clock anchor and the Review shortcut, and a chat without it clears both")
+    @MainActor func guiAgentChatReplyChromeComesFromTheCore() throws {
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        func reply(_ started: UInt64, _ key: String) -> Data {
+            var data = Data(withUnsafeBytes(of: started.bigEndian) { Array($0) })
+            CoreFrameHarness.appendU16(UInt16(key.utf8.count), to: &data)
+            data.append(contentsOf: Array(key.utf8))
+            return data
+        }
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            status: .thinking, extraSections: [(0x19, reply(1_800_000_000_000, "SPC c r"))]
+        ))
+        #expect(gui.agentChatState.sessionStartedAtUnixMs == 1_800_000_000_000)
+        #expect(gui.agentChatState.replyReviewKey == "SPC c r")
+
+        // A whole-window conversation sends no clock anchor but keeps the shortcut.
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            status: .thinking, extraSections: [(0x19, reply(0, "SPC c r"))]
+        ))
+        #expect(gui.agentChatState.sessionStartedAtUnixMs == nil)
+        #expect(gui.agentChatState.replyReviewKey == "SPC c r")
+
+        // Omitting the section clears both.
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(status: .thinking))
+        #expect(gui.agentChatState.sessionStartedAtUnixMs == nil)
+        #expect(gui.agentChatState.replyReviewKey == nil)
+    }
+
     @Test("guiAgentTranscript populates agentChatState messages")
     @MainActor func guiAgentTranscriptPopulatesMessages() throws {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
