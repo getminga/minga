@@ -131,7 +131,7 @@
 (*     BEAM: MingaEditor.Supervisor (:rest_for_one), BEAMProcessManager,   *)
 (*           Renderer.State.reserve_recovery_context                       *)
 (*     macOS TransportReconnect (ResetFrontendState with ConnectionOwned): CommandDispatcher.replaceConnection and a fresh MingaCore committed model, framer, outbound queue and effect queue for the new connection, with the one live MingaCoreSession reset or replaced. *)
-(*            After #5804 replaceConnection also gives the session a fresh Settled with a new token (MingaCore::replace_connection) and resyncs the reader's fork to it (FramePreparer.resync), and a preparation the old reader finishes afterwards cannot overwrite that fork (FramePreparer's generation fence, ResyncFencesPreparation). *)
+(*            After #5804 replaceConnection also gives the session a fresh Settled with a new token (MingaCore::replace_connection) and resyncs the reader's fork to it (FramePreparer.resync). FramePreparer's generation fence (ResyncFencesPreparation) keeps out a preparation that read the fork before the resync, but not one the old reader starts after it (RetiredReaderPrepares, point 9). The same applies to OutputBudgetExpires' transport kill. *)
 (***************************************************************************)
 \* macOS commit authority (#5802, Option A). This is what lets one ClientApply and one ClientAcknowledge step stand for the macOS code once the shared core decides commit.
 \* 1. The commit decision and the status come only from Model::handle_checked in the MingaCore session. The core settles alone: Swift passes it no verdict, so a frame commits exactly when Rust's validate and Chrome::stage accept it and the framer kept it within its resource limits. This is the behaviour the model already had, because every rejection it allows is one the core can reach by itself, and a Swift that always accepted changed no status.
@@ -145,8 +145,9 @@
 \* macOS prepare and install (#5804). The reader thread settles each packet ahead of time on a fork of the session's state, and the main thread installs the result; this is an optimistic step, so the model carries the fork (pFork), the prepared step (cPrep) and the token comparison (pForkTok, cPrep.cur) explicitly instead of folding them into ClientApply.
 \* 7. Settled::token names one exact state: every settlement, reset and replaced connection gives the state a token no state has had before. The model keeps only what the comparison needs, whether a token is the session's, the in-flight step's result, or neither, which is exact because a fresh token never equals a live one. TokenNamesState checks that equal tokens mean equal states.
 \* 8. ClientPrepare settles the delivery on the fork with SettleOn, the same function ClientApply uses on the session (both are Settled::settle), and the fork advances to the result. ClientInstall takes the prepared result only when the step's base is the session's token (InstallChecksBase). Any other step falls back to ClientApply on the session's own state and resyncs the fork to it. MainStepSettlesOnSession checks that either path leaves the session exactly where settling the delivery on the session's state would have, which is what lets ClientApply's properties speak for the macOS main thread.
-\* 9. Under the one-slot admission the reader prepares only after the main thread has finished the previous packet, so the fork is the session's state whenever a step is prepared (ReaderPreparesOnSession), and the token check never refuses a step the model can produce. The token check is the backstop for a preparation that outlives the state it started from: the old connection's reader can finish preparing after replaceConnection resynced the fork, and FramePreparer's generation fence (ResyncFencesPreparation) keeps that result out of the fork. With the fence removed, checks/prepared-resync-race-macos.cfg shows the token check alone still keeps MainStepSettlesOnSession, and bugs/prepared-install-skips-base-check.cfg shows that without either the session installs a state settled on the old connection.
+\* 9. Within one transport the reader prepares only after the main thread has finished the previous packet, so the fork is the session's state whenever a step is prepared, and the token check refuses nothing (StaleBaseNeedsReconnect). A replaced transport breaks that. ProtocolConnection.replacing stops the old reader and then resyncs the fork, but stop() only wakes the reader: one that has already read a packet body still calls prepare on the shared FramePreparer, reads the resynced fork and generation, and its result passes the generation fence (RetiredReaderPrepares). The fork then holds the fresh state plus an old-connection packet, and the new connection's next step is based on a token the session never had. The token check is what sends that step to the ordinary settle, so it is load-bearing across a reconnect. bugs/prepared-install-skips-base-check.cfg removes only the token check and the session installs that state. The generation fence still matters for a preparation that read the fork before the resync and finishes after it; checks/prepared-resync-race-macos.cfg removes the fence and shows the token check covers that case too.
 \* 10. Three parts of #5804 are abstracted. MingaCore::install also refuses while a delivery is waiting in the session; that queue is empty at every install, because a fallback settles the rest of its packet in the same turn, and a turn cut short by a retired or replaced connection drops every later packet of that connection (CommandDispatcher.dispatch(_:connectionID:)) and replace_connection clears the queue. Swift's own fallback when its prepared presentation's base is not the published one settles the same delivery on the same state, so it leaves the same session state as an install and only renames tokens; the model does not take it separately. A packet of several deliveries is prepared as a chain, each step on the one before it, and a fallback takes the rest of the packet, so it is the same as consecutive prepare and install pairs with the reader held back, as in point 3.
+\* 11. The connection-epoch filter is the dispatch boundary (DroppedAtDispatch, DispatchOn), not part of SettleOn, because Settled::settle has no notion of a connection. So the fork settles an old connection's frame like any other, and a packet dropped at dispatch leaves the fork holding the result prepared from it, which the token check again catches.
 
 \* Integration contract (#5720). Manager owns one Port-admitted identity
 \* and the last observed publication, independently of the Renderer lease.
@@ -268,11 +269,12 @@ VARIABLES
     ctlRetired,
     pFork,          \* macOS reader's fork of the session's Settled state (#5804)
     pForkTok,       \* Whose token the fork holds: "session", "prepared" (the in-flight step's result) or "other"
-    cPrep           \* The step the reader prepared for the item in cHeld or cSlot, or NoPrep
+    cPrep,          \* The step the reader prepared for the item in cHeld or cSlot, or NoPrep
+    pRetiring       \* An item a replaced connection's reader had read but not yet prepared, or NoItem
 
 aux == <<lifetime, timer, expiry, lost, ctlRetired>>
 
-prepVars == <<pFork, pForkTok, cPrep>>
+prepVars == <<pFork, pForkTok, cPrep, pRetiring>>
 
 vars == <<
     frontend, connEpochCounter, mConnEpoch, fConnEpoch,
@@ -617,10 +619,12 @@ TypeOK ==
        \/ /\ cPrep.kind = "prepared"
           /\ cPrep.cur \in BOOLEAN
           /\ cPrep.fk \in FaultKinds
+          /\ IsItem(cPrep.item)
           /\ IsSettled(cPrep.from)
           /\ IsSettled(cPrep.res.st)
           /\ (cPrep.res.ack = NoStatus \/ IsStatus(cPrep.res.ack))
           /\ cPrep.res.rs \in {"set", "clear", "preserve"}
+    /\ (pRetiring = NoItem \/ IsItem(pRetiring))
 
 -----------------------------------------------------------------------------
 (* Initial State                                                           *)
@@ -685,6 +689,7 @@ Init ==
     /\ pFork = InitialSettled(1)
     /\ pForkTok = "session"
     /\ cPrep = NoPrep
+    /\ pRetiring = NoItem
 
 -----------------------------------------------------------------------------
 (* Shared Recovery / Reset Primitives                                      *)
@@ -761,6 +766,21 @@ ResetFrontendState ==
     /\ fWindows' = {}
     /\ fResync' = FALSE
     /\ fFailedGen' = 0
+
+\* macOS (#5804) on a replaced connection: replace_connection gives the session a fresh Settled and token, replaceConnection resyncs the reader's fork to it, and the item in the slot goes with its connection.
+\* The old reader is only told to stop. If it had read an item's body but not prepared it, it still prepares it on the shared FramePreparer after the resync (pRetiring, RetiredReaderPrepares). Without the generation fence, a preparation it had already finished can also land on the fork after the resync.
+ReconnectPrep(newEp) ==
+    IF Prepares
+    THEN /\ cPrep' = IF ConnectionOwned \/ cPrep = NoPrep THEN NoPrep ELSE [cPrep EXCEPT !.cur = FALSE]
+         /\ pRetiring' = IF ConnectionOwned /\ cHeld # NoItem /\ cPrep = NoPrep THEN cHeld ELSE pRetiring
+         /\ \/ /\ pFork' = InitialSettled(newEp)
+               /\ pForkTok' = "session"
+            \/ /\ ~ResyncFencesPreparation
+               /\ cHeld # NoItem
+               /\ cPrep # NoPrep
+               /\ pFork' = cPrep.res.st
+               /\ pForkTok' = "other"
+    ELSE UNCHANGED prepVars
 
 -----------------------------------------------------------------------------
 (* Editor / BEAM Renderer & Frontend Manager Actions                       *)
@@ -919,7 +939,7 @@ OutputBudgetExpires ==
     /\ mReady
     /\ stallTime > 0
     /\ mCtl
-    /\ UNCHANGED <<timer, expiry, frontend, latestIid, mCtlWritten, faults, spuriousTimeouts, adaptations, prepVars>>
+    /\ UNCHANGED <<timer, expiry, frontend, latestIid, mCtlWritten, faults, spuriousTimeouts, adaptations>>
     /\ IF SlowReaderIsBackPressure
             THEN /\ stallTime' = stallTime - 1
                  /\ UNCHANGED <<connEpochCounter, mConnEpoch, mReady, mPendingProbe,
@@ -946,13 +966,14 @@ OutputBudgetExpires ==
                        /\ stallTime' = StallTicks
                        /\ fConnEpoch' = newEp
                        /\ ResetFrontendState
+                       /\ ReconnectPrep(newEp)
                        /\ IF ConnectionOwned
                           THEN /\ slotOwner' = "free"
                                /\ cHeld' = NoItem
                                /\ cSlot' = NoItem
                                /\ cPendingAck' = NoStatus
                                /\ cOut' = <<ReadyMsg(newEp)>>
-                          ELSE UNCHANGED <<slotOwner, cHeld, cSlot, cPendingAck, cOut, prepVars>>
+                          ELSE UNCHANGED <<slotOwner, cHeld, cSlot, cPendingAck, cOut>>
             ELSE /\ stallTime' = stallTime - 1
                  /\ UNCHANGED <<connEpochCounter, mConnEpoch, mReady, mPendingProbe,
                                 mMinAckGen, mAdmG, mAdmS, mAppG, mAppS, mRejG, mCur, mFlight, mCtl,
@@ -1100,11 +1121,9 @@ EqualSeqAllowed(item) == EqualSeqAllowedOn(SettledState, item)
 OlderGeneration(item) == OlderGenerationOn(SettledState, item)
 SeqRejected(item) == SeqRejectedOn(SettledState, item)
 
+\* Settled::settle has no notion of a connection: a frame of an expired epoch is filtered before it reaches the session (DispatchOn), not by the settle itself. So settling an old connection's frame on a fork settles it like any other frame.
 FrameOutcomeOn(st, item, faultKind) ==
-    IF item.connEpoch # st.ce
-    THEN \* Frame from an expired connection epoch dropped before apply
-         KeepOn(st)
-    ELSE IF OlderGenerationOn(st, item)
+    IF OlderGenerationOn(st, item)
     THEN \* Older generation dropped unanswered (Admission::Drop)
          KeepOn(st)
     ELSE IF SeqRejectedOn(st, item)
@@ -1141,11 +1160,18 @@ SettleOn(st, item, faultKind) ==
       [] item.kind = "control" -> KeepOn(st)
       [] OTHER -> FrameOutcomeOn(st, item, faultKind)
 
+\* A frame from an expired connection epoch is dropped before it reaches the session, with no status: on macOS CommandDispatcher.dispatch(_:connectionID:) drops a packet of a retired or replaced connection, and on GTK the connection's reader, slot and main loop go with it.
+DroppedAtDispatch(item) ==
+    item.kind = "frame" /\ item.connEpoch # fConnEpoch
+
+\* What the main thread's step does to the session: the dispatch filter, then the settle.
+DispatchOn(st, item, faultKind) ==
+    IF item.kind = "frame" /\ item.connEpoch # st.ce THEN KeepOn(st) ELSE SettleOn(st, item, faultKind)
+
 \* The environment faults an item can carry when settled on st. A fault is chosen where the item is settled: on the session for ClientApply, on the fork for ClientPrepare.
 FaultFitsOn(st, item, faultKind) ==
     \/ faultKind = "none"
     \/ /\ item.kind = "frame"
-       /\ item.connEpoch = st.ce
        /\ ~OlderGenerationOn(st, item)
        /\ ~SeqRejectedOn(st, item)
        /\ (faultKind = "kf_ref_miss" => item.kf)
@@ -1180,6 +1206,18 @@ TakeOutcome(r, item) ==
                        [] r.rs = "clear" -> 0
                        [] OTHER -> fFailedGen
 
+\* A replaced connection's reader prepares the item it had read (ProtocolReader.readPacket calls prepare after stop). It reads the fork and generation after the resync, so the generation fence lets its result through, and the fork now holds a state the session never takes. The old connection's handoff then drops its packet.
+RetiredReaderPrepares ==
+    /\ Prepares
+    /\ pRetiring # NoItem
+    /\ pFork' = SettleOn(pFork, pRetiring, "none").st
+    /\ pForkTok' = "other"
+    /\ pRetiring' = NoItem
+    /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
+                 rendererVars, readyVars, mMinAckGen, mCur, mCtl, mCtlWritten, pipeOpen, stallTime,
+                 toF, fToM, mToR, slotOwner, cHeld, cSlot, cPendingAck, cOut, cPrep,
+                 frontendStateVars, fResync, fFailedGen, faults, spuriousTimeouts, adaptations, aux>>
+
 \* Reader thread, holding admission: settle the item just read on the fork, and advance the fork to the state that left.
 ClientPrepare(faultKind) ==
     /\ Prepares
@@ -1188,32 +1226,37 @@ ClientPrepare(faultKind) ==
     /\ FaultFitsOn(pFork, cHeld, faultKind)
     /\ FaultBudget(faultKind)
     /\ LET r == SettleOn(pFork, cHeld, faultKind)
-       IN /\ cPrep' = [kind |-> "prepared", cur |-> pForkTok = "session", from |-> pFork, fk |-> faultKind, res |-> r]
+       IN /\ cPrep' = [kind |-> "prepared", item |-> cHeld, cur |-> pForkTok = "session", from |-> pFork, fk |-> faultKind, res |-> r]
           /\ pFork' = r.st
           /\ pForkTok' = "prepared"
+    /\ UNCHANGED pRetiring
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rendererVars, readyVars, mMinAckGen, mCur, mCtl, mCtlWritten, pipeOpen, stallTime,
                  toF, fToM, mToR, slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  frontendStateVars, fResync, fFailedGen, spuriousTimeouts, adaptations, aux>>
 
 \* Main thread: install the prepared step (MingaCore::install). The step's faults were counted where it was settled.
+\* A packet of an expired connection is dropped at dispatch before any install: the session is untouched, and the fork keeps the result the reader prepared from it, because nothing resyncs it.
 ClientInstall ==
     /\ Prepares
     /\ slotOwner = "slot"
     /\ cSlot # NoItem
     /\ cPendingAck = NoStatus
     /\ cPrep # NoPrep
-    /\ (InstallChecksBase => cPrep.cur)
+    /\ IF DroppedAtDispatch(cSlot)
+       THEN /\ TakeOutcome(KeepOn(SettledState), cSlot)
+            /\ pForkTok' = IF pForkTok = "prepared" THEN "other" ELSE pForkTok
+       ELSE /\ (InstallChecksBase => cPrep.cur)
+            /\ TakeOutcome(cPrep.res, cSlot)
+            /\ pForkTok' = IF pForkTok = "prepared" THEN "session" ELSE "other"
     /\ slotOwner' = "main"
     /\ cSlot' = NoItem
     /\ ctlRetired' = IF cSlot.kind = "control" THEN cSlot.serial ELSE ctlRetired
-    /\ TakeOutcome(cPrep.res, cSlot)
-    /\ pForkTok' = IF pForkTok = "prepared" THEN "session" ELSE "other"
     /\ cPrep' = NoPrep
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, latestIid,
                  rendererVars, readyVars, mMinAckGen,
                  mCur, mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
-                 cHeld, cOut, faults, spuriousTimeouts, adaptations, lifetime, timer, expiry, lost, pFork>>
+                 cHeld, cOut, faults, spuriousTimeouts, adaptations, lifetime, timer, expiry, lost, pFork, pRetiring>>
 
 \* Main thread: settle the item on the session's own state. On macOS after #5804 this is the fallback for a prepared step whose base is not the session's token, and it resyncs the fork to the state it leaves.
 ClientApply(faultKind) ==
@@ -1221,16 +1264,19 @@ ClientApply(faultKind) ==
     /\ cSlot # NoItem
     /\ cPendingAck = NoStatus
     /\ FaultFitsOn(SettledState, cSlot, faultKind)
+    /\ (faultKind # "none" => ~DroppedAtDispatch(cSlot))
     /\ FaultBudget(faultKind)
-    /\ LET r == SettleOn(SettledState, cSlot, faultKind)
+    /\ LET r == DispatchOn(SettledState, cSlot, faultKind)
        IN /\ TakeOutcome(r, cSlot)
           /\ IF Prepares
              THEN /\ cPrep # NoPrep
+                  /\ ~DroppedAtDispatch(cSlot)
                   /\ InstallChecksBase
                   /\ ~cPrep.cur
                   /\ pFork' = r.st
                   /\ pForkTok' = "session"
                   /\ cPrep' = NoPrep
+                  /\ UNCHANGED pRetiring
              ELSE UNCHANGED prepVars
     /\ slotOwner' = "main"
     /\ cSlot' = NoItem
@@ -1645,18 +1691,7 @@ TransportReconnect ==
              ELSE \* Broken shared-ownership: reader, slot, and writer queue outlive connection
                   /\ fToM' = <<ReadyMsg(newEp)>>
                   /\ UNCHANGED <<slotOwner, cHeld, cSlot, cPendingAck, cOut>>
-          \* macOS (#5804): replace_connection gives the session a fresh Settled and token, and replaceConnection resyncs the reader's fork to it.
-          \* The old reader may still be preparing the item it read; without the generation fence its result can land on the fork after the resync.
-          /\ IF Prepares
-             THEN /\ cPrep' = IF ConnectionOwned \/ cPrep = NoPrep THEN NoPrep ELSE [cPrep EXCEPT !.cur = FALSE]
-                  /\ \/ /\ pFork' = InitialSettled(newEp)
-                        /\ pForkTok' = "session"
-                     \/ /\ ~ResyncFencesPreparation
-                        /\ cHeld # NoItem
-                        /\ cPrep # NoPrep
-                        /\ pFork' = cPrep.res.st
-                        /\ pForkTok' = "other"
-             ELSE UNCHANGED prepVars
+          /\ ReconnectPrep(newEp)
     /\ UNCHANGED <<frontend, latestIid, mCtlWritten, spuriousTimeouts, adaptations, timer, expiry>>
 
 ConnectedManagerRestart ==
@@ -1726,6 +1761,7 @@ Next ==
     \/ ClientPrepare("ref_miss_2")
     \/ ClientPrepare("resource_policy_terminal")
     \/ ClientPrepare("resource_policy_adapted")
+    \/ RetiredReaderPrepares
     \/ ClientAcknowledge(TRUE)
     \/ RecordAdaptation
     \/ FrontendManualRetry
@@ -1803,9 +1839,16 @@ TokenNamesState ==
         /\ (pForkTok = "prepared" => (cPrep # NoPrep /\ pFork = cPrep.res.st))
         /\ ((cPrep # NoPrep /\ cPrep.cur) => cPrep.from = SettledState)
 
-\* Under the one-slot admission and the resync fence, every step the reader prepares is settled on the state the session holds when the main thread reaches it, so the fallback is never taken for a reason the model knows about (#5804 AC2).
-ReaderPreparesOnSession ==
-    (Prepares /\ cPrep # NoPrep) => cPrep.cur
+\* Under the one-slot admission, a step the reader prepares is settled on a state the session has left only after a transport was replaced, because a replaced connection's reader can still prepare on the shared fork after the resync. Within one transport the fallback is never taken for a reason the model knows about (#5804 AC2); across a reconnect the token check is what sends such a step to the ordinary settle.
+StaleBaseNeedsReconnect ==
+    (Prepares /\ cPrep # NoPrep /\ ~cPrep.cur) => lifetime.transport > 1
+
+\* The prepared step belongs to the item it travels with.
+PreparedStepIsHeldItem ==
+    Prepares =>
+        /\ ((cHeld # NoItem /\ cPrep # NoPrep) => cPrep.item = cHeld)
+        /\ (cSlot # NoItem => (cPrep # NoPrep /\ cPrep.item = cSlot))
+        /\ (cPrep # NoPrep => (cHeld # NoItem \/ cSlot # NoItem))
 
 AdmittedFrameAccountedFor(f) ==
     \/ ResultInTransit(f)
@@ -1824,8 +1867,8 @@ MainStepSettlesOnSession ==
     [][ (Prepares /\ slotOwner = "slot" /\ slotOwner' = "main")
         => \E fk \in FaultKinds :
               /\ FaultFitsOn(SettledState, cSlot, fk)
-              /\ SettledState' = SettleOn(SettledState, cSlot, fk).st
-              /\ cPendingAck' = SettleOn(SettledState, cSlot, fk).ack
+              /\ SettledState' = DispatchOn(SettledState, cSlot, fk).st
+              /\ cPendingAck' = DispatchOn(SettledState, cSlot, fk).ack
     ]_vars
 
 HandoffKeepsFrame ==
