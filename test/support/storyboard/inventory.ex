@@ -112,9 +112,9 @@ defmodule Minga.Test.Storyboard.Inventory do
   @spec exits(scenario()) :: [exit()]
   def exits(scenario), do: Map.get(scenario, "exits", [])
 
-  @doc "True when an exit is an escape: `esc`, `q`, a sequence starting with either, or `back = true`."
+  @doc "True when an exit is an escape: `esc`, `q`, a sequence starting with either, or `back = true`. `back = false` marks a sequence that starts with an escape and then acts, such as leaving the composer to answer a card."
   @spec back?(exit()) :: boolean()
-  def back?(%{"back" => true}), do: true
+  def back?(%{"back" => back}) when is_boolean(back), do: back
 
   def back?(exit) do
     key = exit |> Map.get("key", "") |> String.trim()

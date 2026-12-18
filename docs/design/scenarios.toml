@@ -54,7 +54,8 @@
 #                   scenarios it applies to and their checks prove it, and notes say where.
 #   exit fields     key, click, to, plus optional keyboard_only (reason), back
 #                   (true for an escape that is not esc or q, such as ⌃\ ⌃N in a
-#                   terminal or ⌘W on a window) and note.
+#                   terminal or ⌘W on a window; false for a sequence that starts with esc
+#                   or q and then acts, such as esc esc y to answer a card) and note.
 #
 # Journeys:
 #   start       launch, first run, open a project, quit
@@ -1900,7 +1901,7 @@ status = "designed"
 boards = { macos = "Chrome_Chat.dc.html" }
 reached_by = "Minga asks before changing retry.ex"
 exits = [
-  { key = "y", click = "Allow once", to = "minga.conversation.source_link" },
+  { key = "esc esc y", click = "Allow once", to = "minga.conversation.source_link", back = false },
   { key = "⌘.", click = "Stop", to = "minga.conversation.stopped", back = true },
 ]
 notes = "The real conditional edit is still waiting for approval. Its header shows the target filename and the exact number of lines added and removed, independently of how many lines the preview shows."

@@ -2368,9 +2368,11 @@ defmodule Minga.Test.Storyboard.Session do
         await_file_tree_scan!(ctx, state)
         await_picker_load!(ctx, state)
         mark = transcript_mark(state)
+        approval = approval_mark(state)
         state = press_step(session, state, key_step)
         state = await_parser_command!(ctx, state)
         state = if action_pending?(ctx), do: await_action!(ctx), else: state
+        state = await_answered_approval!(ctx, state, approval)
         await_sent_messages!(ctx, state, mark)
       end)
 
@@ -2462,6 +2464,58 @@ defmodule Minga.Test.Storyboard.Session do
     else
       _unchanged -> state
     end
+  end
+
+  # The conversation's own approval card, as the tool call a key can answer. An agent that asks from the Agents drawer keeps its approval on its task row, so it is not marked here.
+  @spec approval_mark(map()) :: {pid(), String.t()} | nil
+  defp approval_mark(state) do
+    case MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state).pending_approval do
+      %MingaEditor.Agent.PendingApproval{
+        session_pid: session,
+        approval: %{target: %{tool_call_id: id}}
+      } ->
+        {session, id}
+
+      _none ->
+        nil
+    end
+  end
+
+  # A key that answers the card lets the tool call run or refuses it. Either way the call ends, and the frame after the key shows how it ended, so the press waits for that.
+  @spec await_answered_approval!(EditorCase.editor_ctx(), map(), {pid(), String.t()} | nil) ::
+          map()
+  defp await_answered_approval!(_ctx, state, nil), do: state
+
+  defp await_answered_approval!(ctx, state, {session, id} = mark) do
+    # A key that only moves away, such as starting another conversation, leaves the Session still asking.
+    if approval_mark(state) == mark or still_asking?(session, id) do
+      state
+    else
+      EditorCase.wait_until(ctx, fn _state -> tool_call_ended?(session, id) end,
+        observe: [session],
+        message: "expected the tool call the key answered to end"
+      )
+    end
+  end
+
+  @spec still_asking?(pid(), String.t()) :: boolean()
+  defp still_asking?(session, id) do
+    match?(
+      %{pending_approval: %{target: %{tool_call_id: ^id}}},
+      MingaAgent.Session.editor_snapshot(session)
+    )
+  catch
+    :exit, _reason -> false
+  end
+
+  @spec tool_call_ended?(pid(), String.t()) :: boolean()
+  defp tool_call_ended?(session, id) do
+    Enum.any?(MingaAgent.Session.messages(session), fn
+      {:tool_call, %MingaAgent.ToolCall{id: ^id, status: status}} -> status != :running
+      _other -> false
+    end)
+  catch
+    :exit, _reason -> true
   end
 
   @spec shown_messages(map()) :: non_neg_integer()

@@ -44,8 +44,8 @@ def load(path):
 
 
 def is_back(exit_):
-    if exit_.get("back"):
-        return True
+    if "back" in exit_:
+        return bool(exit_["back"])
     key = exit_.get("key", "").strip()
     return key in BACK_KEYS or key.startswith("esc ") or key.startswith("q ")
 
