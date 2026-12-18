@@ -1,6 +1,6 @@
 //! The list drawers a frame leaves: diagnostics (`gui_diagnostics_drawer`, 0xB3), quickfix (`gui_quickfix_drawer`, 0xB5) and output (`gui_output_drawer`, 0xB4).
 //!
-//! Each drawer sends its rows once per offer and then only what changed, so a command with `replace_rows` 0 is applied to the drawer the chrome already holds, including one an earlier command in the same frame left. Diagnostics and quickfix keep their rows when the offer matches and ignore the command when it does not. The output drawer's rows are kept by [`super::OutputDrawer`], which the GTK frontend reads too; only its refusal lives here. These are the rules Swift's retired drawer states kept. The core refuses only rows whose ids break the order the protocol gives them.
+//! Each drawer sends its rows once per offer and then only what changed, so a command with `replace_rows` 0 is applied to the drawer the chrome already holds, including one an earlier command in the same frame left. Diagnostics and quickfix always take the command's offer and metadata, so offer 0 hides them and a new offer opens them; they keep their rows only when the offer matches and otherwise hold none. The output drawer's rows are kept by [`super::OutputDrawer`], which the GTK frontend reads too; only its refusal lives here. The core refuses only rows whose ids break the order the protocol gives them.
 
 use std::sync::Arc;
 
@@ -70,7 +70,7 @@ pub(super) fn check_output_drawer(drawer: &GuiOutputDrawer) -> Result<(), FrameR
     Ok(())
 }
 
-/// The diagnostics drawer `drawer` leaves on top of `current`: a replacement installs its rows; a metadata update of the held offer keeps the held rows, and one of another offer is ignored. No drawer held is the hidden drawer, offer 0 with no rows.
+/// The diagnostics drawer `drawer` leaves on top of `current`. The command always lands, so offer 0 hides the drawer and a new offer opens it whatever its replace flag (`docs/GUI_PROTOCOL.md`, 0xB3). A replacement installs its rows; otherwise the drawer keeps the rows it holds for the same offer, and has none for another offer. No drawer held is the hidden drawer, offer 0 with no rows.
 pub(super) fn stage_diagnostics_drawer(
     current: Option<&Arc<DiagnosticsDrawerChrome>>,
     drawer: &GuiDiagnosticsDrawer,
@@ -78,11 +78,9 @@ pub(super) fn stage_diagnostics_drawer(
     let rows = if drawer.replace_rows != 0 {
         Arc::new(drawer.rows.clone())
     } else {
-        let held_offer = current.map_or(0, |held| held.drawer.offer);
-        if drawer.offer != held_offer {
-            return current.cloned();
-        }
-        current.map_or_else(Arc::default, |held| Arc::clone(&held.rows))
+        current
+            .filter(|held| held.drawer.offer == drawer.offer)
+            .map_or_else(Arc::default, |held| Arc::clone(&held.rows))
     };
     Some(Arc::new(DiagnosticsDrawerChrome {
         drawer: drawer.clone_without_rows(),
@@ -98,11 +96,9 @@ pub(super) fn stage_quickfix_drawer(
     let rows = if drawer.replace_rows != 0 {
         Arc::new(drawer.rows.clone())
     } else {
-        let held_offer = current.map_or(0, |held| held.drawer.offer);
-        if drawer.offer != held_offer {
-            return current.cloned();
-        }
-        current.map_or_else(Arc::default, |held| Arc::clone(&held.rows))
+        current
+            .filter(|held| held.drawer.offer == drawer.offer)
+            .map_or_else(Arc::default, |held| Arc::clone(&held.rows))
     };
     Some(Arc::new(QuickfixDrawerChrome {
         drawer: drawer.clone_without_rows(),

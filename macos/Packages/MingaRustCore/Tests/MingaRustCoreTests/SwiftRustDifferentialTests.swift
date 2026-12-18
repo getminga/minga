@@ -4134,16 +4134,18 @@ extension SwiftRustDifferentialTests {
         #expect(!anchored.hasSameOutputDrawer(as: merged) && anchored.hasSameOutputDrawerRows(as: merged))
         #expect(anchored.outputDrawer?.anchorID == 5 && anchored.outputDrawer?.follow == false)
 
-        // A metadata update of another offer is ignored by diagnostics and quickfix; an output delta of another stream or filter hides the drawer.
+        // A metadata update of another offer lands on diagnostics and quickfix with no rows; an output delta of another stream or filter hides the drawer.
         #expect(delta(5, [Self.diagnosticsCmd(offer: 6), Self.quickfixCmd(offer: 10), Self.outputCmd(query: "PARSE", replace: 0, rows: [7])]).framesCommitted == 1)
         let mismatched = rust.chromeSnapshot()
-        #expect(mismatched.hasSameDiagnosticsDrawer(as: anchored) && mismatched.hasSameQuickfixDrawer(as: anchored))
+        #expect(mismatched.diagnosticsDrawer?.offer == 6 && mismatched.diagnosticsDrawerRows.isEmpty)
+        #expect(mismatched.quickfixDrawer?.offer == 10 && mismatched.quickfixDrawerRows.isEmpty)
         #expect(mismatched.outputDrawer == nil && mismatched.outputDrawerRows.isEmpty)
         #expect(!rust.chromeSummary.isOpen(.outputDrawer) && rust.chromeSummary.isOpen(.diagnosticsDrawer))
 
         // A replacement and the updates after it in one frame apply in wire order.
         #expect(delta(6, [
             Self.diagnosticsCmd(offer: 6, rows: [(2, 3)]), Self.diagnosticsCmd(offer: 6, selectedID: 2),
+            Self.quickfixCmd(offer: 9, rows: ["a", "b"]),
             Self.outputCmd(stream: 8, replace: 1, rows: [10, 11]), Self.outputCmd(stream: 8, replace: 0, firstRetained: 11, rows: [12]),
         ]).framesCommitted == 1)
         let sameFrame = rust.chromeSnapshot()

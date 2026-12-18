@@ -379,7 +379,7 @@ impl Chrome {
         same_arc(self.observatory.as_ref(), other.observatory.as_ref())
     }
 
-    /// Whether `self` and `other` hold the diagnostics drawer of the very command one frame sent. A metadata update of another offer, which is ignored, leaves it so.
+    /// Whether `self` and `other` hold the diagnostics drawer of the very command one frame sent.
     pub fn same_diagnostics_drawer_command(&self, other: &Chrome) -> bool {
         same_arc(
             self.diagnostics_drawer.as_ref(),
@@ -395,7 +395,7 @@ impl Chrome {
         )
     }
 
-    /// Whether `self` and `other` hold the quickfix drawer of the very command one frame sent. A metadata update of another offer, which is ignored, leaves it so.
+    /// Whether `self` and `other` hold the quickfix drawer of the very command one frame sent.
     pub fn same_quickfix_drawer_command(&self, other: &Chrome) -> bool {
         same_arc(
             self.quickfix_drawer.as_ref(),

@@ -4529,12 +4529,14 @@ mod drawers {
         assert_eq!(moved.diagnostics_drawer().unwrap().drawer.selected_id, 4);
         assert_eq!(diagnostic_ids(&moved), [1, 4]);
 
-        // A metadata update of another offer is ignored, as Swift's drawer state ignored it.
+        // A metadata update of another offer lands with no rows: the drawer keeps rows only for the same offer.
         let ignored = stage(&mut model, &moved, &delta(3, vec![diagnostics(6, 1, None)]))
             .unwrap()
             .chrome;
-        assert!(ignored.same_diagnostics_drawer_command(&moved));
+        assert!(!ignored.same_diagnostics_drawer_command(&moved));
         assert!(ignored.is_open(SurfaceKind::DiagnosticsDrawer));
+        assert_eq!(ignored.diagnostics_drawer().unwrap().drawer.offer, 6);
+        assert!(diagnostic_ids(&ignored).is_empty());
 
         // A replacement and a metadata update in one frame apply in wire order.
         let replaced = stage(
@@ -4566,16 +4568,21 @@ mod drawers {
         assert_eq!(hidden.diagnostics_drawer().unwrap().drawer.offer, 0);
         assert!(diagnostic_ids(&hidden).is_empty());
 
-        // A keyframe that sends none leaves none, and a metadata update then has no offer to land on.
-        let cleared = stage(
+        // A keyframe that sends none leaves none, and a metadata update then opens its offer with no rows.
+        let cleared = stage(&mut model, &hidden, &keyframe(6, vec![resident_window(1)]))
+            .unwrap()
+            .chrome;
+        assert!(cleared.diagnostics_drawer().is_none());
+        assert!(!cleared.is_open(SurfaceKind::DiagnosticsDrawer));
+        let reopened = stage(
             &mut model,
-            &hidden,
-            &keyframe(6, vec![resident_window(1), diagnostics(5, 1, None)]),
+            &cleared,
+            &keyframe(7, vec![resident_window(1), diagnostics(5, 1, None)]),
         )
         .unwrap()
         .chrome;
-        assert!(cleared.diagnostics_drawer().is_none());
-        assert!(!cleared.is_open(SurfaceKind::DiagnosticsDrawer));
+        assert!(reopened.is_open(SurfaceKind::DiagnosticsDrawer));
+        assert!(diagnostic_ids(&reopened).is_empty());
     }
 
     #[test]
@@ -4673,10 +4680,20 @@ mod drawers {
         assert_eq!(moved.quickfix_drawer().unwrap().drawer.selected_id, 2);
         assert_eq!(moved.quickfix_drawer().unwrap().rows.len(), 2);
 
-        let ignored = stage(&mut model, &moved, &delta(3, vec![quickfix(10, 1, None)]))
+        // A metadata update of another offer lands with no rows.
+        let other = stage(&mut model, &moved, &delta(3, vec![quickfix(10, 1, None)]))
             .unwrap()
             .chrome;
-        assert!(ignored.same_quickfix_drawer_command(&moved));
+        assert!(other.is_open(SurfaceKind::QuickfixDrawer));
+        assert_eq!(other.quickfix_drawer().unwrap().drawer.offer, 10);
+        assert!(other.quickfix_drawer().unwrap().rows.is_empty());
+        let ignored = stage(
+            &mut model,
+            &other,
+            &delta(4, vec![quickfix(9, 1, Some(&[b"a", b"b"]))]),
+        )
+        .unwrap()
+        .chrome;
 
         // Rows on a metadata update are ignored and a replace flag above 1 replaces: only Swift's retired decoder refused them.
         let Command::GuiQuickfixDrawer(mut on_update) = quickfix(9, 1, Some(&[b"z"])) else {
@@ -4686,7 +4703,7 @@ mod drawers {
         let updated = stage(
             &mut model,
             &ignored,
-            &delta(4, vec![Command::GuiQuickfixDrawer(on_update)]),
+            &delta(5, vec![Command::GuiQuickfixDrawer(on_update)]),
         )
         .unwrap()
         .chrome;
@@ -4698,7 +4715,7 @@ mod drawers {
         let replaced = stage(
             &mut model,
             &updated,
-            &delta(5, vec![Command::GuiQuickfixDrawer(flag)]),
+            &delta(6, vec![Command::GuiQuickfixDrawer(flag)]),
         )
         .unwrap()
         .chrome;
@@ -4707,12 +4724,139 @@ mod drawers {
         let cleared = stage(
             &mut model,
             &replaced,
-            &keyframe(6, vec![resident_window(1)]),
+            &keyframe(7, vec![resident_window(1)]),
         )
         .unwrap()
         .chrome;
         assert!(cleared.quickfix_drawer().is_none());
         assert!(!cleared.is_open(SurfaceKind::QuickfixDrawer));
+    }
+
+    /// The packet sequence `minga-gtk/tests/popups.rs` sends: a fresh offer with no replace flag opens the drawer, and the default command, offer 0 with no replace flag, hides the open drawer (`docs/GUI_PROTOCOL.md`, 0xB3 and 0xB5: an offer of zero hides the drawer).
+    #[test]
+    fn a_list_drawer_opens_on_a_fresh_offer_and_hides_on_offer_zero_whatever_the_replace_flag() {
+        let mut model = Model::new();
+        let base = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![resident_window(1)]),
+        )
+        .unwrap()
+        .chrome;
+        let opened = stage(
+            &mut model,
+            &base,
+            &delta(
+                2,
+                vec![
+                    Command::GuiTasksDrawer(GuiTasksDrawer::default()),
+                    Command::GuiDiagnosticsDrawer(GuiDiagnosticsDrawer {
+                        offer: 1,
+                        ..GuiDiagnosticsDrawer::default()
+                    }),
+                    Command::GuiQuickfixDrawer(GuiQuickfixDrawer {
+                        offer: 2,
+                        ..GuiQuickfixDrawer::default()
+                    }),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(opened.is_open(SurfaceKind::DiagnosticsDrawer));
+        assert!(opened.is_open(SurfaceKind::QuickfixDrawer));
+        assert!(diagnostic_ids(&opened).is_empty());
+        assert!(opened.quickfix_drawer().unwrap().rows.is_empty());
+
+        // Offer 0 with no replace flag hides a drawer that holds rows for a visible offer.
+        let filled = stage(
+            &mut model,
+            &opened,
+            &delta(
+                3,
+                vec![
+                    diagnostics(5, 1, Some(vec![1, 2])),
+                    quickfix(9, 1, Some(&[b"a"])),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(filled.is_open(SurfaceKind::DiagnosticsDrawer));
+        assert!(filled.is_open(SurfaceKind::QuickfixDrawer));
+        let hidden = stage(
+            &mut model,
+            &filled,
+            &delta(
+                4,
+                vec![
+                    Command::GuiDiagnosticsDrawer(GuiDiagnosticsDrawer::default()),
+                    Command::GuiQuickfixDrawer(GuiQuickfixDrawer::default()),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!hidden.is_open(SurfaceKind::DiagnosticsDrawer));
+        assert!(!hidden.is_open(SurfaceKind::QuickfixDrawer));
+        assert_eq!(hidden.diagnostics_drawer().unwrap().drawer.offer, 0);
+        assert_eq!(hidden.quickfix_drawer().unwrap().drawer.offer, 0);
+        assert!(diagnostic_ids(&hidden).is_empty());
+        assert!(hidden.quickfix_drawer().unwrap().rows.is_empty());
+    }
+
+    /// Offer 0 hides the open output drawer whatever its replace flag and stream instance (`docs/GUI_PROTOCOL.md`, 0xB4).
+    #[test]
+    fn the_output_drawer_hides_on_offer_zero_without_a_replace_flag() {
+        let mut model = Model::new();
+        let open = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    Command::GuiOutputDrawer(output(true, 1, &[1, 2])),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(open.is_open(SurfaceKind::OutputDrawer));
+        let hidden = stage(
+            &mut model,
+            &open,
+            &delta(
+                2,
+                vec![Command::GuiOutputDrawer(GuiOutputDrawer {
+                    offer: 0,
+                    ..output(false, 1, &[])
+                })],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!hidden.is_open(SurfaceKind::OutputDrawer));
+        assert!(hidden.output_drawer().is_none());
+        let reopened = stage(
+            &mut model,
+            &hidden,
+            &delta(3, vec![Command::GuiOutputDrawer(output(true, 1, &[1, 2]))]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(reopened.is_open(SurfaceKind::OutputDrawer));
+        let hidden_by_default = stage(
+            &mut model,
+            &reopened,
+            &delta(
+                4,
+                vec![Command::GuiOutputDrawer(GuiOutputDrawer::default())],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!hidden_by_default.is_open(SurfaceKind::OutputDrawer));
     }
 
     #[test]

@@ -119,7 +119,7 @@ struct CommandDispatcherRoutingTests {
         return (dispatcher, gui)
     }
 
-    @Test("Quickfix highlight can retain rows installed earlier in the same frame, and a stale list update is ignored")
+    @Test("Quickfix highlight can retain rows installed earlier in the same frame; another list opens with no rows, and offer 0 hides it")
     @MainActor func quickfixReplacementThenSelection() {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
         let rows = [
@@ -139,14 +139,19 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.quickfixDrawerState.drawer.currentID == 2)
         #expect(!gui.quickfixDrawerState.drawer.focused)
 
-        // A metadata update for another list keeps the shown one.
-        let shown = gui.quickfixDrawerState.drawer
-        let stale = Wire.QuickfixDrawer(offer: 9, focused: true, selectedID: 1, currentID: 1, title: "Quickfix 3", hints: [], rows: [])
-        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.quickfixDrawer(stale, replaceRows: false))
-        #expect(gui.quickfixDrawerState.drawer == shown)
+        // A metadata update for another list shows that list, with no rows: rows are kept only for the same offer.
+        let other = Wire.QuickfixDrawer(offer: 9, focused: true, selectedID: 1, currentID: 1, title: "Quickfix 3", hints: [], rows: [])
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.quickfixDrawer(other, replaceRows: false))
+        #expect(gui.quickfixDrawerState.drawer.offer == 9 && gui.quickfixDrawerState.drawer.title == "Quickfix 3")
+        #expect(gui.quickfixDrawerState.drawer.rows.isEmpty)
+
+        // Offer 0 hides the drawer even without a replace flag.
+        let hidden = Wire.QuickfixDrawer(offer: 0, focused: false, selectedID: 0, currentID: 0, title: "", hints: [], rows: [])
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.quickfixDrawer(hidden, replaceRows: false))
+        #expect(gui.quickfixDrawerState.drawer.offer == 0)
     }
 
-    @Test("Diagnostics selection can retain rows installed earlier in the same frame, and a stale offer update is ignored")
+    @Test("Diagnostics selection can retain rows installed earlier in the same frame, and another offer opens with no rows")
     @MainActor func diagnosticsReplacementThenSelection() {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
         let rows = [
@@ -165,19 +170,19 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.diagnosticsDrawerState.drawer.rows == rows)
         #expect(gui.diagnosticsDrawerState.drawer.selectedID == 28)
 
-        // A later frame's metadata update for the same offer keeps the rows; one for another offer is ignored.
+        // A later frame's metadata update for the same offer keeps the rows; one for another offer shows that offer with no rows.
         let unfocused = Wire.DiagnosticsDrawer(
             offer: 5, focused: false, selectedID: 27, title: "Diagnostics", hints: [], empty: nil, rows: []
         )
         harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(unfocused, replaceRows: false))
         #expect(gui.diagnosticsDrawerState.drawer.rows == rows)
         #expect(!gui.diagnosticsDrawerState.drawer.focused)
-        let shown = gui.diagnosticsDrawerState.drawer
-        let stale = Wire.DiagnosticsDrawer(
+        let other = Wire.DiagnosticsDrawer(
             offer: 6, focused: true, selectedID: 1, title: "Diagnostics", hints: [], empty: nil, rows: []
         )
-        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(stale, replaceRows: false))
-        #expect(gui.diagnosticsDrawerState.drawer == shown)
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(other, replaceRows: false))
+        #expect(gui.diagnosticsDrawerState.drawer.offer == 6 && gui.diagnosticsDrawerState.drawer.focused)
+        #expect(gui.diagnosticsDrawerState.drawer.rows.isEmpty)
 
         // A keyframe that sends no drawer hides it.
         harness.send(CoreFrameHarness.keyframe(frameSeq: 4), to: dispatcher)
