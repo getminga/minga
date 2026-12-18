@@ -467,7 +467,9 @@ package struct CommittedGutter: Sendable {
 /// One editor row as the renderer draws it: a core row read in place, or a slice of one clipped to the viewport.
 ///
 /// A core row keeps its bytes in the core snapshot; `text` decodes them only when read, which the renderer does only after the texture cache missed by row identity and content hash. A slice owns its decoded text.
-package struct RenderRow: Sendable {
+///
+/// It is an immutable reference, so the prepared rows a draw keeps and hands to every pass are shared rather than copied field by field.
+package final class RenderRow: Sendable {
     package let rowId: UInt64
     package let bufLine: UInt32
     package let kind: GUIVisualRow.Kind
@@ -490,7 +492,7 @@ package struct RenderRow: Sendable {
     package init(_ row: MingaWindowRow) {
         rowId = row.rowID
         bufLine = row.bufLine
-        kind = GUIVisualRow.Kind(rowType: GUIVisualRowType(rawValue: row.rowType) ?? .normal, sourceLines: UInt32(clamping: row.sourceLineCount)) ?? .normal
+        kind = Self.kind(rowType: row.rowType, sourceLines: UInt32(clamping: row.sourceLineCount))
         contentHash = row.contentHash
         spans = row.spanCount == 0 ? [] : row.spans.map {
             GUIHighlightSpan(startCol: $0.startCol, endCol: $0.endCol, fg: $0.fg, bg: $0.bg, attrs: $0.attrs, fontWeight: $0.fontWeight, fontId: $0.fontID)
@@ -504,8 +506,34 @@ package struct RenderRow: Sendable {
         storage = .core(row, DecodedText())
     }
 
+    private init(_ row: RenderRow, bufLine: UInt32) {
+        rowId = row.rowId
+        self.bufLine = bufLine
+        kind = row.kind
+        contentHash = row.contentHash
+        spans = row.spans
+        inlineObjects = row.inlineObjects
+        storage = row.storage
+    }
+
+    private static func kind(rowType: UInt8, sourceLines: UInt32) -> GUIVisualRow.Kind {
+        GUIVisualRow.Kind(rowType: GUIVisualRowType(rawValue: rowType) ?? .normal, sourceLines: sourceLines) ?? .normal
+    }
+
+    /// This row on source line `line`: the same rendering, which a splice above it moved.
+    package func placed(onLine line: UInt32) -> RenderRow { RenderRow(self, bufLine: line) }
+
+    /// Whether this row draws as a core row of wire type `rowType` standing for `sourceLines` source lines does, so a row with the same id and content hash can stand in for it.
+    package func draws(rowType: UInt8, sourceLines: UInt32) -> Bool {
+        switch (kind, Self.kind(rowType: rowType, sourceLines: sourceLines)) {
+        case (.normal, .normal), (.virtualLine, .virtualLine), (.block, .block), (.wrapContinuation, .wrapContinuation): true
+        case (.foldStart(let held), .foldStart(let read)): held == read
+        default: false
+        }
+    }
+
     /// A row the renderer holds as decoded text: a fixture, a preview or a clipped slice.
-    package init(_ row: GUIVisualRow) {
+    package convenience init(_ row: GUIVisualRow) {
         self.init(rowId: row.rowId, bufLine: row.bufLine, kind: row.kind, contentHash: row.contentHash, text: row.text,
                   spans: row.spans, inlineObjects: row.inlineObjects)
     }

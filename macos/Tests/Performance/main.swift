@@ -14,6 +14,8 @@ private let editIndex = fixtureRows / 2
 /// The shared Rust core holding the fixture window: the commit authority the app reads every frame from.
 private final class CoreFixture {
     var session = MingaCoreSession()
+    /// The rows the last draw prepared, which the renderer keeps across draws, so each edit is prepared as the app prepares it.
+    var preparedRows = PreparedRowCache()
     private var frameSeq: UInt32 = 0
     private var edited = false
 
@@ -156,13 +158,14 @@ private func decodeAndApply(_ fixture: CoreFixture, _ edit: (payload: Data, pack
     return CommittedWindow(projection: projection)
 }
 
-private func prepareVisibleCommands(_ window: CommittedWindow) -> RenderPreparationResult {
+private func prepareVisibleCommands(_ window: CommittedWindow, _ fixture: CoreFixture) -> RenderPreparationResult {
     RenderRowPreparation.prepare(
         window: window,
         fallbackVisibleRows: visibleRows,
         overscanRows: overscanRows,
         scrollLeft: Int(window.scrollLeft),
-        viewportCols: 160
+        viewportCols: 160,
+        cache: &fixture.preparedRows
     )
 }
 
@@ -200,7 +203,7 @@ private func percentile(_ samples: [Double], _ ratio: Double) -> Double {
 private func measureBatch(_ fixture: CoreFixture, sink: inout UInt64) throws -> RenderPerformanceMeasurement {
     for _ in 0..<warmupIterations {
         let window = try decodeAndApply(fixture, fixture.nextEditPacket())
-        _ = consumePreparedCommands(prepareVisibleCommands(window))
+        _ = consumePreparedCommands(prepareVisibleCommands(window, fixture))
     }
 
     var decodeSamples: [Double] = []
@@ -216,12 +219,12 @@ private func measureBatch(_ fixture: CoreFixture, sink: inout UInt64) throws -> 
         decodeSamples.append(try elapsedMs { window = try decodeAndApply(fixture, edit) })
         guard let window else { throw BenchmarkError.deltaRefused }
         preparationSamples.append(elapsedMs {
-            sink &+= consumePreparedCommands(prepareVisibleCommands(window))
+            sink &+= consumePreparedCommands(prepareVisibleCommands(window, fixture))
         })
         let combinedEdit = fixture.nextEditPacket()
         combinedSamples.append(try elapsedMs {
             let combinedWindow = try decodeAndApply(fixture, combinedEdit)
-            sink &+= consumePreparedCommands(prepareVisibleCommands(combinedWindow))
+            sink &+= consumePreparedCommands(prepareVisibleCommands(combinedWindow, fixture))
         })
     }
 

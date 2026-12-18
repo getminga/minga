@@ -133,6 +133,20 @@ public final class MingaEditorSnapshot: @unchecked Sendable {
         return rowSpans(windowID: windowID, index: index, count: count)
     }
 
+    /// Appends the headers of store rows `rows` of `windowID` to `headers`, read in one call; a row past the store's end has none.
+    func appendRowHeaders(windowID: UInt16, rows: Range<Int>, to headers: inout [MingaPresentedRowHeader]) {
+        guard rows.lowerBound >= 0, !rows.isEmpty else { return }
+        let count = rows.count
+        var raw = [CMingaMacosCore.MingaRowHeader](repeating: .init(), count: count)
+        let written = raw.withUnsafeMutableBufferPointer { minga_editor_snapshot_row_headers(handle, windowID, rows.lowerBound, $0.baseAddress, count) }
+        for (offset, header) in raw.prefix(written).enumerated() {
+            headers.append(MingaPresentedRowHeader(
+                storeIndex: rows.lowerBound + offset, line: UInt32(clamping: header.line), rowID: header.row_id,
+                contentHash: header.content_hash, rowType: header.row_type, sourceLines: header.source_lines
+            ))
+        }
+    }
+
     /// The `count` highlight spans of store row `index` of `windowID`, read in one call; `count` is the row's `spanCount`.
     func rowSpans(windowID: UInt16, index: Int, count: Int) -> [RowSpan] {
         guard count > 0, index >= 0 else { return [] }

@@ -2622,6 +2622,20 @@ bool minga_editor_snapshot_resolve_anchor(const MingaEditorSnapshot *snapshot, u
 /** Writes the source line store row `index` of `window_id` is on now: the line it was sent with in a windowed store, the first line of its group in a resident one. False for a row the store does not hold. Logarithmic in the row count. */
 bool minga_editor_snapshot_row_line(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint64_t index, uint64_t *out);
 
+/** One store row's header: what identifies its rendering, and the source line it is on now. */
+typedef struct MingaRowHeader {
+    uint64_t row_id;
+    /** The source line the row is on now, as `minga_editor_snapshot_row_line` reports it. */
+    uint64_t line;
+    uint32_t content_hash;
+    uint32_t source_lines;
+    /** 0=normal, 1=fold_start, 2=virtual, 3=block_decoration, 4=wrap_continuation. */
+    uint8_t row_type;
+} MingaRowHeader;
+
+/** Writes the headers of up to `capacity` store rows of `window_id`, from store index `start` on, into `out`, and returns how many it wrote, which is fewer at the end of the store. One call reads a run of rows without their text or spans: logarithmic in the row count to find the first, and constant for each row after it. */
+size_t minga_editor_snapshot_row_headers(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t start, MingaRowHeader *out, size_t capacity);
+
 /** The first store row of source line `line` in `window_id`, or the row count when no row has it; 0 for a window the snapshot does not hold. */
 uint64_t minga_editor_snapshot_first_row_of_line(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t line);
 

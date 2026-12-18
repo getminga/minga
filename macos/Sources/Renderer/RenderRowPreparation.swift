@@ -37,33 +37,47 @@ package struct RenderPreparationResult: Sendable {
     }
 }
 
-/// The rows one window drew last, each read from the core and clipped once, so a draw that shows the same committed rows at the same clip reads nothing from the core and decodes nothing.
+/// The rows one window drew last, each read from the core and clipped once, so a later draw reads from the core only what changed.
 ///
-/// It is keyed by the window's `rowsIdentity`, which a commit that leaves the rows alone (a cursor, overlay or viewport change) keeps, and by the clip; a row is kept by its store index, so a fold that is opening or closing, which presents the same rows with other hidden rows, keeps it too. Each draw keeps only the rows it drew, so it holds one viewport's rows and the snapshots they borrow from, however far a local scroll travels.
+/// A draw of the same committed rows (the window's `rowsIdentity`, which a commit that leaves the rows alone keeps) reads nothing from the core and decodes nothing. A draw after a commit that changed rows reads each shown row's header, one small read a row, and reads in full only a row whose id and content hash it does not hold, so an ordinary edit reads the edited row. A draw at another clip re-clips the rows it holds. Each draw keeps only the rows it drew, so the cache holds one viewport's rows, and the snapshots they borrow from, however far a local scroll travels.
 package struct PreparedRowCache {
-    fileprivate struct Key: Equatable {
-        let rowsIdentity: UUID
+    fileprivate struct Entry {
+        let storeIndex: Int
+        let row: RenderRow
         let clipStart: Int
         let clipWidth: Int
-    }
-
-    fileprivate struct Entry {
-        let row: RenderRow
         let slice: RenderRow
         let startUTF16: Int
         let utf16Count: Int
         let startColumn: Int
     }
 
-    fileprivate var key: Key?
-    fileprivate var entries: [Int: Entry] = [:]
-    /// Rows the last draw read from the core because it did not hold them.
+    fileprivate var rowsIdentity: UUID?
+    /// The rows the last draw drew, in visible order, so by ascending store index.
+    fileprivate var entries: [Entry] = []
+    /// Rows the last draw read in full from the core because it did not hold them.
     package fileprivate(set) var lastMisses = 0
+    /// Row headers the last draw read from the core to match the rows it held after a commit that changed rows.
+    package fileprivate(set) var lastHeaderReads = 0
 
     package init() {}
 
     /// Rows held for the next draw.
     package var count: Int { entries.count }
+}
+
+private extension PreparedRowCache.Entry {
+    /// This entry for the same row moved to source line `line`, as a splice above it moves it.
+    func placed(onLine line: UInt32) -> PreparedRowCache.Entry {
+        PreparedRowCache.Entry(storeIndex: storeIndex, row: row.placed(onLine: line), clipStart: clipStart, clipWidth: clipWidth,
+                               slice: slice.placed(onLine: line), startUTF16: startUTF16, utf16Count: utf16Count, startColumn: startColumn)
+    }
+
+    /// This entry for the same row at store index `index`, as a splice before it moves it.
+    func at(_ index: Int) -> PreparedRowCache.Entry {
+        index == storeIndex ? self : PreparedRowCache.Entry(storeIndex: index, row: row, clipStart: clipStart, clipWidth: clipWidth,
+                                                            slice: slice, startUTF16: startUTF16, utf16Count: utf16Count, startColumn: startColumn)
+    }
 }
 
 /// Selects and clips the rows a window draws. A row that fits the viewport whole is drawn from the core's bytes without decoding them; only a row that must be cut, or whose columns its bytes do not give, is decoded here.
@@ -104,54 +118,91 @@ package enum RenderRowPreparation {
         let localStart = Double(origin) + localOffsetRows
         let lower = Int(floor(localStart)) - overscan
         let upper = max(Int(ceil(localStart + Double(fallbackVisibleRows))) + overscan, lower)
-        let count = window.presentationRowCount
-        let first = min(max(lower, 0), count)
-        let last = min(max(upper, first), count)
+        let shown = window.projection.clampedVisibleRanks(lower..<upper)
+        let first = shown.lowerBound
         let clipStart = max(scrollLeft, 0)
         let clipWidth = max(viewportCols, 0)
-        let key = PreparedRowCache.Key(rowsIdentity: window.rowsIdentity, clipStart: clipStart, clipWidth: clipWidth)
-        let held = cache.key == key ? cache.entries : [:]
-        var kept: [Int: PreparedRowCache.Entry] = [:]
-        kept.reserveCapacity(last - first)
+        var kept: [PreparedRowCache.Entry] = []
+        kept.reserveCapacity(shown.count)
+        let held = cache.entries
         var misses = 0
+        var headerReads = 0
         var rows: [RenderRow] = []
         var commands: [PreparedRowCommand] = []
-        rows.reserveCapacity(last - first)
-        commands.reserveCapacity(last - first)
-        // The ranks map to store rows through the committed hidden rows alone; only a row the last draw did not draw is read from the core.
-        selection: for run in window.hiddenRows.storeRuns(showingVisibleRanks: first..<last) {
-            for storeIndex in run {
-                let entry: PreparedRowCache.Entry
-                if let hit = held[storeIndex] {
-                    entry = hit
-                } else {
-                    guard let coreRow = window.row(at: storeIndex) else { break selection }
-                    let row = RenderRow(coreRow)
-                    let slice = clipped(row: row, scrollLeft: clipStart, viewportCols: clipWidth, alignToGlyphStart: true)
-                    entry = PreparedRowCache.Entry(row: row, slice: slice.row, startUTF16: slice.startUTF16,
-                                                   utf16Count: slice.utf16Count, startColumn: slice.startColumn)
-                    misses += 1
+        rows.reserveCapacity(shown.count)
+        commands.reserveCapacity(shown.count)
+
+        func clippedEntry(_ row: RenderRow, storeIndex: Int) -> PreparedRowCache.Entry {
+            let slice = clipped(row: row, scrollLeft: clipStart, viewportCols: clipWidth, alignToGlyphStart: true)
+            return PreparedRowCache.Entry(storeIndex: storeIndex, row: row, clipStart: clipStart, clipWidth: clipWidth, slice: slice.row,
+                                          startUTF16: slice.startUTF16, utf16Count: slice.utf16Count, startColumn: slice.startColumn)
+        }
+        func append(_ held: PreparedRowCache.Entry, storeIndex: Int) {
+            let entry = held.clipStart == clipStart && held.clipWidth == clipWidth ? held.at(storeIndex) : clippedEntry(held.row, storeIndex: storeIndex)
+            kept.append(entry)
+            let index = rows.count
+            rows.append(entry.row)
+            commands.append(PreparedRowCommand(
+                rowIndex: UInt32(storeIndex),
+                composedUTF16Start: entry.startUTF16,
+                composedUTF16End: entry.startUTF16 + entry.utf16Count,
+                composedStartColumn: entry.startColumn,
+                displayRow: UInt16(clamping: index),
+                presentationRow: first + index - origin,
+                gutterBufferLine: entry.row.bufLine,
+                row: entry.slice
+            ))
+        }
+
+        if cache.rowsIdentity == window.rowsIdentity {
+            // The same committed rows: the ranks map to store rows through the hidden rows alone, the held rows are walked beside them in store order, and only a row the last draw did not draw is read.
+            var next = 0
+            for run in window.hiddenRows.storeRuns(showingVisibleRanks: shown) {
+                for storeIndex in run {
+                    while next < held.count, held[next].storeIndex < storeIndex { next += 1 }
+                    if next < held.count, held[next].storeIndex == storeIndex {
+                        append(held[next], storeIndex: storeIndex)
+                    } else {
+                        guard let coreRow = window.row(at: storeIndex) else { break }
+                        misses += 1
+                        append(clippedEntry(RenderRow(coreRow), storeIndex: storeIndex), storeIndex: storeIndex)
+                    }
                 }
-                kept[storeIndex] = entry
-                let index = rows.count
-                rows.append(entry.row)
-                commands.append(PreparedRowCommand(
-                    rowIndex: UInt32(storeIndex),
-                    composedUTF16Start: entry.startUTF16,
-                    composedUTF16End: entry.startUTF16 + entry.utf16Count,
-                    composedStartColumn: entry.startColumn,
-                    displayRow: UInt16(clamping: index),
-                    presentationRow: first + index - origin,
-                    gutterBufferLine: entry.row.bufLine,
-                    row: entry.slice
-                ))
+            }
+        } else {
+            // Rows changed: match each shown row to a held one by its id and content hash, and read in full only the rows that do not match. Rows keep their order, so the held rows are walked beside the shown ones, and looked up by id only after a row the walk does not find.
+            let headers = window.projection.presentedRowHeaders(visibleRanks: shown)
+            headerReads = headers.count
+            var next = 0
+            var byID: [UInt64: Int]?
+            for header in headers {
+                var match: PreparedRowCache.Entry?
+                if next < held.count, held[next].row.rowId == header.rowID {
+                    match = held[next]
+                    next += 1
+                } else {
+                    if byID == nil {
+                        byID = Dictionary(held.enumerated().map { ($0.element.row.rowId, $0.offset) }, uniquingKeysWith: { first, _ in first })
+                    }
+                    if let found = byID?[header.rowID] {
+                        match = held[found]
+                        next = found + 1
+                    }
+                }
+                if let entry = match, entry.row.contentHash == header.contentHash, entry.row.draws(rowType: header.rowType, sourceLines: header.sourceLines) {
+                    append(entry.row.bufLine == header.line ? entry : entry.placed(onLine: header.line), storeIndex: header.storeIndex)
+                } else if let coreRow = window.projection.row(at: header.storeIndex, line: header.line) {
+                    misses += 1
+                    append(clippedEntry(RenderRow(coreRow), storeIndex: header.storeIndex), storeIndex: header.storeIndex)
+                }
             }
         }
-        cache.key = key
+        cache.rowsIdentity = window.rowsIdentity
         cache.entries = kept
         cache.lastMisses = misses
+        cache.lastHeaderReads = headerReads
         return RenderPreparationResult(
-            visibleRanks: first..<last,
+            visibleRanks: shown,
             rows: rows,
             commands: commands,
             originRank: origin,

@@ -874,6 +874,53 @@ unsafe fn assert_line_index(
             read(|out| minga_editor_snapshot_row_line(snapshot, id, store.len() as u64, out))
                 .is_none()
         );
+        // A run of row headers reads as the rows and their lines one by one do, from any start, and stops at the store's end.
+        let len = store.len();
+        for start in [0, 1, 2, len / 3, len / 2, len.saturating_sub(3)] {
+            let mut headers = vec![MingaRowHeader::default(); 64];
+            let written = minga_editor_snapshot_row_headers(
+                snapshot,
+                id,
+                start,
+                headers.as_mut_ptr(),
+                headers.len(),
+            );
+            assert_eq!(written, len.saturating_sub(start).min(64));
+            for (offset, got) in headers[..written].iter().enumerate() {
+                let index = start + offset;
+                let row = store.row(index).unwrap();
+                let line =
+                    read(|out| minga_editor_snapshot_row_line(snapshot, id, index as u64, out))
+                        .unwrap();
+                assert_eq!(
+                    (
+                        got.row_id,
+                        got.line,
+                        got.content_hash,
+                        got.source_lines,
+                        got.row_type
+                    ),
+                    (
+                        row.row_id(),
+                        line,
+                        row.content_hash(),
+                        row.source_lines(),
+                        row.row_type()
+                    ),
+                    "header of row {index} read from {start}"
+                );
+            }
+        }
+        assert_eq!(
+            minga_editor_snapshot_row_headers(
+                snapshot,
+                id,
+                len,
+                [MingaRowHeader::default()].as_mut_ptr(),
+                1
+            ),
+            0
+        );
         for line in 0..=scan.total() {
             let group = read(|out| minga_editor_snapshot_line_group(snapshot, id, line, out));
             match scan.count_row(line) {

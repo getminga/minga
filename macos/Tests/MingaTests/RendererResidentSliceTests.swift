@@ -309,14 +309,39 @@ import Testing
         #expect(cache.count == 44)
         #expect(drawn(scrolled) == drawn(RenderRowPreparation.prepare(window: resident, fallbackVisibleRows: 40, overscanRows: 2, localOffsetRows: 3, viewportCols: 80)))
 
-        // A commit that left the rows alone keeps them; one with new rows, or another clip, reads them again.
+        // A commit that left the rows alone keeps them without reading anything; one that changed rows reads each row's header and only the rows it does not hold.
         _ = prepare(resident)
         _ = prepare(CommittedWindow(projection: resident.projection, rowsIdentity: resident.rowsIdentity))
-        #expect(cache.lastMisses == 0)
+        #expect(cache.lastMisses == 0 && cache.lastHeaderReads == 0)
         _ = prepare(CommittedWindow(projection: resident.projection))
-        #expect(cache.lastMisses == 44)
-        _ = prepare(resident, scrollLeft: 2)
-        #expect(cache.lastMisses == 44)
+        #expect(cache.lastMisses == 0 && cache.lastHeaderReads == 44)
+        // Another clip re-clips the rows it holds.
+        let clippedLeft = prepare(resident, scrollLeft: 2)
+        #expect(cache.lastMisses == 0)
+        #expect(drawn(clippedLeft) == drawn(RenderRowPreparation.prepare(window: resident, fallbackVisibleRows: 40, overscanRows: 2, scrollLeft: 2, viewportCols: 80)))
+    }
+
+    @Test("a draw after an edit reads the edited row, and rows a splice moved keep their rendering on their new lines")
+    func preparedRowsFollowAnEdit() throws {
+        var lines = (0..<5_000).map { row(id: UInt64($0 + 1), line: UInt32($0)) }
+        let before = try committed(content(rowCount: 5_000, visibleStart: 2_000, visibleRows: 40, rows: lines))
+        lines[2_010] = GUIVisualRow(kind: .normal, rowId: 2_011, bufLine: 2_010, contentHash: 77_777, text: "edited 界 row", spans: [])
+        let edited = try committed(content(rowCount: 5_000, visibleStart: 2_000, visibleRows: 40, rows: lines))
+        // A line inserted above the viewport moves every shown row down one line, with the same ids and content.
+        let inserted = [row(id: 90_000, line: 0)] + lines.map { GUIVisualRow(kind: $0.kind, rowId: $0.rowId, bufLine: $0.bufLine + 1, contentHash: $0.contentHash, text: $0.text, spans: $0.spans) }
+        let moved = try committed(content(rowCount: 5_001, visibleStart: 2_001, visibleRows: 40, rows: inserted))
+        var cache = PreparedRowCache()
+        func drawn(_ window: CommittedWindow, cached: Bool) -> [String] {
+            let result = cached
+                ? RenderRowPreparation.prepare(window: window, fallbackVisibleRows: 40, overscanRows: 2, viewportCols: 80, cache: &cache)
+                : RenderRowPreparation.prepare(window: window, fallbackVisibleRows: 40, overscanRows: 2, viewportCols: 80)
+            return result.commands.map { "\($0.rowIndex) \($0.presentationRow) \($0.gutterBufferLine) \($0.row.bufLine) \($0.composedUTF16End) \($0.row.rowId) \($0.row.contentHash) \($0.row.text)" }
+        }
+        _ = drawn(before, cached: true)
+        #expect(drawn(edited, cached: true) == drawn(edited, cached: false))
+        #expect(cache.lastMisses == 1, "an edit reads only the edited row in full")
+        #expect(drawn(moved, cached: true) == drawn(moved, cached: false))
+        #expect(cache.lastMisses == 0, "rows a splice moved keep their rendering")
     }
 
     @Test("the gutter keeps the marks the core kept, and reads the ones a frame sends again")
@@ -474,13 +499,14 @@ import Testing
 
     private func content(
         rowCount: Int, visibleStart: Int, visibleRows: Int,
-        visualOffset: Int = 0, rowStoreMode: ResidentRowStoreMode = .windowed
+        visualOffset: Int = 0, rowStoreMode: ResidentRowStoreMode = .windowed,
+        rows: [GUIVisualRow]? = nil
     ) throws -> GUIWindowContent {
         try GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 8,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: rowStoreMode,
-            rows: (0..<rowCount).map { row(id: UInt64($0 + 1), line: UInt32($0)) },
+            rows: rows ?? (0..<rowCount).map { row(id: UInt64($0 + 1), line: UInt32($0)) },
             selection: GUISelectionOverlay(type: .char,
                 startRow: 0, startCol: 0,
                 endRow: 0, endCol: 1),

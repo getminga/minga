@@ -140,6 +140,16 @@ enum CoreWindowCheck {
             let builtObjects = built.inlineObjects.map { "\($0.startCol) \($0.endCol) \($0.kind.rawValue) \($0.objectId) \($0.label) \($0.accessibilityLabel)" }
             if objects != builtObjects { differences.append("row \(index) inline objects: core \(objects) != built \(builtObjects)") }
         }
+        // The row headers read in bulk place every shown row as reading the rows one by one does.
+        let ranks = 0..<projection.presentationRowCount
+        let headers = projection.presentedRowHeaders(visibleRanks: ranks).map { "\($0.storeIndex) \($0.line) \($0.rowID) \($0.contentHash) \($0.rowType) \($0.sourceLines)" }
+        let presented = projection.presentedRows(visibleRanks: ranks).rows.map {
+            "\($0.storeIndex) \($0.bufLine) \($0.rowID) \($0.contentHash) \($0.rowType) \(projection.snapshot.withRow(windowID: projection.windowID, index: $0.storeIndex) { view, _ in view.sourceLines } ?? 0)"
+        }
+        if headers != presented {
+            let first = zip(headers, presented).first { $0 != $1 }
+            differences.append("row headers: \(headers.count) read in bulk, \(presented.count) one by one; first difference \(first.map { "\($0) != \($1)" } ?? "in length")")
+        }
         return differences
     }
 

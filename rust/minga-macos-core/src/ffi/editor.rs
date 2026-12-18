@@ -1015,18 +1015,102 @@ pub unsafe extern "C" fn minga_editor_snapshot_row_line(
     unsafe {
         read_into(snapshot, out, |s| {
             let window = s.window(window_id)?;
+            let row = window.store().row(usize::try_from(index).ok()?)?;
+            Some(row_line(window, index, row))
+        })
+    }
+}
+
+/// The source line `row`, store row `index` of `window`, is on now, as `minga_editor_snapshot_row_line` reports it.
+fn row_line(window: &Window, index: u64, row: &Row) -> u64 {
+    if window.mode() == StoreMode::Windowed {
+        return u64::from(row.sent_buf_line());
+    }
+    let store = window.store();
+    let before = store.lines_before(index);
+    if row.source_lines() > 0 || before == 0 {
+        return before;
+    }
+    store
+        .group_of_line(before - 1)
+        .map_or(before, |group| group.lines_before)
+}
+
+/// One store row's header: what identifies its rendering, and the source line it is on now.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaRowHeader {
+    pub row_id: u64,
+    /// The source line the row is on now, as `minga_editor_snapshot_row_line` reports it.
+    pub line: u64,
+    pub content_hash: u32,
+    pub source_lines: u32,
+    /// 0=normal, 1=fold_start, 2=virtual, 3=block_decoration, 4=wrap_continuation.
+    pub row_type: u8,
+}
+
+/// Writes the headers of up to `capacity` store rows of window `window_id`, from store index `start` on, into `out`, and returns how many it wrote, which is fewer at the end of the store. One call reads a run of rows without their text or spans: logarithmic in the row count to find the first, and constant for each row after it.
+///
+/// # Safety
+/// `snapshot` must be NULL or live; `out` must have room for `capacity` values, or be NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_editor_snapshot_row_headers(
+    snapshot: *const MingaEditorSnapshot,
+    window_id: u16,
+    start: usize,
+    out: *mut MingaRowHeader,
+    capacity: usize,
+) -> usize {
+    if out.is_null() || capacity == 0 {
+        return 0;
+    }
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        with(snapshot, 0, |s| {
+            let Some(window) = s.window(window_id) else {
+                return 0;
+            };
             let store = window.store();
-            let row = store.row(usize::try_from(index).ok()?)?;
-            if window.mode() == StoreMode::Windowed {
-                return Some(u64::from(row.sent_buf_line()));
+            let end = store.len().min(start.saturating_add(capacity));
+            if start >= end {
+                return 0;
             }
-            let before = store.lines_before(index);
-            if row.source_lines() > 0 || before == 0 {
-                return Some(before);
+            let resident = window.mode() != StoreMode::Windowed;
+            let mut lines_before = if resident {
+                store.lines_before(start as u64)
+            } else {
+                0
+            };
+            let mut line = 0;
+            let mut written = 0;
+            for (offset, row) in store
+                .rows()
+                .focus()
+                .narrow(start..end)
+                .into_iter()
+                .enumerate()
+            {
+                if offset == 0 {
+                    line = row_line(window, start as u64, row);
+                } else if !resident {
+                    line = u64::from(row.sent_buf_line());
+                } else if row.source_lines() > 0 {
+                    line = lines_before;
+                }
+                if resident {
+                    lines_before += u64::from(row.source_lines());
+                }
+                // SAFETY: `written < capacity`, and the caller guarantees `out` has room for `capacity` values.
+                out.add(written).write(MingaRowHeader {
+                    row_id: row.row_id(),
+                    line,
+                    content_hash: row.content_hash(),
+                    source_lines: row.source_lines(),
+                    row_type: row.row_type(),
+                });
+                written += 1;
             }
-            store
-                .group_of_line(before - 1)
-                .map(|group| group.lines_before)
+            written
         })
     }
 }
