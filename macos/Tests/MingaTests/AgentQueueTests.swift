@@ -153,11 +153,11 @@ struct AgentQueueTests {
         #expect(raw.prefix(expectedActions.count) == expectedActions)
         // Invalid payloads report a diagnostic frame, not a GUI action.
         try #require(raw.count > expectedActions.count)
-        var diagnostic = try ByteCursor(raw, range: expectedActions.count..<raw.count)
-        let diagnosticLength = try diagnostic.readUInt32()
-        let diagnosticOpcode = try diagnostic.readUInt8()
-        #expect(diagnosticLength == diagnostic.remaining + 1)
-        #expect(diagnosticOpcode == OP_LOG_MESSAGE)
+        let diagnostic = raw.dropFirst(expectedActions.count)
+        try #require(diagnostic.count > 5)
+        let diagnosticLength = diagnostic.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+        #expect(diagnosticLength == diagnostic.count - 4)
+        #expect(diagnostic[diagnostic.startIndex + 4] == OP_LOG_MESSAGE)
     }
 
     /// The queue the dispatcher shows after the core commits one keyframe holding `commands`.

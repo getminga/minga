@@ -639,7 +639,7 @@ struct TaskReviewPaneTests {
         let rows = texts.enumerated().map { index, text in
             GUIVisualRow(kind: .normal, rowId: UInt64(index + 1), bufLine: UInt32(index), contentHash: UInt32(index), text: text, spans: [])
         }
-        return try GUIWindowContent(windowId: 7, fullRefresh: true, contentEpoch: 1, cursorVisible: cursorVisible,
+        return GUIWindowContent(windowId: 7, fullRefresh: true, contentEpoch: 1, cursorVisible: cursorVisible,
             cursorRow: 0, cursorCol: 0,
             cursorShape: .block, rowStoreMode: resident ? .resident : .windowed, rows: rows,
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],

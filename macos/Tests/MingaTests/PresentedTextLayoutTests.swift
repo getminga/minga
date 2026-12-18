@@ -297,20 +297,3 @@ struct TextPresentationLeasesTests {
         #expect(events == ["1:0", "2:1"])
     }
 }
-
-@Suite("Displayed text protocol decoding")
-struct DisplayedTextDecoderTests {
-    @Test("presentation metadata decodes a full 64-bit identity")
-    func presentation() throws {
-        let bytes = Data([OP_GUI_TEXT_PRESENTATION, 2, 0, 1, 2, 3, 4, 5, 6, 7, 8])
-        let (command, size) = try decodeCommand(data: bytes, offset: 0)
-        guard case .guiTextPresentation(let window, let identity) = command else {
-            Issue.record("Expected text presentation metadata")
-            return
-        }
-        #expect(size == 11)
-        #expect(window == 512)
-        #expect(identity == 0x0102030405060708)
-        #expect(throws: ProtocolDecodeError.self) { try decodeCommand(data: Data(bytes.dropLast()), offset: 0) }
-    }
-}

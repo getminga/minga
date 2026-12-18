@@ -40,6 +40,7 @@
 		00B0DB99E82F9D62B3D4E0EB /* ContentViewViewInspectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6D64986BB5D3B9538D67246 /* ContentViewViewInspectorTests.swift */; };
 		01EA03A621B455B253E6C7B3 /* MingaUI.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 7D941F158B53B4D4CF4AAA4F /* MingaUI.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		021E5E13E2F6CA9FEEA6D175 /* GUIFramePresentationMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18683C638D0F417500DAF924 /* GUIFramePresentationMetrics.swift */; };
+		036A0252A9A55877415F7BE5 /* WindowWireValues.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61DCA2F8635FB9973C030C41 /* WindowWireValues.swift */; };
 		058481A528AFB6C7225A067D /* MouseInputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA65B90C0347C6496C7FA986 /* MouseInputTests.swift */; };
 		077AF22C34E2851B1F975C78 /* PreviewHostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9978FBBB4E1BC671AF1C49F5 /* PreviewHostApp.swift */; };
 		078EC75BF2594A24C7D64D51 /* StoryboardPixelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF3DC43CC5D5AEB9406808D3 /* StoryboardPixelsTests.swift */; };
@@ -91,7 +92,6 @@
 		21860F09B105F23D5F5F9623 /* ExtensionPanelState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20D36FDE455CBEE50349F675 /* ExtensionPanelState.swift */; };
 		2189892352237ED1153E70F2 /* MingaUI.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 7D941F158B53B4D4CF4AAA4F /* MingaUI.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		2198A76504E5C0A41209CF57 /* EditTimelineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE173FAAAC37ACFF47EE03B8 /* EditTimelineView.swift */; };
-		21EB7B4D25AE2C6EE982210A /* SwiftDecoderGuardrailTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0031F1BFC30EB05A43885EDA /* SwiftDecoderGuardrailTests.swift */; };
 		22620075A89E2F5C1F038527 /* FocusTestApplicationScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = A250402ED07149E703E55117 /* FocusTestApplicationScope.swift */; };
 		2276CFBDE00A3CC657DB637F /* ScrollIndicatorFadeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC7EC5C94A5CA3588EF92DED /* ScrollIndicatorFadeTests.swift */; };
 		2277BA825B175604C9A42FB6 /* OutputDrawerState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31751B1CA06F342369E6D4C5 /* OutputDrawerState.swift */; };
@@ -115,6 +115,7 @@
 		2B38CBB40D62126524C5C608 /* AppKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 050C6F47BA44B920060A4775 /* AppKit.framework */; };
 		2BD253E335B9AF916FACE51F /* TranscriptWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 010FBAA46647FD90BA73ECE5 /* TranscriptWire.swift */; };
 		2BE14DB279992428D21B6284 /* ListDrawerChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF2E7AC4C7A442B17CE699B7 /* ListDrawerChrome.swift */; };
+		2C72CAC5494666F1F8D4207F /* WindowWireValues.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61DCA2F8635FB9973C030C41 /* WindowWireValues.swift */; };
 		2CF1DDA2F81F9387EFADE135 /* SignatureHelpOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F8CC95C21F56C815C87A3C9 /* SignatureHelpOverlay.swift */; };
 		2CFB39859AC1E448147D8C31 /* EditTimelineState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BB45C5B630FDEDFD0BD6BE0 /* EditTimelineState.swift */; };
 		2D2DD893601A7398104B2889 /* AgentHelpState.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6747C277D1DC7E7DDBB9F95 /* AgentHelpState.swift */; };
@@ -190,6 +191,7 @@
 		596EADDB7BA44F1269C47819 /* MCPExternalToolsSetupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0002DD0CE4B7AD38B37AC969 /* MCPExternalToolsSetupTests.swift */; };
 		5A11176D289D4C49F0404153 /* MingaCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 0C64E9F99E813EAC7A7EFFA5 /* MingaCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		5BAC69C13703505DC8F46B3D /* MingaUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7D941F158B53B4D4CF4AAA4F /* MingaUI.framework */; };
+		5BCCD39ED707DE60DEC29E3B /* WindowWireValues.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61DCA2F8635FB9973C030C41 /* WindowWireValues.swift */; };
 		5BDFA810F3F8E12C3B476F0E /* BlinkingCursor.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD70D674B039905BFB212246 /* BlinkingCursor.swift */; };
 		5C66287AF3B62EAF6D1ADE65 /* ScreenCaptureKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E99B023E01A9573204B5819B /* ScreenCaptureKit.framework */; };
 		5C9EB572707B91B9A80CD379 /* FocusConformanceHarness.swift in Sources */ = {isa = PBXBuildFile; fileRef = E289A24CB58A8008BE7420C8 /* FocusConformanceHarness.swift */; };
@@ -271,6 +273,7 @@
 		9344F611EB1325793416E919 /* MingaCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 0C64E9F99E813EAC7A7EFFA5 /* MingaCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		9389C4BEECC9AD359668C332 /* FrontendViewAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BEB8DC845D4EFF9A458AFED /* FrontendViewAction.swift */; };
 		93D8B513E9F783EE4F335568 /* DiagnosticsDrawerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B97A8ECAD21F7406760C297 /* DiagnosticsDrawerView.swift */; };
+		93F69BFE39A7ADB14CDACF2F /* WindowWireValues.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61DCA2F8635FB9973C030C41 /* WindowWireValues.swift */; };
 		9473642ECF3EE173910BF9DB /* PipelineCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EE75BA15B74A84B77B5B911 /* PipelineCache.swift */; };
 		94A4D5008A3A3F95887D4604 /* MingaProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 2067DFEA67E3BB14E403E5F7 /* MingaProtocol */; };
 		94C474B5B4938F72E9A5070B /* GUIState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 644384B6B8FE5F11CD0DB713 /* GUIState.swift */; };
@@ -401,6 +404,7 @@
 		D486A1CE007AF228798286B7 /* SidebarContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E34C34EC8FF8D20C141F2290 /* SidebarContainer.swift */; };
 		D5DCBEEC29515F8423C41813 /* ImageIO.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BF7BCC64006638D8498DFF3D /* ImageIO.framework */; };
 		D62188BC92A1D94DB08C9D06 /* LocalActionRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1560FF31F1240643D2E0F4BE /* LocalActionRecorder.swift */; };
+		D8FCF67C809FAD901054E778 /* WindowWireValues.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61DCA2F8635FB9973C030C41 /* WindowWireValues.swift */; };
 		DB83E9F1763A0D2E7BD7F7D3 /* MingaProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 6C965B6B9D593821893E27C8 /* MingaProtocol */; };
 		DBE431E81585D4EF5D1E8BB5 /* EditorPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DD617770357D4F3C286BBFF /* EditorPresentation.swift */; };
 		DCF5BADA60C3BC941D5E1578 /* AgentTranscriptViewReplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28BF059A78F3F69F10E2416D /* AgentTranscriptViewReplay.swift */; };
@@ -701,7 +705,6 @@
 
 /* Begin PBXFileReference section */
 		0002DD0CE4B7AD38B37AC969 /* MCPExternalToolsSetupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPExternalToolsSetupTests.swift; sourceTree = "<group>"; };
-		0031F1BFC30EB05A43885EDA /* SwiftDecoderGuardrailTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftDecoderGuardrailTests.swift; sourceTree = "<group>"; };
 		003A95D62576214C4E5604F3 /* FrameStagingReplay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameStagingReplay.swift; sourceTree = "<group>"; };
 		00AA008911B23AC750EC8089 /* SpaceLeaderChordTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceLeaderChordTests.swift; sourceTree = "<group>"; };
 		00CBBB73D52DC3115C01D6E3 /* CoreTextMetalRenderer+Geometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CoreTextMetalRenderer+Geometry.swift"; sourceTree = "<group>"; };
@@ -868,6 +871,7 @@
 		60980E90FDD864409144BA5B /* PickerState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PickerState.swift; sourceTree = "<group>"; };
 		61555BD4EE91A9D418B32470 /* InstallOutputDrawerState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstallOutputDrawerState.swift; sourceTree = "<group>"; };
 		618D1EC53EA3FE6B1E1618DD /* CoreAgentTranscript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreAgentTranscript.swift; sourceTree = "<group>"; };
+		61DCA2F8635FB9973C030C41 /* WindowWireValues.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowWireValues.swift; sourceTree = "<group>"; };
 		620F7F967502D4F1F7AE8F03 /* WindowContentRendererTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowContentRendererTests.swift; sourceTree = "<group>"; };
 		628AAE1DCC1D559B04B81E35 /* FileTreeRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileTreeRowView.swift; sourceTree = "<group>"; };
 		63256D7F6DACF69CD784E226 /* EditorPaneAccessibilityElement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorPaneAccessibilityElement.swift; sourceTree = "<group>"; };
@@ -1470,6 +1474,7 @@
 				978199062B3E848F30CF333E /* LocalPreviewDispatcher.swift */,
 				010FBAA46647FD90BA73ECE5 /* TranscriptWire.swift */,
 				21CEB847D4769286D0307650 /* WindowWire.swift */,
+				61DCA2F8635FB9973C030C41 /* WindowWireValues.swift */,
 			);
 			path = SharedTestSupport;
 			sourceTree = "<group>";
@@ -1797,7 +1802,6 @@
 				CF3DC43CC5D5AEB9406808D3 /* StoryboardPixelsTests.swift */,
 				1E5DA11D76EE343714348F66 /* StoryboardScrollTests.swift */,
 				CC87BB85555365D50F6F9DE4 /* SubagentPeekViewTests.swift */,
-				0031F1BFC30EB05A43885EDA /* SwiftDecoderGuardrailTests.swift */,
 				86478D5660213F165B7E1E35 /* SwiftUIViewTests.swift */,
 				56B00002D020FED57D265C74 /* SystemColorTests.swift */,
 				A82728803B0B70F0A70CF8B8 /* TaskReviewPaneTests.swift */,
@@ -2209,13 +2213,11 @@
 			);
 			outputPaths = (
 				"$(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift",
-				"$(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift",
-				"$(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift",
-				"$(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift",
+				"$(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolEnums.generated.swift",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "cd \"${SRCROOT}/..\"\nif [ \"${MINGA_APP_PROTOCOL_PREGENERATED:-0}\" = \"1\" ] || [ \"${MINGA_NATIVE_RENDER_SKIP_PROTOCOL_GEN:-0}\" = \"1\" ]; then\n  for name in ProtocolOpcodes ProtocolConsumers ProtocolCommandSize ProtocolSemanticDecode; do\n    file=\"macos/Packages/MingaProtocol/Sources/MingaProtocol/$name.generated.swift\"\n    if [ ! -s \"$file\" ]; then\n      echo \"error: missing pregenerated Swift protocol artifact: $file\"\n      exit 1\n    fi\n  done\n  exit 0\nfi\nif ! command -v mix >/dev/null 2>&1; then\n  if [ -f macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift ]; then\n    echo \"warning: mix not found; reusing existing generated protocol artifacts (e.g. Xcode Preview build sandbox)\"\n    exit 0\n  fi\n  echo \"error: mix is required to generate protocol artifacts. Install Elixir, then run: mix protocol.gen\"\n  exit 1\nfi\nmix protocol.gen\n";
+			shellScript = "cd \"${SRCROOT}/..\"\nif [ \"${MINGA_APP_PROTOCOL_PREGENERATED:-0}\" = \"1\" ] || [ \"${MINGA_NATIVE_RENDER_SKIP_PROTOCOL_GEN:-0}\" = \"1\" ]; then\n  for name in ProtocolOpcodes ProtocolEnums; do\n    file=\"macos/Packages/MingaProtocol/Sources/MingaProtocol/$name.generated.swift\"\n    if [ ! -s \"$file\" ]; then\n      echo \"error: missing pregenerated Swift protocol artifact: $file\"\n      exit 1\n    fi\n  done\n  exit 0\nfi\nif ! command -v mix >/dev/null 2>&1; then\n  if [ -f macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift ]; then\n    echo \"warning: mix not found; reusing existing generated protocol artifacts (e.g. Xcode Preview build sandbox)\"\n    exit 0\n  fi\n  echo \"error: mix is required to generate protocol artifacts. Install Elixir, then run: mix protocol.gen\"\n  exit 1\nfi\nmix protocol.gen\n";
 		};
 		A290C5AB71F95C0ED2B08A9A /* Build Rust macOS core static library */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -2311,6 +2313,7 @@
 				5F8BC72C8547CB32B13FD775 /* NativeResourceInvestigation.swift in Sources */,
 				62AA0BF3105083993545ABE9 /* TranscriptWire.swift in Sources */,
 				C38B48F71EC1EC71E66E5C4D /* WindowWire.swift in Sources */,
+				D8FCF67C809FAD901054E778 /* WindowWireValues.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2333,6 +2336,7 @@
 				619712AD984E8EA2ED68AE2C /* PreviewRegistry.swift in Sources */,
 				5DE70D2369F1CB92DD8D5000 /* PreviewSnapshotPolicy.swift in Sources */,
 				F79B54CAA527B17D0CE2C116 /* WindowWire.swift in Sources */,
+				036A0252A9A55877415F7BE5 /* WindowWireValues.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2372,6 +2376,7 @@
 				8F531BEE4A3AA98AFFCF3DD3 /* LocalPreviewDispatcher.swift in Sources */,
 				2BD253E335B9AF916FACE51F /* TranscriptWire.swift in Sources */,
 				7A577740C31F8DB083A60383 /* WindowWire.swift in Sources */,
+				2C72CAC5494666F1F8D4207F /* WindowWireValues.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2615,6 +2620,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B094355D9C2A14FDC8261423 /* WindowWire.swift in Sources */,
+				5BCCD39ED707DE60DEC29E3B /* WindowWireValues.swift in Sources */,
 				6F077BF46BF76F68A4C3F1F6 /* main.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -2729,7 +2735,6 @@
 				078EC75BF2594A24C7D64D51 /* StoryboardPixelsTests.swift in Sources */,
 				B661CE4762DFECD3AA9EAA79 /* StoryboardScrollTests.swift in Sources */,
 				8DFD31B9BBCB1A0FC3DCA061 /* SubagentPeekViewTests.swift in Sources */,
-				21EB7B4D25AE2C6EE982210A /* SwiftDecoderGuardrailTests.swift in Sources */,
 				9758BF46BB0EC7FEEB14FBA3 /* SwiftUIViewTests.swift in Sources */,
 				FEFCEFCDC21C5AA5456036D0 /* SystemColorTests.swift in Sources */,
 				6BD34B897027C0E702BBFA02 /* TaskReviewPaneTests.swift in Sources */,
@@ -2744,6 +2749,7 @@
 				B12FA22E8F25CE3E5F55366F /* WindowContentRendererTests.swift in Sources */,
 				DE03BA930EDD67718C6B4B35 /* WindowWire.swift in Sources */,
 				104C02512F55782108CAF8DC /* WindowWireGuardrailTests.swift in Sources */,
+				93F69BFE39A7ADB14CDACF2F /* WindowWireValues.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

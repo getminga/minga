@@ -4,7 +4,7 @@ defmodule Minga.Bench.FrameStagingCapture do
 
   The macOS `NativeRenderPerformance` target replays each capture through the production `CommandDispatcher` on the main thread, so the measured staging, freeze, and publish work uses real semantic encoder output instead of synthetic Swift values. Capture is deterministic: inputs are fixed, the Agent stream comes from the request-bound provider fixture, and no provider HTTP request is made.
 
-  Each packet is one `Port.command/3` payload: the concatenated command binaries of one frontend admission, which is what the Swift `ProtocolReader` decodes as one `DecodedFrame`. The output file stores packets as `<<byte_size::32-big, payload::binary>>`. A JSON manifest beside it names the first measured packet; earlier packets build the starting state (keyframe, warmup).
+  Each packet is one `Port.command/3` payload: the concatenated command binaries of one frontend admission, which is what the Swift `ProtocolReader` hands the shared Rust core as one packet. The output file stores packets as `<<byte_size::32-big, payload::binary>>`. A JSON manifest beside it names the first measured packet; earlier packets build the starting state (keyframe, warmup).
 
   Workloads (220x60 native GUI, semantic UI):
 

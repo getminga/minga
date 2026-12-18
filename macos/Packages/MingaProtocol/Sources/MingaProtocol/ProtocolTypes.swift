@@ -1,11 +1,11 @@
-/// Data types decoded from the BEAM's binary protocol.
+/// Values the BEAM's chrome commands carry, as the shared Rust core commits them and the app reads them from its snapshots.
 ///
 /// All types live inside the `Wire` namespace to distinguish them from
 /// SwiftUI view model types that share the same domain names. Protocol
-/// types represent the raw wire format; view model types in `*State.swift`
+/// types hold what the wire carries; view model types in `*State.swift`
 /// files add `Identifiable`, computed properties, and Swift-native types.
 ///
-/// Example: `Wire.ObservatoryNode` is decoded from the binary protocol.
+/// Example: `Wire.ObservatoryNode` is a node the core committed from the Observatory command.
 /// `WorkspacePresentationEntry` is the SwiftUI view model.
 ///
 /// These value types live in the MingaProtocol framework (Metal-free,
@@ -227,7 +227,7 @@ public enum AgentApprovalDecision: Equatable, Sendable {
     case approveRuleProject
 }
 
-/// Namespace for all binary protocol data types decoded from the BEAM.
+/// Namespace for the values the BEAM's protocol carries, read from the shared Rust core's committed snapshots.
 public enum Wire {
 
     /// The displayed parent's activations and its optional, exact child pane.
@@ -749,43 +749,26 @@ public enum Wire {
         public let pinned: [TaskReview.Node]
         public let sectionIDs: Set<String>
         public let selectedFileID: String?
-        private let nodeWeight: FrameResourceWeight
 
-        public var resourceWeight: FrameResourceWeight {
-            var weight = nodeWeight
-            weight.arrayEntries += closedGroups.count
-            return weight
-        }
-
-        /// The document `update` makes, on `previous`'s nodes for a metadata update. Nil for a close, a metadata update `previous` cannot take, nodes sharing a line or an id, or nodes whose size overflows the tally. A fold or selection that names no node is left out rather than refusing the review.
+        /// The document `update` makes, on `previous`'s nodes for a metadata update. Nil for a close, a metadata update `previous` cannot take, or nodes sharing a line or an id. A fold or selection that names no node is left out rather than refusing the review.
         public init?(update: TaskReview, previous: Self?) {
             guard update.generation != 0 else { return nil }
             if update.replaceNodes {
                 var nodes: [UInt32: TaskReview.Node] = [:]
                 var identities: Set<String> = []
-                var tally = FrameOwnedPayloadTally()
-                do {
-                    try tally.addEntries(update.nodes.count)
-                    for node in update.nodes {
-                        guard nodes.updateValue(node, forKey: node.line) == nil,
-                              identities.insert(node.id).inserted else { return nil }
-                        try tally.add(node.id)
-                        try tally.add(node.parentID)
-                        try tally.addEntries(node.fields.count)
-                        for field in node.fields { try tally.add(field.text) }
-                    }
-                } catch { return nil }
+                for node in update.nodes {
+                    guard nodes.updateValue(node, forKey: node.line) == nil,
+                          identities.insert(node.id).inserted else { return nil }
+                }
                 self.nodes = nodes
                 pinned = update.nodes.filter(\.pinned).sorted { $0.line < $1.line }
                 sectionIDs = Set(update.nodes.lazy.filter { $0.kind == .section }.map(\.id))
-                nodeWeight = tally.weight
             } else {
                 guard let previous, previous.generation == update.generation,
                       previous.windowID == update.windowID, update.nodes.isEmpty else { return nil }
                 nodes = previous.nodes
                 pinned = previous.pinned
                 sectionIDs = previous.sectionIDs
-                nodeWeight = previous.nodeWeight
             }
             windowID = update.windowID; generation = update.generation; offer = update.offer
             // The core accepts a fold or selection that names no node (the BEAM's own golden folds lines no node starts), so the document shows the review without it: such a fold collapses nothing and such a selection selects nothing.
@@ -1849,12 +1832,6 @@ public enum Wire {
         }
     }
 
-    /// How one gutter command carries the overview: the whole overview, or the committed one of the same revision.
-    public enum DiagnosticOverviewUpdate: Sendable, Equatable {
-        case replace(DiagnosticOverview)
-        case retain(revision: UInt64)
-    }
-
     /// A signed review row's number-column mark, keyed by exact visual row ID.
     public enum GutterReviewMark: UInt8, Sendable {
         case removed = 1
@@ -1914,109 +1891,6 @@ public enum Wire {
             self.entries = entries
             self.diagnosticOverview = diagnosticOverview
             self.reviewMarks = reviewMarks
-        }
-    }
-
-    /// Entry-state transition carried by one decoded gutter command.
-    public enum GutterEntryUpdate: Sendable {
-        case replace(GutterEntries)
-        case retainResident(ResidentGutterIdentity)
-    }
-
-    /// Decoded gutter metadata plus an unresolved replacement or retain transition.
-    ///
-    /// A retain transition is never committed directly. The frame transaction must resolve it
-    /// against a resident gutter with the same window, content epoch, and line count.
-    public struct WindowGutterUpdate: Sendable {
-        public let windowId: UInt16
-        public let contentRow: UInt16
-        public let contentCol: UInt16
-        public let contentHeight: UInt16
-        public let isActive: Bool
-        public let contentWidth: UInt16
-        public let cursorLine: UInt32
-        public let cursorDiagnostic: String?
-        public let lineNumberStyle: LineNumberStyle
-        public let lineNumberWidth: UInt8
-        public let signColWidth: UInt8
-        public let entryUpdate: GutterEntryUpdate
-        public let diagnosticOverviewUpdate: DiagnosticOverviewUpdate?
-        /// Complete visual-mark replacement, independent of resident entry retention.
-        public let reviewMarks: [UInt64: GutterReviewMark]
-
-        /// Creates one unresolved gutter transition from decoded wire fields.
-        public init(windowId: UInt16, contentRow: UInt16, contentCol: UInt16, contentHeight: UInt16, isActive: Bool, contentWidth: UInt16, cursorLine: UInt32, lineNumberStyle: LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, entryUpdate: GutterEntryUpdate, cursorDiagnostic: String? = nil, diagnosticOverviewUpdate: DiagnosticOverviewUpdate? = nil, reviewMarks: [UInt64: GutterReviewMark] = [:]) {
-            self.windowId = windowId
-            self.contentRow = contentRow
-            self.contentCol = contentCol
-            self.contentHeight = contentHeight
-            self.isActive = isActive
-            self.contentWidth = contentWidth
-            self.cursorLine = cursorLine
-            self.cursorDiagnostic = cursorDiagnostic
-            self.lineNumberStyle = lineNumberStyle
-            self.lineNumberWidth = lineNumberWidth
-            self.signColWidth = signColWidth
-            self.entryUpdate = entryUpdate
-            self.diagnosticOverviewUpdate = diagnosticOverviewUpdate
-            self.reviewMarks = reviewMarks
-        }
-
-        /// Creates a replacement transition from resolved gutter state.
-        public init(replacing gutter: WindowGutter) {
-            self.init(
-                windowId: gutter.windowId, contentRow: gutter.contentRow,
-                contentCol: gutter.contentCol, contentHeight: gutter.contentHeight,
-                isActive: gutter.isActive, contentWidth: gutter.contentWidth,
-                cursorLine: gutter.cursorLine, lineNumberStyle: gutter.lineNumberStyle,
-                lineNumberWidth: gutter.lineNumberWidth, signColWidth: gutter.signColWidth,
-                entryUpdate: .replace(gutter.entries),
-                cursorDiagnostic: gutter.cursorDiagnostic,
-                diagnosticOverviewUpdate: gutter.diagnosticOverview.map { .replace($0) },
-                reviewMarks: gutter.reviewMarks
-            )
-        }
-
-        /// Returns replacement entries for decoder and compatibility tests.
-        public var replacementEntries: GutterEntries? {
-            guard case .replace(let entries) = entryUpdate else { return nil }
-            return entries
-        }
-
-        /// Resolves this wire transition into immutable presentation state.
-        public func resolved(reusing previous: WindowGutter?) -> WindowGutter? {
-            let entries: GutterEntries
-            switch entryUpdate {
-            case .replace(let replacement):
-                entries = replacement
-            case .retainResident(let identity):
-                guard previous?.windowId == windowId,
-                      previous?.entries.residentIdentity == identity,
-                      let previousEntries = previous?.entries else { return nil }
-                entries = previousEntries
-            }
-
-            // A retained overview names the revision this window already committed; anything else rejects the frame.
-            let diagnosticOverview: DiagnosticOverview?
-            switch diagnosticOverviewUpdate {
-            case nil:
-                diagnosticOverview = nil
-            case .replace(let overview):
-                diagnosticOverview = overview
-            case .retain(let revision):
-                guard previous?.windowId == windowId, let committed = previous?.diagnosticOverview,
-                      committed.revision == revision else { return nil }
-                diagnosticOverview = committed
-            }
-
-            return WindowGutter(
-                windowId: windowId, contentRow: contentRow, contentCol: contentCol,
-                contentHeight: contentHeight, isActive: isActive, contentWidth: contentWidth,
-                cursorLine: cursorLine, lineNumberStyle: lineNumberStyle,
-                lineNumberWidth: lineNumberWidth, signColWidth: signColWidth,
-                entries: entries, cursorDiagnostic: cursorDiagnostic,
-                diagnosticOverview: diagnosticOverview, reviewMarks: reviewMarks
-            )
         }
     }
 

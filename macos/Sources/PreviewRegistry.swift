@@ -432,7 +432,7 @@ enum PreviewRegistry {
             guideCols: [0, 2],
             lineIndentLevels: [0, 1, 1, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         )
-        guard let content = try? GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1,
             fullRefresh: true,
             cursorVisible: true,
@@ -451,7 +451,7 @@ enum PreviewRegistry {
             // not frameState, so it must be set here to render.
             cursorline: GUICursorline(row: 5, bg: 0x2C323C),
             fileIdentity: showsFileTitle ? GUIFileIdentity(basename: "editor.ex", directory: "lib/minga", isFocused: true) : nil
-        ) else { return }
+        )
         commitPreviewEditorFrame(
             dispatcher: dispatcher,
             defaultBg: 0x282C34,
@@ -475,7 +475,7 @@ enum PreviewRegistry {
             kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: state.prompt,
             spans: [span(0, UInt16(clamping: state.prompt.utf16.count), 0xBBC2CF)]
         )
-        guard let content = try? GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 65534, fullRefresh: true, contentEpoch: 1,
             cursorVisible: !state.status.hasActiveTurn, cursorRow: 0,
             cursorCol: UInt16(clamping: state.prompt.utf16.count),
@@ -484,9 +484,7 @@ enum PreviewRegistry {
             documentHighlights: [], paneGeometry: previewPaneGeometry(for: gutter, totalLineCount: 1),
             accessibilityLabel: "Agent prompt", accessibilityGeneration: 1,
             accessibilityCursor: GUIAccessibilityCursor(row: 0, utf16: UInt32(state.prompt.utf16.count))
-        ) else {
-            preconditionFailure("Invalid canonical prompt preview fixture")
-        }
+        )
         // The preview keeps its own chrome, so it installs its theme before its keyframe.
         dispatcher.guiState.replaceTheme(slots: previewThemeSlots())
         // The preview keeps its own chrome, so it sets the one-line chat this frame shows directly, as a committed chat with only these sections would.
@@ -698,7 +696,7 @@ enum PreviewRegistry {
             signColWidth: 1,
             entries: previewDiagnosticsGutterEntries()
         )
-        guard let content = try? GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1,
             fullRefresh: true,
             cursorVisible: true,
@@ -716,7 +714,7 @@ enum PreviewRegistry {
             documentHighlights: [],
             lineAnnotations: [],
             paneGeometry: previewPaneGeometry(for: gutter, totalLineCount: 1250)
-        ) else { return }
+        )
         commitPreviewEditorFrame(
             dispatcher: dispatcher,
             defaultBg: 0x282C34,

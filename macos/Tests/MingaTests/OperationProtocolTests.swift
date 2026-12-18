@@ -5,52 +5,6 @@ import Testing
 
 @Suite("Operation receipt protocol")
 struct OperationProtocolTests {
-    @Test("decodes exact presentation target and operation correlation")
-    func decodePresentationCorrelation() throws {
-        var target = Data([OP_PRESENTATION_TARGET])
-        appendU64(&target, 0x0102_0304_0506_0708)
-        appendU16(&target, 9)
-        appendU32(&target, 42)
-        target.append(1)
-
-        let (targetCommand, targetSize) = try decodeCommand(data: target, offset: 0)
-        #expect(targetSize == 16)
-        guard case .presentationTarget(let decodedTarget) = targetCommand else {
-            Issue.record("expected presentation target")
-            return
-        }
-        #expect(decodedTarget == PresentationTarget(token: 0x0102_0304_0506_0708, windowID: 9, applicationRevision: 42, focusRequired: true))
-
-        var operation = Data([OP_PRESENTATION_OPERATION])
-        appendU64(&operation, 71)
-        appendU64(&operation, 0x0102_0304_0506_0708)
-        appendU16(&operation, 9)
-        appendU32(&operation, 42)
-        operation.append(1)
-
-        let (operationCommand, operationSize) = try decodeCommand(data: operation, offset: 0)
-        #expect(operationSize == 24)
-        guard case .presentationOperation(let decodedOperation) = operationCommand else {
-            Issue.record("expected presentation operation")
-            return
-        }
-        #expect(decodedOperation == PresentationOperation(operationID: 71, targetToken: 0x0102_0304_0506_0708, windowID: 9, applicationRevision: 42, focusRequired: true))
-    }
-
-    @Test("rejects malformed presentation correlation")
-    func rejectMalformedPresentationCorrelation() {
-        let shortTarget = Data([OP_PRESENTATION_TARGET] + Array(repeating: 0, count: 14))
-        #expect(throws: ProtocolDecodeError.self) { try decodeCommand(data: shortTarget, offset: 0) }
-
-        var invalidFocus = Data([OP_PRESENTATION_TARGET] + Array(repeating: 0, count: 15))
-        invalidFocus[15] = 2
-        #expect(throws: ProtocolDecodeError.self) { try decodeCommand(data: invalidFocus, offset: 0) }
-
-        var invalidPostcondition = Data([OP_PRESENTATION_OPERATION] + Array(repeating: 0, count: 23))
-        invalidPostcondition[23] = 2
-        #expect(throws: ProtocolDecodeError.self) { try decodeCommand(data: invalidPostcondition, offset: 0) }
-    }
-
     @Test("encodes attempted and last-visible evidence in fixed layout")
     func encodeNativeResult() {
         let pipe = Pipe()
@@ -103,21 +57,6 @@ struct OperationProtocolTests {
         #expect(readU32(payload, 17) == 10)
         #expect(readU16(payload, 21) == 4)
         #expect(payload[23] == 1)
-    }
-
-    private func appendU16(_ data: inout Data, _ value: UInt16) {
-        var bigEndian = value.bigEndian
-        withUnsafeBytes(of: &bigEndian) { data.append(contentsOf: $0) }
-    }
-
-    private func appendU32(_ data: inout Data, _ value: UInt32) {
-        var bigEndian = value.bigEndian
-        withUnsafeBytes(of: &bigEndian) { data.append(contentsOf: $0) }
-    }
-
-    private func appendU64(_ data: inout Data, _ value: UInt64) {
-        var bigEndian = value.bigEndian
-        withUnsafeBytes(of: &bigEndian) { data.append(contentsOf: $0) }
     }
 
     private func readU16(_ data: Data, _ offset: Int) -> UInt16 {

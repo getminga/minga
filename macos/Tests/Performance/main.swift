@@ -42,7 +42,7 @@ private final class CoreFixture {
             overscanEndLine: UInt32(editIndex + visibleRows / 2 + overscanRows),
             contentEpoch: 7, layoutGeneration: 1
         )
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 7,
             cursorRow: UInt16(visibleRows / 2), cursorCol: 0, cursorShape: .block,
             rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [],

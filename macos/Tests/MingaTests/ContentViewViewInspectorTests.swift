@@ -34,7 +34,7 @@ extension ContentViewTests {
                 viewport: GUIViewportSummary(top: 0, left: 0, rows: file.showsLabel ? 6 : 8, cols: width, totalLines: 1, visualRowOffset: 0, totalVisualRows: 1),
                 gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: regions
             )
-            return try GUIWindowContent(
+            return GUIWindowContent(
                 windowId: id, fullRefresh: true, contentEpoch: 1, cursorVisible: false,
                 cursorRow: 0, cursorCol: 0, cursorShape: .block,
                 rows: [GUIVisualRow(kind: .normal, rowId: UInt64(id) * 10, bufLine: 0, contentHash: 1, text: "real text", spans: [])],

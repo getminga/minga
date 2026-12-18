@@ -96,7 +96,7 @@ struct AgentPromptPresentationTests {
             viewport: GUIViewportSummary(top: viewportTop, left: 0, rows: UInt16(texts.count), cols: 24, totalLines: bufferLines.map { ($0.max() ?? viewportTop) + 1 } ?? (viewportTop + 1), visualRowOffset: visualRowOffset, totalVisualRows: 19),
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
         )
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: windowID, fullRefresh: true, contentEpoch: 7, cursorVisible: windowID == 65534,
             cursorRow: cursorRow, cursorCol: 0, cursorShape: .beam,
             rows: texts.enumerated().map { index, text in

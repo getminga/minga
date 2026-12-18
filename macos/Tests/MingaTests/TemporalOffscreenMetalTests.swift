@@ -82,7 +82,7 @@ struct TemporalOffscreenMetalTests {
                                   scrollLeft: UInt16 = 0,
                                   cursorline: GUICursorline? = nil,
                                   paneGeometry: GUIPaneGeometry? = nil) throws -> GUIWindowContent {
-        try GUIWindowContent(
+        GUIWindowContent(
             windowId: windowId, fullRefresh: true, cursorRow: 0, cursorCol: 0,
             cursorShape: .block, scrollLeft: scrollLeft, rows: rows, selection: nil,
             searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
@@ -134,7 +134,7 @@ struct TemporalOffscreenMetalTests {
         let height = Int(ceil(Float(rows) * cellH))
         var frameState = FrameState(cols: cols, rows: rows)
         frameState.defaultBg = Self.neutral
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 2, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0, rows: blankRows(startingAt: 1, count: rows), selection: nil, searchMatches: [],
             diagnosticUnderlines: [
@@ -222,7 +222,7 @@ struct TemporalOffscreenMetalTests {
         let width = Int(ceil(Float(cols) * cellW))
         let height = Int(ceil(Float(rows) * cellH * frameState.lineSpacing))
         let row = GUIVisualRow(kind: .foldStart(sourceLines: 3), rowId: 1, bufLine: 0, contentHash: 1, text: "H", spans: [])
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 1, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0, rows: [row], selection: nil, searchMatches: [],
             diagnosticUnderlines: [], documentHighlights: []
@@ -319,7 +319,7 @@ struct TemporalOffscreenMetalTests {
         frameState.gutterColors.fgRGB = Self.frappeMuted
         frameState.gutterColors.currentFgRGB = 0xBA_BB_F1
         frameState.gutterColors.foldFgRGB = Self.frappeMuted
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: cursorRow, cursorCol: 0, cursorShape: .beam,
             scrollLeft: 0, rows: rows, selection: selection, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], cursorline: GUICursorline(row: cursorRow, bg: Self.frappeCursorline)
@@ -630,7 +630,7 @@ struct TemporalOffscreenMetalTests {
             visibleStartLine: 0, visibleEndLine: UInt32(lines), overscanStartLine: 0, overscanEndLine: UInt32(lines),
             contentEpoch: 3, layoutGeneration: 1
         )
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: 1, fullRefresh: false, contentEpoch: 3, cursorRow: 1, cursorCol: 0, cursorShape: .beam,
             rowStoreMode: .resident, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], paneGeometry: geometry,
@@ -1205,7 +1205,7 @@ struct TemporalOffscreenMetalTests {
         var pillXs: [Int] = []
         let states: [(left: UInt16, localColumns: Float)] = [(0, 0), (0, 2.5), (2, 0.5)]
         for (index, state) in states.enumerated() {
-            let content = try GUIWindowContent(
+            let content = GUIWindowContent(
                 windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 8, cursorShape: .beam,
                 scrollLeft: state.left, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [],
                 documentHighlights: [], lineAnnotations: [annotation],
@@ -1283,7 +1283,7 @@ struct TemporalOffscreenMetalTests {
                 visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 1,
                 contentEpoch: 1, layoutGeneration: 1, canPanHorizontally: true
             )
-            let content = try GUIWindowContent(
+            let content = GUIWindowContent(
                 windowId: 1, fullRefresh: true, contentEpoch: 1, cursorVisible: state.committedVisible,
                 cursorRow: 0, cursorCol: state.committedVisible ? 8 : 0, cursorShape: .beam, scrollLeft: state.left,
                 rows: [row], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
@@ -1329,7 +1329,7 @@ struct TemporalOffscreenMetalTests {
         let red = Self.expectedColor(Self.colorA)
         theme.selectionBgSIMD = SIMD3<Float>(Float(red.r), Float(red.g), Float(red.b))
         let row = bandRow(rowId: 1, text: String(repeating: " ", count: 32), bg: Self.neutral)
-        let content = try GUIWindowContent(windowId: 1, fullRefresh: true, contentEpoch: 1,
+        let content = GUIWindowContent(windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorVisible: false, cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: left,
             rowStoreMode: .resident, rows: [row], selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], paneGeometry: horizontalGeometry(cols: cols, rows: rowCount, left: left))
@@ -1414,7 +1414,7 @@ struct TemporalOffscreenMetalTests {
             GUIVisualRow(kind: .normal, rowId: UInt64(line + 1), bufLine: line,
                 contentHash: line + 1, text: "Resident line \(line + 1): already loaded in memory", spans: [])
         }
-        let initialValue = try GUIWindowContent(windowId: 1, fullRefresh: true, contentEpoch: 1,
+        let initialValue = GUIWindowContent(windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorVisible: false, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .resident,
             rows: allRows, selection: nil, searchMatches: [], diagnosticUnderlines: [],
@@ -1610,7 +1610,7 @@ struct TemporalOffscreenMetalTests {
                 gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0),
                 hitRegions: []
             )
-            return try GUIWindowContent(
+            return GUIWindowContent(
                 windowId: windowId, fullRefresh: true, cursorVisible: false,
                 cursorRow: 0, cursorCol: 0, cursorShape: .block,
                 rows: blankRows(startingAt: 1, count: rowCount),
@@ -2427,7 +2427,7 @@ struct TemporalOffscreenMetalTests {
         )]
         let text = String(repeating: " ", count: Int(cols))
         let rows = (0..<Int(rowCount)).map { bandRow(rowId: UInt64($0), text: text, bg: Self.neutral) }
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorVisible: true, cursorRow: 2, cursorCol: 3,
             cursorShape: .block, rows: rows, selection: nil, searchMatches: [],
             diagnosticUnderlines: [], documentHighlights: []
@@ -2546,7 +2546,7 @@ struct TemporalOffscreenMetalTests {
 
         func renderFrame(selection: GUISelectionOverlay?, seq: UInt32) async throws -> ReadbackImage? {
             // Unsorted on purpose: the renderer must still find each row's range.
-            let content = try GUIWindowContent(
+            let content = GUIWindowContent(
                 windowId: 1, fullRefresh: true, cursorVisible: false, cursorRow: 0, cursorCol: 0,
                 cursorShape: .block, rows: rows, selection: selection, searchMatches: [],
                 diagnosticUnderlines: [], documentHighlights: [], paneGeometry: geometry,

@@ -69,7 +69,7 @@ struct CoreWindowProjectionParityTests {
         }
 
         func content() throws -> GUIWindowContent {
-            try GUIWindowContent(
+            GUIWindowContent(
                 windowId: 1, fullRefresh: true, contentEpoch: epoch, cursorRow: 3, cursorCol: 2, cursorShape: .block,
                 rowStoreMode: mode, rows: visualRows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
                 paneGeometry: geometry, scrollPresentation: scroll, hiddenRows: hiddenRows

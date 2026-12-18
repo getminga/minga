@@ -764,7 +764,7 @@ struct ConformanceTranscriptTests {
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
         let paneGeometry = productionPaneGeometry(rowCount: rowCount)
-        let epochContent = try GUIWindowContent(
+        let epochContent = GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: epoch,
             cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: originalRows,
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
@@ -855,7 +855,7 @@ struct ConformanceTranscriptTests {
 
         harness.send([
             .beginFrame(frameSeq: 7, baseFrameSeq: 4, generation: staleGeneration),
-            .guiWindowContent(data: try GUIWindowContent(
+            .guiWindowContent(data: GUIWindowContent(
                 windowId: 1, fullRefresh: true, contentEpoch: epoch,
                 cursorRow: 0, cursorCol: 0, cursorShape: .block,
                 rows: [GUIVisualRow(kind: .normal, rowId: 999, bufLine: 0,

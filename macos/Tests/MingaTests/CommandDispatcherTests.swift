@@ -1696,7 +1696,7 @@ struct CommandDispatcherRoutingTests {
     @Test("guiWindowContent stores content in guiState")
     @MainActor func guiWindowContentRouting() throws {
         let (dispatcher, gui) = makeDispatcher()
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 7, fullRefresh: true,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -1730,7 +1730,7 @@ struct CommandDispatcherRoutingTests {
             layoutGeneration: 77
         )
 
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -1787,7 +1787,7 @@ struct CommandDispatcherRoutingTests {
             contentEpoch: 42, layoutGeneration: 1
         )
 
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -1805,7 +1805,7 @@ struct CommandDispatcherRoutingTests {
             contentEpoch: 42, layoutGeneration: 2
         )
 
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -1832,7 +1832,7 @@ struct CommandDispatcherRoutingTests {
             authoritativeScrollSeq: 1
         )
 
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -1851,7 +1851,7 @@ struct CommandDispatcherRoutingTests {
             authoritativeScrollSeq: 2
         )
 
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -1877,7 +1877,7 @@ struct CommandDispatcherRoutingTests {
             contentEpoch: 42, layoutGeneration: 1
         )
 
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -1895,7 +1895,7 @@ struct CommandDispatcherRoutingTests {
             contentEpoch: 43, layoutGeneration: 1
         )
 
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 43,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -1921,7 +1921,7 @@ struct CommandDispatcherRoutingTests {
             contentEpoch: 42, layoutGeneration: 1
         )
 
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -1931,7 +1931,7 @@ struct CommandDispatcherRoutingTests {
         ))
         #expect(discardCount == 0)
 
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 6, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -1957,7 +1957,7 @@ struct CommandDispatcherRoutingTests {
             contentEpoch: 42, layoutGeneration: 1, scrollSeq: 3
         )
 
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -1979,7 +1979,7 @@ struct CommandDispatcherRoutingTests {
             contentEpoch: 42, layoutGeneration: 1, scrollSeq: 4
         )
 
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -2005,7 +2005,7 @@ struct CommandDispatcherRoutingTests {
             contentEpoch: 42, layoutGeneration: 1, scrollSeq: 5
         )
 
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -2018,7 +2018,7 @@ struct CommandDispatcherRoutingTests {
         // Same scroll_seq: this is the routine echo-loop case (#2661) — the
         // wheel report kept the cursor inside scrolloff, so the BEAM committed
         // the same anchor and did not advance the authority sequence.
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -2044,7 +2044,7 @@ struct CommandDispatcherRoutingTests {
             contentEpoch: 42, layoutGeneration: 1
         )
 
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -2062,7 +2062,7 @@ struct CommandDispatcherRoutingTests {
             contentEpoch: 42, layoutGeneration: 1
         )
 
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 5, cursorCol: 10, cursorShape: .beam,
             rows: [], selection: nil,
@@ -2076,7 +2076,7 @@ struct CommandDispatcherRoutingTests {
     /// A committed gutterless window 7 at content epoch 42, holding `rows`, for the delta routing tests.
     @MainActor
     private func commitDeltaBase(_ dispatcher: CommandDispatcher, rows: [GUIVisualRow] = [], cursorline: GUICursorline? = nil) throws {
-        commitWindow(dispatcher, try GUIWindowContent(
+        commitWindow(dispatcher, GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 5, cursorCol: 10, cursorShape: .block,
             rows: rows, selection: nil,
@@ -2606,7 +2606,7 @@ fileprivate func editorGeometry(windowId: UInt16 = 1, lineNumberWidth: UInt16 = 
 }
 
 fileprivate func editorContent(windowId: UInt16 = 1, geometry: GUIPaneGeometry? = editorGeometry(), cursorVisible: Bool = true) throws -> GUIWindowContent {
-    try GUIWindowContent(
+    GUIWindowContent(
         windowId: windowId, fullRefresh: true,
         cursorVisible: cursorVisible,
         cursorRow: 0, cursorCol: 0, cursorShape: .block,
@@ -2625,7 +2625,7 @@ fileprivate func editorContentRequiringFont(fontId: UInt8) throws -> GUIWindowCo
         kind: .normal, rowId: 1, bufLine: 0,
         contentHash: 11, text: "old", spans: [span]
     )
-    return try GUIWindowContent(
+    return GUIWindowContent(
         windowId: 1, fullRefresh: true,
         cursorRow: 0, cursorCol: 0, cursorShape: .block,
         rows: [row], selection: nil, searchMatches: [],
@@ -2711,7 +2711,7 @@ struct CommandDispatcherStagingTests {
             kind: .normal, rowId: 1, bufLine: 0,
             contentHash: 11, text: "old", spans: [span]
         )
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: windowId, fullRefresh: true, contentEpoch: epoch,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: [row], selection: nil, searchMatches: [],
@@ -2739,7 +2739,7 @@ struct CommandDispatcherStagingTests {
             )
             rows.append(row)
         }
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: epoch,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: mode,
@@ -3077,7 +3077,7 @@ struct CommandDispatcherStagingTests {
             reviewRows.append(row)
         }
         let rect = GUICellRect(row: 0, col: 0, width: 80, height: 3)
-        let review = try GUIWindowContent(
+        let review = GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 9,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .resident, rows: reviewRows,
@@ -3320,7 +3320,7 @@ struct CommandDispatcherStagingTests {
             visibleStartLine: top, visibleEndLine: totalLines, overscanStartLine: 0, overscanEndLine: totalLines,
             contentEpoch: 8, layoutGeneration: 1, scrollSeq: 0, isWrapped: mode == .residentWrapped || wrappedScroll
         )
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 8,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: mode, rows: rows,
@@ -3829,7 +3829,7 @@ struct CommandDispatcherStagingTests {
             contentEpoch: 42, layoutGeneration: 1
         )
         let base = try residentWindowContent(epoch: 42)
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 7, fullRefresh: true, contentEpoch: 42, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .resident, rows: base.rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             paneGeometry: base.paneGeometry, scrollPresentation: jump
@@ -5337,7 +5337,7 @@ struct CommandDispatcherStagingTests {
             contentHash: 11, text: "high", spans: [])
         let low = GUIVisualRow(kind: .normal, rowId: 2, bufLine: 1,
             contentHash: 22, text: "low", spans: [])
-        let content = try GUIWindowContent(windowId: 7, fullRefresh: true, contentEpoch: 42,
+        let content = GUIWindowContent(windowId: 7, fullRefresh: true, contentEpoch: 42,
             cursorRow: 0, cursorCol: 0, cursorShape: .block, rowStoreMode: .resident, rows: [high, low],
             selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [])

@@ -460,7 +460,7 @@ private func investigationFixture(paneCount: Int, cols: UInt16 = investigationCo
             overscanStartLine: 0, overscanEndLine: UInt32(overscanEnd),
             contentEpoch: 1, layoutGeneration: 1, scrollSeq: 1
         )
-        contents[windowID] = try GUIWindowContent(
+        contents[windowID] = GUIWindowContent(
             windowId: windowID, fullRefresh: true, contentEpoch: 1,
             cursorVisible: index == 0, cursorRow: 20, cursorCol: 8,
             cursorShape: .block, rows: rows, selection: nil,
@@ -743,7 +743,7 @@ private func keyframeWorkload(
         for windowID in fixture.rows.keys.sorted() {
             guard let rows = fixture.rows[windowID],
                   let prior = fixture.contents[windowID] else { continue }
-            contents[windowID] = try GUIWindowContent(
+            contents[windowID] = GUIWindowContent(
                 windowId: windowID, fullRefresh: true, contentEpoch: UInt32(index + 2),
                 cursorVisible: windowID == 1, cursorRow: 20, cursorCol: 8,
                 cursorShape: .block, rows: rows, selection: nil,

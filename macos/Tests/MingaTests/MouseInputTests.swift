@@ -80,7 +80,7 @@ struct MouseInputTests {
             ]
         )
 
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: [], selection: nil,
@@ -142,7 +142,7 @@ struct MouseInputTests {
         scrollPresentation: GUIScrollPresentation? = nil,
         accessibilityGeneration: UInt64 = 0
     ) throws -> GUIWindowContent {
-        try GUIWindowContent(
+        GUIWindowContent(
             windowId: gutter.windowId, fullRefresh: true,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: rows, selection: nil,
@@ -690,7 +690,7 @@ struct MouseInputTests {
             hitRegions: []
         )
 
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 7, fullRefresh: true,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: [

@@ -23,7 +23,7 @@ import MingaProtocol
             lineNumberWidth: 4, signColWidth: 1, entries: []
         )]
 
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 2, fullRefresh: true,
             cursorRow: 2, cursorCol: 10, cursorShape: .beam,
             scrollLeft: 3,
@@ -54,7 +54,7 @@ import MingaProtocol
 
     @Test("gutterless snapshot active window still resolves cursor")
     func gutterlessSnapshotActiveWindowStillResolvesCursor() throws {
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 4, fullRefresh: true,
             cursorRow: 3, cursorCol: 8, cursorShape: .beam,
             rows: [], selection: nil,
@@ -378,7 +378,7 @@ import MingaProtocol
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 4, signColWidth: 1),
             hitRegions: []
         )
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1,
             fullRefresh: true,
             cursorRow: 0,
@@ -723,7 +723,7 @@ import MingaProtocol
             isActive: true, contentWidth: 80, cursorLine: 10, lineNumberStyle: .none,
             lineNumberWidth: 0, signColWidth: 0, entries: []
         )]
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true,
             cursorRow: 10, cursorCol: 4, cursorShape: .block,
             rows: [], selection: nil,
@@ -760,7 +760,7 @@ import MingaProtocol
             isActive: true, contentWidth: 80, cursorLine: 10, lineNumberStyle: .none,
             lineNumberWidth: 0, signColWidth: 0, entries: []
         )]
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true,
             cursorRow: 10, cursorCol: 4, cursorShape: .block,
             rows: [], selection: nil,
@@ -801,7 +801,7 @@ import MingaProtocol
         )]
 
         // Cursor is on the 6th visible row of the window content.
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true,
             cursorRow: 5, cursorCol: 0, cursorShape: .block,
             rows: [], selection: nil,
@@ -939,14 +939,14 @@ import MingaProtocol
             )
         ]
 
-        let hiddenChat = try GUIWindowContent(
+        let hiddenChat = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorVisible: false,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: [], selection: nil,
             searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: []
         )
-        let visiblePrompt = try GUIWindowContent(
+        let visiblePrompt = GUIWindowContent(
             windowId: 65_534, fullRefresh: true, cursorVisible: true,
             cursorRow: 0, cursorCol: 3, cursorShape: .beam,
             rows: [], selection: nil,
@@ -986,7 +986,7 @@ import MingaProtocol
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 4, signColWidth: 1),
             hitRegions: [GUIHitRegion(kind: .gutter, rect: GUICellRect(row: 0, col: 0, width: 5, height: 24), windowId: 1)]
         )
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorVisible: false,
             cursorRow: 0, cursorCol: 0, cursorShape: .beam,
             rows: [], selection: nil,

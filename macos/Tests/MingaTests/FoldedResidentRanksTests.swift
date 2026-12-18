@@ -102,7 +102,7 @@ struct FoldedResidentFixture {
             anchorVisualRowOffset: anchorOffset, visibleStartLine: anchorTop, visibleEndLine: lineCount,
             overscanStartLine: 0, overscanEndLine: lineCount, contentEpoch: epoch, layoutGeneration: 1
         )
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: epoch,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: mode, rows: rows,

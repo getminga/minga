@@ -261,7 +261,7 @@ struct ContentViewTests {
             scrollAck: scrollAck,
             authoritativeScrollSeq: authoritativeScrollSeq
         )
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: windowID,
             fullRefresh: fullRefresh,
             contentEpoch: contentEpoch,
@@ -1125,7 +1125,7 @@ struct ContentViewTests {
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 4, signColWidth: 3),
             hitRegions: [GUIHitRegion(kind: .gutter, rect: gutterRect, windowId: 1)]
         )
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: scroll.contentEpoch, cursorRow: 0, cursorCol: 0,
             cursorShape: .block, rowStoreMode: .residentWrapped, rows: rows, selection: nil,
             searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], paneGeometry: geometry,
@@ -1377,7 +1377,7 @@ struct ContentViewTests {
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 4, signColWidth: 3),
             hitRegions: [GUIHitRegion(kind: .gutter, rect: GUICellRect(row: 0, col: paneCol, width: 7, height: 24), windowId: windowId)]
         )
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: windowId,
             fullRefresh: true,
             contentEpoch: contentEpoch,
@@ -2147,7 +2147,7 @@ struct ContentViewTests {
         )
         harness.send([
             .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
-            .guiWindowContent(data: try GUIWindowContent(
+            .guiWindowContent(data: GUIWindowContent(
                 windowId: 2, fullRefresh: true, cursorVisible: false, cursorRow: 0, cursorCol: 0, cursorShape: .block,
                 rows: [.init(kind: .normal, rowId: 20, bufLine: 0, contentHash: 1, text: "call(arg)", spans: [])],
                 selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
@@ -2574,7 +2574,7 @@ struct ContentViewTests {
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher,
                                           encoder: ClosureOutboundActionEncoder { _ in .accepted })
         let base = try nativeInteractionContent(anchorTop: 0)
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorRow: 4, cursorCol: 3, cursorShape: .block,
             rows: base.rows, selection: nil, searchMatches: [],
@@ -3641,7 +3641,7 @@ struct ContentViewTests {
                 isWrapped: false, canPanHorizontally: false, horizontalPanAck: 0, horizontalPanLimit: 0,
                 scrollAck: scrollAck, authoritativeScrollSeq: authSeq, foldGeneration: foldGen, bufferSequence: bufSeq
             )
-            return try GUIWindowContent(
+            return GUIWindowContent(
                 windowId: 1, fullRefresh: true, contentEpoch: contentEpoch,
                 cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
                 rowStoreMode: .resident,
@@ -3786,7 +3786,7 @@ struct ContentViewTests {
                 contentEpoch: 1, layoutGeneration: 1, scrollSeq: 0, isWrapped: false, canPanHorizontally: false,
                 horizontalPanAck: 0, horizontalPanLimit: 0, scrollAck: scrollAck, authoritativeScrollSeq: 1, foldGeneration: 1, bufferSequence: bufSeq
             )
-            return try GUIWindowContent(
+            return GUIWindowContent(
                 windowId: 1, fullRefresh: true, contentEpoch: 1,
                 cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
                 rowStoreMode: .resident,
@@ -3872,7 +3872,7 @@ struct ContentViewTests {
                 contentEpoch: 1, layoutGeneration: 1, scrollSeq: 0, isWrapped: false, canPanHorizontally: false,
                 horizontalPanAck: 0, horizontalPanLimit: 0, scrollAck: scrollAck, authoritativeScrollSeq: 1, foldGeneration: 1, bufferSequence: bufSeq
             )
-            return try GUIWindowContent(
+            return GUIWindowContent(
                 windowId: 1, fullRefresh: true, contentEpoch: 1,
                 cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
                 rowStoreMode: .resident,
@@ -3966,7 +3966,7 @@ struct ContentViewTests {
                 contentEpoch: 1, layoutGeneration: 1, scrollSeq: 0, isWrapped: false, canPanHorizontally: false,
                 horizontalPanAck: 0, horizontalPanLimit: 0, scrollAck: scrollAck, authoritativeScrollSeq: 1, foldGeneration: 1, bufferSequence: bufSeq
             )
-            return try GUIWindowContent(
+            return GUIWindowContent(
                 windowId: 1, fullRefresh: true, contentEpoch: 1,
                 cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
                 rowStoreMode: .windowed,
@@ -4076,7 +4076,7 @@ struct ContentViewTests {
                 foldGeneration: foldGen,
                 bufferSequence: 0
             )
-            return try GUIWindowContent(
+            return GUIWindowContent(
                 windowId: 1,
                 fullRefresh: true,
                 contentEpoch: epoch,

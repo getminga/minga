@@ -635,17 +635,12 @@ struct EncoderGUIActionTests {
         #expect(readU64(payload, 2) == offer)
     }
 
-    @Test("the core keeps the hover footer's independent Actions and Focus bits, and Swift steps over it by its length")
+    @Test("the core keeps the hover footer's independent Actions and Focus bits")
     @MainActor func hoverOfferLayout() throws {
         let popup = CoreFrameHarness.hoverPopup(lines: [])
         let data = Data([OP_GUI_HOVER_ACTION, 0, 18, 1, 0xE1, 2, 3, 4, 5, 6, 7, 8, 0x03, 0, 0, 0, 0, 0, 2, 0x67, 0x2E])
-        let (command, used) = try decodeCommand(data: data, offset: 0)
-        #expect(command == nil && used == data.count)
         let offer = try #require(CoreFrameHarness.committedChrome(popup + data).hover?.offer)
         #expect(offer.id == 0xE102_0304_0506_0708 && offer.flags == 0x03 && offer.openLabel == "" && offer.openKey == "" && offer.actionsKey == "g.")
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeCommand(data: Data(data.dropLast()), offset: 0)
-        }
         var focused = data
         focused[12] = 0x1d
         let focusedOffer = try #require(CoreFrameHarness.committedChrome(popup + focused).hover?.offer)
@@ -659,20 +654,13 @@ struct EncoderGUIActionTests {
         data.append(contentsOf: [0, 3] + Array("↩".utf8))
         data.append(contentsOf: [0, 0])
         data[2] = UInt8(data.count - 3)
-        let (command, used) = try decodeCommand(data: data, offset: 0)
-        #expect(command == nil && used == data.count)
         let offer = try #require(CoreFrameHarness.committedChrome(CoreFrameHarness.hoverPopup(lines: []) + data).hover?.offer)
         #expect(offer.id == 9 && offer.flags == 0 && offer.openLabel == "Open" && offer.openKey == "↩" && offer.actionsKey == "")
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeCommand(data: Data(data.dropLast()), offset: 0)
-        }
     }
 
     @Test("hover links carry a selected style and action ID without sending the URL")
     @MainActor func hoverLinkLayout() throws {
         let data = Data([OP_GUI_HOVER_POPUP, 1, 0, 1, 0, 2, 1, 0, 0, 0, 1, 0, 0, 1, 15, 0, 9, 0, 1, 76])
-        let (command, used) = try decodeCommand(data: data, offset: 0)
-        #expect(command == nil && used == data.count)
         let segment = try #require(CoreFrameHarness.committedChrome(data).hover?.lines.first?.segments.first)
         #expect(segment.style == 15)
         #expect(segment.linkID == 9)
