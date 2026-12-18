@@ -62,12 +62,20 @@
 (*            Swift does not decode the packet. When the Rust framer fails (a decode failure, or a transaction it abandoned for growing past its resource limits, PacketAssembler's over_budget), its Delivery::Failed decides the status. *)
 (*     Rust:  rust/minga-model/src/connection/handoff.rs Slot::acquire     *)
 (*            + rust/minga-model/src/connection/reader.rs {read_transaction, read_packet} *)
+(*   ClientPrepare (macOS, #5804)                                          *)
+(*     macOS: on the reader thread, still holding admission, macos/Sources/Protocol/ProtocolReader.swift calls FramePreparer.prepare (macos/Sources/Renderer/FramePreparation.swift), which settles the packet's deliveries on its fork of the session's state through minga_core_fork_prepare (rust/minga-macos-core/src/ffi/prepared.rs, state.rs Settled::prepare). *)
+(*            Settled::prepare runs the same Settled::settle as the ordinary path, on a copy, and commits nothing. Each step records the token of the state it was settled on (its base) and the state it left; the fork then advances to that state unless a resync happened meanwhile (FramePreparer's generation fence). *)
+(*     Rust:  no equivalent; GTK settles on its main loop (ClientApply).   *)
 (*   ClientHandoff                                                         *)
-(*     macOS: macos/Sources/Protocol/ProtocolEventHandoff.swift, the one-slot handoff, carrying one event per packet: the Rust deliveries, and nothing Swift decoded. *)
+(*     macOS: macos/Sources/Protocol/ProtocolEventHandoff.swift, the one-slot handoff, carrying one event per packet: the Rust deliveries and the packet the reader prepared from them (InboundPacket.prepared), and nothing Swift decoded. *)
 (*     Rust:  rust/minga-model/src/connection/handoff.rs Slot::offer       *)
+(*   ClientInstall (macOS, #5804)                                          *)
+(*     macOS: CommandDispatcher.install (macos/Sources/Renderer/CommandDispatcher.swift) calls frameAuthority.install (macos/Sources/Protocol/FrameCommitAuthority.swift), which is minga_core_install in ffi/prepared.rs and MingaCore::install in state.rs. *)
+(*            The session takes the step's state only while its own token is the step's base and no delivery is waiting to be settled before it; Swift then publishes the prepared publication, runs the step's effects and writes the step's statuses, as for ClientApply. *)
 (*   ClientApply                                                           *)
 (*     macOS: rust/minga-macos-core/src/state.rs MingaCore, taking deliveries instead of bytes, calls rust/minga-model/src/model.rs Model::handle_checked (validate, then the check, then publish and status in frame.rs). *)
 (*            Its check closure is rust/minga-frontend-core/src/chrome.rs Chrome::stage alone, as on GTK. Swift settles each delivery through minga_core_settle_step in rust/minga-macos-core/src/ffi.rs, called from macos/Packages/MingaRustCore/Sources/MingaRustCore/MingaCoreSession.swift, and passes no verdict of its own: the core's validate, Chrome::stage and framer limits are the only checks on a frame's content and resource weight. *)
+(*            After #5804 this is the fallback for a prepared step whose base is not the session's token: CommandDispatcher.fallBack hands the rest of the packet to the session (minga_core_receive_prepared), settles it with minga_core_settle_step, and resyncs the reader's fork to the state it left (FramePreparer.resync). With PrepareOnReader off it is the only macOS path, as before #5804. *)
 (*            Swift side: macos/Sources/Renderer/CommandDispatcher.swift publishes the presentation it builds from the core's committed snapshot and effects (macos/Sources/Renderer/PreparedFrameTransaction.swift) only when the core's status is frame_applied, and runs reject side effects (resync overlay, keyframe request) from the core's status. *)
 (*            Swift no longer checks frame identity (commit without begin, commit sequence, not increasing, base mismatch) and keeps no lastCommitted* or lastTerminalRejection state. *)
 (*     Rust:  rust/minga-gtk/src/app.rs,                                   *)
@@ -123,6 +131,7 @@
 (*     BEAM: MingaEditor.Supervisor (:rest_for_one), BEAMProcessManager,   *)
 (*           Renderer.State.reserve_recovery_context                       *)
 (*     macOS TransportReconnect (ResetFrontendState with ConnectionOwned): CommandDispatcher.replaceConnection and a fresh MingaCore committed model, framer, outbound queue and effect queue for the new connection, with the one live MingaCoreSession reset or replaced. *)
+(*            After #5804 replaceConnection also gives the session a fresh Settled with a new token (MingaCore::replace_connection) and resyncs the reader's fork to it (FramePreparer.resync). FramePreparer's generation fence (ResyncFencesPreparation) keeps out a preparation that read the fork before the resync, but not one the old reader starts after it (RetiredReaderPrepares, point 9). The same applies to OutputBudgetExpires' transport kill. *)
 (***************************************************************************)
 \* macOS commit authority (#5802, Option A). This is what lets one ClientApply and one ClientAcknowledge step stand for the macOS code once the shared core decides commit.
 \* 1. The commit decision and the status come only from Model::handle_checked in the MingaCore session. The core settles alone: Swift passes it no verdict, so a frame commits exactly when Rust's validate and Chrome::stage accept it and the framer kept it within its resource limits. This is the behaviour the model already had, because every rejection it allows is one the core can reach by itself, and a Swift that always accepted changed no status.
@@ -132,6 +141,13 @@
 \* 4. Every frame of the current connection epoch is answered with exactly one status for its own identity, including a repeated terminal rejection: Model::publish and frame::status keep no record of earlier rejections, so nothing is suppressed. Swift's lastTerminalRejection goes away with #5802. The model needs no suppression: IdentityMovesForward and the FIFO pipe mean the frontend never decides the same identity twice in one epoch, and Progress and TerminalFailureStopsUnchangedRetry hold with one status per frame. StatusPerItem checks this rule.
 \* 5. Commands outside a transaction (Delivery::Commands, the "control" item here) apply their effects through effect_of and send no status. The core ignores a command it has no effect for. Swift acts on such a command (a file dialog request, a presentation operation) only through the effect the core queued for it, because it decodes nothing itself, and never by sending a status. This differs from Swift before #5802, which answered an unsanctioned out-of-transaction command (presentation_target or any other frame-only opcode) with frame_rejected out_of_transaction_command, a commit_frame with no open frame with frame_rejected commit_sequence_mismatch, and both with a local resync. The shared core's behaviour wins, so no status is sent for them. A decode failure outside a transaction is likewise unanswered, and a failed transaction produces no further rejections: Assembler::fail skips the rest of the packet that failed, and in later packets Assembler::discard drops commands until whichever comes first, the failed frame's own commit_frame (which it consumes) or the next begin_frame. Commands after that commit_frame come out as Delivery::Commands and apply their effects.
 \* 6. A length prefix over MAX_PACKET_BYTES (stream.rs StreamError::PacketTooLarge) ends the connection, as Swift's ProtocolReader and the GTK reader do today; it is a TransportReconnect here, never a status. The framer belongs to its connection, so a reconnect starts a new one (ConnectionOwned).
+\*
+\* macOS prepare and install (#5804). The reader thread settles each packet ahead of time on a fork of the session's state, and the main thread installs the result; this is an optimistic step, so the model carries the fork (pFork), the prepared step (cPrep) and the token comparison (pForkTok, cPrep.cur) explicitly instead of folding them into ClientApply.
+\* 7. Settled::token names one exact state: every settlement, reset and replaced connection gives the state a token no state has had before. The model keeps only what the comparison needs, whether a token is the session's, the in-flight step's result, or neither, which is exact because a fresh token never equals a live one. TokenNamesState checks that equal tokens mean equal states.
+\* 8. ClientPrepare settles the delivery on the fork with SettleOn, the same function ClientApply uses on the session (both are Settled::settle), and the fork advances to the result. ClientInstall takes the prepared result only when the step's base is the session's token (InstallChecksBase). Any other step falls back to ClientApply on the session's own state and resyncs the fork to it. MainStepSettlesOnSession checks that either path leaves the session exactly where settling the delivery on the session's state would have, which is what lets ClientApply's properties speak for the macOS main thread.
+\* 9. Within one transport the reader prepares only after the main thread has finished the previous packet, so the fork is the session's state whenever a step is prepared, and the token check refuses nothing (StaleBaseNeedsReconnect). A replaced transport breaks that. ProtocolConnection.replacing stops the old reader and then resyncs the fork, but stop() only wakes the reader: one that has already read a packet body still calls prepare on the shared FramePreparer, reads the resynced fork and generation, and its result passes the generation fence (RetiredReaderPrepares). The fork then holds the fresh state plus an old-connection packet, and the new connection's next step is based on a token the session never had. The token check is what sends that step to the ordinary settle, so it is load-bearing across a reconnect. bugs/prepared-install-skips-base-check.cfg removes only the token check and the session installs that state. The generation fence still matters for a preparation that read the fork before the resync and finishes after it; checks/prepared-resync-race-macos.cfg removes the fence and shows the token check covers that case too.
+\* 10. Three parts of #5804 are abstracted. MingaCore::install also refuses while a delivery is waiting in the session; that queue is empty at every install, because a fallback settles the rest of its packet in the same turn, and a turn cut short by a retired or replaced connection drops every later packet of that connection (CommandDispatcher.dispatch(_:connectionID:)) and replace_connection clears the queue. Swift's own fallback when its prepared presentation's base is not the published one settles the same delivery on the same state, so it leaves the same session state as an install and only renames tokens; the model does not take it separately. A packet of several deliveries is prepared as a chain, each step on the one before it, and a fallback takes the rest of the packet, so it is the same as consecutive prepare and install pairs with the reader held back, as in point 3.
+\* 11. The connection-epoch filter is the dispatch boundary (DroppedAtDispatch, DispatchOn), not part of SettleOn, because Settled::settle has no notion of a connection. So the fork settles an old connection's frame like any other, and a packet dropped at dispatch leaves the fork holding the result prepared from it, which the token check again catches.
 
 \* Integration contract (#5720). Manager owns one Port-admitted identity
 \* and the last observed publication, independently of the Renderer lease.
@@ -250,9 +266,15 @@ VARIABLES
     timer,
     expiry,
     lost,
-    ctlRetired
+    ctlRetired,
+    pFork,          \* macOS reader's fork of the session's Settled state (#5804)
+    pForkTok,       \* Whose token the fork holds: "session", "prepared" (the in-flight step's result) or "other"
+    cPrep,          \* The step the reader prepared for the item in cHeld or cSlot, or NoPrep
+    pRetiring       \* An item a replaced connection's reader had read but not yet prepared, or NoItem
 
 aux == <<lifetime, timer, expiry, lost, ctlRetired>>
+
+prepVars == <<pFork, pForkTok, cPrep, pRetiring>>
 
 vars == <<
     frontend, connEpochCounter, mConnEpoch, fConnEpoch,
@@ -263,7 +285,7 @@ vars == <<
     toF, fToM, mToR,
     slotOwner, cHeld, cSlot, cPendingAck, cOut,
     fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-    faults, spuriousTimeouts, adaptations, aux
+    faults, spuriousTimeouts, adaptations, aux, prepVars
 >>
 
 rendererVars == <<
@@ -290,6 +312,7 @@ NoItem == [kind |-> "none"]
 NoStatus == [kind |-> "none"]
 NoAdapt == [kind |-> "none"]
 NoTerminal == [kind |-> "none"]
+NoPrep == [kind |-> "none"]
 
 Max2(a, b) == IF a >= b THEN a ELSE b
 
@@ -310,6 +333,17 @@ OldTimeoutFault == "old-timeout"
 OldExpiryFault == "old-expiry"
 OldBudgetFault == "old-budget"
 StaleRejectedGenFault == "stale-rejected-gen"
+
+\* macOS prepare and install (#5804), on by default. A config removes one with "<name> <- Removed".
+PrepareOnReader == TRUE           \* the reader settles each item on a fork and the main thread installs it
+InstallChecksBase == TRUE         \* install only a step whose base token is the session's (MingaCore::install)
+ResyncFencesPreparation == TRUE   \* a preparation that started before a resync cannot overwrite the resynced fork
+Removed == FALSE
+
+ASSUME (PrepareOnReader /\ "macos" \in Frontends) => SlotPolicy = "admit"
+
+\* The macOS frontend settles on the reader thread and installs on the main thread (#5804).
+Prepares == PrepareOnReader /\ frontend = "macos"
 
 IntentShape(i) ==
     IF i = 0 THEN 0
@@ -416,6 +450,27 @@ IsAdapt(a) ==
     /\ a.g \in 1..MaxGeneration
     /\ a.s \in 1..MaxSeq
     /\ a.iid \in 1..NIntents
+
+\* The state settling a delivery reads and changes: the shared core's Settled on macOS (rust/minga-macos-core/src/state.rs), the Model on GTK. Swift's resync overlay (fResync, fFailedGen) is not part of it; Swift sets it from the settlement's status.
+SettledState ==
+    [ce |-> fConnEpoch, has |-> fHas, g |-> fGen, s |-> fSeq,
+     iid |-> fIid, shape |-> fShape, wins |-> fWindows]
+
+InitialSettled(ep) ==
+    [ce |-> ep, has |-> FALSE, g |-> 0, s |-> 0, iid |-> 0, shape |-> 0, wins |-> {}]
+
+IsSettled(st) ==
+    /\ st.ce \in 1..MaxConnEpoch
+    /\ st.has \in BOOLEAN
+    /\ st.g \in 0..MaxGeneration
+    /\ st.s \in 0..MaxSeq
+    /\ st.iid \in 0..NIntents
+    /\ st.shape \in {0, 1}
+    /\ st.wins \in WindowSets
+
+FaultKinds ==
+    {"none", "decode_fail", "kf_ref_miss", "ref_miss_1", "ref_miss_2",
+     "resource_policy_terminal", "resource_policy_adapted"}
 
 SeqOf(seq, Pred(_)) ==
     \A i \in 1..Len(seq) : Pred(seq[i])
@@ -558,6 +613,18 @@ TypeOK ==
     /\ (expiry = NoStatus \/ IsExpiry(expiry))
     /\ (lost = NoFrame \/ IsFrame(lost))
     /\ ctlRetired \in 0..mCtlWritten
+    /\ IsSettled(pFork)
+    /\ pForkTok \in {"session", "prepared", "other"}
+    /\ \/ cPrep = NoPrep
+       \/ /\ cPrep.kind = "prepared"
+          /\ cPrep.cur \in BOOLEAN
+          /\ cPrep.fk \in FaultKinds
+          /\ IsItem(cPrep.item)
+          /\ IsSettled(cPrep.from)
+          /\ IsSettled(cPrep.res.st)
+          /\ (cPrep.res.ack = NoStatus \/ IsStatus(cPrep.res.ack))
+          /\ cPrep.res.rs \in {"set", "clear", "preserve"}
+    /\ (pRetiring = NoItem \/ IsItem(pRetiring))
 
 -----------------------------------------------------------------------------
 (* Initial State                                                           *)
@@ -619,6 +686,10 @@ Init ==
     /\ expiry = NoStatus
     /\ lost = NoFrame
     /\ ctlRetired = 0
+    /\ pFork = InitialSettled(1)
+    /\ pForkTok = "session"
+    /\ cPrep = NoPrep
+    /\ pRetiring = NoItem
 
 -----------------------------------------------------------------------------
 (* Shared Recovery / Reset Primitives                                      *)
@@ -696,6 +767,21 @@ ResetFrontendState ==
     /\ fResync' = FALSE
     /\ fFailedGen' = 0
 
+\* macOS (#5804) on a replaced connection: replace_connection gives the session a fresh Settled and token, replaceConnection resyncs the reader's fork to it, and the item in the slot goes with its connection.
+\* The old reader is only told to stop. If it had read an item's body but not prepared it, it still prepares it on the shared FramePreparer after the resync (pRetiring, RetiredReaderPrepares). Without the generation fence, a preparation it had already finished can also land on the fork after the resync.
+ReconnectPrep(newEp) ==
+    IF Prepares
+    THEN /\ cPrep' = IF ConnectionOwned \/ cPrep = NoPrep THEN NoPrep ELSE [cPrep EXCEPT !.cur = FALSE]
+         /\ pRetiring' = IF ConnectionOwned /\ cHeld # NoItem /\ cPrep = NoPrep THEN cHeld ELSE pRetiring
+         /\ \/ /\ pFork' = InitialSettled(newEp)
+               /\ pForkTok' = "session"
+            \/ /\ ~ResyncFencesPreparation
+               /\ cHeld # NoItem
+               /\ cPrep # NoPrep
+               /\ pFork' = cPrep.res.st
+               /\ pForkTok' = "other"
+    ELSE UNCHANGED prepVars
+
 -----------------------------------------------------------------------------
 (* Editor / BEAM Renderer & Frontend Manager Actions                       *)
 -----------------------------------------------------------------------------
@@ -712,7 +798,7 @@ SubmitIntent ==
                  mCur, mFlight, mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 faults, spuriousTimeouts, adaptations, aux>>
+                 faults, spuriousTimeouts, adaptations, aux, prepVars>>
 
 RendererNeedsWork ==
     /\ (rCredit = "idle" \/ (mCur # NoFrame /\ mCur.iid < latestIid))
@@ -746,7 +832,7 @@ RendererRender ==
                  mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 faults, spuriousTimeouts, adaptations, aux>>
+                 faults, spuriousTimeouts, adaptations, aux, prepVars>>
 
 ManagerWriteProbe ==
     /\ pipeOpen
@@ -770,7 +856,7 @@ ManagerWriteProbe ==
                  mCtl, mCtlWritten, pipeOpen, stallTime, fToM,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 faults, spuriousTimeouts, adaptations, aux>>
+                 faults, spuriousTimeouts, adaptations, aux, prepVars>>
 
 ManagerWrite(injectAck) ==
     /\ pipeOpen
@@ -794,7 +880,7 @@ ManagerWrite(injectAck) ==
             /\ mCur.kf /\ rBase = 0 /\ mAppS > 0 /\ mCur.s > mAdmS + 1
             /\ fToM' = Append(fToM, AppliedMsg(mCur.g, mCur.s - 1) @@ [injected |-> TRUE])
             /\ faults' = faults + 1
-       ELSE UNCHANGED <<fToM, faults>>
+       ELSE UNCHANGED <<fToM, faults, prepVars>>
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                  rTerminal, rAdapt, rHydrateWins, rPendingVariant, rRejG,
@@ -802,7 +888,7 @@ ManagerWrite(injectAck) ==
                  pipeOpen, stallTime, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 spuriousTimeouts, adaptations, aux>>
+                 spuriousTimeouts, adaptations, aux, prepVars>>
 
 \* Waiting for mFlight is not eligible to try the Port, irrespective of
 \* pipeOpen. The exact failed-write token can outlive that candidate.
@@ -824,7 +910,7 @@ QueueFrameBudget ==
                  rendererVars, readyVars, mMinAckGen, mCur, mCtl, mCtlWritten, pipeOpen, stallTime,
                  toF, fToM, mToR, slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  frontendStateVars, fResync, fFailedGen, faults, spuriousTimeouts, adaptations,
-                 lifetime, timer, lost, ctlRetired>>
+                 lifetime, timer, lost, ctlRetired, prepVars>>
 
 MatchesBlockedFrame ==
     /\ FrameWriteBlocked
@@ -842,11 +928,11 @@ ExpireFrameWrite ==
             /\ mMinAckGen' = Max2(mMinAckGen, mCur.g + 1)
             /\ expiry' = ExpiryMsg("recover_frame", mCur)
        ELSE /\ expiry' = NoStatus
-            /\ UNCHANGED <<mCur, mMinAckGen, stallTime>>
+            /\ UNCHANGED <<mCur, mMinAckGen, stallTime, prepVars>>
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rendererVars, readyVars, mCtl, mCtlWritten, pipeOpen, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut, frontendStateVars, fResync, fFailedGen,
-                 faults, spuriousTimeouts, adaptations, lifetime, timer, lost, ctlRetired>>
+                 faults, spuriousTimeouts, adaptations, lifetime, timer, lost, ctlRetired, prepVars>>
 
 OutputBudgetExpires ==
     /\ ~pipeOpen
@@ -862,7 +948,7 @@ OutputBudgetExpires ==
                                 rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                                 rTerminal, rAdapt, rHydrateWins, rPendingVariant, rRejG,
                                 fConnEpoch, fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                                pipeOpen, lifetime, lost, ctlRetired>>
+                                pipeOpen, lifetime, lost, ctlRetired, prepVars>>
             ELSE IF stallTime = 1
             THEN \* Old #4666 / current output_unresponsive_ms transport kill
                  /\ connEpochCounter < MaxConnEpoch
@@ -880,6 +966,7 @@ OutputBudgetExpires ==
                        /\ stallTime' = StallTicks
                        /\ fConnEpoch' = newEp
                        /\ ResetFrontendState
+                       /\ ReconnectPrep(newEp)
                        /\ IF ConnectionOwned
                           THEN /\ slotOwner' = "free"
                                /\ cHeld' = NoItem
@@ -894,7 +981,7 @@ OutputBudgetExpires ==
                                 rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                                 rTerminal, rAdapt, rHydrateWins, rPendingVariant, rRejG,
                                 fConnEpoch, fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                                pipeOpen, lifetime, lost, ctlRetired>>
+                                pipeOpen, lifetime, lost, ctlRetired, prepVars>>
 
 ManagerWriteControl ==
     /\ pipeOpen
@@ -910,7 +997,7 @@ ManagerWriteControl ==
                  pipeOpen, stallTime, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 faults, spuriousTimeouts, adaptations, aux>>
+                 faults, spuriousTimeouts, adaptations, aux, prepVars>>
 
 PipeDrains ==
     /\ ~pipeOpen
@@ -924,7 +1011,7 @@ PipeDrains ==
                  mCtlWritten, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 faults, spuriousTimeouts, adaptations, aux>>
+                 faults, spuriousTimeouts, adaptations, aux, prepVars>>
 
 -----------------------------------------------------------------------------
 (* Frontend Decoupled Pipeline: Reader -> Slot -> Main -> Ack -> Writer    *)
@@ -946,10 +1033,12 @@ ClientRead ==
                  mCur, mFlight, mCtl, mCtlWritten, pipeOpen, stallTime, fToM, mToR,
                  cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 faults, spuriousTimeouts, adaptations, aux>>
+                 faults, spuriousTimeouts, adaptations, aux, prepVars>>
 
 ClientHandoff ==
     /\ cHeld # NoItem
+    \* On macOS the reader hands off the packet it has prepared (InboundPacket.prepared).
+    /\ (Prepares => cPrep # NoPrep)
     /\ IF SlotPolicy = "drop-newest"
        THEN IF slotOwner = "free"
             THEN /\ cSlot' = cHeld
@@ -979,31 +1068,33 @@ ClientHandoff ==
                  mCur, mFlight, mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  cPendingAck,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 faults, spuriousTimeouts, adaptations, aux>>
+                 faults, spuriousTimeouts, adaptations, aux, prepVars>>
 
-ApplyRejectWith(item, reason, disp, resyncAction) ==
-    /\ cPendingAck' = RejectedMsg(item.g, item.s, fSeq, reason, disp)
-    /\ fResync' = CASE resyncAction = "set" -> TRUE
-                    [] resyncAction = "clear" -> FALSE
-                    [] OTHER -> fResync
-    /\ fFailedGen' = CASE resyncAction = "set" -> item.g
-                       [] resyncAction = "clear" -> 0
-                       [] OTHER -> fFailedGen
-    /\ IF RejectPublishesNothing
-       THEN UNCHANGED frontendStateVars
-       ELSE /\ fSeq' = item.s
-            /\ UNCHANGED <<fHas, fGen, fIid, fShape, fWindows>>
+\* Settling one item on a Settled state: the outcome is the state it leaves, the status it queues, and what Swift does to its resync overlay ("set", "clear" or "preserve").
+\* SettleOn is Settled::settle (rust/minga-macos-core/src/state.rs) on macOS and Model::handle_checked on GTK. ClientApply runs it on the session's state, and on macOS ClientPrepare runs it on the reader's fork, so both paths decide with one function, as the code does.
+Outcome(st, ack, rs) == [st |-> st, ack |-> ack, rs |-> rs]
 
-ApplyCleanFrame(item) ==
-    /\ fHas' = TRUE
-    /\ fGen' = item.g
-    /\ fSeq' = item.s
-    /\ fIid' = item.iid
-    /\ fShape' = item.shape
-    /\ fWindows' = item.windows
-    /\ fResync' = FALSE
-    /\ fFailedGen' = 0
-    /\ cPendingAck' = AppliedMsg(item.g, item.s)
+KeepOn(st) == Outcome(st, NoStatus, "preserve")
+
+\* A rejection or a window_ref_miss reports the base it was decided on, and commits nothing (RejectPublishesNothing).
+RejectedState(st, item) ==
+    IF RejectPublishesNothing THEN st ELSE [st EXCEPT !.s = item.s]
+
+RejectOn(st, item, reason, disp, rs) ==
+    Outcome(RejectedState(st, item), RejectedMsg(item.g, item.s, st.s, reason, disp), rs)
+
+RefMissOn(st, item, wid) ==
+    Outcome(RejectedState(st, item), RefMissMsg(item.g, item.s, st.s, wid), "preserve")
+
+CleanOn(st, item) ==
+    Outcome([ce |-> st.ce, has |-> TRUE, g |-> item.g, s |-> item.s,
+             iid |-> item.iid, shape |-> item.shape, wins |-> item.windows],
+            AppliedMsg(item.g, item.s), "clear")
+
+\* New transaction identity, same retained presentation.
+ProbeOn(st, item) ==
+    Outcome([st EXCEPT !.ce = item.epoch, !.has = FALSE, !.g = 0, !.s = 0],
+            ReadyMsg(item.epoch), "clear")
 
 ResourceDisp(faultKind) ==
     IF ~ResourcePolicyUsesTerminalDisposition
@@ -1012,101 +1103,184 @@ ResourceDisp(faultKind) ==
     THEN "adapted"
     ELSE "terminal"
 
-EqualSeqAllowed(item) ==
-    AllowEqualSeqRepublish /\ fHas /\ item.g = fGen /\ item.s = fSeq
+ResourceResync ==
+    IF ResourcePolicyUsesTerminalDisposition THEN "clear" ELSE "preserve"
+
+EqualSeqAllowedOn(st, item) ==
+    AllowEqualSeqRepublish /\ st.has /\ item.g = st.g /\ item.s = st.s
 
 \* A frame from a generation older than the committed one is dropped with no status, as the shared core does (rust/minga-model/src/pure/admission.rs admit, Admission::Drop; frame.rs status returns None).
 \* The ordered BEAM producer never sends one inside an epoch (IdentityMovesForward), so the must-pass configs never reach this branch; it is modeled so the model's frontend matches the code on every path.
-OlderGeneration(item) ==
-    CheckMonotonicSeq /\ fHas /\ item.g < fGen
+OlderGenerationOn(st, item) ==
+    CheckMonotonicSeq /\ st.has /\ item.g < st.g
 
-SeqRejected(item) ==
-    CheckMonotonicSeq /\ fHas /\ (item.g < fGen \/ item.s <= fSeq) /\ ~EqualSeqAllowed(item)
+SeqRejectedOn(st, item) ==
+    CheckMonotonicSeq /\ st.has /\ (item.g < st.g \/ item.s <= st.s) /\ ~EqualSeqAllowedOn(st, item)
 
-ApplyFrameOutcome(item, faultKind) ==
-    IF item.connEpoch # fConnEpoch
-    THEN \* Frame from an expired connection epoch dropped before apply
-         /\ cPendingAck' = NoStatus
-         /\ UNCHANGED <<frontendStateVars, fResync, fFailedGen>>
-    ELSE IF OlderGeneration(item)
+EqualSeqAllowed(item) == EqualSeqAllowedOn(SettledState, item)
+OlderGeneration(item) == OlderGenerationOn(SettledState, item)
+SeqRejected(item) == SeqRejectedOn(SettledState, item)
+
+\* Settled::settle has no notion of a connection: a frame of an expired epoch is filtered before it reaches the session (DispatchOn), not by the settle itself. So settling an old connection's frame on a fork settles it like any other frame.
+FrameOutcomeOn(st, item, faultKind) ==
+    IF OlderGenerationOn(st, item)
     THEN \* Older generation dropped unanswered (Admission::Drop)
-         /\ cPendingAck' = NoStatus
-         /\ UNCHANGED <<frontendStateVars, fResync, fFailedGen>>
-    ELSE IF SeqRejected(item)
-    THEN ApplyRejectWith(item, "non_increasing_frame_seq", "retryable", "set")
+         KeepOn(st)
+    ELSE IF SeqRejectedOn(st, item)
+    THEN RejectOn(st, item, "non_increasing_frame_seq", "retryable", "set")
     ELSE IF item.kf
     THEN \* Keyframe path
-         IF ~KeyframeStartsEmpty /\ fHas /\ fShape # item.shape
-         THEN ApplyRejectWith(item, "missing_window_reference", "retryable", "set")
+         IF ~KeyframeStartsEmpty /\ st.has /\ st.shape # item.shape
+         THEN RejectOn(st, item, "missing_window_reference", "retryable", "set")
          ELSE CASE faultKind = "decode_fail" ->
-                ApplyRejectWith(item, "decode_failure", "retryable", "set")
+                RejectOn(st, item, "decode_failure", "retryable", "set")
               [] faultKind = "kf_ref_miss" ->
-                ApplyRejectWith(item, "missing_window_reference", "retryable", "set")
+                RejectOn(st, item, "missing_window_reference", "retryable", "set")
               [] faultKind \in {"resource_policy_terminal", "resource_policy_adapted"} ->
-                ApplyRejectWith(item, "resource_policy", ResourceDisp(faultKind),
-                                IF ResourcePolicyUsesTerminalDisposition THEN "clear" ELSE "preserve")
+                RejectOn(st, item, "resource_policy", ResourceDisp(faultKind), ResourceResync)
               [] OTHER ->
-                ApplyCleanFrame(item)
+                CleanOn(st, item)
     ELSE \* Delta / targeted replacement path (frontend validates wire seq & gen only, never ghost biid)
-         IF ~fHas \/ item.g # fGen \/ item.b # fSeq
-         THEN ApplyRejectWith(item, "base_sequence_mismatch", "retryable", "set")
+         IF ~st.has \/ item.g # st.g \/ item.b # st.s
+         THEN RejectOn(st, item, "base_sequence_mismatch", "retryable", "set")
          ELSE IF faultKind \in {"ref_miss_1", "ref_miss_2"}
          THEN LET wid == IF faultKind = "ref_miss_1" THEN 1 ELSE 2
               IN IF DeltaRefMissUsesWindowRefMiss
-                 THEN /\ cPendingAck' = RefMissMsg(item.g, item.s, fSeq, wid)
-                      /\ fResync' = fResync
-                      /\ fFailedGen' = fFailedGen
-                      /\ IF RejectPublishesNothing
-                         THEN UNCHANGED frontendStateVars
-                         ELSE /\ fSeq' = item.s
-                              /\ UNCHANGED <<fHas, fGen, fIid, fShape, fWindows>>
-                 ELSE ApplyRejectWith(item, "missing_window_reference", "retryable", "set")
+                 THEN RefMissOn(st, item, wid)
+                 ELSE RejectOn(st, item, "missing_window_reference", "retryable", "set")
          ELSE CASE faultKind = "decode_fail" ->
-                ApplyRejectWith(item, "decode_failure", "retryable", "set")
+                RejectOn(st, item, "decode_failure", "retryable", "set")
               [] faultKind \in {"resource_policy_terminal", "resource_policy_adapted"} ->
-                ApplyRejectWith(item, "resource_policy", ResourceDisp(faultKind),
-                                IF ResourcePolicyUsesTerminalDisposition THEN "clear" ELSE "preserve")
+                RejectOn(st, item, "resource_policy", ResourceDisp(faultKind), ResourceResync)
               [] OTHER ->
-                ApplyCleanFrame(item)
+                CleanOn(st, item)
 
+SettleOn(st, item, faultKind) ==
+    CASE item.kind = "probe" -> ProbeOn(st, item)
+      [] item.kind = "control" -> KeepOn(st)
+      [] OTHER -> FrameOutcomeOn(st, item, faultKind)
+
+\* A frame from an expired connection epoch is dropped before it reaches the session, with no status: on macOS CommandDispatcher.dispatch(_:connectionID:) drops a packet of a retired or replaced connection, and on GTK the connection's reader, slot and main loop go with it.
+DroppedAtDispatch(item) ==
+    item.kind = "frame" /\ item.connEpoch # fConnEpoch
+
+\* What the main thread's step does to the session: the dispatch filter, then the settle.
+DispatchOn(st, item, faultKind) ==
+    IF item.kind = "frame" /\ item.connEpoch # st.ce THEN KeepOn(st) ELSE SettleOn(st, item, faultKind)
+
+\* The environment faults an item can carry when settled on st. A fault is chosen where the item is settled: on the session for ClientApply, on the fork for ClientPrepare.
+FaultFitsOn(st, item, faultKind) ==
+    \/ faultKind = "none"
+    \/ /\ item.kind = "frame"
+       /\ ~OlderGenerationOn(st, item)
+       /\ ~SeqRejectedOn(st, item)
+       /\ (faultKind = "kf_ref_miss" => item.kf)
+       /\ (faultKind \in {"ref_miss_1", "ref_miss_2"} =>
+             LET wid == IF faultKind = "ref_miss_1" THEN 1 ELSE 2
+             IN /\ ~item.kf
+                /\ st.has /\ item.g = st.g /\ item.b = st.s
+                /\ wid \in item.windows)
+       /\ (faultKind \in {"resource_policy_terminal", "resource_policy_adapted"} =>
+             (item.kf \/ (st.has /\ item.g = st.g /\ item.b = st.s)))
+
+FaultBudget(faultKind) ==
+    IF faultKind = "none"
+    THEN faults' = faults
+    ELSE /\ faults < MaxFaults
+         /\ faults' = faults + 1
+
+\* The session takes an outcome: its Settled state and the status it holds until ClientAcknowledge, and Swift updates its resync overlay from the status.
+TakeOutcome(r, item) ==
+    /\ fConnEpoch' = r.st.ce
+    /\ fHas' = r.st.has
+    /\ fGen' = r.st.g
+    /\ fSeq' = r.st.s
+    /\ fIid' = r.st.iid
+    /\ fShape' = r.st.shape
+    /\ fWindows' = r.st.wins
+    /\ cPendingAck' = r.ack
+    /\ fResync' = CASE r.rs = "set" -> TRUE
+                    [] r.rs = "clear" -> FALSE
+                    [] OTHER -> fResync
+    /\ fFailedGen' = CASE r.rs = "set" -> item.g
+                       [] r.rs = "clear" -> 0
+                       [] OTHER -> fFailedGen
+
+\* A replaced connection's reader prepares the item it had read (ProtocolReader.readPacket calls prepare after stop). It reads the fork and generation after the resync, so the generation fence lets its result through, and the fork now holds a state the session never takes. The old connection's handoff then drops its packet.
+RetiredReaderPrepares ==
+    /\ Prepares
+    /\ pRetiring # NoItem
+    /\ pFork' = SettleOn(pFork, pRetiring, "none").st
+    /\ pForkTok' = "other"
+    /\ pRetiring' = NoItem
+    /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
+                 rendererVars, readyVars, mMinAckGen, mCur, mCtl, mCtlWritten, pipeOpen, stallTime,
+                 toF, fToM, mToR, slotOwner, cHeld, cSlot, cPendingAck, cOut, cPrep,
+                 frontendStateVars, fResync, fFailedGen, faults, spuriousTimeouts, adaptations, aux>>
+
+\* Reader thread, holding admission: settle the item just read on the fork, and advance the fork to the state that left.
+ClientPrepare(faultKind) ==
+    /\ Prepares
+    /\ cHeld # NoItem
+    /\ cPrep = NoPrep
+    /\ FaultFitsOn(pFork, cHeld, faultKind)
+    /\ FaultBudget(faultKind)
+    /\ LET r == SettleOn(pFork, cHeld, faultKind)
+       IN /\ cPrep' = [kind |-> "prepared", item |-> cHeld, cur |-> pForkTok = "session", from |-> pFork, fk |-> faultKind, res |-> r]
+          /\ pFork' = r.st
+          /\ pForkTok' = "prepared"
+    /\ UNCHANGED pRetiring
+    /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
+                 rendererVars, readyVars, mMinAckGen, mCur, mCtl, mCtlWritten, pipeOpen, stallTime,
+                 toF, fToM, mToR, slotOwner, cHeld, cSlot, cPendingAck, cOut,
+                 frontendStateVars, fResync, fFailedGen, spuriousTimeouts, adaptations, aux>>
+
+\* Main thread: install the prepared step (MingaCore::install). The step's faults were counted where it was settled.
+\* A packet of an expired connection is dropped at dispatch before any install: the session is untouched, and the fork keeps the result the reader prepared from it, because nothing resyncs it.
+ClientInstall ==
+    /\ Prepares
+    /\ slotOwner = "slot"
+    /\ cSlot # NoItem
+    /\ cPendingAck = NoStatus
+    /\ cPrep # NoPrep
+    /\ IF DroppedAtDispatch(cSlot)
+       THEN /\ TakeOutcome(KeepOn(SettledState), cSlot)
+            /\ pForkTok' = IF pForkTok = "prepared" THEN "other" ELSE pForkTok
+       ELSE /\ (InstallChecksBase => cPrep.cur)
+            /\ TakeOutcome(cPrep.res, cSlot)
+            /\ pForkTok' = IF pForkTok = "prepared" THEN "session" ELSE "other"
+    /\ slotOwner' = "main"
+    /\ cSlot' = NoItem
+    /\ ctlRetired' = IF cSlot.kind = "control" THEN cSlot.serial ELSE ctlRetired
+    /\ cPrep' = NoPrep
+    /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, latestIid,
+                 rendererVars, readyVars, mMinAckGen,
+                 mCur, mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
+                 cHeld, cOut, faults, spuriousTimeouts, adaptations, lifetime, timer, expiry, lost, pFork, pRetiring>>
+
+\* Main thread: settle the item on the session's own state. On macOS after #5804 this is the fallback for a prepared step whose base is not the session's token, and it resyncs the fork to the state it leaves.
 ClientApply(faultKind) ==
     /\ slotOwner = "slot"
     /\ cSlot # NoItem
     /\ cPendingAck = NoStatus
-    /\ IF faultKind = "none"
-       THEN faults' = faults
-       ELSE /\ cSlot.kind = "frame"
-            /\ cSlot.connEpoch = fConnEpoch
-            /\ ~OlderGeneration(cSlot)
-            /\ ~SeqRejected(cSlot)
-            /\ faults < MaxFaults
-            /\ (faultKind = "kf_ref_miss" => cSlot.kf)
-            /\ (faultKind \in {"ref_miss_1", "ref_miss_2"} =>
-                  LET wid == IF faultKind = "ref_miss_1" THEN 1 ELSE 2
-                  IN /\ ~cSlot.kf
-                     /\ fHas /\ cSlot.g = fGen /\ cSlot.b = fSeq
-                     /\ wid \in cSlot.windows)
-            /\ (faultKind \in {"resource_policy_terminal", "resource_policy_adapted"} =>
-                  (cSlot.kf \/ (fHas /\ cSlot.g = fGen /\ cSlot.b = fSeq)))
-            /\ faults' = faults + 1
+    /\ FaultFitsOn(SettledState, cSlot, faultKind)
+    /\ (faultKind # "none" => ~DroppedAtDispatch(cSlot))
+    /\ FaultBudget(faultKind)
+    /\ LET r == DispatchOn(SettledState, cSlot, faultKind)
+       IN /\ TakeOutcome(r, cSlot)
+          /\ IF Prepares
+             THEN /\ cPrep # NoPrep
+                  /\ ~DroppedAtDispatch(cSlot)
+                  /\ InstallChecksBase
+                  /\ ~cPrep.cur
+                  /\ pFork' = r.st
+                  /\ pForkTok' = "session"
+                  /\ cPrep' = NoPrep
+                  /\ UNCHANGED pRetiring
+             ELSE UNCHANGED prepVars
     /\ slotOwner' = "main"
     /\ cSlot' = NoItem
     /\ ctlRetired' = IF cSlot.kind = "control" THEN cSlot.serial ELSE ctlRetired
-    /\ IF cSlot.kind = "probe"
-       THEN /\ fConnEpoch' = cSlot.epoch
-            \* New transaction identity, same retained presentation.
-            /\ fHas' = FALSE
-            /\ fGen' = 0
-            /\ fSeq' = 0
-            /\ fResync' = FALSE
-            /\ fFailedGen' = 0
-            /\ UNCHANGED <<fIid, fShape, fWindows>>
-            /\ cPendingAck' = ReadyMsg(cSlot.epoch)
-       ELSE /\ UNCHANGED fConnEpoch
-            /\ IF cSlot.kind = "control"
-               THEN /\ cPendingAck' = NoStatus
-                    /\ UNCHANGED <<frontendStateVars, fResync, fFailedGen>>
-               ELSE ApplyFrameOutcome(cSlot, faultKind)
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                  rTerminal, rAdapt, rHydrateWins, rPendingVariant, rRejG,
@@ -1123,7 +1297,7 @@ ClientAcknowledge(dropResult) ==
             /\ lost' = mFlight
             /\ cOut' = cOut
             /\ faults' = faults + 1
-       ELSE /\ UNCHANGED <<faults, lost>>
+       ELSE /\ UNCHANGED <<faults, lost, prepVars>>
             /\ cOut' = IF cPendingAck = NoStatus \/ (cPendingAck.kind = "applied" /\ ~AckAfterPublish)
                        THEN cOut ELSE Append(cOut, cPendingAck)
     /\ cPendingAck' = NoStatus
@@ -1134,7 +1308,7 @@ ClientAcknowledge(dropResult) ==
                  mCur, mFlight, mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  cHeld, cSlot,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 spuriousTimeouts, adaptations, lifetime, timer, expiry, ctlRetired>>
+                 spuriousTimeouts, adaptations, lifetime, timer, expiry, ctlRetired, prepVars>>
 
 ClientWrite ==
     /\ cOut # <<>>
@@ -1147,7 +1321,7 @@ ClientWrite ==
                  mCur, mFlight, mCtl, mCtlWritten, pipeOpen, stallTime, toF, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 faults, spuriousTimeouts, adaptations, aux>>
+                 faults, spuriousTimeouts, adaptations, aux, prepVars>>
 
 -----------------------------------------------------------------------------
 (* BEAM Manager & Renderer Receive Actions                                 *)
@@ -1175,12 +1349,12 @@ ReceiveReady(msg) ==
          /\ rNextSeq' = Max2(rNextSeq, 1)
          /\ rNeedKf' = (latestIid > 0)
          /\ UNCHANGED <<mToR, rBase, rBaseIid, rCredit, rLease, rTerminal,
-                        rAdapt, rHydrateWins, rPendingVariant, rRejG>>
-    ELSE UNCHANGED <<readyVars, mToR, rendererVars>>
+                        rAdapt, rHydrateWins, rPendingVariant, rRejG, prepVars>>
+    ELSE UNCHANGED <<readyVars, mToR, rendererVars, prepVars>>
 
 ReceiveStatus(msg) ==
     IF ~mReady /\ RecoveryFault # "late-status"
-    THEN UNCHANGED <<readyVars, mToR>>
+    THEN UNCHANGED <<readyVars, mToR, prepVars>>
     ELSE IF ValidResult(mFlight, msg)
          THEN /\ mFlight' = NoFrame
               /\ mPendingProbe' = IF mPendingProbe = "due" THEN "none" ELSE mPendingProbe
@@ -1192,13 +1366,13 @@ ReceiveStatus(msg) ==
                           THEN mRejG
                           ELSE 0
               /\ mToR' = Append(mToR, WithPublication(msg))
-              /\ UNCHANGED <<mReady, mAdmG, mAdmS>>
+              /\ UNCHANGED <<mReady, mAdmG, mAdmS, prepVars>>
          ELSE IF RecoveryFault = "range-ack" /\ RangeAck(msg)
                  /\ Len(fToM) > 1 /\ fToM[2].kind = "rejected"
                  /\ fToM[2].disp = "terminal" /\ ValidResult(mFlight, fToM[2])
               THEN /\ mAppG' = msg.g
                    /\ mAppS' = msg.s
-                   /\ UNCHANGED <<mReady, mPendingProbe, mAdmG, mAdmS, mRejG, mFlight, mToR>>
+                   /\ UNCHANGED <<mReady, mPendingProbe, mAdmG, mAdmS, mRejG, mFlight, mToR, prepVars>>
               ELSE IF msg.kind = "req_kf" /\ ~RequestsCorrelated
                    THEN /\ mToR' = Append(mToR, WithPublication(msg))
                         /\ UNCHANGED readyVars
@@ -1208,7 +1382,7 @@ ReceiveStatus(msg) ==
               ELSE IF msg.kind = "req_kf" /\ CorrelateRejectedGen /\ mRejG > 0 /\ msg.g = mRejG /\ msg.base = mAppS
                    THEN /\ mToR' = Append(mToR, WithPublication(msg))
                         /\ UNCHANGED readyVars
-              ELSE UNCHANGED <<readyVars, mToR>>
+              ELSE UNCHANGED <<readyVars, mToR, prepVars>>
 
 ManagerReceive ==
     /\ fToM # <<>>
@@ -1222,7 +1396,7 @@ ManagerReceive ==
                  mMinAckGen, mCur, mCtl, mCtlWritten, pipeOpen, stallTime,
                  toF, slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 faults, spuriousTimeouts, adaptations, aux>>
+                 faults, spuriousTimeouts, adaptations, aux, prepVars>>
 
 SameIntentRetryVariant ==
     IF rLease = NoFrame
@@ -1233,7 +1407,7 @@ SameIntentRetryVariant ==
 
 HandleRejection(msg) ==
     IF ~RendererMatchesRejection(msg) \/ (RecoveryFault = "rejection-base" /\ msg.base # rLease.b)
-    THEN UNCHANGED <<rendererVars, mMinAckGen, mCur, mFlight>>
+    THEN UNCHANGED <<rendererVars, mMinAckGen, mCur, mFlight, prepVars>>
     ELSE IF msg.disp = "terminal"
     THEN IF BEAMHaltsTerminalRejection
          THEN HaltRendererTerminal
@@ -1262,7 +1436,7 @@ HandleRejection(msg) ==
 
 HandleRefMiss(msg) ==
     IF ~RendererMatchesRefMiss(msg)
-    THEN UNCHANGED <<rendererVars, mMinAckGen, mCur, mFlight>>
+    THEN UNCHANGED <<rendererVars, mMinAckGen, mCur, mFlight, prepVars>>
     ELSE IF msg.wid \in IntentWindows(latestIid) /\ ~rNeedKf /\ rBase > 0 /\ BEAMTargetsWindowRefMiss
     THEN \* Targeted same-generation replacement
          /\ rCredit' = "idle"
@@ -1271,7 +1445,7 @@ HandleRefMiss(msg) ==
          /\ rHydrateWins' = rHydrateWins \cup {msg.wid}
          /\ rRejG' = 0
          /\ UNCHANGED <<rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rTerminal, rPendingVariant,
-                        mMinAckGen, mCur, mFlight>>
+                        mMinAckGen, mCur, mFlight, prepVars>>
     ELSE \* Window retired, keyframe needed, or targeted replacement disabled -> fall back to keyframe
          /\ ScheduleRetryKeyframe(SameIntentRetryVariant)
          /\ rTerminal' = rTerminal
@@ -1285,7 +1459,7 @@ HandleRequestKf(msg) ==
        THEN /\ ScheduleRetryKeyframe(SameIntentRetryVariant)
             /\ rTerminal' = rTerminal
             /\ UNCHANGED rRejG
-       ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mFlight>>
+       ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mFlight, prepVars>>
 
 RendererReceive ==
     /\ mToR # <<>>
@@ -1305,8 +1479,8 @@ RendererReceive ==
                      /\ rLease' = NoFrame
                      /\ rRejG' = 0
                      /\ UNCHANGED <<rGen, rNextSeq, rTerminal, rPendingVariant,
-                                    mMinAckGen, mCur, mFlight>>
-                ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mFlight>>
+                                    mMinAckGen, mCur, mFlight, prepVars>>
+                ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mFlight, prepVars>>
              [] msg.kind = "rejected" ->
                 HandleRejection(msg)
              [] msg.kind = "ref_miss" ->
@@ -1318,7 +1492,7 @@ RendererReceive ==
                  mCtlWritten, pipeOpen, stallTime, toF, fToM,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 faults, spuriousTimeouts, adaptations, lifetime, timer, expiry, ctlRetired>>
+                 faults, spuriousTimeouts, adaptations, lifetime, timer, expiry, ctlRetired, prepVars>>
 
 RendererReceiveExpiry ==
     /\ expiry.kind = "recover_frame"
@@ -1327,11 +1501,11 @@ RendererReceiveExpiry ==
        THEN /\ ScheduleRetryKeyframe(SameIntentRetryVariant)
             /\ rTerminal' = rTerminal
             /\ UNCHANGED rRejG
-       ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mFlight>>
+       ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mFlight, prepVars>>
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid, readyVars,
                  mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut, frontendStateVars, fResync, fFailedGen,
-                 faults, spuriousTimeouts, adaptations, lifetime, timer, lost, ctlRetired>>
+                 faults, spuriousTimeouts, adaptations, lifetime, timer, lost, ctlRetired, prepVars>>
 
 -----------------------------------------------------------------------------
 (* Timeouts, Adaptation Evidence & Environment Faults                      *)
@@ -1355,7 +1529,7 @@ QueueTimeout(kind) ==
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rendererVars, readyVars, mMinAckGen, mCur, mCtl, mCtlWritten, pipeOpen, stallTime,
                  toF, fToM, mToR, slotOwner, cHeld, cSlot, cPendingAck, cOut,
-                 frontendStateVars, fResync, fFailedGen, faults, adaptations, lifetime, expiry, lost, ctlRetired>>
+                 frontendStateVars, fResync, fFailedGen, faults, adaptations, lifetime, expiry, lost, ctlRetired, prepVars>>
 
 Timeout ==
     /\ timer # NoFrame
@@ -1367,13 +1541,13 @@ Timeout ==
                THEN /\ ScheduleRetryKeyframe(SameIntentRetryVariant)
                     /\ rTerminal' = rTerminal
                     /\ UNCHANGED rRejG
-               ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mFlight>>
-       ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mFlight, mPendingProbe>>
+               ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mFlight, prepVars>>
+       ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mFlight, mPendingProbe, prepVars>>
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  mReady, mAdmG, mAdmS, mAppG, mAppS, mRejG, mCtl, mCtlWritten, pipeOpen, stallTime,
                  toF, fToM, mToR, slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  frontendStateVars, fResync, fFailedGen, faults, spuriousTimeouts, adaptations,
-                 lifetime, expiry, lost, ctlRetired>>
+                 lifetime, expiry, lost, ctlRetired, prepVars>>
 
 RecordAdaptation ==
     /\ adaptations < MaxAdaptations
@@ -1391,7 +1565,7 @@ RecordAdaptation ==
                  mCur, mFlight, mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 faults, spuriousTimeouts, aux>>
+                 faults, spuriousTimeouts, aux, prepVars>>
 
 InjectStaleReady ==
     /\ ExploreRecovery
@@ -1402,7 +1576,7 @@ InjectStaleReady ==
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rendererVars, readyVars, mMinAckGen, mCur, mCtl, mCtlWritten, pipeOpen, stallTime,
                  toF, mToR, slotOwner, cHeld, cSlot, cPendingAck, cOut,
-                 frontendStateVars, fResync, fFailedGen, spuriousTimeouts, adaptations, aux>>
+                 frontendStateVars, fResync, fFailedGen, spuriousTimeouts, adaptations, aux, prepVars>>
 
 FrontendManualRetry ==
     /\ faults < MaxFaults
@@ -1416,7 +1590,7 @@ FrontendManualRetry ==
                  mCur, mFlight, mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 spuriousTimeouts, adaptations, aux>>
+                 spuriousTimeouts, adaptations, aux, prepVars>>
 
 InjectStaleReqKf ==
     /\ ExploreRejectedRetry
@@ -1429,7 +1603,7 @@ InjectStaleReqKf ==
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rendererVars, readyVars, mMinAckGen, mCur, mCtl, mCtlWritten, pipeOpen, stallTime,
                  toF, mToR, slotOwner, cHeld, cSlot, cPendingAck, cOut,
-                 frontendStateVars, fResync, fFailedGen, spuriousTimeouts, adaptations, aux>>
+                 frontendStateVars, fResync, fFailedGen, spuriousTimeouts, adaptations, aux, prepVars>>
 
 PipeStalls ==
     /\ faults < MaxFaults
@@ -1445,7 +1619,7 @@ PipeStalls ==
                  mCur, mFlight, mCtl, mCtlWritten, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 spuriousTimeouts, adaptations, aux>>
+                 spuriousTimeouts, adaptations, aux, prepVars>>
 
 EmitControl ==
     /\ ~pipeOpen
@@ -1460,7 +1634,7 @@ EmitControl ==
                  mCur, mFlight, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 faults, spuriousTimeouts, adaptations, aux>>
+                 faults, spuriousTimeouts, adaptations, aux, prepVars>>
 
 RendererCrash ==
     /\ faults < MaxFaults
@@ -1479,7 +1653,7 @@ RendererCrash ==
                /\ mCur' = NoFrame
                /\ UNCHANGED mFlight
        ELSE /\ ReserveAndClearRenderer(1, 1, "full")
-            /\ UNCHANGED <<mMinAckGen, mCur, mFlight>>
+            /\ UNCHANGED <<mMinAckGen, mCur, mFlight, prepVars>>
     /\ rRejG' = 0
     /\ mToR' = <<>>
     /\ rTerminal' = NoTerminal
@@ -1488,7 +1662,7 @@ RendererCrash ==
                  mCtlWritten, pipeOpen, stallTime, toF, fToM,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 spuriousTimeouts, adaptations, aux>>
+                 spuriousTimeouts, adaptations, aux, prepVars>>
 
 TransportReconnect ==
     /\ faults < MaxFaults
@@ -1517,6 +1691,7 @@ TransportReconnect ==
              ELSE \* Broken shared-ownership: reader, slot, and writer queue outlive connection
                   /\ fToM' = <<ReadyMsg(newEp)>>
                   /\ UNCHANGED <<slotOwner, cHeld, cSlot, cPendingAck, cOut>>
+          /\ ReconnectPrep(newEp)
     /\ UNCHANGED <<frontend, latestIid, mCtlWritten, spuriousTimeouts, adaptations, timer, expiry>>
 
 ConnectedManagerRestart ==
@@ -1536,7 +1711,7 @@ ConnectedManagerRestart ==
     /\ UNCHANGED <<frontend, fConnEpoch, latestIid, mCtlWritten, pipeOpen, stallTime,
                  toF, fToM, slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
-                 spuriousTimeouts, adaptations, timer, expiry, lost, ctlRetired>>
+                 spuriousTimeouts, adaptations, timer, expiry, lost, ctlRetired, prepVars>>
 
 -----------------------------------------------------------------------------
 (* Next-State Relation & Fairness                                          *)
@@ -1549,7 +1724,9 @@ CreditCore ==
     \/ ManagerWrite(FALSE)
     \/ ManagerWrite(TRUE)
     \/ ClientRead
+    \/ ClientPrepare("none")
     \/ ClientHandoff
+    \/ ClientInstall
     \/ ClientApply("none")
     \/ ClientAcknowledge(FALSE)
     \/ ClientWrite
@@ -1561,7 +1738,7 @@ CreditCore ==
 
 \* Isolate the skipped ACK + genuine terminal result without multiplying
 \* every preceding interleaving by unrelated transport or resource faults.
-PoisoningNext == CreditCore \/ ClientApply("resource_policy_terminal")
+PoisoningNext == CreditCore \/ ClientPrepare("resource_policy_terminal") \/ ClientApply("resource_policy_terminal")
 LossNext == CreditCore \/ ClientAcknowledge(TRUE) \/ TransportReconnect
 
 Next ==
@@ -1578,6 +1755,13 @@ Next ==
     \/ ClientApply("ref_miss_2")
     \/ ClientApply("resource_policy_terminal")
     \/ ClientApply("resource_policy_adapted")
+    \/ ClientPrepare("decode_fail")
+    \/ ClientPrepare("kf_ref_miss")
+    \/ ClientPrepare("ref_miss_1")
+    \/ ClientPrepare("ref_miss_2")
+    \/ ClientPrepare("resource_policy_terminal")
+    \/ ClientPrepare("resource_policy_adapted")
+    \/ RetiredReaderPrepares
     \/ ClientAcknowledge(TRUE)
     \/ RecordAdaptation
     \/ FrontendManualRetry
@@ -1596,7 +1780,9 @@ Fairness ==
     /\ WF_vars(ManagerWriteControl)
     /\ WF_vars(PipeDrains)
     /\ WF_vars(ClientRead)
+    /\ WF_vars(ClientPrepare("none"))
     /\ WF_vars(ClientHandoff)
+    /\ WF_vars(ClientInstall)
     /\ WF_vars(ClientApply("none"))
     /\ WF_vars(ClientAcknowledge(FALSE))
     /\ WF_vars(ClientWrite)
@@ -1646,6 +1832,24 @@ ReaderWaitsForAdmission ==
     /\ (cHeld # NoItem => (slotOwner = "reader" /\ cSlot = NoItem /\ cPendingAck = NoStatus))
     /\ (slotOwner = "reader" => (cSlot = NoItem /\ cPendingAck = NoStatus))
 
+\* macOS prepare and install (#5804): a token names one exact state, so a fork or a prepared step that holds the session's token holds the session's state, and a fork that holds the in-flight step's token holds that step's result.
+TokenNamesState ==
+    Prepares =>
+        /\ (pForkTok = "session" => pFork = SettledState)
+        /\ (pForkTok = "prepared" => (cPrep # NoPrep /\ pFork = cPrep.res.st))
+        /\ ((cPrep # NoPrep /\ cPrep.cur) => cPrep.from = SettledState)
+
+\* Under the one-slot admission, a step the reader prepares is settled on a state the session has left only after a transport was replaced, because a replaced connection's reader can still prepare on the shared fork after the resync. Within one transport the fallback is never taken for a reason the model knows about (#5804 AC2); across a reconnect the token check is what sends such a step to the ordinary settle.
+StaleBaseNeedsReconnect ==
+    (Prepares /\ cPrep # NoPrep /\ ~cPrep.cur) => lifetime.transport > 1
+
+\* The prepared step belongs to the item it travels with.
+PreparedStepIsHeldItem ==
+    Prepares =>
+        /\ ((cHeld # NoItem /\ cPrep # NoPrep) => cPrep.item = cHeld)
+        /\ (cSlot # NoItem => (cPrep # NoPrep /\ cPrep.item = cSlot))
+        /\ (cPrep # NoPrep => (cHeld # NoItem \/ cSlot # NoItem))
+
 AdmittedFrameAccountedFor(f) ==
     \/ ResultInTransit(f)
     \/ StatusForFrameInSeq(mToR, f.g, f.s)
@@ -1657,6 +1861,15 @@ SlotKeepsNewest ==
            (f # NoFrame /\ mReady /\ f.connEpoch = mConnEpoch /\ fConnEpoch = mConnEpoch
             /\ f.g = mAdmG /\ f.s = mAdmS /\ f # mCur) =>
                AdmittedFrameAccountedFor(f)
+
+\* Prepare-then-install refines ClientApply: whichever path the macOS main thread takes, install or fallback, the step leaves the session's state and its status where settling the item on the session's own state would have.
+MainStepSettlesOnSession ==
+    [][ (Prepares /\ slotOwner = "slot" /\ slotOwner' = "main")
+        => \E fk \in FaultKinds :
+              /\ FaultFitsOn(SettledState, cSlot, fk)
+              /\ SettledState' = DispatchOn(SettledState, cSlot, fk).st
+              /\ cPendingAck' = DispatchOn(SettledState, cSlot, fk).ack
+    ]_vars
 
 HandoffKeepsFrame ==
     [][ (cHeld.kind = "frame" /\ cHeld' = NoItem /\ mConnEpoch' = mConnEpoch)
@@ -1899,11 +2112,17 @@ ControlDeliveryOrder ==
             (ctlRetired' = ctlRetired + 1 /\ cSlot = MakeControl(ctlRetired') /\ slotOwner' = "main")
     ]_vars
 
+\* Whether the main thread's step on cSlot settles it without an environment fault. On macOS an installed step's fault was chosen and counted when the reader prepared it (#5804), so the step records it.
+MainStepFaultFree ==
+    IF Prepares /\ cPrep # NoPrep /\ ~(InstallChecksBase /\ ~cPrep.cur)
+    THEN cPrep.fk = "none"
+    ELSE faults' = faults
+
 KeyframeAppliesFromEmpty ==
     [][ (slotOwner = "slot" /\ slotOwner' = "main" /\ cSlot.kind = "frame"
          /\ cSlot.connEpoch = fConnEpoch /\ cSlot.kf
          /\ ~SeqRejected(cSlot)
-         /\ faults' = faults)
+         /\ MainStepFaultFree)
         => (fHas' /\ fGen' = cSlot.g /\ fSeq' = cSlot.s /\ fIid' = cSlot.iid)
     ]_vars
 
