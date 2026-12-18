@@ -2,7 +2,7 @@ defmodule MingaEditor.LeaderMenuFrontendTest do
   @moduledoc """
   A native GUI frontend gets the leader keymap for its menu bar as soon as it connects (#4044, AC 4).
 
-  The menu bar's tests each prove one hop: this one proves the editor builds a non-empty menu for a GUI frontend, the shared Rust core's golden tests decode the menu bar command, and the Swift `CommandDispatcher` and `LeaderMenu` tests carry it into the `NSMenu`.
+  The menu bar's tests each prove one hop: this one proves the editor builds a non-empty menu for a GUI frontend, `gui_protocol_test.exs` round-trips it through the Swift decoder, and the Swift `CommandDispatcher` and `LeaderMenu` tests carry it into the `NSMenu`.
   """
 
   use Minga.Test.EditorCase, async: true
