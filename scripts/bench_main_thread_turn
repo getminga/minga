@@ -3,8 +3,10 @@
 
 The main thread's turn is the work the protocol handoff's consume closure does for one packet: `CommandDispatcher.dispatch`. Both trees are measured with their own Release `minga-native-render-performance --frame-staging-replay`, which times exactly that call per packet that commits a frame and leaves the reader thread's work untimed:
 
-* On a base without the shared Rust core (90ead9e11), the reader thread decoded each packet into a `DecodedFrame` and the main thread staged, froze and published it: the replay decodes before timing and times `dispatch(DecodedFrame)`.
-* On this tree the reader thread frames each packet with the core and prepares it (`FramePreparer`): the replay prepares before timing and times `dispatch(InboundPacket)`, which installs what the reader settled and assigns what it prepared. The replay also reports the preparation's cost and how many prepared packets fell back to the ordinary path.
+* On a base without the shared Rust core (90ead9e11), the reader thread decoded each packet into a `DecodedFrame` and the main thread staged, froze and published it: the replay decodes before timing and times `dispatch(DecodedFrame)` and the release of the frame (see BASE_REPLAY_REWRITES).
+* On this tree the reader thread frames each packet with the core and prepares it (`FramePreparer`): the replay prepares before timing and times `dispatch(InboundPacket)`, which installs what the reader settled and assigns what it prepared, and the release of the packet. The replay also reports the preparation's cost, how many prepared packets fell back to the ordinary path, and how many were prepared on the main thread instead.
+
+Both sides release what they dispatched inside the timer, because the consume closure's turn frees it on the main thread: the decoded commands on the base, the core's deliveries, each step's settled state and the prepared publications on this tree.
 
 The wire format changed after the base, so each tree captures its own packets with its own Editor (`bench/frame_staging_capture.exs`). The base runs this tree's capture script, so both trees drive the same workloads with the same inputs; only the Editor call that changed since the base is rewritten for it (see BASE_CAPTURE_REWRITES).
 
@@ -33,6 +35,48 @@ BASE_CAPTURE_REWRITES = [
         "send(editor, {:minga_input, {:ready, @width, @height}})",
     ),
 ]
+# The base's replay kept every decoded frame alive after the timed dispatch; these make it release the frame inside the timer, as this tree's replay releases its packet.
+BASE_REPLAY_REWRITES = [
+    (
+        """    for (index, frame) in frames.enumerated() {
+        let wallStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        dispatcher.dispatch(frame)
+""",
+        """    let frameCount = frames.count
+    let shapes = frames.map { packetShape($0) }
+    let commandCounts = frames.map { $0.commands.count }
+    var pending: [DecodedFrame?] = frames.map { $0 }
+    frames = []
+    for index in 0..<frameCount {
+        let wallStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        benchDispatchReleasing(&pending[index], to: dispatcher)
+""",
+    ),
+    ("        let shape = packetShape(frame)\n", "        let shape = shapes[index]\n"),
+    ("        commandsPerFrame.append(frame.commands.count)\n", "        commandsPerFrame.append(commandCounts[index])\n"),
+    ("        measuredPackets: frames.count - manifest.measureFromPacket,", "        measuredPackets: frameCount - manifest.measureFromPacket,"),
+]
+BASE_REPLAY_HELPER = """
+
+@MainActor
+@inline(never)
+private func benchDispatchReleasing(_ slot: inout DecodedFrame?, to dispatcher: CommandDispatcher) {
+    guard let frame = slot else { return }
+    slot = nil
+    dispatcher.dispatch(frame)
+}
+"""
+
+
+def rewrite(path, rewrites, append=""):
+    text = path.read_text()
+    for old, new in rewrites:
+        if old not in text:
+            sys.exit(f"error: {path} no longer holds {old[:60]!r}; update the base rewrites")
+        text = text.replace(old, new, 1)
+    path.write_text(text + append)
 
 
 def run(command, cwd, env=None, log=None):
@@ -50,12 +94,10 @@ def run(command, cwd, env=None, log=None):
 def prepare_base(base_rev, tree):
     if not tree.exists():
         run(["git", "worktree", "add", "--detach", str(tree), base_rev], cwd=ROOT)
-    script = (ROOT / "bench/frame_staging_capture.exs").read_text()
-    for old, new in BASE_CAPTURE_REWRITES:
-        if old not in script:
-            sys.exit(f"error: the capture script no longer holds {old!r}; update BASE_CAPTURE_REWRITES")
-        script = script.replace(old, new)
-    (tree / "bench/frame_staging_capture.exs").write_text(script)
+    subprocess.run(["git", "checkout", "--", "."], cwd=tree, check=True)
+    shutil.copyfile(ROOT / "bench/frame_staging_capture.exs", tree / "bench/frame_staging_capture.exs")
+    rewrite(tree / "bench/frame_staging_capture.exs", BASE_CAPTURE_REWRITES)
+    rewrite(tree / "macos/Tests/NativePerformance/FrameStagingReplay.swift", BASE_REPLAY_REWRITES, BASE_REPLAY_HELPER)
 
 
 def capture(tree, out, workloads, log):
@@ -93,6 +135,9 @@ def main():
     parser.add_argument("workloads", nargs="*", default=WORKLOADS)
     args = parser.parse_args()
 
+    # Read before the builds, whose xcodegen run rewrites the tracked schemes.
+    head = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
+    dirty = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, text=True).strip()
     work = Path(args.work_dir or tempfile.mkdtemp(prefix="minga-main-thread-turn."))
     work.mkdir(parents=True, exist_ok=True)
     base_tree = work / "base-tree"
@@ -116,11 +161,12 @@ def main():
             print(f"round {round_index + 1}/{args.runs} done", file=sys.stderr, flush=True)
 
         print(f"Main-thread turn per committed frame, thread CPU ms: median over {args.runs} interleaved runs (lowest to highest run)")
-        print(f"base {args.base} vs head {subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'], cwd=ROOT, text=True).strip()} (with working-tree changes)")
-        print("workload | frames base/head | base p50 | head p50 | base p95 | head p95 | head prepare p50 (reader) | head fallbacks")
+        print(f"base {args.base} vs head {head} ({'with uncommitted changes' if dirty else 'committed tree'})")
+        print("workload | frames base/head | base p50 | head p50 | base p95 | head p95 | head prepare p50 (reader) | head fallbacks | head prepared on main")
         for workload in args.workloads:
             base, head = results["base"][workload], results["head"][workload]
             fallbacks = max(run.get("preparedFallbacks", 0) for run in head)
+            on_main = max(run.get("preparedOnMain", 0) for run in head)
             print(" | ".join([
                 workload,
                 f"{base[0]['measuredFrames']}/{head[0]['measuredFrames']}",
@@ -130,6 +176,7 @@ def main():
                 spread([run["dispatchCPUP95Ms"] for run in head]),
                 spread([run.get("prepareCPUP50Ms", 0.0) for run in head]),
                 str(fallbacks),
+                str(on_main),
             ]))
         print("\nWall-clock ms, same runs:")
         for workload in args.workloads:

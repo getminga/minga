@@ -30,6 +30,7 @@ struct CoreSettleCostBenchmark {
         var wall: [Double] = []
         var prepare: [Double] = []
         var fallbacks = 0
+        var preparedOnMain = 0
     }
 
     private static let measuring = ProcessInfo.processInfo.environment["MINGA_CORE_SETTLE_BENCH"] != nil
@@ -89,12 +90,14 @@ struct CoreSettleCostBenchmark {
             let before = settled
             // The reader thread prepares each packet once the main thread has consumed the one before.
             let prepareStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            let prepared = dispatcher.preparer.prepare(framed.deliveries)
+            var packet: InboundPacket? = InboundPacket(
+                deliveries: framed.deliveries, prepared: dispatcher.preparer.prepare(framed.deliveries), packetBytes: framed.packetBytes
+            )
             let prepareEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            let packet = InboundPacket(deliveries: framed.deliveries, prepared: prepared, packetBytes: framed.packetBytes)
             let wallStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            dispatcher.dispatch(packet)
+            // Released inside the timer, as the consume closure frees it on the main thread.
+            Self.dispatchReleasing(&packet, to: dispatcher)
             let cpuEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             let wallEnd = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             guard index >= measureFrom, settled != before else { continue }
@@ -103,6 +106,14 @@ struct CoreSettleCostBenchmark {
             samples.prepare.append(Double(prepareEnd - prepareStart) / 1_000)
         }
         samples.fallbacks += dispatcher.preparedFallbackCount
+        samples.preparedOnMain += dispatcher.preparedOnMainCount
+    }
+
+    @inline(never)
+    private static func dispatchReleasing(_ slot: inout InboundPacket?, to dispatcher: CommandDispatcher) {
+        guard let packet = slot else { return }
+        slot = nil
+        dispatcher.dispatch(packet)
     }
 
     private static func percentile(_ sorted: [Double], _ ratio: Double) -> Double {
@@ -172,8 +183,9 @@ struct CoreSettleCostBenchmark {
             lines.append(Self.line(workload.name, "reader-thread prepare cpu", main.prepare))
             lines.append(Self.line(workload.name, "main-thread cpu", main.cpu))
             lines.append(Self.line(workload.name, "main-thread wall", main.wall))
-            lines.append("\(workload.name) prepared-fallbacks \(main.fallbacks)")
+            lines.append("\(workload.name) prepared-fallbacks \(main.fallbacks) prepared-on-main \(main.preparedOnMain)")
             #expect(main.fallbacks == 0, "every prepared packet installs")
+            #expect(main.preparedOnMain == 0, "the replay prepares every packet off the timed dispatch")
         }
         guard Self.measuring else { return }
         let report = lines.joined(separator: "\n")

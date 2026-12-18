@@ -27,6 +27,17 @@ struct FrameStagingReplayMeasurement: Codable {
     let prepareCPUP95Ms: Double
     /// Prepared packets the dispatcher could not install and settled the ordinary way (#5804); zero in normal operation.
     let preparedFallbacks: Int
+    /// Packets that reached the dispatcher unprepared and were prepared on the main thread; zero when the replay prepares every packet as the reader thread does.
+    let preparedOnMain: Int
+}
+
+/// Dispatches the packet and releases it before returning, so the timed turn includes freeing it (the core's deliveries, each step's settled state and the prepared publications), as the protocol handoff's consume closure does on the main thread.
+@MainActor
+@inline(never)
+private func dispatchReleasing(_ slot: inout InboundPacket?, to dispatcher: CommandDispatcher) {
+    guard let packet = slot else { return }
+    slot = nil
+    dispatcher.dispatch(packet)
 }
 
 struct FrameStagingManifest: Decodable {
@@ -101,12 +112,13 @@ func runFrameStagingReplay(capturePath: String, manifestPath: String, outputURL:
         applied.removeAll(keepingCapacity: true)
         // The reader thread prepares the packet after the main thread consumed the one before (the one-slot handoff), so it is prepared here, between dispatches, and not timed as main-thread work.
         let prepareStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-        let prepared = dispatcher.preparer.prepare(framed.deliveries)
+        var packet: InboundPacket? = InboundPacket(
+            deliveries: framed.deliveries, prepared: dispatcher.preparer.prepare(framed.deliveries), packetBytes: framed.packetBytes
+        )
         let prepareEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-        let packet = InboundPacket(deliveries: framed.deliveries, prepared: prepared, packetBytes: framed.packetBytes)
         let wallStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-        dispatcher.dispatch(packet)
+        dispatchReleasing(&packet, to: dispatcher)
         let cpuEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         let wallEnd = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         // Read after the timed work: the core's committed conversation says whether the packet replaced the agent transcript, because a full replace shares no message with the transcript before it.
@@ -146,15 +158,16 @@ func runFrameStagingReplay(capturePath: String, manifestPath: String, outputURL:
         revision: ProcessInfo.processInfo.environment["MINGA_BENCHMARK_REVISION"] ?? "unknown",
         prepareCPUP50Ms: replayPercentile(prepareSamples, 0.50),
         prepareCPUP95Ms: replayPercentile(prepareSamples, 0.95),
-        preparedFallbacks: dispatcher.preparedFallbackCount
+        preparedFallbacks: dispatcher.preparedFallbackCount,
+        preparedOnMain: dispatcher.preparedOnMainCount
     )
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     try encoder.encode(measurement).write(to: outputURL, options: .atomic)
     let summary = String(
-        format: "workload=%@ frames=%d dispatch_cpu_p50_ms=%.4f dispatch_cpu_p95_ms=%.4f prepare_cpu_p50_ms=%.4f prepared_fallbacks=%d signposts=%@\n",
+        format: "workload=%@ frames=%d dispatch_cpu_p50_ms=%.4f dispatch_cpu_p95_ms=%.4f prepare_cpu_p50_ms=%.4f prepared_fallbacks=%d prepared_on_main=%d signposts=%@\n",
         measurement.workload, measurement.measuredFrames,
-        measurement.dispatchCPUP50Ms, measurement.dispatchCPUP95Ms, measurement.prepareCPUP50Ms, measurement.preparedFallbacks,
+        measurement.dispatchCPUP50Ms, measurement.dispatchCPUP95Ms, measurement.prepareCPUP50Ms, measurement.preparedFallbacks, measurement.preparedOnMain,
         measurement.signpostsEnabled ? "enabled" : "disabled"
     )
     FileHandle.standardOutput.write(Data(summary.utf8))
