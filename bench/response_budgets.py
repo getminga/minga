@@ -98,7 +98,7 @@ def observations(action, rows, group, period, captures):
             sample = source.get("modeline", {})
             status = sample.get("status", "missing")
             require(not sample or source.get("requested_mode") == mode, "Missing or different modeline target")
-            matches = last and last.get("mode") is not None and last["mode"] == mode
+            matches = last and probe.matches_mode(last, mode)
         else:
             sample = first or {}
             status = problem

@@ -272,6 +272,36 @@ class SampleEvidenceTest(unittest.TestCase):
         self.assertEqual(cells["warm/escape/editor"][0]["ms"], 16)
         self.assertEqual(cells["warm/escape/modeline"][0]["status"], "missing")
 
+    def test_unreadable_pill_is_not_a_reversal_or_a_wrong_final_mode(self):
+        escape = dict(case="escape", run=1)
+        drag = {"case": "drag", "run": 1, "steps": 1, "from": dict(row=1, col=0), "to": dict(row=1, col=4)}
+        for action, expected, wrong in ((escape, "normal", "visual"), (drag, "visual", "normal")):
+            case = action["case"]
+            events = {0: dict(sent=.984), 1: dict(sent=1)} if case == "drag" else {0: dict(sent=1)}
+            for modes, reduced, status, verdict in (
+                ([expected, expected, expected, None], "missing", "missing", budgets.INSUFFICIENT),
+                ([expected, expected, expected, wrong], "regressed", "regressed", budgets.REGRESSION),
+                ([None, None, None, wrong], "missing", "wrong final pixels", budgets.REGRESSION),
+                ([expected, wrong, expected, None], "regressed", "regressed", budgets.REGRESSION),
+            ):
+                with self.subTest(case=case, modes=modes):
+                    frames = [dict(id=0, image=0, time=.999, idle=False, missing=False, mode=wrong,
+                                   cursor=[0, 0], row_text=True, selection=[])]
+                    for i, mode in enumerate(modes, 1):
+                        frames.append(dict(id=i, image=i, time=1 + i * .016, idle=False, missing=False, mode=mode,
+                                           cursor=[1, 4 if case == "drag" else 0], row_text=True,
+                                           selection=[[1, 0, 3, 4]] if case == "drag" else []))
+                    rows = list(probe.sample_action(0, action, events, frames, PERIOD, lambda *_: {}))
+                    group = probe.interaction(action, rows, frames, events, PERIOD)
+                    self.assertEqual(group["status"], "modeline_" + reduced)
+                    endpoints = budgets.observations(action, rows, group, PERIOD, frames)
+                    self.assertEqual(endpoints["editor"]["status"], "matched")
+                    self.assertEqual(endpoints["modeline"]["status"], status)
+                    controls = batch()
+                    path = f"numbered/warm/{case}/modeline"
+                    controls["runs"]["base-1"][path][0].update(endpoints["modeline"])
+                    self.assertEqual(budgets.decide(controls)["verdict"], verdict)
+
     def test_a_signed_modeline_lead_does_not_replace_the_later_editor_response(self):
         action = dict(case="escape", run=1)
         frames = [dict(id=i, image=i, time=t, idle=False, missing=False, mode="normal" if i else "visual", cursor=[1, 0], row_text=True,
