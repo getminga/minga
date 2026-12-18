@@ -1601,6 +1601,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onInitializationFailure: { [weak self] error in
                 self?.presentOutboundTransportInitializationFailure(error)
+            },
+            prepare: { [preparer = dispatcher?.preparer] deliveries in
+                // The reader thread settles each packet ahead of time and prepares it, so the main thread only installs it (#5804).
+                preparer?.prepare(deliveries)
             }
         )
         guard let connection else { return nil }

@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import MingaProtocol
+import MingaRustCore
 import MingaUI
 import os
 
@@ -39,6 +40,7 @@ package final class ProtocolConnection {
         onInputRejection: @escaping @MainActor @Sendable (OutboundInputRejection) -> Void,
         onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolWriter, UInt64, ProtocolReaderDisconnect) -> Void,
         encoderFactory: EncoderFactory? = nil,
+        prepare: @escaping @Sendable (MingaInboundDeliveries) -> PreparedPacket? = { _ in nil },
         onFramed: @escaping @Sendable (InboundPacket) -> Void = { _ in }
     ) throws {
         self.connectionID = connectionID
@@ -65,6 +67,7 @@ package final class ProtocolConnection {
         reader = ProtocolReader(
             input: readHandle,
             maxPayloadLength: maxPayloadLength,
+            prepare: prepare,
             onFramed: onFramed,
             handler: { packet in
                 handoff.deliver(packet)
@@ -94,7 +97,8 @@ package final class ProtocolConnection {
         onInputRejection: @escaping @MainActor @Sendable (OutboundInputRejection) -> Void,
         onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolWriter, UInt64, ProtocolReaderDisconnect) -> Void,
         onInitializationFailure: @MainActor (OutboundTransportInitializationError) -> Void,
-        encoderFactory: EncoderFactory? = nil
+        encoderFactory: EncoderFactory? = nil,
+        prepare: @escaping @Sendable (MingaInboundDeliveries) -> PreparedPacket? = { _ in nil }
     ) -> ProtocolConnection? {
         current?.stop()
         invalidate()
@@ -110,7 +114,8 @@ package final class ProtocolConnection {
                 onTransportFailure: onTransportFailure,
                 onInputRejection: onInputRejection,
                 onReaderDisconnect: onReaderDisconnect,
-                encoderFactory: encoderFactory
+                encoderFactory: encoderFactory,
+                prepare: prepare
             )
         } catch let error as OutboundTransportInitializationError {
             onInitializationFailure(error)

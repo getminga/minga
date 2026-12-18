@@ -1836,6 +1836,10 @@ extension CoreFrameHarness: FrameCommitAuthority {
     func conversationSnapshot() -> MingaConversationSnapshot? { core.conversationSnapshot() }
     func editorSnapshot() -> MingaEditorSnapshot? { core.editorSnapshot() }
     func replaceConnection() { core.replaceConnection() }
+    func fork() -> MingaCoreFork? { core.fork() }
+    func install(_ packet: MingaPreparedPacket, step: Int) -> Bool { core.install(packet, step: step) }
+    func receive(_ packet: MingaPreparedPacket, from step: Int) { core.receive(packet, from: step) }
+    func write(_ statuses: [Data]) { core.write(statuses) }
 }
 
 extension CommandDispatcher {

@@ -795,4 +795,9 @@ private final class PreviewFrameAuthority: FrameCommitAuthority {
     func conversationSnapshot() -> MingaConversationSnapshot? { nil }
     func editorSnapshot() -> MingaEditorSnapshot? { harness.core.editorSnapshot() }
     func replaceConnection() { harness.core.replaceConnection() }
+    /// A preview publishes no core chrome, so its frames settle on the main thread the ordinary way and are never prepared.
+    func fork() -> MingaCoreFork? { nil }
+    func install(_ packet: MingaPreparedPacket, step: Int) -> Bool { false }
+    func receive(_ packet: MingaPreparedPacket, from step: Int) { harness.core.receive(packet, from: step) }
+    func write(_ statuses: [Data]) { harness.core.write(statuses) }
 }

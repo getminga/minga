@@ -73,8 +73,8 @@ struct PreparedThemeUpdate: Sendable {
     let slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)]
 }
 
-/// The transaction of a frame the core applied, built from what the core committed with it.
-struct PreparedFrameTransaction {
+/// The transaction of a frame the core applied, built from what the core committed with it. It is built by nonisolated code from the core's snapshots alone, so the reader thread prepares it (#5804).
+struct PreparedFrameTransaction: Sendable {
     let frameSeq: UInt32
     let baseFrameSeq: UInt32
     let generation: UInt32
@@ -83,8 +83,8 @@ struct PreparedFrameTransaction {
     let theme: PreparedThemeUpdate?
     /// What the core reports the frame changed, read with its editor (`committing`); nil until then, and for an authority without a core.
     let facts: MingaFrameFacts?
-    /// The editor the core committed with the frame, read once the core applied it (`committing`); nil when the frame changed nothing the editor draws.
-    let editorSnapshot: CommittedEditorSnapshot?
+    /// The editor panes the core committed with the frame, read once the core applied it (`committing`); nil when the frame changed nothing the editor draws.
+    let editorSnapshot: CommittedEditorPanes?
     let operationCounts: PreparedFrameOperationCounts
 
     init(frameSeq: UInt32, baseFrameSeq: UInt32, generation: UInt32) {
@@ -96,7 +96,7 @@ struct PreparedFrameTransaction {
 
     private init(
         frameSeq: UInt32, baseFrameSeq: UInt32, generation: UInt32, impact: GUIFrameImpact, theme: PreparedThemeUpdate?,
-        facts: MingaFrameFacts?, editorSnapshot: CommittedEditorSnapshot?, operationCounts: PreparedFrameOperationCounts
+        facts: MingaFrameFacts?, editorSnapshot: CommittedEditorPanes?, operationCounts: PreparedFrameOperationCounts
     ) {
         self.frameSeq = frameSeq
         self.baseFrameSeq = baseFrameSeq
@@ -110,7 +110,7 @@ struct PreparedFrameTransaction {
 
     private func with(
         impact: GUIFrameImpact? = nil, theme: PreparedThemeUpdate?? = nil, facts: MingaFrameFacts?? = nil,
-        editorSnapshot: CommittedEditorSnapshot?? = nil, operationCounts: PreparedFrameOperationCounts? = nil
+        editorSnapshot: CommittedEditorPanes?? = nil, operationCounts: PreparedFrameOperationCounts? = nil
     ) -> PreparedFrameTransaction {
         PreparedFrameTransaction(
             frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation, impact: impact ?? self.impact,
@@ -119,10 +119,8 @@ struct PreparedFrameTransaction {
         )
     }
 
-    /// This transaction with the editor the core committed for its frame and what the core reports the frame changed: the windows the frame changed are read from `editor`, and every other window keeps its surface from `prior`. A frame that changed nothing the editor draws keeps the committed snapshot, so none is built.
-    func committing(
-        editor coreEditor: MingaEditorSnapshot?, prior: CommittedEditorSnapshot?, frameState: FrameState, themeColors: ThemeColors?
-    ) -> PreparedFrameTransaction {
+    /// This transaction with the editor the core committed for its frame and what the core reports the frame changed: the windows the frame changed are read from `editor`, and every other window keeps its surface from `prior`. A frame that changed nothing the editor draws keeps the committed panes, so none are built.
+    nonisolated func committing(editor coreEditor: MingaEditorSnapshot?, prior: CommittedEditorPanes?) -> PreparedFrameTransaction {
         guard let coreEditor else { return self }
         let facts = coreEditor.frameFacts
         let impact = impact.union(.impact(for: facts))
@@ -131,25 +129,23 @@ struct PreparedFrameTransaction {
             metadata: facts.lineSpacingX100 != nil || facts.cursorAnimationEnabled != nil ? 1 : 0
         )
         guard impact.contains(.editor) else { return with(impact: impact, facts: .some(facts), operationCounts: counts) }
-        var state = frameState
-        if let lineSpacing = facts.lineSpacing { state.lineSpacing = lineSpacing }
-        return with(impact: impact, facts: .some(facts), editorSnapshot: .some(CommittedEditorSnapshot.make(
-            generation: generation, frameSeq: frameSeq, frameState: state, themeColors: themeColors,
-            editor: coreEditor, reusing: prior, contentChangedWindowIds: facts.keyframe ? nil : facts.contentChanged,
+        return with(impact: impact, facts: .some(facts), editorSnapshot: .some(CommittedEditorPanes.make(
+            generation: generation, frameSeq: frameSeq, editor: coreEditor, reusing: prior?.surfaces,
+            contentChangedWindowIds: facts.keyframe ? nil : facts.contentChanged,
             chromeChangedWindowIds: facts.chromeChanged, fullRefreshWindowIds: facts.fullRefresh,
             rowsChangedWindowIds: facts.rowsChanged, stateChangedWindowIds: facts.stateChanged
         )), operationCounts: counts)
     }
 
     /// This transaction with the core chrome its frame committed, so its editor snapshot draws the core's gutter authorship and its open task review (`review`, built from that chrome).
-    func withChrome(_ chrome: MingaChromeSnapshot?, review: Wire.TaskReviewDocument?) -> PreparedFrameTransaction {
+    nonisolated func withChrome(_ chrome: MingaChromeSnapshot?, review: Wire.TaskReviewDocument?) -> PreparedFrameTransaction {
         // A snapshot's surfaces start with no authorship and no review, so an authority without a core changes nothing.
         guard let editorSnapshot, chrome != nil else { return self }
         return with(editorSnapshot: .some(editorSnapshot.withChrome(chrome, review: review)))
     }
 
     /// This transaction with the theme the core committed in the same frame. A theme repaints everything, so the frame's impact is all of it.
-    func withTheme(_ slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)]) -> PreparedFrameTransaction {
+    nonisolated func withTheme(_ slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)]) -> PreparedFrameTransaction {
         with(
             impact: impact.union(.all), theme: .some(PreparedThemeUpdate(slots: slots)),
             operationCounts: PreparedFrameOperationCounts(
