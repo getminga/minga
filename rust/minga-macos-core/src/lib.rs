@@ -5,6 +5,7 @@
 //! guards and documented borrowed-pointer lifetimes.
 
 pub mod encode;
+pub mod facts;
 pub mod ffi;
 pub mod outbound;
 pub mod quit;
@@ -15,6 +16,9 @@ pub mod weight;
 pub use state::{FeedSummary, FontState, MingaCore, SidecarState};
 pub use stream::{PacketAssembler, StreamError};
 
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod effect_tests;
 #[cfg(test)]
 mod golden_fixture_tests;
 
@@ -353,7 +357,7 @@ mod tests {
         cmd
     }
 
-    fn gui_line_spacing_cmd(spacing_x100: u16) -> Vec<u8> {
+    pub(super) fn gui_line_spacing_cmd(spacing_x100: u16) -> Vec<u8> {
         let mut cmd = vec![opcodes::GUI_LINE_SPACING];
         write_u16(&mut cmd, 2);
         write_u16(&mut cmd, spacing_x100);

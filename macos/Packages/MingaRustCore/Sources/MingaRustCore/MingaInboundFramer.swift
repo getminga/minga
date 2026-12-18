@@ -116,11 +116,14 @@ public struct MingaFrameSettlement: Sendable, Equatable {
     public let swiftVerdict: UInt8?
     /// Swift refused, other than under its resource policy, a frame whose content the core accepted; the frame was rejected.
     public let disagreement: Bool
+    /// The `presentation_target` the settled frame sent, whether or not it committed; nil for a failed transaction, whose commands the core could not read.
+    public let presentationTarget: MingaEditorChrome.PresentationTarget?
 
     public init(
         status: MingaSettledStatus, paired: Bool, generation: UInt32, frameSeq: UInt32,
         baseFrameSeq: UInt32, lastAppliedFrameSeq: UInt32,
-        coreVerdict: UInt8? = nil, swiftVerdict: UInt8? = nil, disagreement: Bool = false
+        coreVerdict: UInt8? = nil, swiftVerdict: UInt8? = nil, disagreement: Bool = false,
+        presentationTarget: MingaEditorChrome.PresentationTarget? = nil
     ) {
         self.status = status
         self.paired = paired
@@ -131,6 +134,7 @@ public struct MingaFrameSettlement: Sendable, Equatable {
         self.coreVerdict = coreVerdict
         self.swiftVerdict = swiftVerdict
         self.disagreement = disagreement
+        self.presentationTarget = presentationTarget
     }
 
     init(_ raw: CMingaMacosCore.MingaSettlement) {
@@ -150,7 +154,13 @@ public struct MingaFrameSettlement: Sendable, Equatable {
             lastAppliedFrameSeq: raw.last_applied_frame_seq,
             coreVerdict: raw.has_core_verdict ? raw.core_verdict : nil,
             swiftVerdict: raw.has_swift_verdict ? raw.swift_verdict : nil,
-            disagreement: raw.disagreement
+            disagreement: raw.disagreement,
+            presentationTarget: raw.has_presentation_target
+                ? MingaEditorChrome.PresentationTarget(
+                    token: raw.presentation_target_token, windowID: raw.presentation_target_window_id,
+                    revision: raw.presentation_target_revision, focusRequired: raw.presentation_target_focus_required
+                )
+                : nil
         )
     }
 }

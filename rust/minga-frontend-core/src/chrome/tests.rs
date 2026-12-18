@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use minga_model::model::Font;
 use minga_model::{FrameEnd, Model, Status};
 use minga_reference::bugs::text_window;
 use minga_reference::build::{Entry, overlay_delta, theme, viewport_delta};
@@ -35,6 +36,8 @@ use minga_wire::hand::agent_desktop_notification::{AgentDesktopNotification, Not
 use minga_wire::hand::gui_agent_chat::{AgentChatSection, GuiAgentChat};
 use minga_wire::hand::gui_agent_help::{GuiAgentHelp, HelpBinding, HelpGroup};
 use minga_wire::hand::gui_completion_selection::GuiCompletionSelection;
+use minga_wire::hand::gui_drop_result::{DropOutcome, GuiDropResult};
+use minga_wire::hand::gui_file_location_action::{FileLocationKind, GuiFileLocationAction};
 use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
 use minga_wire::hand::gui_hover_action::{GuiHoverAction, HoverOffer};
 use minga_wire::hand::gui_hover_popup::{GuiHoverPopup, HoverPopup};
@@ -42,6 +45,7 @@ use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferMode, MinibufferPanel};
 use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine, PreviewSegment};
 use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
+use minga_wire::hand::gui_request::{GuiRequest, RequestType};
 use minga_wire::hand::gui_signature_help::{GuiSignatureHelp, Signature, SignatureHelp};
 use minga_wire::hand::gui_split_separators::{
     GuiSplitSeparators, HorizontalSeparator, VerticalSeparator,
@@ -52,7 +56,10 @@ use minga_wire::hand::gui_status_bar::{
 use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
 use minga_wire::hand::gui_window_rows_delta::GuiWindowRowsDelta;
+use minga_wire::hand::presentation_operation::{Postcondition, PresentationOperation};
+use minga_wire::hand::register_font::RegisterFont;
 use minga_wire::hand::rich_lines;
+use minga_wire::hand::set_link_cursor::SetLinkCursor;
 use minga_wire::hand::set_title::SetTitle;
 use minga_wire::hand::window_rows::{RowBuffer, RowSplices, WindowSections};
 use minga_wire::{Command, decode_command, encode_command};
@@ -784,6 +791,66 @@ fn desktop_notification_stages_effect_both_in_frame_and_out_of_band() {
         staged.effects,
         vec![Effect::AgentDesktopNotification(notif)]
     );
+}
+
+#[test]
+fn shell_commands_inside_a_frame_stage_their_effects_in_wire_order() {
+    let link = Command::SetLinkCursor(SetLinkCursor { active: true });
+    let font = Command::RegisterFont(RegisterFont {
+        font_id: 3,
+        name: b"Iosevka\xff".to_vec(),
+    });
+    let operation = PresentationOperation {
+        operation_id: 9,
+        target_token: 11,
+        window_id: 1,
+        application_revision: 4,
+        postcondition: Postcondition::EditorVisibleFocused,
+    };
+    let request = GuiRequest {
+        request_id: 5,
+        request_type: RequestType::SaveAs,
+        suggested_path: b"/tmp/\xffnotes.md".to_vec(),
+    };
+    let location = GuiFileLocationAction {
+        kind: FileLocationKind::Terminal,
+        path: b"/tmp".to_vec(),
+    };
+    let drop = GuiDropResult {
+        drop_id: 2,
+        outcome: DropOutcome::Refused,
+        announcement: b"No \xfffiles".to_vec(),
+    };
+    let commands = vec![
+        resident_window(1),
+        link,
+        font,
+        Command::PresentationOperation(operation.clone()),
+        Command::GuiRequest(request.clone()),
+        Command::GuiFileLocationAction(location.clone()),
+        Command::GuiDropResult(drop.clone()),
+    ];
+
+    let mut model = Model::new();
+    let staged = stage(&mut model, &Chrome::default(), &keyframe(1, commands)).unwrap();
+
+    // The core holds what the BEAM sent: a font name that is not UTF-8 is the primary font, as the committed model registers it, and outside content keeps its bytes.
+    let registered = Font {
+        id: 3,
+        family: "".into(),
+    };
+    assert_eq!(
+        staged.effects,
+        vec![
+            Effect::LinkCursor(true),
+            Effect::RegisterFont(registered.clone()),
+            Effect::PresentationOperation(operation),
+            Effect::FileDialog(request),
+            Effect::FileLocation(location),
+            Effect::DropResult(drop),
+        ]
+    );
+    assert_eq!(model.committed().fonts().get(&3), Some(&registered));
 }
 
 #[test]

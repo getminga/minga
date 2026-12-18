@@ -4831,7 +4831,7 @@ struct CommandDispatcherStagingTests {
 
         harness.send([
             .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
-            // Deliberately scramble input order; prepared domains define replay order.
+            // Deliberately scramble input order: what the frame changed publishes in canonical order, and the core's shell effects follow in wire order.
             .setLinkCursor(active: true),
             .guiCursorAnimation(enabled: false),
             .guiLineSpacing(spacing: 1.5),
@@ -4844,17 +4844,17 @@ struct CommandDispatcherStagingTests {
             + CoreFrameHarness.agentChat(model: "model", thinkingLevel: "medium", promptMode: .insert)
             + CoreFrameHarness.extensionRuntime(runtime))
 
-        // The runtime message is the core's effect, so it runs with the core's other effects, in wire order: it comes after the font on the wire.
+        // Line spacing publishes before cursor animation, the order the BEAM sends them in. The link cursor and the runtime message are the core's effects, so they run with the core's other effects, in wire order: the link cursor comes first on the wire, and the runtime message after the font.
         #expect(events == [
-            "scroll", "cursor-animation", "spacing", "mode",
-            "agent-chat", "link",
+            "scroll", "spacing", "cursor-animation", "mode",
+            "agent-chat",
             "transaction", "first-render", "presented", "ready",
-            "background", "title", "font", "extension",
+            "link", "background", "title", "font", "extension",
         ])
         #expect(applicationEffects == [
             .scrollPresentationReset(windowID: 7),
-            .cursorAnimationChanged(false),
             .lineSpacingChanged(1.5),
+            .cursorAnimationChanged(false),
             .accessibilityModeChanged("INSERT"),
             .agentChatVisibilityChanged(true),
             .linkCursorChanged(true),
@@ -5545,7 +5545,7 @@ struct CommandDispatcherStagingTests {
         ))
     }
 
-    @Test("publication operation count depends on changed domains, not command count")
+    @Test("publication operation count depends on what the core reports changed, not command count")
     @MainActor func changedDomainOperationCount() throws {
         let (dispatcher, gui) = makeDispatcher()
         dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
@@ -5553,16 +5553,12 @@ struct CommandDispatcherStagingTests {
         dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
 
         dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        // The pointer's link cursor is a Swift focus domain; the editor's cursor shape is the core's, read with the editor.
         for index in 0..<100 {
-            dispatcher.deliver(.setLinkCursor(active: index.isMultiple(of: 2)))
+            dispatcher.deliver(.guiLineSpacing(spacing: 1.0 + Float(index % 4) / 10))
         }
         dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
 
-        #expect(dispatcher.lastPublicationOperationCounts == PreparedFrameOperationCounts(
-            theme: 0, windows: 0, overlays: 0,
-            resources: 0, focus: 1, metadata: 0
-        ))
+        #expect(dispatcher.lastPublicationOperationCounts == PreparedFrameOperationCounts(theme: 0, windows: 0, metadata: 1))
         #expect(dispatcher.publicationCount == 2)
         _ = gui
     }
@@ -5671,9 +5667,155 @@ struct CommandDispatcherStagingTests {
         let fontManager = FontManager(name: "Menlo", size: 13.0, scale: 2.0)
         dispatcher.fontManager = fontManager
 
-        dispatcher.deliver(.registerFont(id: 1, family: "JetBrainsMono Nerd Font"))
+        dispatcher.deliver(.registerFont(id: 1, family: "Menlo"))
 
         #expect(requested.isEmpty)
+        #expect(fontManager.fontFace(for: 1) !== fontManager.primary)
+    }
+
+    @Test("a registered font whose name is not UTF-8 is the primary font, as the core registers it")
+    @MainActor func registerFontWithInvalidNameIsPrimary() throws {
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
+        let fontManager = FontManager(name: "Menlo", size: 13.0, scale: 2.0)
+        dispatcher.fontManager = fontManager
+        harness.send([.registerFont(id: 1, family: "Menlo")], to: dispatcher)
+        #expect(fontManager.fontFace(for: 1) !== fontManager.primary)
+
+        harness.send([], to: dispatcher, rawTail: Data([OP_REGISTER_FONT, 1, 0, 2, 0xFF, 0xFE]))
+
+        #expect(fontManager.fontFace(for: 1) === fontManager.primary)
+    }
+
+    @Test("a font registered inside a frame is registered before the frame publishes, and only once the core keeps it")
+    @MainActor func registerFontInsideFramePrecedesPublication() throws {
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
+        let fontManager = FontManager(name: "Menlo", size: 13.0, scale: 2.0)
+        dispatcher.fontManager = fontManager
+        var registeredAtPublication: Bool?
+        dispatcher.onFrameReady = { registeredAtPublication = fontManager.fontFace(for: 2) !== fontManager.primary }
+
+        // A delta with no base is refused, so its font is never registered.
+        harness.send(CoreFrameHarness.delta(frameSeq: 5, base: 4, [.registerFont(id: 2, family: "Menlo")]), to: dispatcher)
+        #expect(fontManager.fontFace(for: 2) === fontManager.primary)
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [
+            .registerFont(id: 2, family: "Menlo"),
+            .guiWindowContent(data: try windowContent()),
+        ]), to: dispatcher)
+        #expect(registeredAtPublication == true)
+    }
+
+    @Test("the link cursor follows the core's effect, inside a frame only once the frame publishes")
+    @MainActor func linkCursorFollowsCoreEffect() throws {
+        var link: [Bool] = []
+        var events: [String] = []
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState()) { effect in
+            guard case .linkCursorChanged(let active) = effect else { return }
+            link.append(active)
+            events.append("link")
+        }
+        dispatcher.onFrameReady = { events.append("ready") }
+
+        harness.send([.setLinkCursor(active: true)], to: dispatcher)
+        #expect(link == [true])
+
+        harness.send(CoreFrameHarness.delta(frameSeq: 5, base: 4, [.setLinkCursor(active: false)]), to: dispatcher)
+        #expect(link == [true])
+
+        events.removeAll()
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [
+            .setLinkCursor(active: false),
+            .guiWindowContent(data: try windowContent()),
+        ]), to: dispatcher)
+        #expect(link == [true, false])
+        #expect(events == ["ready", "link"])
+    }
+
+    @Test("a presentation operation registers from the core's effect")
+    @MainActor func presentationOperationRegistersFromCoreEffect() throws {
+        let (dispatcher, _) = makeDispatcher()
+        var results: [NativeOperationResult] = []
+        dispatcher.onOperationNativeResult = { results.append($0) }
+        var focusRequests = 0
+        dispatcher.requestPresentationFocus = { focusRequests += 1; return true }
+        let operation = PresentationOperation(operationID: 71, targetToken: 11, windowID: 2, applicationRevision: 8, focusRequired: true)
+
+        dispatcher.deliver(.presentationOperation(operation))
+        #expect(focusRequests == 1)
+        dispatcher.operationReadiness.reject(target: PresentationTarget(token: 11, windowID: 2, applicationRevision: 8, focusRequired: true))
+
+        #expect(results.map(\.operationID) == [71])
+        #expect(results.first?.outcome == .presentationFailed)
+    }
+
+    @Test("an operation waiting on a frame the core refuses fails at once, from the target the core's settlement carries")
+    @MainActor func refusedFrameFailsItsTargetsOperation() throws {
+        let (dispatcher, _) = makeDispatcher()
+        var results: [NativeOperationResult] = []
+        dispatcher.onOperationNativeResult = { results.append($0) }
+        let target = PresentationTarget(token: 11, windowID: 2, applicationRevision: 8, focusRequired: true)
+        dispatcher.deliver(.presentationOperation(PresentationOperation(
+            operationID: 71, targetToken: 11, windowID: 2, applicationRevision: 8, focusRequired: true
+        )))
+
+        for command in CoreFrameHarness.delta(frameSeq: 5, base: 4, [.presentationTarget(target)]) {
+            dispatcher.deliver(command)
+        }
+
+        #expect(results.map(\.operationID) == [71])
+        #expect(results.first?.outcome == .presentationFailed)
+    }
+
+    @Test("a file dialog whose suggested path is not UTF-8 opens with the path shown lossily, for the user to choose")
+    @MainActor func fileDialogWithInvalidSuggestion() throws {
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
+        var received: [NativeFileDialogRequest] = []
+        dispatcher.onFileDialogRequest = { received.append($0) }
+
+        let path = Data("/notes/bad ".utf8) + Data([0xFF]) + Data(".md".utf8)
+        harness.send([], to: dispatcher, rawTail: CoreFrameHarness.fileDialogRequest(requestID: 9, kind: 1, suggestedPath: path))
+
+        #expect(received == [NativeFileDialogRequest(requestID: 9, kind: .saveAs, suggestedPath: "/notes/bad \u{FFFD}.md")])
+    }
+
+    @Test("a file location action reaches the app only for a path the frontend can open exactly")
+    @MainActor func fileLocationActionFromCoreEffect() throws {
+        var actions: [NativeFileLocationAction] = []
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState()) { effect in
+            guard case .nativeFileLocationAction(let action) = effect else { return }
+            actions.append(action)
+        }
+
+        harness.send([.guiFileLocationAction(NativeFileLocationAction(kind: .openTerminal, path: "/Users/me/src"))], to: dispatcher)
+        // A path that is not UTF-8 is never opened, and neither is a relative one.
+        let lossy = Data("/tmp/bad ".utf8) + Data([0xFF])
+        harness.send([], to: dispatcher, rawTail: CoreFrameHarness.fileLocationAction(kind: 0, path: lossy))
+        harness.send([], to: dispatcher, rawTail: CoreFrameHarness.fileLocationAction(kind: 0, path: Data("notes.md".utf8)))
+
+        #expect(actions == [NativeFileLocationAction(kind: .openTerminal, path: "/Users/me/src")])
+    }
+
+    @Test("a drop result reaches the app from the core's effect, its announcement held as sent")
+    @MainActor func dropResultFromCoreEffect() throws {
+        var results: [DropResult] = []
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState()) { effect in
+            guard case .dropResult(let result) = effect else { return }
+            results.append(result)
+        }
+
+        harness.send([.guiDropResult(DropResult(dropID: 4, outcome: .attached, announcement: "Attached 2 images"))], to: dispatcher)
+        harness.send([], to: dispatcher, rawTail: CoreFrameHarness.dropResult(dropID: 5, outcome: 1, announcement: Data([0x4E, 0x6F, 0xFF])))
+
+        #expect(results == [
+            DropResult(dropID: 4, outcome: .attached, announcement: "Attached 2 images"),
+            DropResult(dropID: 5, outcome: .refused, announcement: "No\u{FFFD}"),
+        ])
     }
 
     @Test("a committed gui_menu_bar reaches the menu bar state, which builds the Search menu, and a keyframe without one keeps it")

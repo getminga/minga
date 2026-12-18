@@ -85,6 +85,12 @@ public struct DropResult: Sendable, Equatable {
     public let outcome: Outcome
     /// The sentence a screen reader speaks, such as "Attached 2 images" or the refusal notice.
     public let announcement: String
+
+    public init(dropID: UInt32, outcome: Outcome, announcement: String) {
+        self.dropID = dropID
+        self.outcome = outcome
+        self.announcement = announcement
+    }
 }
 
 // MARK: - Render command types

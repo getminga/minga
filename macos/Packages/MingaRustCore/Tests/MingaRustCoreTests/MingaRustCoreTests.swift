@@ -427,6 +427,59 @@ struct MingaRustCoreTests {
         #expect(session.quitCoreDidExit() == MingaQuitDirectives(quitApplication: true, disposition: .approvedTermination))
     }
 
+    @Test("the six shell commands Swift's decoder used to serve reach Swift as core effects, outside content held as sent")
+    func shellCommandEffects() throws {
+        func u16(_ value: UInt16) -> Data { withUnsafeBytes(of: value.bigEndian) { Data($0) } }
+        func u32(_ value: UInt32) -> Data { withUnsafeBytes(of: value.bigEndian) { Data($0) } }
+        func u64(_ value: UInt64) -> Data { withUnsafeBytes(of: value.bigEndian) { Data($0) } }
+        func len16(_ opcode: UInt8, _ body: Data) -> Data { Data([opcode]) + u16(UInt16(body.count)) + body }
+        let lossyPath = Data("/tmp/bad ".utf8) + Data([0xFF]) + Data(".md".utf8)
+
+        let commands: [Data] = [
+            Data([0x19, 1]),
+            Data([0x52, 3]) + u16(5) + Data("Menlo".utf8),
+            Data([0x52, 4]) + u16(2) + Data([0xFF, 0xFE]),
+            Data([0x1C]) + u64(.max) + u64(77) + u16(2) + u32(4) + Data([1]),
+            len16(0x87, u32(9) + Data([1]) + u16(UInt16(lossyPath.count)) + lossyPath),
+            len16(0xB2, Data([1]) + u16(4) + Data("/tmp".utf8)),
+            len16(0xB2, Data([0]) + u16(UInt16(lossyPath.count)) + lossyPath),
+            len16(0xB2, Data([0]) + u16(8) + Data("notes.md".utf8)),
+            Data([0xB7]) + u32(7 + 3) + u32(6) + Data([1]) + u16(3) + Data([0x4E, 0x6F, 0xFF]),
+        ]
+        var session = MingaCoreSession()
+        for command in commands {
+            #expect(session.feedData(Self.packet4(command)).ok)
+        }
+        #expect(session.drainEffects() == [
+            .linkCursor(true),
+            .registerFont(id: 3, family: "Menlo"),
+            // A family that is not UTF-8 is the primary font, as the committed model registers it.
+            .registerFont(id: 4, family: ""),
+            .presentationOperation(operationID: .max, targetToken: 77, windowID: 2, applicationRevision: 4, postcondition: 1),
+            .fileDialog(requestID: 9, kind: 1, suggestedPath: "/tmp/bad \u{FFFD}.md", suggestedPathIsExact: false),
+            .fileLocation(kind: 1, path: "/tmp", openable: true),
+            .fileLocation(kind: 0, path: "/tmp/bad \u{FFFD}.md", openable: false),
+            .fileLocation(kind: 0, path: "notes.md", openable: false),
+            .dropResult(dropID: 6, outcome: 1, announcement: "No\u{FFFD}"),
+        ])
+    }
+
+    @Test("the editor snapshot reports which windows its frame changed")
+    func frameFactsReachSwift() throws {
+        let transcript = try Self.loadCorpusJSON("test/conformance/corpus/focus/agent_toggle.json")
+        let steps = try #require(transcript["steps"] as? [[String: Any]])
+        var session = MingaCoreSession()
+        let base64 = try #require(steps.first?["payload_base64"] as? String)
+        let first = try #require(Data(base64Encoded: base64))
+        #expect(session.feedData(Self.packet4(first)).framesCommitted == 1)
+        let facts = session.editorSnapshot().frameFacts
+        #expect(facts.keyframe)
+        #expect(facts.windowsChanged)
+        #expect(facts.contentChanged == [1])
+        #expect(facts.rowsChanged == [1])
+        #expect(facts.stateChanged == [1])
+    }
+
     @Test("resetConnection resets admission identity while keeping committed state visible")
     func resetConnectionPreservesSnapshotUntilReplacement() throws {
         let transcript = try Self.loadCorpusJSON("test/conformance/corpus/focus/agent_toggle.json")

@@ -20,7 +20,6 @@ use crate::model::{Committed, Font, Identity, Theme, ThemeColor};
 use crate::pure::admission::{Admission, Ending, admit};
 use crate::pure::refusal::any_refused;
 use crate::pure::rows::StoreMode;
-use crate::pure::text::checked_text;
 use crate::pure::theme::has_required_slots;
 use crate::semantics::{apply_semantics, semantics_fit};
 use crate::window::{
@@ -503,13 +502,9 @@ impl<'c> Candidate<'c> {
                 Ok(())
             }
             Command::RegisterFont(font) => {
-                self.state.fonts.insert(
-                    font.font_id,
-                    Font {
-                        id: font.font_id,
-                        family: font_family(&font.name).into(),
-                    },
-                );
+                self.state
+                    .fonts
+                    .insert(font.font_id, Font::registered(font));
                 Ok(())
             }
             Command::GuiWindowContent(content) => {
@@ -665,9 +660,4 @@ fn theme_of(theme: &GuiTheme) -> Theme {
         }
     }
     Theme::new(list.into(), has_required_slots(&present))
-}
-
-/// A registered font's family name: the checked text, or empty when the bytes are not UTF-8, which a surface reads as "use the primary font". macOS falls back to its default family name in the same case (`ProtocolDecoder.swift` line 542).
-fn font_family(name: &[u8]) -> &str {
-    checked_text(name).unwrap_or("")
 }

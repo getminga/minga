@@ -18,11 +18,14 @@ use minga_wire::generated::messages::{GutterEntry, Rect};
 
 use super::overlays::{NO_BYTES, bytes};
 use super::{MingaBytes, MingaCoreHandle, MingaRect, MingaRowSpan, MingaWindowRowView};
+use crate::facts::FrameFacts;
 
 /// The committed editor panes of one published frame. See the module documentation.
 pub struct MingaEditorSnapshot {
     committed: Committed,
     chrome: Arc<Chrome>,
+    /// What the frame that committed `committed` changed.
+    facts: Arc<FrameFacts>,
     active_window_id: Option<u16>,
     /// The committed window ids, ascending, so reading them by index is O(1).
     window_ids: Box<[u16]>,
@@ -132,6 +135,7 @@ pub unsafe extern "C" fn minga_core_editor_snapshot(
         Box::into_raw(Box::new(MingaEditorSnapshot {
             committed,
             chrome: core.chrome_snapshot(),
+            facts: core.facts_snapshot(),
             active_window_id: core.active_window_id(),
             window_ids,
         }))
@@ -323,6 +327,85 @@ pub unsafe extern "C" fn minga_editor_snapshot_horizontal_separator(
                 row: separator.row,
                 col: separator.col,
                 width: separator.width,
+            })
+        })
+    }
+}
+
+// --- What the frame changed ---
+
+/// A list of window ids, ascending, borrowed from the snapshot.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MingaWindowIds {
+    pub ptr: *const u16,
+    pub len: usize,
+}
+
+impl Default for MingaWindowIds {
+    fn default() -> Self {
+        MingaWindowIds {
+            ptr: ptr::null(),
+            len: 0,
+        }
+    }
+}
+
+fn window_ids(ids: &[u16]) -> MingaWindowIds {
+    MingaWindowIds {
+        ptr: if ids.is_empty() {
+            ptr::null()
+        } else {
+            ids.as_ptr()
+        },
+        len: ids.len(),
+    }
+}
+
+/// What the frame the snapshot publishes changed (`crate::facts::FrameFacts`): on a keyframe every window counts as changed whatever the lists hold. A `has_*` flag false means the frame did not send that command.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaFrameFacts {
+    pub keyframe: bool,
+    pub editor_changed: bool,
+    pub text_metrics_changed: bool,
+    pub has_line_spacing: bool,
+    pub line_spacing_x100: u16,
+    pub has_cursor_animation: bool,
+    pub cursor_animation_enabled: bool,
+    pub content_changed: MingaWindowIds,
+    pub chrome_changed: MingaWindowIds,
+    pub full_refresh: MingaWindowIds,
+    pub rows_changed: MingaWindowIds,
+    pub state_changed: MingaWindowIds,
+}
+
+/// Writes what the snapshot's frame changed. The window id lists borrow from the snapshot. Returns false only for NULL.
+///
+/// # Safety
+/// `snapshot` must be NULL or live; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_editor_snapshot_frame_facts(
+    snapshot: *const MingaEditorSnapshot,
+    out: *mut MingaFrameFacts,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |s| {
+            let facts = &s.facts;
+            Some(MingaFrameFacts {
+                keyframe: facts.keyframe,
+                editor_changed: facts.editor_changed,
+                text_metrics_changed: facts.text_metrics_changed,
+                has_line_spacing: facts.line_spacing_x100.is_some(),
+                line_spacing_x100: facts.line_spacing_x100.unwrap_or(0),
+                has_cursor_animation: facts.cursor_animation.is_some(),
+                cursor_animation_enabled: facts.cursor_animation.unwrap_or(false),
+                content_changed: window_ids(&facts.content_changed),
+                chrome_changed: window_ids(&facts.chrome_changed),
+                full_refresh: window_ids(&facts.full_refresh),
+                rows_changed: window_ids(&facts.rows_changed),
+                state_changed: window_ids(&facts.state_changed),
             })
         })
     }
