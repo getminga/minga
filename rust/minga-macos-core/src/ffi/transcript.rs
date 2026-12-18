@@ -416,7 +416,7 @@ pub unsafe extern "C" fn minga_conversation_snapshot_transcript(
     .unwrap_or(false)
 }
 
-/// The details a `gui_agent_transcript_details` (0xB9) gave one message: `has_diff` with the exact line counts (the wire flag 1; any other value is no counts), the file an edit approval names, the Unix-millisecond start of a running tool (0 for none) and the Stop key. The filename and the Stop key are held as sent and may not be UTF-8; empty means absent.
+/// The details a `gui_agent_transcript_details` (0xB9) gave one message: `has_diff` with the exact line counts (the wire flag 1; any other value is no counts), the file an edit approval names, the Unix-millisecond start of a running tool (0 for none), the Stop key, the BEAM-formatted local time, and the reply footer: `footer_kind` as sent (0 none, 1 waiting, 2 changed; any other kind is held and names no footer) with its label and duration. The texts are held as sent and may not be UTF-8; empty means absent.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct MingaTranscriptDetails {
@@ -426,6 +426,10 @@ pub struct MingaTranscriptDetails {
     pub edit_filename: MingaBytes,
     pub started_at_unix_ms: u64,
     pub stop_key: MingaBytes,
+    pub timestamp: MingaBytes,
+    pub footer_kind: u8,
+    pub footer_label: MingaBytes,
+    pub footer_duration: MingaBytes,
 }
 
 impl Default for MingaTranscriptDetails {
@@ -437,6 +441,10 @@ impl Default for MingaTranscriptDetails {
             edit_filename: NO_BYTES,
             started_at_unix_ms: 0,
             stop_key: NO_BYTES,
+            timestamp: NO_BYTES,
+            footer_kind: 0,
+            footer_label: NO_BYTES,
+            footer_duration: NO_BYTES,
         }
     }
 }
@@ -472,6 +480,10 @@ pub unsafe extern "C" fn minga_conversation_snapshot_message_details(
                 edit_filename: bytes(&details.edit_filename),
                 started_at_unix_ms: details.started_at_unix_ms,
                 stop_key: bytes(&details.stop_key),
+                timestamp: bytes(&details.timestamp),
+                footer_kind: details.footer_kind,
+                footer_label: bytes(&details.footer_label),
+                footer_duration: bytes(&details.footer_duration),
             });
         }
         true

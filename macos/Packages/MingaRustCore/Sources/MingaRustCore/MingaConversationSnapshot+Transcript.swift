@@ -362,7 +362,7 @@ public struct MingaApprovalCard: Sendable, Equatable {
     public let keyHintAction: String
 }
 
-/// What a `gui_agent_transcript_details` (0xB9) said about one tool call or approval: its exact line counts, the file an edit approval names, when a running tool started (Unix milliseconds) and the key that stops it. The filename and the Stop key are display text, shown with U+FFFD where the BEAM's bytes are not UTF-8; an empty one is absent.
+/// What a `gui_agent_transcript_details` (0xB9) said about one message: a tool call's exact line counts, the file an edit approval names, when a running tool started (Unix milliseconds), the key that stops it, the message's BEAM-formatted local time and its reply footer. The texts are display text, shown with U+FFFD where the BEAM's bytes are not UTF-8; an empty one is absent. The footer kind is held as sent: 1 is waiting and 2 is changed; 0, or a kind the protocol does not name, is no footer.
 public struct MingaTranscriptDetails: Sendable, Equatable {
     /// A tool call's exact added and removed line counts.
     public struct DiffCounts: Sendable, Equatable {
@@ -381,12 +381,24 @@ public struct MingaTranscriptDetails: Sendable, Equatable {
     /// `nil` when the tool has no clock anchor.
     public let startedAtUnixMs: UInt64?
     public let stopKey: String
+    /// The local time the BEAM formatted for the message, empty when it recorded none.
+    public let timestamp: String
+    public let footerKind: UInt8
+    public let footerLabel: String
+    public let footerDuration: String
 
-    public init(diffCounts: DiffCounts?, editFilename: String, startedAtUnixMs: UInt64?, stopKey: String) {
+    public init(
+        diffCounts: DiffCounts?, editFilename: String, startedAtUnixMs: UInt64?, stopKey: String,
+        timestamp: String = "", footerKind: UInt8 = 0, footerLabel: String = "", footerDuration: String = ""
+    ) {
         self.diffCounts = diffCounts
         self.editFilename = editFilename
         self.startedAtUnixMs = startedAtUnixMs
         self.stopKey = stopKey
+        self.timestamp = timestamp
+        self.footerKind = footerKind
+        self.footerLabel = footerLabel
+        self.footerDuration = footerDuration
     }
 
     init(_ raw: CMingaMacosCore.MingaTranscriptDetails) {
@@ -394,7 +406,11 @@ public struct MingaTranscriptDetails: Sendable, Equatable {
             diffCounts: raw.has_diff ? DiffCounts(added: raw.lines_added, removed: raw.lines_removed) : nil,
             editFilename: MingaText.display(raw.edit_filename),
             startedAtUnixMs: raw.started_at_unix_ms == 0 ? nil : raw.started_at_unix_ms,
-            stopKey: MingaText.display(raw.stop_key)
+            stopKey: MingaText.display(raw.stop_key),
+            timestamp: MingaText.display(raw.timestamp),
+            footerKind: raw.footer_kind,
+            footerLabel: MingaText.display(raw.footer_label),
+            footerDuration: MingaText.display(raw.footer_duration)
         )
     }
 }

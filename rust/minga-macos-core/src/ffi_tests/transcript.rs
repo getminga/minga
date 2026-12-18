@@ -1006,15 +1006,22 @@ fn ffi_subagent_peek_metadata_and_child_transcript_move_together() {
     }
 }
 
-/// One details record: `(id, has_diff, filename, started_at, stop_key)`.
-type DetailsRecord<'a> = (u32, u8, &'a [u8], u64, &'a [u8]);
+/// One details record: `(id, has_diff, filename, started_at, stop_key, (timestamp, footer_kind, footer_label, footer_duration))`.
+type DetailsRecord<'a> = (u32, u8, &'a [u8], u64, &'a [u8], Presentation<'a>);
+
+/// A record's local time and reply footer: `(timestamp, footer_kind, footer_label, footer_duration)`.
+type Presentation<'a> = (&'a [u8], u8, &'a [u8], &'a [u8]);
+
+const NO_PRESENTATION: Presentation<'static> = (b"", 0, b"", b"");
 
 /// A `gui_agent_transcript_details` (0xB9) of `epoch` with one record per entry.
 fn details_cmd(epoch: u32, entries: &[DetailsRecord<'_>]) -> Vec<u8> {
     let mut payload = Vec::new();
     write_u32(&mut payload, epoch);
     write_u32(&mut payload, entries.len() as u32);
-    for (id, has_diff, filename, started_at, stop_key) in entries {
+    for (id, has_diff, filename, started_at, stop_key, (timestamp, footer_kind, label, duration)) in
+        entries
+    {
         write_u32(&mut payload, *id);
         payload.push(*has_diff);
         write_u32(&mut payload, 5);
@@ -1022,6 +1029,10 @@ fn details_cmd(epoch: u32, entries: &[DetailsRecord<'_>]) -> Vec<u8> {
         s16(&mut payload, filename);
         payload.extend_from_slice(&started_at.to_be_bytes());
         s16(&mut payload, stop_key);
+        s16(&mut payload, timestamp);
+        payload.push(*footer_kind);
+        s16(&mut payload, label);
+        s16(&mut payload, duration);
     }
     let mut out = vec![opcodes::GUI_AGENT_TRANSCRIPT_DETAILS];
     write_u32(&mut out, payload.len() as u32);
@@ -1048,6 +1059,12 @@ fn ffi_transcript_details_read_beside_the_messages_they_annotate() {
                         text(out.edit_filename),
                         out.started_at_unix_ms,
                         text(out.stop_key),
+                        (
+                            text(out.timestamp),
+                            out.footer_kind,
+                            text(out.footer_label),
+                            text(out.footer_duration),
+                        ),
                     )
                 },
             )
@@ -1055,8 +1072,22 @@ fn ffi_transcript_details_read_beside_the_messages_they_annotate() {
         let companion = details_cmd(
             4,
             &[
-                (2, 1, b"lib/caf\xC3.ex", 0, b""),
-                (3, 2, b"", 1_800_000_000_000, b"\xE2\x8C\x98\xFF"),
+                (
+                    2,
+                    1,
+                    b"lib/caf\xC3.ex",
+                    0,
+                    b"",
+                    (b"8:55 PM", 1, b"Waiting for you", b""),
+                ),
+                (
+                    3,
+                    2,
+                    b"",
+                    1_800_000_000_000,
+                    b"\xE2\x8C\x98\xFF",
+                    (b"8:5\xFF PM", 9, b"\xFF changed", b"12 s"),
+                ),
             ],
         );
         let messages = [
@@ -1070,7 +1101,20 @@ fn ffi_transcript_details_read_beside_the_messages_they_annotate() {
         assert_eq!(read(snapshot, MAIN, 0), None);
         assert_eq!(
             read(snapshot, MAIN, 1),
-            Some((true, 5, 2, b"lib/caf\xC3.ex".to_vec(), 0, Vec::new()))
+            Some((
+                true,
+                5,
+                2,
+                b"lib/caf\xC3.ex".to_vec(),
+                0,
+                Vec::new(),
+                (
+                    b"8:55 PM".to_vec(),
+                    1,
+                    b"Waiting for you".to_vec(),
+                    Vec::new()
+                )
+            ))
         );
         assert_eq!(
             read(snapshot, MAIN, 2),
@@ -1080,7 +1124,14 @@ fn ffi_transcript_details_read_beside_the_messages_they_annotate() {
                 2,
                 Vec::new(),
                 1_800_000_000_000,
-                b"\xE2\x8C\x98\xFF".to_vec()
+                b"\xE2\x8C\x98\xFF".to_vec(),
+                // A timestamp that is not UTF-8 and a footer kind the protocol does not name are held as sent: the shell decides what they show.
+                (
+                    b"8:5\xFF PM".to_vec(),
+                    9,
+                    b"\xFF changed".to_vec(),
+                    b"12 s".to_vec()
+                )
             ))
         );
         assert_eq!(read(snapshot, MAIN, 3), None);
@@ -1101,7 +1152,7 @@ fn ffi_transcript_details_read_beside_the_messages_they_annotate() {
 
         // A companion naming a message the update does not emit refuses the frame, which changes nothing.
         let unmatched = [
-            details_cmd(4, &[(9, 1, b"", 0, b"")]),
+            details_cmd(4, &[(9, 1, b"", 0, b"", NO_PRESENTATION)]),
             transcript_cmd(opcode, 4, Some((0, 3)), &[assistant(4, b"four")]),
         ]
         .concat();

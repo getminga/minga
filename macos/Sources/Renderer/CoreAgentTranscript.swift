@@ -4,16 +4,22 @@ import MingaProtocol
 import MingaRustCore
 import MingaUI
 
+/// One message of a committed transcript as the shell draws it: the entry, and the local time and reply footer the details companion (0xB9) gave it.
+struct CoreTranscriptEntry: Sendable {
+    let message: ChatMessageEntry
+    let presentation: Wire.AgentTurnPresentation?
+}
+
 /// The entries the shell built for one committed transcript, in order: an immutable list of fixed-size chunks, so the next transcript shares every chunk it keeps and a frame that appends to a long transcript copies one chunk and the chunk list, never the messages it keeps.
 ///
 /// Every chunk but the last holds exactly `chunkSize` entries; `start` is where the list begins inside the first chunk.
-package struct CoreTranscriptEntries: Sendable {
+package struct CoreTranscriptEntries<Element: Sendable>: Sendable {
     private final class Chunk: Sendable {
-        let entries: [ChatMessageEntry]
-        init(_ entries: [ChatMessageEntry]) { self.entries = entries }
+        let entries: [Element]
+        init(_ entries: [Element]) { self.entries = entries }
     }
 
-    package static let chunkSize = 64
+    package static var chunkSize: Int { 64 }
 
     private var chunks: [Chunk] = []
     private var start = 0
@@ -21,7 +27,7 @@ package struct CoreTranscriptEntries: Sendable {
 
     package init() {}
 
-    package subscript(index: Int) -> ChatMessageEntry {
+    package subscript(index: Int) -> Element {
         precondition(index >= 0 && index < count, "transcript index out of bounds")
         let position = start + index
         return chunks[position / Self.chunkSize].entries[position % Self.chunkSize]
@@ -47,7 +53,7 @@ package struct CoreTranscriptEntries: Sendable {
     }
 
     /// Adds `added` at the end, refilling the last chunk and adding whole chunks after it.
-    package mutating func append(_ added: [ChatMessageEntry]) {
+    package mutating func append(_ added: [Element]) {
         guard !added.isEmpty else { return }
         var rest = added[...]
         if let last = chunks.last, last.entries.count < Self.chunkSize {
@@ -71,7 +77,7 @@ struct CoreTranscriptProjection: Sendable {
     let selector: MingaTranscriptSelector
     /// The conversation this transcript was read from; nil before the first one on a connection.
     let conversation: MingaConversationSnapshot?
-    let entries: CoreTranscriptEntries
+    let entries: CoreTranscriptEntries<CoreTranscriptEntry>
     let epoch: UInt32
     let truncated: Bool
     /// Entries this preparation built from the core.
@@ -93,7 +99,13 @@ struct CoreTranscriptProjection: Sendable {
         let overlap = conversation.transcriptOverlap(selector, with: previous.conversation)
         let count = after?.messageCount ?? 0
         var entries = previous.entries.slice(trimFront: overlap.trimFront, kept: overlap.kept)
-        let built = (overlap.kept..<max(count, overlap.kept)).map { ChatMessageEntry(conversation.message(selector, at: $0), index: $0) }
+        let built = (overlap.kept..<max(count, overlap.kept)).map { index in
+            let message = conversation.message(selector, at: index)
+            return CoreTranscriptEntry(
+                message: ChatMessageEntry(message, index: index),
+                presentation: message.flatMap { Wire.AgentTurnPresentation($0.details) }
+            )
+        }
         entries.append(built)
         return CoreTranscriptProjection(
             selector: selector, conversation: conversation, entries: entries, epoch: after?.epoch ?? 0,
@@ -105,15 +117,31 @@ struct CoreTranscriptProjection: Sendable {
 /// A committed transcript as `AgentChatState` reads it: the projection's entries, by index, with no read from the core.
 @MainActor
 final class CoreAgentTranscript: AgentTranscriptSource {
-    private let entries: CoreTranscriptEntries
+    private let entries: CoreTranscriptEntries<CoreTranscriptEntry>
 
     init(_ projection: CoreTranscriptProjection) {
         entries = projection.entries
     }
 
     var count: Int { entries.count }
-    func entry(at index: Int) -> ChatMessageEntry { entries[index] }
-    func entryID(at index: Int) -> Int { entries[index].id }
+    func entry(at index: Int) -> ChatMessageEntry { entries[index].message }
+    func entryID(at index: Int) -> Int { entries[index].message.id }
+    func presentation(at index: Int) -> Wire.AgentTurnPresentation? { entries[index].presentation }
+}
+
+extension Wire.AgentTurnPresentation {
+    /// The local time and reply footer `details` gave a message, or nil when it gave neither. The footer kind is held as the BEAM sent it: 1 draws the waiting strip and 2 the changed-files strip, each with its label and duration as sent, and any other kind draws no footer, so a footer this shell cannot read never refuses the frame.
+    nonisolated init?(_ details: MingaTranscriptDetails?) {
+        guard let details else { return nil }
+        let footer: Wire.AgentReplyFooter? = switch details.footerKind {
+        case 1: .waiting(label: details.footerLabel)
+        case 2: .changed(label: details.footerLabel, duration: details.footerDuration)
+        default: nil
+        }
+        let timestamp = details.timestamp.isEmpty ? nil : details.timestamp
+        guard timestamp != nil || footer != nil else { return nil }
+        self.init(timestamp: timestamp, footer: footer)
+    }
 }
 
 /// Publishes one transcript of the core's committed conversation onto an `AgentChatState`. The projection is a pure function of the conversation and the previous projection (`CoreTranscriptProjection.prepare`); this type only holds the last one and hands it to the state.

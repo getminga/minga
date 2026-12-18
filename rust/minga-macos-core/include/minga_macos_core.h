@@ -1965,6 +1965,10 @@ typedef struct MingaTranscriptDetails {
     MingaBytes edit_filename;
     uint64_t started_at_unix_ms;
     MingaBytes stop_key;
+    MingaBytes timestamp;
+    uint8_t footer_kind;
+    MingaBytes footer_label;
+    MingaBytes footer_duration;
 } MingaTranscriptDetails;
 
 /** Writes the details of message `index` of a transcript; false when it has none. */

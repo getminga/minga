@@ -44,6 +44,8 @@ public protocol AgentTranscriptSource: AnyObject {
     func entry(at index: Int) -> ChatMessageEntry
     /// The BEAM id of entry `index`, read without building the entry.
     func entryID(at index: Int) -> Int
+    /// Entry `index`'s local time and reply footer, which the details companion (0xB9) attached to it; nil when it has neither.
+    func presentation(at index: Int) -> Wire.AgentTurnPresentation?
 }
 
 /// Read-only transcript entries with stable value semantics: an array a preview or test seeded, or a transcript the shared Rust core committed.
@@ -54,15 +56,15 @@ public struct AgentTranscriptMessages: @MainActor BidirectionalCollection {
     public typealias Element = ChatMessageEntry
 
     private enum Storage {
-        case entries([ChatMessageEntry])
+        case entries([ChatMessageEntry], presentations: [Wire.AgentTurnPresentation?])
         case source(any AgentTranscriptSource)
     }
 
     private let storage: Storage
 
-    /// A transcript that holds `entries`.
-    public init(entries: [ChatMessageEntry]) {
-        storage = .entries(entries)
+    /// A transcript that holds `entries`, each with the presentation at its index in `presentations` (none past its end).
+    public init(entries: [ChatMessageEntry], presentations: [Wire.AgentTurnPresentation?] = []) {
+        storage = .entries(entries, presentations: presentations)
     }
 
     /// A transcript read from `source`.
@@ -76,7 +78,7 @@ public struct AgentTranscriptMessages: @MainActor BidirectionalCollection {
     public var endIndex: Int { count }
     public var count: Int {
         switch storage {
-        case .entries(let entries): entries.count
+        case .entries(let entries, _): entries.count
         case .source(let source): source.count
         }
     }
@@ -87,7 +89,7 @@ public struct AgentTranscriptMessages: @MainActor BidirectionalCollection {
     public subscript(index: Int) -> ChatMessageEntry {
         precondition(index >= startIndex && index < endIndex, "transcript index out of bounds")
         switch storage {
-        case .entries(let entries): return entries[index]
+        case .entries(let entries, _): return entries[index]
         case .source(let source): return source.entry(at: index)
         }
     }
@@ -96,10 +98,44 @@ public struct AgentTranscriptMessages: @MainActor BidirectionalCollection {
     func identity(at index: Int) -> Int {
         precondition(index >= startIndex && index < endIndex, "transcript index out of bounds")
         switch storage {
-        case .entries(let entries): return entries[index].id
+        case .entries(let entries, _): return entries[index].id
         case .source(let source): return source.entryID(at: index)
         }
     }
+
+    /// Entry `index`'s local time and reply footer; nil when it has neither.
+    public func presentation(at index: Int) -> Wire.AgentTurnPresentation? {
+        precondition(index >= startIndex && index < endIndex, "transcript index out of bounds")
+        switch storage {
+        case .entries(_, let presentations): return index < presentations.count ? presentations[index] : nil
+        case .source(let source): return source.presentation(at: index)
+        }
+    }
+
+    /// In-order iterator over the entries, which can also hand out each entry's presentation.
+    public struct Iterator: IteratorProtocol {
+        private let messages: AgentTranscriptMessages
+        private var offset = 0
+
+        fileprivate init(_ messages: AgentTranscriptMessages) {
+            self.messages = messages
+        }
+
+        public mutating func next() -> ChatMessageEntry? {
+            guard offset < messages.count else { return nil }
+            defer { offset += 1 }
+            return messages[offset]
+        }
+
+        /// The next entry with its local time and reply footer.
+        mutating func nextWithPresentation() -> (ChatMessageEntry, Wire.AgentTurnPresentation?)? {
+            guard offset < messages.count else { return nil }
+            defer { offset += 1 }
+            return (messages[offset], messages.presentation(at: offset))
+        }
+    }
+
+    public func makeIterator() -> Iterator { Iterator(self) }
 
     /// In-order iterator over message identities.
     struct IdentityIterator: IteratorProtocol {

@@ -238,6 +238,44 @@ struct CoreAgentTranscriptTests {
         #expect(resent == approval)
     }
 
+    @Test("each message's local time and reply footer come from its update's details companion, held as sent")
+    func presentationsReachTheirEntries() throws {
+        let (harness, dispatcher, gui) = makeFeed()
+        let approval = Wire.ApprovalOffer(
+            accessLines: [], ruleText: "", actions: [Wire.ApprovalAction(key: "y", decision: .approve, label: "Allow once")]
+        )
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(model: "m")
+            + TranscriptWire.agentTranscript(.fullReplace, epoch: 4, [
+                user(1, "edit it"),
+                .approvalToolCall(id: 2, name: "edit_file", summary: "lib/b.ex", toolCallId: "t", sessionId: "s", requestId: "r",
+                                  previewKind: 0, previewLines: [], offer: approval),
+                .assistant(id: 3, text: "done"),
+                .assistant(id: 4, text: "odd"),
+                .assistant(id: 5, text: "plain"),
+            ], presentations: [
+                1: .init(timestamp: "8:55 PM"),
+                2: .init(footerKind: 1, footerLabel: "Waiting for you"),
+                3: .init(timestamp: "8:56 PM", footerKind: 2, footerLabel: "1 file changed", footerDuration: "12 s"),
+                // A footer kind the protocol does not name draws none, and text that is not UTF-8 shows U+FFFD; neither refuses the frame.
+                4: .init(raw: [0x38, 0xFF], footerKind: 7, footerLabel: Array("ignored".utf8), footerDuration: []),
+            ]))
+        let messages = gui.agentChatState.messages
+        #expect(messages.map(\.id) == [1, 2, 3, 4, 5])
+        #expect(messages.presentation(at: 0) == .init(timestamp: "8:55 PM", footer: nil))
+        #expect(messages.presentation(at: 1) == .init(timestamp: nil, footer: .waiting(label: "Waiting for you")))
+        #expect(messages.presentation(at: 2) == .init(timestamp: "8:56 PM", footer: .changed(label: "1 file changed", duration: "12 s")))
+        #expect(messages.presentation(at: 3) == .init(timestamp: "8\u{FFFD}", footer: nil))
+        #expect(messages.presentation(at: 4) == nil, "a message no detail names has no presentation")
+
+        // A resent row with no detail has none; the kept prefix keeps its own.
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: TranscriptWire.agentTranscript(
+            .append(trimFront: 0, baseCount: 2), epoch: 4, [.assistant(id: 3, text: "done!")]))
+        let patched = gui.agentChatState.messages
+        #expect(patched.presentation(at: 0) == .init(timestamp: "8:55 PM", footer: nil))
+        #expect(patched.presentation(at: 1) == .init(timestamp: nil, footer: .waiting(label: "Waiting for you")))
+        #expect(patched.presentation(at: 2) == nil)
+    }
+
     @Test("a subagent draft that is not UTF-8 shows U+FFFD and is marked lossy, so a click on it keeps the BEAM's cursor")
     func peekDraftThatIsNotUTF8IsLossy() throws {
         let rect = Wire.SubagentPeek.Rect(row: 1, col: 2, width: 40, height: 20)
@@ -319,7 +357,7 @@ struct CoreAgentTranscriptTests {
     @Test("the chunked entry list matches an array under trims, tail cuts and appends across chunk boundaries")
     func entryListMatchesArray() {
         var generator = SystemRandomNumberGenerator()
-        var list = CoreTranscriptEntries()
+        var list = CoreTranscriptEntries<ChatMessageEntry>()
         var model: [ChatMessageEntry] = []
         var nextID = 1
         for _ in 0..<300 {

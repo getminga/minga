@@ -5627,7 +5627,8 @@ extension SwiftRustDifferentialTests {
 
     /// A `gui_agent_transcript_details` (0xB9) of `epoch` with one record per entry, as the BEAM lays it out (`docs/GUI_PROTOCOL.md`).
     private static func transcriptDetailsCmd(
-        epoch: UInt32, _ entries: [(id: UInt32, hasDiff: UInt8, added: UInt32, removed: UInt32, filename: Data, startedAt: UInt64, stopKey: Data)]
+        epoch: UInt32, _ entries: [(id: UInt32, hasDiff: UInt8, added: UInt32, removed: UInt32, filename: Data, startedAt: UInt64, stopKey: Data)],
+        presentations: [UInt32: (timestamp: Data, footerKind: UInt8, label: Data, duration: Data)] = [:]
     ) -> Data {
         var payload = Data()
         appendU32(&payload, epoch)
@@ -5640,6 +5641,11 @@ extension SwiftRustDifferentialTests {
             appendBytes16(&payload, entry.filename)
             for shift in stride(from: 56, through: 0, by: -8) { payload.append(UInt8(truncatingIfNeeded: entry.startedAt >> UInt64(shift))) }
             appendBytes16(&payload, entry.stopKey)
+            let presentation = presentations[entry.id] ?? (Data(), 0, Data(), Data())
+            appendBytes16(&payload, presentation.timestamp)
+            payload.append(presentation.footerKind)
+            appendBytes16(&payload, presentation.label)
+            appendBytes16(&payload, presentation.duration)
         }
         var out = Data([OP_GUI_AGENT_TRANSCRIPT_DETAILS])
         appendU32(&out, UInt32(payload.count))
@@ -5659,7 +5665,7 @@ extension SwiftRustDifferentialTests {
         #expect(status.ok && status.framesCommitted == 1)
         let conversation = rust.conversationSnapshot()
         #expect(conversation.message(.main, at: 1)?.details == nil)
-        for (index, want) in zip([0, 2, 3], entries) {
+        for (index, want) in zip([0] + Array(2...entries.count), entries) {
             let details = try #require(conversation.message(.main, at: index)?.details, "\(golden.name) entry \(index)")
             if Self.number(want["HasDiff"]) == 1 {
                 #expect(details.diffCounts == MingaTranscriptDetails.DiffCounts(
@@ -5671,10 +5677,14 @@ extension SwiftRustDifferentialTests {
             #expect(details.startedAtUnixMs == (started == 0 ? nil : started))
             Self.expectText(details.editFilename, want["EditFilename"], "\(golden.name) filename")
             Self.expectText(details.stopKey, want["StopKey"], "\(golden.name) stop key")
+            Self.expectText(details.timestamp, want["Timestamp"], "\(golden.name) timestamp")
+            #expect(UInt64(details.footerKind) == Self.number(want["FooterKind"]), "\(golden.name) footer kind")
+            Self.expectText(details.footerLabel, want["FooterLabel"], "\(golden.name) footer label")
+            Self.expectText(details.footerDuration, want["FooterDuration"], "\(golden.name) footer duration")
         }
     }
 
-    @Test("Suite 3l: a details companion that does not describe its update refuses the frame; a dangling one annotates nothing; a filename or Stop key that is not UTF-8 is held as sent")
+    @Test("Suite 3l: a details companion that does not describe its update refuses the frame; a dangling one annotates nothing; a filename, Stop key, timestamp or footer that is not UTF-8, and a footer kind the protocol does not name, are held as sent")
     func transcriptDetailsRefusalsAndText() throws {
         func record(_ id: UInt32, hasDiff: UInt8 = 1, filename: Data = Data(), stopKey: Data = Data())
             -> (id: UInt32, hasDiff: UInt8, added: UInt32, removed: UInt32, filename: Data, startedAt: UInt64, stopKey: Data) {
@@ -5708,10 +5718,16 @@ extension SwiftRustDifferentialTests {
 
         // The filename and Stop key are display text; a has_diff byte other than 1 is no counts, and refuses nothing.
         let bad = Self.shellInvalid
-        let companion = Self.transcriptDetailsCmd(epoch: 3, [record(4, hasDiff: 2, filename: bad, stopKey: bad)])
+        let companion = Self.transcriptDetailsCmd(
+            epoch: 3, [record(4, hasDiff: 2, filename: bad, stopKey: bad)], presentations: [4: (bad, 9, bad, bad)]
+        )
         #expect(delta(3, [companion, Self.transcriptCmd(epoch: 3, append: (0, 3), [4])]).framesCommitted == 1)
         let details = try #require(rust.conversationSnapshot().message(.main, at: 3)?.details)
-        #expect(details == MingaTranscriptDetails(diffCounts: nil, editFilename: Self.shellInvalidShown, startedAtUnixMs: nil, stopKey: Self.shellInvalidShown))
+        let shown = Self.shellInvalidShown
+        #expect(details == MingaTranscriptDetails(
+            diffCounts: nil, editFilename: shown, startedAtUnixMs: nil, stopKey: shown,
+            timestamp: shown, footerKind: 9, footerLabel: shown, footerDuration: shown
+        ))
         // The kept messages keep what their own update said.
         #expect(rust.conversationSnapshot().message(.main, at: 2)?.details == nil)
     }

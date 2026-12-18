@@ -14,8 +14,11 @@ enum TranscriptWire {
     }
 
     /// `gui_agent_transcript` carrying `messages`.
-    static func agentTranscript(_ update: Update, epoch: UInt32, truncated: Bool = false, _ messages: [ChatMessageEntry]) -> Data {
-        command(OP_GUI_AGENT_TRANSCRIPT, update, epoch: epoch, truncated: truncated, messages)
+    static func agentTranscript(
+        _ update: Update, epoch: UInt32, truncated: Bool = false, _ messages: [ChatMessageEntry],
+        presentations: [Int: RawPresentation] = [:]
+    ) -> Data {
+        command(OP_GUI_AGENT_TRANSCRIPT, update, epoch: epoch, truncated: truncated, messages, presentations: presentations)
     }
 
     /// `gui_subagent_peek_transcript` carrying `messages`.
@@ -82,7 +85,31 @@ enum TranscriptWire {
         return out
     }
 
-    private static func command(_ opcode: UInt8, _ update: Update, epoch: UInt32, truncated: Bool, _ messages: [ChatMessageEntry]) -> Data {
+    /// A message's local time and reply footer as the details companion sends them: the timestamp, the footer kind as sent (0 none, 1 waiting, 2 changed) and its label and duration, each as raw bytes so a test can send text that is not UTF-8.
+    struct RawPresentation {
+        var timestamp: [UInt8] = []
+        var footerKind: UInt8 = 0
+        var footerLabel: [UInt8] = []
+        var footerDuration: [UInt8] = []
+
+        init(timestamp: String = "", footerKind: UInt8 = 0, footerLabel: String = "", footerDuration: String = "") {
+            self.init(raw: Array(timestamp.utf8), footerKind: footerKind, footerLabel: Array(footerLabel.utf8), footerDuration: Array(footerDuration.utf8))
+        }
+
+        init(raw timestamp: [UInt8], footerKind: UInt8, footerLabel: [UInt8], footerDuration: [UInt8]) {
+            self.timestamp = timestamp
+            self.footerKind = footerKind
+            self.footerLabel = footerLabel
+            self.footerDuration = footerDuration
+        }
+
+        var isEmpty: Bool { timestamp.isEmpty && footerKind == 0 && footerLabel.isEmpty && footerDuration.isEmpty }
+    }
+
+    private static func command(
+        _ opcode: UInt8, _ update: Update, epoch: UInt32, truncated: Bool, _ messages: [ChatMessageEntry],
+        presentations: [Int: RawPresentation] = [:]
+    ) -> Data {
         var body = Data([1])
         switch update {
         case .fullReplace:
@@ -103,11 +130,11 @@ enum TranscriptWire {
             appendU32(UInt32(encoded.count), to: &body)
             body.append(encoded)
         }
-        return details(epoch: epoch, messages) + length32(opcode, body)
+        return details(epoch: epoch, messages, presentations: presentations) + length32(opcode, body)
     }
 
-    /// The `gui_agent_transcript_details` (0xB9) companion the BEAM sends before an update whose tool calls or approvals carry line counts, a start time, a Stop key or an edit filename, or nothing when none does.
-    static func details(epoch: UInt32, _ messages: [ChatMessageEntry]) -> Data {
+    /// The `gui_agent_transcript_details` (0xB9) companion the BEAM sends before an update whose tool calls or approvals carry line counts, a start time, a Stop key or an edit filename, or whose messages carry a local time or reply footer in `presentations` (by message id), or nothing when none does.
+    static func details(epoch: UInt32, _ messages: [ChatMessageEntry], presentations: [Int: RawPresentation] = [:]) -> Data {
         var records = Data()
         var count: UInt32 = 0
         for message in messages {
@@ -115,6 +142,7 @@ enum TranscriptWire {
             var filename = ""
             var startedAt: UInt64 = 0
             var stopKey = ""
+            let presentation = presentations[message.id] ?? RawPresentation()
             switch message {
             case .toolCall(_, _, _, _, _, _, _, _, _, _, _, _, _, let step), .styledToolCall(_, _, _, _, _, _, _, _, _, _, _, _, _, let step):
                 diff = step.diffCounts
@@ -124,9 +152,9 @@ enum TranscriptWire {
                 diff = offer.diffCounts
                 filename = offer.filename ?? ""
             default:
-                continue
+                diff = nil
             }
-            guard diff != nil || !filename.isEmpty || startedAt != 0 || !stopKey.isEmpty else { continue }
+            guard diff != nil || !filename.isEmpty || startedAt != 0 || !stopKey.isEmpty || !presentation.isEmpty else { continue }
             count += 1
             appendU32(UInt32(truncatingIfNeeded: message.id), to: &records)
             records.append(diff == nil ? 0 : 1)
@@ -135,6 +163,10 @@ enum TranscriptWire {
             appendString16(filename, to: &records)
             withUnsafeBytes(of: startedAt.bigEndian) { records.append(contentsOf: $0) }
             appendString16(stopKey, to: &records)
+            appendBytes16(presentation.timestamp, to: &records)
+            records.append(presentation.footerKind)
+            appendBytes16(presentation.footerLabel, to: &records)
+            appendBytes16(presentation.footerDuration, to: &records)
         }
         guard count > 0 else { return Data() }
         var payload = Data()
@@ -331,6 +363,11 @@ enum TranscriptWire {
     private static func appendString16(_ text: String, to out: inout Data) {
         appendU16(UInt16(text.utf8.count), to: &out)
         out.append(contentsOf: text.utf8)
+    }
+
+    private static func appendBytes16(_ bytes: [UInt8], to out: inout Data) {
+        appendU16(UInt16(bytes.count), to: &out)
+        out.append(contentsOf: bytes)
     }
 
     private static func appendString32(_ text: String, to out: inout Data) {
