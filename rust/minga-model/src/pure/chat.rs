@@ -1,6 +1,6 @@
 //! The agent chat chrome one `gui_agent_chat` (0x78) describes, read into a `Chat`.
 //!
-//! The rule is the reference model's (`rust/reference/src/conversation.rs`, `chat_of`), which follows macOS: the command is the whole chat (`macos/Sources/Renderer/PreparedFrameTransaction.swift` lines 621 to 629 and 1045 to 1052), an absent section takes its default (`macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder+Agent.swift` lines 12 to 38), and the sections are read in wire order, each assigning as it goes (lines 40 to 300).
+//! The rule is the reference model's (`rust/reference/src/conversation.rs`, `chat_of`), which follows what the macOS app did before it read the chat from this core: the command is the whole chat, an absent section takes its default, and the sections are read in wire order, each assigning as it goes.
 
 use minga_wire::generated::messages::{
     ComposerHint, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
@@ -121,7 +121,7 @@ fn read_sections(sections: &[AgentChatSection]) -> Chat {
     chat
 }
 
-/// One section onto `chat`. A repeated section takes its last value; `crate::pure::refusal` refuses the five that may not repeat before a chat is read. A hidden completion sets nothing, so it does not take back an earlier visible one (`ProtocolDecoder+Agent.swift` lines 78 to 103), and the pending approval banner (0x04) is read and dropped (`CommandDispatcher.swift` line 1348).
+/// One section onto `chat`. A repeated section takes its last value; `crate::pure::refusal` refuses the five that may not repeat before a chat is read. A hidden completion sets nothing, so it does not take back an earlier visible one, and the pending approval banner (0x04) is read and dropped (`CommandDispatcher.swift` line 1348).
 fn read_section(chat: &mut Chat, section: &AgentChatSection) {
     match section {
         AgentChatSection::Header(header) => {

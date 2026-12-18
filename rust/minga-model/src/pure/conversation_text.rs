@@ -1,6 +1,6 @@
 //! The UTF-8 rule for the agent conversation: which strings must be UTF-8 for their command to be accepted, and which are held as sent whatever they hold.
 //!
-//! The split is the macOS decoder's (`macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder+Agent.swift`), which reads most conversation strings with `readRequiredUTF8`, `readString16` or `readRequiredString16`, all of which throw `.malformed` on bytes that are not UTF-8 (`ProtocolDecoder+BinaryHelpers.swift` lines 34 to 38 and 61 to 68). A command that throws is a frame that did not decode, so `crate::pure::refusal` refuses it and the frame is answered with `decode_failure`.
+//! The split is the one the Swift decoder macOS used before this core (retired in #5959) made: most conversation strings must be UTF-8, and a command holding one that is not did not decode. A command that throws is a frame that did not decode, so `crate::pure::refusal` refuses it and the frame is answered with `decode_failure`.
 //!
 //! - **Required, in a transcript update (0x86 and 0xB0):** every string of every message body (lines 572, 598, 607, 675 to 677, 716 to 717, 729, 763 to 799, 806 to 934 and 986 to 1040).
 //! - **Required, in a chat (0x78):** the question card's strings (lines 144 to 182), the stop, queue and continue targets' ids (lines 196 and 197, 210 and 211, 239 and 240), the composer hints (lines 229 and 230) and the lifecycle's strings (lines 250 to 258). They are checked whether the chat is visible or not, because macOS checks them while it decodes.

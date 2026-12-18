@@ -129,7 +129,7 @@ fn section_overlays(sections: &WindowSections) -> usize {
 /// Everything an open transaction may grow to while the framer retains it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransactionLimits {
-    /// Commands retained, as `FrameResourcePolicy.default.staging.commands`.
+    /// Commands retained, as `minga_model::limits::MAX_FRAME_COMMANDS`.
     pub commands: usize,
     /// Owned text bytes retained, counted by `minga_model::limits::command_staged_bytes`.
     pub staged_bytes: usize,

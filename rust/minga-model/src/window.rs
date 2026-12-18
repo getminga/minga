@@ -103,11 +103,11 @@ pub struct Cursorline {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowAnnotation {
     pub row: u16,
-    /// The wire byte, as sent. A surface must draw a kind it does not know as an inline pill, as macOS does (`macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder+Editor.swift` line 874, `GUILineAnnotationKind(rawValue:) ?? .inlinePill`).
+    /// The wire byte, as sent. A surface must draw a kind it does not know as an inline pill, as the Swift decoder macOS used before #5959 did.
     pub kind: u8,
     pub fg: u32,
     pub bg: u32,
-    /// UTF-8 without a leading byte order mark; empty when the bytes sent were not UTF-8, as on macOS (`ProtocolDecoder+Editor.swift` line 880).
+    /// UTF-8 without a leading byte order mark; empty when the bytes sent were not UTF-8 (`crate::pure::text`).
     pub text: Box<str>,
 }
 

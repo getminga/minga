@@ -47,7 +47,7 @@ impl<T: Clone> Seq for Vector<T> {
 
 /// One inline object of a row, with checked labels, kept as sent.
 ///
-/// A surface must skip an object whose kind it does not know, or whose `start_col` is not before its `end_col`, and draw the row text under it instead, as macOS does when it decodes the row (`macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder+Editor.swift` line 1244). Its label is still in the row text.
+/// A surface must skip an object whose kind it does not know, or whose `start_col` is not before its `end_col`, and draw the row text under it instead, as macOS does. Its label is still in the row text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InlineObject {
     pub start_col: u16,
