@@ -5,6 +5,7 @@ import MingaUI
 import AppKit
 import SwiftUI
 import MingaProtocol
+import MingaRustCore
 
 @MainActor
 enum PreviewRegistry {
@@ -381,7 +382,7 @@ enum PreviewRegistry {
 
         let dispatcher = CommandDispatcher(
             cols: 112, rows: 36, guiState: appState.gui,
-            frameAuthority: LocalPreviewFrameAuthority(),
+            frameAuthority: PreviewFrameAuthority(),
             applicationEffectSink: { _ in }
         )
         dispatcher.fontManager = fontManager
@@ -488,13 +489,9 @@ enum PreviewRegistry {
         ) else {
             preconditionFailure("Invalid canonical prompt preview fixture")
         }
-        // A preview has no shared core to commit a theme, so it installs one before its keyframe.
+        // The preview keeps its own chrome, so it installs its theme before its keyframe.
         dispatcher.guiState.replaceTheme(slots: previewThemeSlots())
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiWindowContent(data: content))
-        dispatcher.dispatch(.guiGutter(data: gutter))
-        dispatcher.dispatch(.guiTextPresentation(windowID: 65534, presentationID: 1))
-        // A preview has no shared core to commit a chat, so it sets the one-line chat this frame shows directly, as a committed chat with only these sections would.
+        // The preview keeps its own chrome, so it sets the one-line chat this frame shows directly, as a committed chat with only these sections would.
         state.update(
             visible: true, status: state.status, model: state.model, thinkingLevel: state.thinkingLevel,
             prompt: state.prompt, promptLineCount: 1, promptCursorLine: 0,
@@ -508,7 +505,11 @@ enum PreviewRegistry {
         state.setPaneLabel(.none)
         state.setPaneTarget(nil)
         state.setModelPill("")
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        commitPreviewKeyframe(dispatcher: dispatcher, [
+            .guiWindowContent(data: content),
+            .guiGutter(data: gutter),
+            .guiTextPresentation(windowID: 65534, presentationID: 1),
+        ])
     }
 
     /// Derives a committed pane geometry from a preview gutter so the snapshot
@@ -566,16 +567,29 @@ enum PreviewRegistry {
         dispatcher.frameState.totalLineCount = totalLineCount
         dispatcher.frameState.scrollIndicatorRGB = scrollIndicatorColor
 
-        // A preview has no shared core to commit a theme, so it installs one before its keyframe.
+        // The preview keeps its own chrome, so it installs its theme before its keyframe.
         dispatcher.guiState.replaceTheme(slots: previewThemeSlots())
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.setCursorShape(cursorShape))
-        dispatcher.dispatch(.guiWindowContent(data: content))
-        dispatcher.dispatch(.guiGutter(data: gutter))
+        var commands: [RenderCommand] = [
+            .setCursorShape(cursorShape),
+            .guiWindowContent(data: content),
+            .guiGutter(data: gutter),
+        ]
         if let indentGuides {
-            dispatcher.dispatch(.guiIndentGuides(data: indentGuides))
+            commands.append(.guiIndentGuides(data: indentGuides))
         }
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        commitPreviewKeyframe(dispatcher: dispatcher, commands)
+    }
+
+    /// Delivers frame 1 holding `content` to a preview dispatcher as one packet, as the reader thread would: the core reads the frame, its theme and its window as wire bytes, and Swift stages the window it decodes from those bytes with the preview's other commands.
+    private static func commitPreviewKeyframe(dispatcher: CommandDispatcher, _ content: [RenderCommand]) {
+        guard let authority = dispatcher.frameAuthority as? PreviewFrameAuthority else {
+            preconditionFailure("a preview editor dispatcher settles through PreviewFrameAuthority")
+        }
+        dispatcher.dispatch(authority.harness.packet(
+            CoreFrameHarness.keyframe(frameSeq: 1, content),
+            theme: CoreFrameHarness.theme(previewThemeSlots())
+        ))
+        precondition(dispatcher.committedEditorSnapshot?.frameSeq == 1, "the core and Swift must both commit the preview's editor keyframe")
     }
 
     private static func previewGutterEntries() -> [Wire.GutterEntry] {
@@ -663,7 +677,7 @@ enum PreviewRegistry {
 
         let dispatcher = CommandDispatcher(
             cols: 112, rows: 36, guiState: appState.gui,
-            frameAuthority: LocalPreviewFrameAuthority(),
+            frameAuthority: PreviewFrameAuthority(),
             applicationEffectSink: { _ in }
         )
         dispatcher.fontManager = fontManager
@@ -774,4 +788,20 @@ enum PreviewRegistry {
             ),
         ]
     }
+}
+
+/// Settles a preview's editor frames through the shared Rust core, which holds every window the preview shows. A preview sets its chrome directly from fixtures, so the core's chrome and conversation are not published over it.
+@MainActor
+private final class PreviewFrameAuthority: FrameCommitAuthority {
+    /// Frames the preview's packets and owns the core that settles them.
+    let harness = CoreFrameHarness()
+
+    var committedFrame: MingaFrameIdentity? { harness.core.committedFrame }
+    func receive(_ deliveries: MingaInboundDeliveries) { harness.core.receive(deliveries) }
+    func step(_ input: MingaSwiftFrameInput, staged: StagedFrameIdentity?) -> MingaSettleStep { harness.core.step(input, staged: staged) }
+    func acknowledge() { harness.core.acknowledge() }
+    func takeEffects() -> [MingaCoreEffect] { harness.core.takeEffects() }
+    func chromeSnapshot() -> MingaChromeSnapshot? { nil }
+    func conversationSnapshot() -> MingaConversationSnapshot? { nil }
+    func replaceConnection() { harness.core.replaceConnection() }
 }

@@ -366,33 +366,54 @@ private func gutter(geometry: GUIPaneGeometry) -> Wire.WindowGutter {
     )
 }
 
+/// Commits the benchmark window through the shared Rust core as the BEAM sends it: the core and Swift's decoder both read the frame, its theme and the window from wire bytes, and Swift also stages the window's gutter, which the core does not judge.
 @MainActor
 private func commitKeyframe(
+    framer: RecordedPacketFramer,
     dispatcher: CommandDispatcher,
     content: GUIWindowContent,
     gutter: Wire.WindowGutter
 ) {
-    dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-    dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-    dispatcher.dispatch(.guiWindowContent(data: content))
-    dispatcher.dispatch(.guiGutter(data: gutter))
-    dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+    var payload = Data([OP_BEGIN_FRAME])
+    for value: UInt32 in [1, 0, 1] { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
+    payload.append(contentsOf: [OP_GUI_THEME, UInt8(CommandDispatcher.requiredThemeSlots.count)])
+    for (slot, r, g, b) in completeThemeSlots() { payload.append(contentsOf: [slot, r, g, b]) }
+    payload.append(WindowWire.content(content).bytes)
+    payload.append(OP_COMMIT_FRAME)
+    for value: UInt32 in [1, 0] { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
+    let packet = framer.packet(payload)
+    guard case .frame(let decoded) = packet.decoded else { preconditionFailure("the benchmark keyframe must decode") }
+    var commands = decoded.commands
+    let gutterCommand = RenderCommand.guiGutter(data: gutter)
+    let gutterWeight = (try? FrameResourceWeight.measuringOwnedPayload(gutterCommand)) ?? FrameResourceWeight()
+    commands.insert(DecodedCommand(command: gutterCommand, opcode: OP_GUI_GUTTER, resourceWeight: gutterWeight), at: commands.count - 1)
+    dispatcher.dispatch(InboundPacket(
+        deliveries: packet.deliveries,
+        decoded: .frame(DecodedFrame(commands: commands, envelope: decoded.envelope, resourceWeight: decoded.resourceWeight, metrics: decoded.metrics))
+    ))
+    precondition(dispatcher.committedEditorSnapshot?.frameSeq == 1, "the benchmark keyframe must commit")
 }
 
+/// Times each cursor-shape frame from the dispatch of its packet, which the core settles, through publication. The packet is framed and decoded before timing, as the reader thread does in the app.
 @MainActor
-private func measureFreezePublication(dispatcher: CommandDispatcher) -> [Double] {
+private func measureFreezePublication(framer: RecordedPacketFramer, dispatcher: CommandDispatcher) -> [Double] {
     var samples: [Double] = []
     samples.reserveCapacity(measuredFrameCount)
     var priorFrameSeq: UInt32 = 1
     for index in 0..<measuredFrameCount {
         let frameSeq = priorFrameSeq + 1
+        var payload = Data([OP_BEGIN_FRAME])
+        for value: UInt32 in [frameSeq, priorFrameSeq, 1] { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
+        payload.append(contentsOf: [OP_SET_CURSOR_SHAPE, index.isMultiple(of: 2) ? CURSOR_BLOCK : CURSOR_BEAM])
+        payload.append(OP_COMMIT_FRAME)
+        for value: UInt32 in [frameSeq, 0] { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
+        let packet = framer.packet(payload)
         let start = threadCPUTimeNanoseconds()
-        dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: priorFrameSeq, generation: 1))
-        dispatcher.dispatch(.setCursorShape(index.isMultiple(of: 2) ? .block : .beam))
-        dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
+        dispatcher.dispatch(packet)
         samples.append(Double(threadCPUTimeNanoseconds() - start) / 1_000_000)
         priorFrameSeq = frameSeq
     }
+    precondition(dispatcher.lastCommittedFrameSeq == priorFrameSeq, "every benchmark frame must commit")
     return samples
 }
 
@@ -773,10 +794,11 @@ private struct NativeRenderPerformanceMain {
         let guiState = GUIState()
         let dispatcher = CommandDispatcher(
             cols: viewportCols, rows: viewportRows, guiState: guiState,
-            applicationEffectSink: { _ in }
+            frameAuthority: EditorCoreSession { _ in }, applicationEffectSink: { _ in }
         )
-        commitKeyframe(dispatcher: dispatcher, content: content, gutter: gutter(geometry: geometry))
-        let freezeSamples = measureFreezePublication(dispatcher: dispatcher)
+        let framer = RecordedPacketFramer()
+        commitKeyframe(framer: framer, dispatcher: dispatcher, content: content, gutter: gutter(geometry: geometry))
+        let freezeSamples = measureFreezePublication(framer: framer, dispatcher: dispatcher)
         let transcriptFixtures = [
             TranscriptFixture(name: "empty", messageCount: 0, textBytesPerMessage: 0),
             TranscriptFixture(name: "short-100", messageCount: 100, textBytesPerMessage: 200),
