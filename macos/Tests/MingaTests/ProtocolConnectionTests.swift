@@ -4,12 +4,13 @@ import MingaProtocol
 import MingaUI
 import Testing
 
-private final class DecodeThreadCapture: @unchecked Sendable {
+private final class FramingThreadCapture: @unchecked Sendable {
     private let lock = NSLock()
-    private var decodedOnMain = true
-    private var hops = 0
+    private var framedOnMain = true
+    private var framedHops = -1
+    private var deliveredHops = -1
     private var admitted = false
-    private var decoderSawAdmission = false
+    private var framerSawAdmission = false
 
     func recordAdmission() {
         lock.lock()
@@ -17,25 +18,31 @@ private final class DecodeThreadCapture: @unchecked Sendable {
         lock.unlock()
     }
 
-    func record(decodedOnMain: Bool, hops: Int) {
+    func recordFramed(onMain: Bool, hops: Int) {
         lock.lock()
-        self.decodedOnMain = decodedOnMain
-        self.hops = hops
-        decoderSawAdmission = admitted
+        framedOnMain = onMain
+        framedHops = hops
+        framerSawAdmission = admitted
         lock.unlock()
     }
 
-    func snapshot() -> (decodedOnMain: Bool, hops: Int, decoderSawAdmission: Bool) {
+    func recordDelivered(hops: Int) {
+        lock.lock()
+        deliveredHops = hops
+        lock.unlock()
+    }
+
+    func snapshot() -> (framedOnMain: Bool, framedHops: Int, deliveredHops: Int, framerSawAdmission: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        return (decodedOnMain, hops, decoderSawAdmission)
+        return (framedOnMain, framedHops, deliveredHops, framerSawAdmission)
     }
 }
 
-/// Counts the payloads a retired reader decodes, and holds the first one until released.
-private final class HeldDecoder: @unchecked Sendable {
+/// Counts the packets a retired reader frames, by their byte counts, and holds the reader thread on the first one until released.
+private final class HeldFramer: @unchecked Sendable {
     private let lock = NSLock()
-    private var payloads: [Data] = []
+    private var packets: [Int] = []
     private let entered = DispatchSemaphore(value: 0)
     private let release = DispatchSemaphore(value: 0)
 
@@ -43,53 +50,47 @@ private final class HeldDecoder: @unchecked Sendable {
 
     func releaseHeld() { release.signal() }
 
-    func decode(_ data: Data) throws -> DecodedFrame {
+    func framed(_ packet: InboundPacket) {
         lock.lock()
-        payloads.append(data)
-        let first = payloads.count == 1
+        packets.append(packet.packetBytes)
+        let first = packets.count == 1
         lock.unlock()
         if first {
             entered.signal()
             release.wait()
         }
-        return try decodeFrame(from: data)
     }
 
-    func snapshot() -> [Data] {
+    func snapshot() -> [Int] {
         lock.lock()
         defer { lock.unlock() }
-        return payloads
+        return packets
     }
 }
 
-@Suite("ProtocolReader decode isolation")
+@Suite("ProtocolReader framing isolation")
 struct ProtocolReaderDecodeIsolationTests {
-    @Test("binary decoding executes off main before the actor handoff")
+    @Test("the core's framer decodes each packet off main before the actor handoff")
     func offMainDecode() throws {
         let payload = Data([OP_SET_LINK_CURSOR, 1])
         var stream = Data([0, 0, 0, UInt8(payload.count)])
         stream.append(payload)
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("minga-decoder-isolation-\(UUID().uuidString).bin")
+            .appendingPathComponent("minga-framer-isolation-\(UUID().uuidString).bin")
         try stream.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let capture = DecodeThreadCapture()
+        let capture = FramingThreadCapture()
         let delivered = DispatchSemaphore(value: 0)
         let disconnected = DispatchSemaphore(value: 0)
         let handle = try FileHandle(forReadingFrom: url)
         let reader = ProtocolReader(
             input: handle,
-            decoder: { data in
-                let onMain = Thread.isMainThread
-                let frame = try decodeFrame(from: data)
-                capture.record(decodedOnMain: onMain, hops: frame.metrics.actorHopCount)
-                return frame
+            onFramed: { packet in
+                capture.recordFramed(onMain: Thread.isMainThread, hops: packet.actorHopCount)
             },
             handler: { packet in
-                if case .frame(let frame) = packet.decoded {
-                    capture.record(decodedOnMain: capture.snapshot().decodedOnMain, hops: frame.metrics.actorHopCount)
-                }
+                capture.recordDelivered(hops: packet.actorHopCount)
                 delivered.signal()
             },
             onDisconnect: { _ in disconnected.signal() },
@@ -105,9 +106,10 @@ struct ProtocolReaderDecodeIsolationTests {
         try handle.close()
 
         let result = capture.snapshot()
-        #expect(!result.decodedOnMain)
-        #expect(result.hops == 0)
-        #expect(result.decoderSawAdmission)
+        #expect(!result.framedOnMain)
+        #expect(result.framedHops == 0)
+        #expect(result.deliveredHops == 0)
+        #expect(result.framerSawAdmission)
     }
 }
 
@@ -124,11 +126,12 @@ struct ProtocolEventHandoffTests {
         replacement.cancel()
     }
 
-    @Test("multiple decoded packets reach one main-actor consumer in wire order")
+    @Test("multiple framed packets reach one main-actor consumer in wire order")
     func preservesPacketOrder() async throws {
+        // Each packet has its own length, so the consumer can tell them apart by the byte count the framer reports.
         let packets = [
             Data([OP_SET_LINK_CURSOR, 1]),
-            Data([OP_SET_CURSOR_SHAPE, 0]),
+            Data([OP_SET_WINDOW_BG, 1, 2, 3]),
             Data([OP_COMMIT_FRAME, 0, 0, 0, 7, 0, 0, 0, 9])
         ]
         let framer = RecordedPacketFramer()
@@ -137,15 +140,14 @@ struct ProtocolEventHandoffTests {
         let handoff = ProtocolEventHandoff { received.continuation.yield($0) }
 
         let consumer = Task { @MainActor in
-            var opcodes: [UInt8] = []
+            var sizes: [Int] = []
             var hops: [Int] = []
             for await packet in received.stream {
-                guard case .frame(let frame) = packet.decoded else { continue }
-                opcodes.append(contentsOf: frame.commands.map(\.opcode))
-                hops.append(frame.metrics.actorHopCount)
-                if opcodes.count == packets.count { break }
+                sizes.append(packet.packetBytes)
+                hops.append(packet.actorHopCount)
+                if sizes.count == packets.count { break }
             }
-            return (opcodes, hops)
+            return (sizes, hops)
         }
 
         for frame in frames {
@@ -155,7 +157,7 @@ struct ProtocolEventHandoffTests {
 
         let result = await consumer.value
         handoff.cancel()
-        #expect(result.0 == [OP_SET_LINK_CURSOR, OP_SET_CURSOR_SHAPE, OP_COMMIT_FRAME])
+        #expect(result.0 == packets.map(\.count))
         #expect(result.1 == [1, 1, 1])
     }
 
@@ -198,11 +200,6 @@ private final class StatusRecorder {
 
 @Suite("Protocol connection lifecycle")
 struct ProtocolConnectionTests {
-    private enum ReceivedEvent: Equatable {
-        case frame(UInt8)
-        case failure
-    }
-
     private func framed(_ payload: Data) -> Data {
         let length = UInt32(payload.count)
         var packet = Data([
@@ -215,34 +212,27 @@ struct ProtocolConnectionTests {
         return packet
     }
 
-    @Test("startup delivers frames and decode failures in FIFO order")
+    @Test("startup delivers well-formed and malformed packets in FIFO order")
     @MainActor func startupPreservesEventOrder() async throws {
         let input = Pipe()
         let output = Pipe()
-        let received = AsyncStream.makeStream(of: ReceivedEvent.self, bufferingPolicy: .unbounded)
+        let received = AsyncStream.makeStream(of: Int.self, bufferingPolicy: .unbounded)
         let connection = try ProtocolConnection(
             connectionID: 1,
             readHandle: input.fileHandleForReading,
             writeHandle: output.fileHandleForWriting,
-            resourcePolicy: .default,
             isCurrent: { $0 == 1 },
-            consume: { packet, _ in
-                switch packet.decoded {
-                case .frame(let frame):
-                    received.continuation.yield(.frame(frame.commands[0].opcode))
-                case .failure:
-                    received.continuation.yield(.failure)
-                }
-            },
+            consume: { packet, _ in received.continuation.yield(packet.packetBytes) },
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
             onReaderDisconnect: { _, _, _ in }
         )
         connection.start()
 
+        // The middle packet is a truncated set_link_cursor: the core's framer still hands it on, for the core to refuse. Each packet has its own length, so the order shows in the byte counts.
         var packets = framed(Data([OP_SET_LINK_CURSOR, 1]))
         packets.append(framed(Data([OP_SET_LINK_CURSOR])))
-        packets.append(framed(Data([OP_SET_CURSOR_SHAPE, 0])))
+        packets.append(framed(Data([OP_SET_WINDOW_BG, 1, 2, 3])))
         try input.fileHandleForWriting.write(contentsOf: packets)
 
         var iterator = received.stream.makeAsyncIterator()
@@ -250,9 +240,9 @@ struct ProtocolConnectionTests {
         let second = await iterator.next()
         let third = await iterator.next()
 
-        #expect(first == .frame(OP_SET_LINK_CURSOR))
-        #expect(second == .failure)
-        #expect(third == .frame(OP_SET_CURSOR_SHAPE))
+        #expect(first == 2)
+        #expect(second == 1)
+        #expect(third == 4)
 
         connection.stop()
         input.fileHandleForWriting.closeFile()
@@ -265,21 +255,13 @@ struct ProtocolConnectionTests {
         let socket = try ProtocolSocketPair.make()
         let core = socket.coreEnd
         let readDescriptor = socket.readHandle.fileDescriptor
-        let received = AsyncStream.makeStream(of: ReceivedEvent.self, bufferingPolicy: .unbounded)
+        let received = AsyncStream.makeStream(of: Int.self, bufferingPolicy: .unbounded)
         let connection = try ProtocolConnection(
             connectionID: 1,
             readHandle: socket.readHandle,
             writeHandle: socket.writeHandle,
-            resourcePolicy: .default,
             isCurrent: { $0 == 1 },
-            consume: { packet, _ in
-                switch packet.decoded {
-                case .frame(let frame):
-                    received.continuation.yield(.frame(frame.commands[0].opcode))
-                case .failure:
-                    received.continuation.yield(.failure)
-                }
-            },
+            consume: { packet, _ in received.continuation.yield(packet.packetBytes) },
             onTransportFailure: { _ in Issue.record("The socket write side failed") },
             onInputRejection: { _ in },
             onReaderDisconnect: { _, _, _ in }
@@ -299,7 +281,7 @@ struct ProtocolConnectionTests {
         }
         try core.write(contentsOf: frame.dropFirst(5))
         var iterator = received.stream.makeAsyncIterator()
-        #expect(await iterator.next() == .frame(OP_SET_LINK_CURSOR))
+        #expect(await iterator.next() == frame.count - 4)
 
         #expect(connection.encoder.send(.ready(cols: 80, rows: 24)) == .accepted)
         let header = try #require(try core.read(upToCount: 4))
@@ -335,7 +317,6 @@ struct ProtocolConnectionTests {
             connectionID: 41,
             readHandle: input.fileHandleForReading,
             writeHandle: output.fileHandleForWriting,
-            resourcePolicy: .default,
             isCurrent: { $0 == 41 },
             consume: { packet, connectionID in
                 dispatcher.dispatch(packet, connectionID: connectionID)
@@ -363,7 +344,6 @@ struct ProtocolConnectionTests {
             reason: GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue,
             disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
         ))
-        #expect(dispatcher.openFrameSeq == nil)
         #expect(gui.resyncState.pending)
         // The core wrote exactly one length-prefixed frame_rejected status for the frame.
         #expect(statuses.packets.map { $0.dropFirst(4).first } == [OP_FRAME_REJECTED])
@@ -382,7 +362,6 @@ struct ProtocolConnectionTests {
             connectionID: 1,
             readHandle: input.fileHandleForReading,
             writeHandle: output.fileHandleForWriting,
-            resourcePolicy: .default,
             isCurrent: { _ in true },
             consume: { _, _ in },
             onTransportFailure: { _ in },
@@ -413,7 +392,6 @@ struct ProtocolConnectionTests {
             connectionID: 7,
             readHandle: input.fileHandleForReading,
             writeHandle: output.fileHandleForWriting,
-            resourcePolicy: .default,
             isCurrent: { _ in true },
             consume: { _, _ in },
             onTransportFailure: { _ in },
@@ -451,7 +429,6 @@ struct ProtocolConnectionTests {
             connectionID: 1,
             readHandle: oldInput.fileHandleForReading,
             writeHandle: oldOutput.fileHandleForWriting,
-            resourcePolicy: .default,
             isCurrent: { $0 == currentConnectionID },
             consume: consume,
             onTransportFailure: { _ in },
@@ -467,7 +444,6 @@ struct ProtocolConnectionTests {
             connectionID: 2,
             readHandle: replacementInput.fileHandleForReading,
             writeHandle: replacementOutput.fileHandleForWriting,
-            resourcePolicy: .default,
             invalidate: { currentConnectionID = 2 },
             isCurrent: { $0 == currentConnectionID },
             consume: consume,
@@ -506,7 +482,6 @@ struct ProtocolConnectionTests {
             connectionID: 1,
             readHandle: oldInput.fileHandleForReading,
             writeHandle: oldOutput.fileHandleForWriting,
-            resourcePolicy: .default,
             isCurrent: { $0 == currentConnectionID },
             consume: { _, _ in },
             onTransportFailure: { _ in },
@@ -525,7 +500,6 @@ struct ProtocolConnectionTests {
             connectionID: 2,
             readHandle: replacementInput.fileHandleForReading,
             writeHandle: replacementOutput.fileHandleForWriting,
-            resourcePolicy: .default,
             isCurrent: { $0 == currentConnectionID },
             consume: { _, _ in },
             onTransportFailure: { _ in },
@@ -557,45 +531,41 @@ struct ProtocolConnectionTests {
     @MainActor func retiredReaderUnwindsWithoutTouchingReplacement() async throws {
         let oldSocket = try ProtocolSocketPair.make()
         let oldDescriptor = oldSocket.readHandle.fileDescriptor
-        let held = HeldDecoder()
+        let held = HeldFramer()
         var currentConnectionID: UInt64 = 1
         let oldConnection = try ProtocolConnection(
             connectionID: 1,
             readHandle: oldSocket.readHandle,
             writeHandle: oldSocket.writeHandle,
-            resourcePolicy: .default,
             isCurrent: { $0 == currentConnectionID },
             consume: { _, _ in },
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
             onReaderDisconnect: { _, _, _ in },
-            decoder: { try held.decode($0) }
+            onFramed: { held.framed($0) }
         )
         oldConnection.start()
-        // A second frame waits behind the held one; a reader that kept reading after retirement would decode it.
+        // A second frame waits behind the held one; a reader that kept reading after retirement would frame it.
         var oldPackets = framed(Data([OP_SET_WINDOW_BG, 1, 2, 3]))
         oldPackets.append(framed(Data([OP_SET_WINDOW_BG, 4, 5, 6])))
         try oldSocket.coreEnd.write(contentsOf: oldPackets)
         #expect(held.waitUntilHeld())
 
         oldConnection.stop()
-        // The old reader is still inside its decoder, so it still owns its descriptor and the replacement cannot be given that number.
+        // The old reader is still holding its framed packet, so it still owns its descriptor and the replacement cannot be given that number.
         #expect(!oldConnection.isReaderClosedForTesting)
         #expect(fcntl(oldDescriptor, F_GETFD) != -1)
 
         currentConnectionID = 2
         let replacementSocket = try ProtocolSocketPair.make()
         #expect(replacementSocket.readHandle.fileDescriptor != oldDescriptor)
-        let received = AsyncStream.makeStream(of: UInt8.self, bufferingPolicy: .unbounded)
+        let received = AsyncStream.makeStream(of: Int.self, bufferingPolicy: .unbounded)
         let replacement = try ProtocolConnection(
             connectionID: 2,
             readHandle: replacementSocket.readHandle,
             writeHandle: replacementSocket.writeHandle,
-            resourcePolicy: .default,
             isCurrent: { $0 == currentConnectionID },
-            consume: { packet, _ in
-                if case .frame(let frame) = packet.decoded { received.continuation.yield(frame.commands[0].opcode) }
-            },
+            consume: { packet, _ in received.continuation.yield(packet.packetBytes) },
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
             onReaderDisconnect: { _, _, _ in }
@@ -608,8 +578,9 @@ struct ProtocolConnectionTests {
         // Written after the old reader closed its descriptor, so a new socket may now reuse the old number; only the replacement reads it.
         try replacementSocket.coreEnd.write(contentsOf: framed(Data([OP_SET_LINK_CURSOR, 1])))
         var iterator = received.stream.makeAsyncIterator()
-        #expect(await iterator.next() == OP_SET_LINK_CURSOR)
-        #expect(held.snapshot() == [Data([OP_SET_WINDOW_BG, 1, 2, 3])])
+        // Only the replacement's two-byte packet arrives, and the old reader framed only its first four-byte packet.
+        #expect(await iterator.next() == 2)
+        #expect(held.snapshot() == [4])
         // Retirement ended the old core's stream even though the reader closed its own descriptor later.
         #expect(try oldSocket.coreEnd.readToEnd() == nil)
 

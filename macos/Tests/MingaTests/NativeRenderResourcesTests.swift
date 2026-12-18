@@ -45,7 +45,7 @@ private func nativeContentGeometry(windowId: UInt16 = 1, cols: UInt16, rows: UIn
 
 @Suite("Failure-atomic native render demand")
 struct NativeRenderResourcesTests {
-    private let policy = FrameResourcePolicy.NativeRendererLimits(
+    private let policy = NativeRendererLimits(
         rasterBytes: 4_096, atlasBytes: 16_384,
         aggregateDrawBufferBytes: 8_192, renderTargetBytes: 4_096,
         textureWidth: 128, textureHeight: 128
@@ -74,7 +74,7 @@ struct NativeRenderResourcesTests {
 
     @Test("checked aggregate add overflow is a typed local failure")
     func addOverflow() {
-        let permissive = FrameResourcePolicy.NativeRendererLimits(
+        let permissive = NativeRendererLimits(
             rasterBytes: .max, atlasBytes: .max,
             aggregateDrawBufferBytes: .max,
             textureWidth: 1, textureHeight: 1
@@ -176,7 +176,7 @@ struct NativeRenderResourcesTests {
 
     @Test("aggregate may exceed the per-buffer device limit when every buffer fits")
     func aggregateMayExceedDeviceLimit() throws {
-        let boundaryPolicy = FrameResourcePolicy.NativeRendererLimits(
+        let boundaryPolicy = NativeRendererLimits(
             rasterBytes: 4, atlasBytes: 4, aggregateDrawBufferBytes: 400,
             textureWidth: 1, textureHeight: 1
         )
@@ -198,7 +198,7 @@ struct NativeRenderResourcesTests {
 
     @Test("one individual buffer above the device limit fails")
     func individualBufferExceedsDeviceLimit() {
-        let boundaryPolicy = FrameResourcePolicy.NativeRendererLimits(
+        let boundaryPolicy = NativeRendererLimits(
             rasterBytes: 4, atlasBytes: 4, aggregateDrawBufferBytes: 1_000,
             textureWidth: 1, textureHeight: 1
         )
@@ -222,7 +222,7 @@ struct NativeRenderResourcesTests {
 
     @Test("aggregate above product policy fails even when each buffer fits the device")
     func aggregateExceedsProductPolicy() {
-        let boundaryPolicy = FrameResourcePolicy.NativeRendererLimits(
+        let boundaryPolicy = NativeRendererLimits(
             rasterBytes: 4, atlasBytes: 4, aggregateDrawBufferBytes: 319,
             textureWidth: 1, textureHeight: 1
         )
@@ -246,7 +246,7 @@ struct NativeRenderResourcesTests {
 
     @Test("65,536 visible rows retain a fixed exact instance range")
     func fixedVisibleRange65536() throws {
-        let permissive = FrameResourcePolicy.NativeRendererLimits(
+        let permissive = NativeRendererLimits(
             rasterBytes: 1_048_576, atlasBytes: 1_073_741_824,
             aggregateDrawBufferBytes: 1_073_741_824,
             textureWidth: 1, textureHeight: 65_536

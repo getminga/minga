@@ -13,13 +13,12 @@ struct WindowWireGuardrailTests {
     private static let bypasses: [Bypass] = [
         Bypass(
             name: "hand-built window command",
-            pattern: #"\.(dispatch|applyForTesting)\s*\(\s*\.(guiWindowContent|guiWindowRowsDelta|guiWindowViewportDelta|guiWindowOverlayDelta|guiResidentSemantics)\b"#,
+            pattern: #"\.dispatch\s*\(\s*\.(guiWindowContent|guiWindowRowsDelta|guiWindowViewportDelta|guiWindowOverlayDelta|guiResidentSemantics)\b"#,
             roots: ["Sources", "Tests"]
         ),
         Bypass(name: "keyed windowContents write", pattern: #"\.windowContents\[[^\]]*\]\s*=[^=]"#, roots: ["Tests"]),
         Bypass(name: "whole windowContents assignment", pattern: #"\.windowContents\s*=[^=]"#, roots: ["Tests"]),
         Bypass(name: "GUIState seeded with windows", pattern: #"GUIState\(\s*windowContents:\s*\[\s*[^\]\s:]"#, roots: ["Tests"]),
-        Bypass(name: "applyForTesting of a command variable", pattern: #"applyForTesting\(\s*[a-z]\w*\s*\)"#, roots: ["Tests"]),
     ]
 
     /// Sites that keep a bypass on purpose: the exact count per file and why. Each is named in the PR that moves the renderer onto the core's snapshot (#5941).
@@ -27,10 +26,9 @@ struct WindowWireGuardrailTests {
         ("Tests/MingaTests/GUIFrameSwiftUIInvalidationTests.swift", "GUIState seeded with windows", 1, "Tests GUIState's own observation backings, with no frame or renderer involved"),
         ("Tests/MingaTests/GUIFrameSwiftUIInvalidationTests.swift", "whole windowContents assignment", 2, "Replaces GUIState's backing directly to test which observers it wakes"),
         ("Tests/MingaTests/GUIFrameRoutingAndMetricsTests.swift", "GUIState seeded with windows", 1, "Tests that shell updates leave GUIState's window storage shared, with no frame involved"),
-        ("Tests/MingaTests/ConformanceTranscriptTests.swift", "applyForTesting of a command variable", 1, "Applies commands decoded from recorded BEAM bytes for the non-focus conformance replay"),
     ]
 
-    /// A test or preview that hands Swift a hand-built window or window update directly would show rows the shared Rust core never saw, so every one goes through `CoreFrameHarness` or `WindowWire`, which encode it. The Swift decoder's own tests live in the MingaProtocol package, outside these roots.
+    /// A test or preview that hands Swift a hand-built window or window update directly would show rows the shared Rust core never saw, so every one goes through `CoreFrameHarness` or `WindowWire`, which encode it.
     @Test("no test or preview gives Swift an editor window or window update the core never read")
     func noSwiftOnlyWindows() throws {
         let macos = URL(fileURLWithPath: #filePath).deletingLastPathComponent()

@@ -1,16 +1,13 @@
 /// Capacity-one, ordered delivery of inbound packets to the main actor.
 
 import Foundation
-import MingaProtocol
 
 /// An event the reader hands to the main actor, which records the actor hop it is about to make.
 package protocol ProtocolHandoffEvent: Sendable {
     func recordingActorHop() -> Self
 }
 
-extension DecodedFrame: ProtocolHandoffEvent {}
-
-/// A single-producer/single-consumer admission handoff. The app hands `InboundPacket`s (`ProtocolEventHandoff`); it is generic so the protocol test harness can drive it with decoded frames without linking the Rust core. The producer must own the sole slot before reading a payload. Admission stays reserved until consumption returns, so nested modal loops cannot reorder events and payload memory cannot accumulate behind the main actor.
+/// A single-producer/single-consumer admission handoff. The app hands `InboundPacket`s (`ProtocolEventHandoff`); it is generic so the protocol test harness can drive it with events of its own without linking the Rust core. The producer must own the sole slot before reading a payload. Admission stays reserved until consumption returns, so nested modal loops cannot reorder events and payload memory cannot accumulate behind the main actor.
 package final class ProtocolHandoff<Event: ProtocolHandoffEvent>: @unchecked Sendable {
     // @unchecked: admission state is guarded by the NSCondition `condition`, which must wait (Mutex cannot), so the compiler cannot verify it.
     package let connectionID: UInt64

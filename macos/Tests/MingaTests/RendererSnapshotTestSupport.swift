@@ -25,7 +25,7 @@ func rendererSnapshot(
     let contents = windowContents.keys.sorted().compactMap { windowId in
         windowContents[windowId].map { normalizedRendererContent($0, gutter: windowGutters[$0.windowId], frameState: frameState) }
     }
-    var commands: [RenderCommand] = contents.map { .guiWindowContent(data: $0) }
+    var commands: [FrameCommand] = contents.map { .guiWindowContent(data: $0) }
     commands += semantics.map { .guiResidentSemantics(data: $0) }
     commands += windowGutters.keys.sorted().compactMap { windowGutters[$0].map { .guiGutter(data: $0) } }
     commands += windowIndentGuides.keys.sorted().compactMap { windowIndentGuides[$0].map { .guiIndentGuides(data: $0) } }
@@ -64,8 +64,8 @@ func rendererSnapshot(
 }
 
 /// The editor-wide commands `metadata` stands for: the cursor shape, the gutter separator (with `frameState`'s colour), the split separators, the presentation target and each window's text presentation.
-private func editorWideCommands(_ metadata: EditorSnapshotMetadata, frameState: FrameState) -> [RenderCommand] {
-    var commands: [RenderCommand] = [.setCursorShape(metadata.cursorShape)]
+private func editorWideCommands(_ metadata: EditorSnapshotMetadata, frameState: FrameState) -> [FrameCommand] {
+    var commands: [FrameCommand] = [.setCursorShape(metadata.cursorShape)]
     if metadata.gutterCol > 0 || frameState.gutterSeparatorColor != 0 {
         let rgb = frameState.gutterSeparatorColor
         commands.append(.guiGutterSeparator(col: metadata.gutterCol, r: UInt8((rgb >> 16) & 0xFF), g: UInt8((rgb >> 8) & 0xFF), b: UInt8(rgb & 0xFF)))
@@ -99,7 +99,7 @@ func committedSurface(
 /// `content` as a core commits it alone in a keyframe.
 @MainActor
 func committed(_ content: GUIWindowContent) throws -> CommittedWindow {
-    try #require(CoreFrameHarness.committedWindow(content), "the core did not commit window \(content.windowId); it replied \(CoreWindowCheck.reply(to: content, bytes: WindowWire.content(content).bytes, theme: CoreFrameHarness.theme(CoreFrameHarness.completeTheme())))")
+    try #require(CoreFrameHarness.committedWindow(content), "the core did not commit window \(content.windowId); it replied \(CoreWindowCheck.reply(to: content, bytes: WindowWire.content(content), theme: CoreFrameHarness.theme(CoreFrameHarness.completeTheme())))")
 }
 
 /// `gutter` as a core commits it, beside a window of its own: an empty one for a dense gutter, and for a resident gutter the resident store it follows, one row per line in its epoch.

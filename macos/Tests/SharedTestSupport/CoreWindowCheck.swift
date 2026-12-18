@@ -155,16 +155,24 @@ enum CoreWindowCheck {
 
     /// The `gui_resident_semantics` keyframe a wrapped resident window needs in the same transaction: no cursor, no diagnostics or annotations, and one guide run over every row.
     static func hydration(for content: GUIWindowContent) -> Data {
+        hydration(
+            windowId: content.windowId, contentEpoch: content.contentEpoch, rowCount: UInt32(content.rows.count),
+            firstRowId: content.rows.first?.rowId ?? 0, lastRowId: content.rows.last?.rowId ?? 0
+        )
+    }
+
+    /// The plain semantics keyframe for a wrapped resident window of `rowCount` rows from `firstRowId` to `lastRowId`.
+    static func hydration(windowId: UInt16, contentEpoch: UInt32, rowCount: UInt32, firstRowId: UInt64, lastRowId: UInt64) -> Data {
         var body = Data([1, 0])
-        appendU16(content.windowId, to: &body)
-        appendU32(content.contentEpoch, to: &body)
+        appendU16(windowId, to: &body)
+        appendU32(contentEpoch, to: &body)
         appendU32(0, to: &body)
         appendU32(1, to: &body)
         appendU32(1, to: &body)
-        let count = UInt32(content.rows.count)
+        let count = rowCount
         appendU32(count, to: &body)
-        appendU64(content.rows.first?.rowId ?? 0, to: &body)
-        appendU64(content.rows.last?.rowId ?? 0, to: &body)
+        appendU64(firstRowId, to: &body)
+        appendU64(lastRowId, to: &body)
         body.append(0x18)
         appendU32(0, to: &body)
         appendU16(0, to: &body)

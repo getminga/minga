@@ -8,7 +8,7 @@ import SwiftUI
 
 /// Hosted Agent transcript view cost per committed transcript frame (#3572).
 ///
-/// The replay hosts the shipping `AgentChatView` in an `NSHostingView` inside an offscreen window, seeds a resident transcript of a fixed size in the shared Rust core, focuses an unfinished composer draft, and then sends one transcript operation per frame as a whole BEAM packet. The packet is framed and decoded before timing, as the reader thread does. Each frame records main-thread CPU separately for preparation (the dispatcher's settlement: the core's commit, the transcript read from the core and published), for the SwiftUI update that `layoutSubtreeIfNeeded()` forces, and for the window display pass. No provider or BEAM is involved.
+/// The replay hosts the shipping `AgentChatView` in an `NSHostingView` inside an offscreen window, seeds a resident transcript of a fixed size in the shared Rust core, focuses an unfinished composer draft, and then sends one transcript operation per frame as a whole BEAM packet. The core frames the packet before timing, as the reader thread does. Each frame records main-thread CPU separately for preparation (the dispatcher's settlement: the core's commit, the transcript read from the core and published), for the SwiftUI update that `layoutSubtreeIfNeeded()` forces, and for the window display pass. No provider or BEAM is involved.
 struct AgentTranscriptViewReplayMeasurement: Codable {
     let scenario: String
     let geometry: String

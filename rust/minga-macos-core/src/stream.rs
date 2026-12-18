@@ -31,7 +31,7 @@ pub struct Packet {
 
 /// Incremental `{:packet, 4}` buffer paired with a transaction assembler.
 ///
-/// The macOS reader thread owns one per connection (`minga_framer_*` in `ffi`): it pushes the bytes it reads, and each complete packet comes back as its payload, for the Swift staging decoder, and its decoded [`Delivery`] items, which the main thread hands to [`crate::MingaCore::receive`].
+/// The macOS reader thread owns one per connection (`minga_framer_*` in `ffi`): it pushes the bytes it reads, and each complete packet comes back as its payload range and its decoded [`Delivery`] items, which the main thread hands to [`crate::MingaCore::receive`].
 #[derive(Debug)]
 pub struct PacketAssembler {
     stream_buf: Vec<u8>,
@@ -114,6 +114,14 @@ impl PacketAssembler {
             deliveries,
             over_budget: std::mem::take(&mut self.assembler.over_budget),
         }))
+    }
+
+    /// The `(generation, frame_seq)` of the transaction the framer holds open, waiting for its `commit_frame`, or `None` between frames. A replay that ends with one open has a frame that never settled.
+    pub fn open_transaction(&self) -> Option<(u32, u32)> {
+        self.assembler
+            .open
+            .as_ref()
+            .map(|open| (open.begin.generation, open.begin.frame_seq))
     }
 
     /// Consumes the next complete `{:packet, 4}` packet and returns all decoded `Delivery` items from it, or `Ok(None)` when more bytes are needed.

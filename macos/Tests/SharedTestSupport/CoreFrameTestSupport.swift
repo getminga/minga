@@ -4,19 +4,69 @@ import MingaProtocol
 import MingaRustCore
 import MingaUI
 
-/// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. Every command the core reads is encoded: identity, theme and shell effects, every editor window with each delta and resident semantics update to it (`WindowWire`), which Swift then takes as its decoder reads the bytes, and the editor's gutters, indent guides, text presentations, separators and cursor shape, which the committed editor snapshot reads back from the core.
+/// A command a test or preview builds a frame from. It is only an encoder input: `CoreFrameHarness` turns each into the wire bytes the BEAM sends (`CoreFrameHarness.wire`, `WindowWire`), and the shared Rust core decodes and commits them. Swift never decodes a packet, so nothing ever turns bytes back into one of these.
+enum FrameCommand {
+    case beginFrame(frameSeq: UInt32, baseFrameSeq: UInt32, generation: UInt32)
+    case commitFrame(frameSeq: UInt32, seq: UInt32)
+    case presentationTarget(PresentationTarget)
+    case presentationOperation(PresentationOperation)
+    case resetProbe(epoch: UInt32)
+    case setCursorShape(CursorShape)
+    case setTitle(String)
+    case setWindowBg(r: UInt8, g: UInt8, b: UInt8)
+    case setLinkCursor(active: Bool)
+    case protocolError(message: String)
+    case applicationQuitResponse(ApplicationQuitResponse)
+    case guiRequest(NativeFileDialogRequest)
+    case guiFileLocationAction(NativeFileLocationAction)
+    case guiDropResult(DropResult)
+    case setFont(family: String, size: UInt16, ligatures: Bool, weight: UInt8)
+    case setFontFallback(families: [String])
+    case registerFont(id: UInt8, family: String)
+    case guiGutterSeparator(col: UInt16, r: UInt8, g: UInt8, b: UInt8)
+    case guiCursorline(row: UInt16, r: UInt8, g: UInt8, b: UInt8)
+    case guiGutter(data: Wire.WindowGutterUpdate)
+    case guiTextPresentation(windowID: UInt16, presentationID: UInt64)
+    case guiWindowContent(data: GUIWindowContent)
+    case guiWindowOverlayDelta(data: GUIWindowOverlayDelta)
+    case guiWindowViewportDelta(data: GUIWindowRowsDelta)
+    case guiWindowRowsDelta(data: GUIWindowRowsDelta)
+    case guiResidentSemantics(data: GUIResidentSemanticsUpdate)
+    case clipboardWrite(target: UInt8, text: String)
+    case guiIndentGuides(data: IndentGuideData)
+    case guiLineSpacing(spacing: Float)
+    case guiCursorAnimation(enabled: Bool)
+    case guiSplitSeparators(borderColor: UInt32, verticals: [Wire.VerticalSeparator], horizontals: [Wire.HorizontalSeparator])
+
+    /// A gutter given as resolved state, sent as a replacement.
+    static func guiGutter(data: Wire.WindowGutter) -> FrameCommand {
+        .guiGutter(data: Wire.WindowGutterUpdate(replacing: data))
+    }
+}
+
+/// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes, as the reader thread delivers it, and the core alone decides and commits it. Every command is encoded: identity, theme and shell effects, every editor window with each delta and resident semantics update to it (`WindowWire`), and the editor's gutters, indent guides, text presentations, separators and cursor shape, which the committed editor snapshot reads back from the core.
 /// Every keyframe carries the complete theme the core requires, as bytes after its `begin_frame`. `theme` replaces that for the packet's first frame (`Data()` for none); a delta carries a theme only through it.
-/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory, the diagnostics, quickfix, output and install output drawers, notifications, the edit timeline, the project home, settings, the menu bar, extension overlays and panels, extension runtime messages, and the agent chat) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
+/// Chrome that has no `FrameCommand` (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory, the diagnostics, quickfix, output and install output drawers, notifications, the edit timeline, the project home, settings, the menu bar, extension overlays and panels, extension runtime messages, and the agent chat) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
 @MainActor
 final class CoreFrameHarness {
     let core: EditorCoreSession
     private let recorder: StatusRecorder
     private let framer: MingaInboundFramer
 
+    /// The transaction the harness's framer holds open across packets until its commit, as the reader thread's framer does.
+    var openTransaction: MingaFrameIdentity? { framer.openTransaction }
+
+    /// The framer limits with only the open transaction's command count lowered, so a test reaches the core's terminal resource refusal with a few small commands.
+    static func limits(commands: Int) -> MingaTransactionLimits {
+        var limits = MingaTransactionLimits.production
+        limits.commands = commands
+        return limits
+    }
+
     /// The opcode of each length-prefixed status packet the core wrote, in order.
     var statusOpcodes: [UInt8] { recorder.packets.compactMap { $0.count > 4 ? $0[$0.startIndex + 4] : nil } }
 
-    /// `limits` holds the core's framer to other transaction limits than production's, as a test holds Swift's staging to the same ones.
+    /// `limits` holds the core's framer to other transaction limits than production's, so a test reaches them with small frames.
     init(limits: MingaTransactionLimits? = nil) {
         framer = limits.map { MingaInboundFramer(maxPacketBytes: Int(UInt32.max), limits: $0) }
             ?? MingaInboundFramer(maxPacketBytes: Int(UInt32.max))
@@ -29,21 +79,20 @@ final class CoreFrameHarness {
     func makeDispatcher(
         cols: UInt16 = 80, rows: UInt16 = 24,
         guiState: GUIState,
-        resourcePolicy: FrameResourcePolicy = .default,
         applicationEffectSink: @escaping CommandDispatcher.ApplicationEffectSink = { _ in }
     ) -> CommandDispatcher {
         CommandDispatcher(
-            cols: cols, rows: rows, guiState: guiState, resourcePolicy: resourcePolicy,
+            cols: cols, rows: rows, guiState: guiState,
             frameAuthority: self, applicationEffectSink: applicationEffectSink
         )
     }
 
-    /// Delivers one packet through the dispatcher's production entry point. `rawTail` appends bytes only the core reads (for example an unknown opcode); `swiftFailure` makes Swift's decode of the packet fail; `connectionID` delivers it as from that connection.
+    /// Delivers one packet through the dispatcher's production entry point. `rawTail` appends bytes after the commands (for example an unknown opcode, or bytes that do not decode); `connectionID` delivers it as from that connection.
     func send(
-        _ commands: [RenderCommand], to dispatcher: CommandDispatcher,
-        coreOnly: Data = Data(), theme: Data? = nil, rawTail: Data = Data(), swiftFailure: DecodedFrameFailure? = nil, connectionID: UInt64? = nil
+        _ commands: [FrameCommand], to dispatcher: CommandDispatcher,
+        coreOnly: Data = Data(), theme: Data? = nil, rawTail: Data = Data(), connectionID: UInt64? = nil
     ) {
-        let packet = packet(commands, coreOnly: coreOnly, theme: theme, rawTail: rawTail, swiftFailure: swiftFailure)
+        let packet = packet(commands, coreOnly: coreOnly, theme: theme, rawTail: rawTail)
         if let connectionID {
             dispatcher.dispatch(packet, connectionID: connectionID)
         } else {
@@ -51,104 +100,75 @@ final class CoreFrameHarness {
         }
     }
 
-    /// The packet the reader thread would deliver for a recorded payload: the core frames its bytes and Swift decodes them.
+    /// The packet the reader thread would deliver for a recorded payload: the core's framer reads its bytes.
     func recorded(_ payload: Data) -> InboundPacket {
-        var framed = Data()
-        Self.appendU32(UInt32(payload.count), to: &framed)
-        framed.append(payload)
-        framed.withUnsafeBytes { framer.push($0) }
-        guard case .packet(let bytes, let deliveries) = framer.next() else {
-            preconditionFailure("a whole recorded packet did not frame")
-        }
-        let decoded: DecodedFrameEvent
-        do {
-            decoded = .frame(try decodeFrame(from: bytes))
-        } catch let error as ProtocolDecodeError {
-            decoded = .failure(DecodedFrameFailure(error: error.unwrappedFrameFailure, envelope: error.frameEnvelope))
-        } catch {
-            decoded = .failure(DecodedFrameFailure(error: .malformed, envelope: nil))
-        }
-        return InboundPacket(deliveries: deliveries, decoded: decoded)
+        frame(payload)
     }
 
     /// Delivers one command as its own packet, for a test written one command at a time: a frame's commands may arrive in several packets, and the core settles the frame at its `commit_frame` as it does when the BEAM splits one.
-    func dispatch(_ command: RenderCommand, to dispatcher: CommandDispatcher) {
+    func dispatch(_ command: FrameCommand, to dispatcher: CommandDispatcher) {
         send([command], to: dispatcher)
     }
 
-    /// The packet the reader thread would deliver for `commands`. A window goes to the core as its `gui_window_content` bytes, which `CoreWindowCheck` checks a core reads as the window the test built, and Swift gets the window its decoder reads from them.
-    func packet(_ commands: [RenderCommand], coreOnly: Data = Data(), theme: Data? = nil, rawTail: Data = Data(), swiftFailure: DecodedFrameFailure? = nil) -> InboundPacket {
-        let commands = commands.map(Self.delivered)
-        let payload = Self.payload(commands, coreOnly: coreOnly, theme: theme) + rawTail
+    /// The packet the reader thread would deliver for `commands`. A window goes to the core as its `gui_window_content` bytes, which `CoreWindowCheck` checks a core reads as the window the test built.
+    func packet(_ commands: [FrameCommand], coreOnly: Data = Data(), theme: Data? = nil, rawTail: Data = Data()) -> InboundPacket {
+        frame(Self.payload(commands, coreOnly: coreOnly, theme: theme) + rawTail)
+    }
+
+    /// Frames one payload through the harness's framer, which keeps a transaction open across packets as the reader thread's does.
+    private func frame(_ payload: Data) -> InboundPacket {
         var framed = Data()
         Self.appendU32(UInt32(payload.count), to: &framed)
         framed.append(payload)
         framed.withUnsafeBytes { framer.push($0) }
-        guard case .packet(_, let deliveries) = framer.next() else {
-            preconditionFailure("a whole hand-built packet did not frame")
+        guard case .packet(let byteCount, let deliveries) = framer.next() else {
+            preconditionFailure("a whole packet did not frame")
         }
-        if let swiftFailure {
-            return InboundPacket(deliveries: deliveries, decoded: .failure(swiftFailure))
-        }
-        let decoded = commands.map { command, _ in
-            DecodedCommand(
-                command: command, opcode: 0,
-                resourceWeight: (try? FrameResourceWeight.measuringOwnedPayload(command)) ?? FrameResourceWeight()
-            )
-        }
-        let frame = DecodedFrame(
-            commands: decoded, resourceWeight: .init(),
-            metrics: FrameDecodeMetrics(packetBytes: payload.count, bytesCopied: 0, allocations: 0, decodeDuration: .zero, actorHopCount: 0)
-        )
-        return InboundPacket(deliveries: deliveries, decoded: .frame(frame))
+        return InboundPacket(deliveries: deliveries, packetBytes: byteCount)
     }
 
     /// A packet holding a complete keyframe; the packet adds the required theme.
-    static func keyframe(frameSeq: UInt32, generation: UInt32 = 1, _ content: [RenderCommand] = []) -> [RenderCommand] {
+    static func keyframe(frameSeq: UInt32, generation: UInt32 = 1, _ content: [FrameCommand] = []) -> [FrameCommand] {
         [.beginFrame(frameSeq: frameSeq, baseFrameSeq: 0, generation: generation)]
             + content + [.commitFrame(frameSeq: frameSeq, seq: 0)]
     }
 
     /// The wire bytes of `commands` as `packet` delivers them, each window checked against the core, for a test that feeds a core of its own.
-    static func bytes(_ commands: [RenderCommand]) -> Data {
-        commands.reduce(into: Data()) { $0.append(delivered($1).bytes) }
+    static func bytes(_ commands: [FrameCommand]) -> Data {
+        commands.reduce(into: Data()) { $0.append(encoded($1)) }
     }
 
-    /// A command as the packet delivers it: the command Swift stages and the bytes the core reads for it. A window, its deltas and its resident semantics are what Swift decodes from their bytes.
-    private static func delivered(_ command: RenderCommand) -> (command: RenderCommand, bytes: Data) {
+    /// The bytes the core reads for one command. A window is checked to read back from the core as the window the test built.
+    private static func encoded(_ command: FrameCommand) -> Data {
         switch command {
         case .guiWindowContent(let content):
-            let window = WindowWire.content(content)
+            let bytes = WindowWire.content(content)
             // A window the core refuses alone is a test's invalid window, whose refusal the frame under test reports; one it applies must read as built.
-            if let projection = CoreWindowCheck.projection(of: content, bytes: window.bytes, theme: theme(completeTheme())) {
+            if let projection = CoreWindowCheck.projection(of: content, bytes: bytes, theme: theme(completeTheme())) {
                 let differences = CoreWindowCheck.differences(content, projection)
                 precondition(differences.isEmpty, "window \(content.windowId) does not survive the wire: " + differences.joined(separator: "; "))
             }
-            return (.guiWindowContent(data: window.decoded), window.bytes)
+            return bytes
         case .guiWindowRowsDelta(let delta):
-            let wire = WindowWire.rowsDelta(delta, viewport: false)
-            return (.guiWindowRowsDelta(data: wire.decoded), wire.bytes)
+            return WindowWire.rowsDelta(delta, viewport: false)
         case .guiWindowViewportDelta(let delta):
-            let wire = WindowWire.rowsDelta(delta, viewport: true)
-            return (.guiWindowViewportDelta(data: wire.decoded), wire.bytes)
+            return WindowWire.rowsDelta(delta, viewport: true)
         case .guiWindowOverlayDelta(let delta):
-            let wire = WindowWire.overlayDelta(delta)
-            return (.guiWindowOverlayDelta(data: wire.decoded), wire.bytes)
+            return WindowWire.overlayDelta(delta)
         case .guiResidentSemantics(let update):
-            let semantics = WindowWire.semantics(update)
-            return (.guiResidentSemantics(data: semantics.decoded), semantics.bytes)
+            return WindowWire.semantics(update)
         default:
-            return (command, wire(command))
+            return wire(command)
         }
     }
 
     /// The wire bytes of `commands`: `coreOnly` before each `commit_frame`, and after each `begin_frame` the complete theme when it opens a keyframe, or `theme` instead for the first one.
-    private static func payload(_ commands: [(command: RenderCommand, bytes: Data)], coreOnly: Data, theme: Data?) -> Data {
+    private static func payload(_ commands: [FrameCommand], coreOnly: Data, theme: Data?) -> Data {
         var payload = Data()
         var first = true
-        for (command, bytes) in commands {
+        for command in commands {
             if case .commitFrame = command { payload.append(coreOnly) }
-            payload.append(bytes)
+            payload.append(encoded(command))
             if case .beginFrame(_, let base, _) = command {
                 if first, let theme {
                     payload.append(theme)
@@ -169,7 +189,7 @@ final class CoreFrameHarness {
     }
 
     /// A packet holding a complete delta against `base`.
-    static func delta(frameSeq: UInt32, base: UInt32, generation: UInt32 = 1, _ content: [RenderCommand] = []) -> [RenderCommand] {
+    static func delta(frameSeq: UInt32, base: UInt32, generation: UInt32 = 1, _ content: [FrameCommand] = []) -> [FrameCommand] {
         [.beginFrame(frameSeq: frameSeq, baseFrameSeq: base, generation: generation)]
             + content + [.commitFrame(frameSeq: frameSeq, seq: 0)]
     }
@@ -179,7 +199,7 @@ final class CoreFrameHarness {
     }
 
     /// The wire bytes of a command the core reads for identity, theme and shell effects, as `packet` encodes it.
-    static func wire(_ command: RenderCommand) -> Data {
+    static func wire(_ command: FrameCommand) -> Data {
         var data = Data()
         switch command {
         case .beginFrame(let frameSeq, let base, let generation):
@@ -1526,7 +1546,7 @@ final class CoreFrameHarness {
 
     /// The chrome a fresh core commits for one keyframe holding `coreOnly`, for renderer tests that draw a hand-built snapshot.
     static func committedChrome(_ coreOnly: Data) -> MingaChromeSnapshot {
-        let payload = payload(keyframe(frameSeq: 1).map(delivered), coreOnly: coreOnly, theme: nil)
+        let payload = payload(keyframe(frameSeq: 1), coreOnly: coreOnly, theme: nil)
         var framed = Data()
         appendU32(UInt32(payload.count), to: &framed)
         framed.append(payload)
@@ -1809,7 +1829,7 @@ final class CoreFrameHarness {
 extension CoreFrameHarness: FrameCommitAuthority {
     var committedFrame: MingaFrameIdentity? { core.committedFrame }
     func receive(_ deliveries: MingaInboundDeliveries) { core.receive(deliveries) }
-    func step(_ input: MingaSwiftFrameInput, staged: StagedFrameIdentity?) -> MingaSettleStep { core.step(input, staged: staged) }
+    func step() -> MingaSettleStep { core.step() }
     func acknowledge() { core.acknowledge() }
     func takeEffects() -> [MingaCoreEffect] { core.takeEffects() }
     func chromeSnapshot() -> MingaChromeSnapshot? { core.chromeSnapshot() }
@@ -1819,8 +1839,8 @@ extension CoreFrameHarness: FrameCommitAuthority {
 }
 
 extension CommandDispatcher {
-    /// Delivers one command as its own packet through the harness that made this dispatcher (`CoreFrameHarness.makeDispatcher`), for tests written one command at a time. A window reaches the core as its wire bytes and Swift as the window decoded from them; the core settles each frame at its `commit_frame`.
-    func deliver(_ command: RenderCommand) {
+    /// Delivers one command as its own packet through the harness that made this dispatcher (`CoreFrameHarness.makeDispatcher`), for tests written one command at a time. Every command reaches the core as its wire bytes; the core settles each frame at its `commit_frame`.
+    func deliver(_ command: FrameCommand) {
         guard let harness = frameAuthority as? CoreFrameHarness else {
             preconditionFailure("deliver(_:) needs a dispatcher made by CoreFrameHarness.makeDispatcher")
         }
@@ -1836,7 +1856,7 @@ private final class StatusRecorder {
 extension CoreFrameHarness {
     /// `content` as the core commits it, alone in a keyframe: the window a renderer, scroll or accessibility test reads, built from the core's projection as the dispatcher builds it.
     static func committedWindow(_ content: GUIWindowContent) -> CommittedWindow? {
-        CoreWindowCheck.projection(of: content, bytes: WindowWire.content(content).bytes, theme: theme(completeTheme()))
+        CoreWindowCheck.projection(of: content, bytes: WindowWire.content(content), theme: theme(completeTheme()))
             .map { CommittedWindow(projection: $0, fullRefresh: content.fullRefresh) }
     }
 }

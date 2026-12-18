@@ -598,7 +598,7 @@ struct DisplayColumnMappingTests {
     @Test("extreme pill width fails before raster allocation or atlas reservation")
     @MainActor func extremePillWidthFailsBeforeAllocation() {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
-        let policy = FrameResourcePolicy.NativeRendererLimits(
+        let policy = NativeRendererLimits(
             rasterBytes: 1_048_576, atlasBytes: 16_777_216,
             aggregateDrawBufferBytes: 1_048_576,
             textureWidth: 32, textureHeight: 1_024
@@ -645,7 +645,7 @@ struct DisplayColumnMappingTests {
     @Test("pill raster byte excess fails before allocation and partial upload")
     @MainActor func pillRasterBytesFailBeforeAllocation() {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
-        let policy = FrameResourcePolicy.NativeRendererLimits(
+        let policy = NativeRendererLimits(
             rasterBytes: 64, atlasBytes: 16_777_216,
             aggregateDrawBufferBytes: 1_048_576,
             textureWidth: 1_024, textureHeight: 1_024

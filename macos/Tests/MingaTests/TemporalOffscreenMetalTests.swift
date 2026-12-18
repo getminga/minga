@@ -688,14 +688,14 @@ struct TemporalOffscreenMetalTests {
     /// A window as the frames the BEAM sent for it: a keyframe and the deltas after it.
     private struct StripState {
         let keyframe: GUIWindowContent
-        var deltas: [[RenderCommand]] = []
+        var deltas: [[FrameCommand]] = []
 
-        func followed(by delta: [RenderCommand]) -> StripState {
+        func followed(by delta: [FrameCommand]) -> StripState {
             StripState(keyframe: keyframe, deltas: deltas + [delta])
         }
 
         /// The frames to commit, with `extra` (the gutter, the text presentation and the semantics a test draws with) in the last.
-        func frames(adding extra: [RenderCommand]) -> [[RenderCommand]] {
+        func frames(adding extra: [FrameCommand]) -> [[FrameCommand]] {
             var frames = [[.guiWindowContent(data: keyframe)]] + deltas
             frames[frames.count - 1] += extra
             return frames
@@ -703,7 +703,7 @@ struct TemporalOffscreenMetalTests {
     }
 
     /// The commands a strip frame adds to its last frame: its gutter, its text presentation and its resident semantics.
-    private func stripExtras(gutter: Wire.WindowGutter?, semantics: GUIResidentSemanticsUpdate?) -> [RenderCommand] {
+    private func stripExtras(gutter: Wire.WindowGutter?, semantics: GUIResidentSemanticsUpdate?) -> [FrameCommand] {
         (gutter.map { [.guiGutter(data: $0)] } ?? []) + [.guiTextPresentation(windowID: 1, presentationID: 1)]
             + (semantics.map { [.guiResidentSemantics(data: $0)] } ?? [])
     }

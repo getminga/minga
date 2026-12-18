@@ -26,13 +26,13 @@ final class CoreEditorFrames {
 
     /// Commits `commands` as a keyframe, which replaces every window, and returns the snapshot, or records an issue and returns nil when the core refuses the frame.
     @discardableResult
-    func keyframe(_ commands: [RenderCommand]) -> CommittedEditorSnapshot? {
+    func keyframe(_ commands: [FrameCommand]) -> CommittedEditorSnapshot? {
         commit(commands, keyframe: true)
     }
 
     /// Commits `commands` as a delta on the last frame and returns the snapshot, or nil when the core refuses the frame.
     @discardableResult
-    func delta(_ commands: [RenderCommand]) -> CommittedEditorSnapshot? {
+    func delta(_ commands: [FrameCommand]) -> CommittedEditorSnapshot? {
         commit(commands, keyframe: false)
     }
 
@@ -42,11 +42,11 @@ final class CoreEditorFrames {
     }
 
     /// Commits `command` alone as a delta and returns window `windowId` after it.
-    func delta(_ command: RenderCommand, windowId: UInt16) -> CommittedWindow? {
+    func delta(_ command: FrameCommand, windowId: UInt16) -> CommittedWindow? {
         delta([command])?.surface(for: windowId)?.content
     }
 
-    private func commit(_ commands: [RenderCommand], keyframe: Bool) -> CommittedEditorSnapshot? {
+    private func commit(_ commands: [FrameCommand], keyframe: Bool) -> CommittedEditorSnapshot? {
         let base = keyframe ? 0 : frameSeq
         let seq = frameSeq + 1
         var payload = CoreFrameHarness.wire(.beginFrame(frameSeq: seq, baseFrameSeq: base, generation: 1))

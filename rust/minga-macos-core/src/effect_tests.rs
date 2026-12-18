@@ -16,7 +16,7 @@ use crate::ffi::{
     MingaFrameFacts, MingaWindowIds, minga_core_editor_snapshot, minga_editor_snapshot_frame_facts,
     minga_editor_snapshot_free,
 };
-use crate::state::{MingaCore, SettleStep, SettledStatus, Settlement, SwiftInput};
+use crate::state::{MingaCore, SettleStep, SettledStatus, Settlement};
 use crate::stream::PacketAssembler;
 use crate::tests::{begin_frame, commit_frame, full_theme_cmd, gui_window_content_cmd, packet4};
 
@@ -363,7 +363,7 @@ fn a_refused_frame_still_reports_its_presentation_target() {
         .expect("a whole packet");
     let mut core = MingaCore::new();
     core.receive(deliveries);
-    let settlement: Settlement = match core.settle_step(SwiftInput::CoreOnly) {
+    let settlement: Settlement = match core.settle_step() {
         SettleStep::Settled(settlement) => settlement,
         other => panic!("{other:?}"),
     };

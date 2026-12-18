@@ -563,7 +563,7 @@ enum PreviewRegistry {
 
         // The preview keeps its own chrome, so it installs its theme before its keyframe.
         dispatcher.guiState.replaceTheme(slots: previewThemeSlots())
-        var commands: [RenderCommand] = [
+        var commands: [FrameCommand] = [
             .setCursorShape(cursorShape),
             .guiWindowContent(data: content),
             .guiGutter(data: gutter),
@@ -574,8 +574,8 @@ enum PreviewRegistry {
         commitPreviewKeyframe(dispatcher: dispatcher, commands)
     }
 
-    /// Delivers frame 1 holding `content` to a preview dispatcher as one packet, as the reader thread would: the core reads the frame, its theme and its window as wire bytes, and Swift stages the window it decodes from those bytes with the preview's other commands.
-    private static func commitPreviewKeyframe(dispatcher: CommandDispatcher, _ content: [RenderCommand]) {
+    /// Delivers frame 1 holding `content` to a preview dispatcher as one packet, as the reader thread would: the core reads the frame, its theme and its window as wire bytes, and commits them.
+    private static func commitPreviewKeyframe(dispatcher: CommandDispatcher, _ content: [FrameCommand]) {
         guard let authority = dispatcher.frameAuthority as? PreviewFrameAuthority else {
             preconditionFailure("a preview editor dispatcher settles through PreviewFrameAuthority")
         }
@@ -583,7 +583,7 @@ enum PreviewRegistry {
             CoreFrameHarness.keyframe(frameSeq: 1, content),
             theme: CoreFrameHarness.theme(previewThemeSlots())
         ))
-        precondition(dispatcher.committedEditorSnapshot?.frameSeq == 1, "the core and Swift must both commit the preview's editor keyframe")
+        precondition(dispatcher.committedEditorSnapshot?.frameSeq == 1, "the core must commit the preview's editor keyframe")
     }
 
     private static func previewGutterEntries() -> [Wire.GutterEntry] {
@@ -790,7 +790,7 @@ private final class PreviewFrameAuthority: FrameCommitAuthority {
 
     var committedFrame: MingaFrameIdentity? { harness.core.committedFrame }
     func receive(_ deliveries: MingaInboundDeliveries) { harness.core.receive(deliveries) }
-    func step(_ input: MingaSwiftFrameInput, staged: StagedFrameIdentity?) -> MingaSettleStep { harness.core.step(input, staged: staged) }
+    func step() -> MingaSettleStep { harness.core.step() }
     func acknowledge() { harness.core.acknowledge() }
     func takeEffects() -> [MingaCoreEffect] { harness.core.takeEffects() }
     func chromeSnapshot() -> MingaChromeSnapshot? { nil }

@@ -1,6 +1,6 @@
 /// Value-semantic frame preparation.
 ///
-/// The shared Rust core decides whether a frame commits, holds every editor window it commits, and reports what each published frame changed (`MingaFrameFacts`): the windows it changed and the editor-wide commands it sent. Swift's staging only charges each decoded command's weight against its resource policy, so that its refusal can join the core's verdict; the editor snapshot, the windows to read again and the regions to redraw all come from the core once it applied the frame.
+/// The shared Rust core decides whether a frame commits, holds every editor window it commits, and reports what each published frame changed (`MingaFrameFacts`): the windows it changed and the editor-wide commands it sent. Swift stages nothing: once the core applied a frame, the dispatcher builds its transaction from the core's editor snapshot, chrome and facts, and the windows to read again and the regions to redraw all come from the core.
 
 import Foundation
 import MingaProtocol
@@ -52,29 +52,6 @@ package enum FrameTransactionResult: Sendable, Equatable {
     }
 }
 
-/// Swift's own refusal of a staged frame, passed to the core as its wire reason. Frame identity and every content check are the shared Rust core's; Swift refuses only a frame its decoder could not read or whose staged commands exceed its resource policy.
-package enum PreparedFrameRejection: Error, Sendable, Equatable {
-    case decodeFailure(frameSeq: UInt32)
-    case resourcePolicy
-
-    /// Stable wire value generated from docs/protocol_schema.toml: the reason the core rejects with when its own checks pass.
-    package var wireCode: UInt8 {
-        switch self {
-        case .decodeFailure: return GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue
-        case .resourcePolicy: return GeneratedProtocol.FrameRejectionReason.resourcePolicy.rawValue
-        }
-    }
-
-    package var logDescription: String {
-        switch self {
-        case .decodeFailure(let frameSeq):
-            return "decode failure in frame \(frameSeq)"
-        case .resourcePolicy:
-            return "frontend resource policy exceeded"
-        }
-    }
-}
-
 /// Instrumentation describes publication cost in domain operations, not commands.
 package struct PreparedFrameOperationCounts: Sendable, Equatable {
     package let theme: Int
@@ -96,7 +73,7 @@ struct PreparedThemeUpdate: Sendable {
     let slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)]
 }
 
-/// Frozen transaction, waiting for the core to settle its frame.
+/// The transaction of a frame the core applied, built from what the core committed with it.
 struct PreparedFrameTransaction {
     let frameSeq: UInt32
     let baseFrameSeq: UInt32
@@ -179,133 +156,5 @@ struct PreparedFrameTransaction {
                 theme: 1, windows: operationCounts.windows, metadata: operationCounts.metadata
             )
         )
-    }
-}
-
-/// The key under which repeated commands for the same state replace each other's weight while staging, so a frame that sends one setting many times is charged for it once.
-private enum PreparedCoalescingKey: Hashable {
-    case command(Int)
-    case font(UInt8)
-}
-
-/// Mutable value builder owned only by CommandDispatcher while a frame is open.
-///
-/// It charges each decoded command's weight to Swift's staging limit, with repeated settings charged once, and refuses the frame under the resource policy when the limit is reached. Everything the frame changes is the core's to apply and report.
-@MainActor
-struct PreparedFrameTransactionBuilder {
-    let frameSeq: UInt32
-    let baseFrameSeq: UInt32
-    let generation: UInt32
-
-    private var coalescedWeights: [PreparedCoalescingKey: FrameResourceWeight] = [:]
-    private var stagingWeight = FrameResourceWeight()
-    private var rejection: PreparedFrameRejection?
-    private let stagingLimit: FrameResourceWeight
-
-    init(
-        frameSeq: UInt32,
-        baseFrameSeq: UInt32,
-        generation: UInt32,
-        stagingLimit: FrameResourceWeight = FrameResourcePolicy.default.staging.weight
-    ) {
-        self.frameSeq = frameSeq
-        self.baseFrameSeq = baseFrameSeq
-        self.generation = generation
-        self.stagingLimit = stagingLimit
-    }
-
-    mutating func stage(
-        _ command: RenderCommand,
-        resourceWeight: FrameResourceWeight = FrameResourceWeight(commands: 1)
-    ) {
-        guard rejection == nil else { return }
-        switch command {
-        case .guiWindowContent, .guiWindowOverlayDelta, .guiWindowViewportDelta, .guiWindowRowsDelta,
-             .guiResidentSemantics, .guiGutter, .guiIndentGuides, .guiTextPresentation,
-             .setCursorShape, .guiGutterSeparator, .guiCursorline, .guiSplitSeparators, .presentationTarget:
-            _ = replaceStagingWeight(removing: .init(), adding: resourceWeight)
-
-        case .registerFont(let id, _):
-            stageReplacing(key: .font(id), weight: resourceWeight)
-
-        case .setFont, .setFontFallback, .setLinkCursor, .protocolError, .guiLineSpacing,
-             .setTitle, .setWindowBg, .guiCursorAnimation, .clipboardWrite:
-            stageReplacing(key: .command(command.preparedUpdateKey), weight: resourceWeight)
-
-        case .beginFrame, .commitFrame, .presentationOperation, .resetProbe, .applicationQuitResponse,
-             .agentDesktopNotification, .guiRequest, .guiFileLocationAction, .guiDropResult:
-            break
-        }
-    }
-
-    /// Freezes the staged frame: its identity, or Swift's refusal of it. What it changes joins the transaction once the core applied it (`committing`, `withTheme`).
-    func freeze() -> Result<PreparedFrameTransaction, PreparedFrameRejection> {
-        if let rejection { return .failure(rejection) }
-        return .success(PreparedFrameTransaction(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation))
-    }
-
-    private mutating func stageReplacing(key: PreparedCoalescingKey, weight: FrameResourceWeight) {
-        let previousWeight = coalescedWeights[key] ?? FrameResourceWeight()
-        guard replaceStagingWeight(removing: previousWeight, adding: weight) else { return }
-        coalescedWeights[key] = weight
-    }
-
-    private mutating func replaceStagingWeight(
-        removing previousWeight: FrameResourceWeight,
-        adding nextWeight: FrameResourceWeight
-    ) -> Bool {
-        do {
-            let prospective = try stagingWeight.subtracting(previousWeight).adding(nextWeight)
-            guard prospective.firstExceeded(limit: stagingLimit) == nil else {
-                rejection = .resourcePolicy
-                return false
-            }
-            stagingWeight = prospective
-            return true
-        } catch {
-            rejection = .resourcePolicy
-            return false
-        }
-    }
-}
-
-private extension RenderCommand {
-    /// Stable semantic key used only within a prepared domain. Repeated payloads
-    /// for the same state replace earlier payloads while staging.
-    var preparedUpdateKey: Int {
-        switch self {
-        case .beginFrame: 1
-        case .commitFrame: 2
-        case .setCursorShape: 3
-        case .setTitle: 4
-        case .setWindowBg: 5
-        case .setLinkCursor: 6
-        case .protocolError: 7
-        case .setFont: 8
-        case .setFontFallback: 9
-        case .registerFont: 10
-        case .guiGutterSeparator: 24
-        case .guiCursorline: 25
-        case .guiGutter: 26
-        case .guiWindowContent: 28
-        case .guiWindowOverlayDelta: 29
-        case .guiWindowViewportDelta: 30
-        case .guiWindowRowsDelta: 31
-        case .guiResidentSemantics: 63
-        case .clipboardWrite: 38
-        case .guiIndentGuides: 39
-        case .guiLineSpacing: 40
-        case .guiCursorAnimation: 41
-        case .guiSplitSeparators: 42
-        case .applicationQuitResponse: 56
-        case .presentationTarget: 57
-        case .presentationOperation: 58
-        case .guiRequest: 59
-        case .guiTextPresentation: 62
-        case .agentDesktopNotification: 66
-        case .guiFileLocationAction: 73
-        case .guiDropResult: 78
-        case .resetProbe: 79
-        }
     }
 }

@@ -145,12 +145,8 @@ private func encodeRowsDelta(_ row: GUIVisualRow) -> Data {
     return payload
 }
 
-/// Decode and apply, as the app does for one A2 frame: Swift decodes the delta the reader thread hands it, the core settles the frame, and the window is read back from the committed snapshot.
-private func decodeAndApply(_ fixture: CoreFixture, _ edit: (payload: Data, packet: Data)) throws -> CommittedWindow {
-    let (command, size) = try decodeCommand(data: edit.payload, offset: 0)
-    guard size == edit.payload.count, let command, case .guiWindowRowsDelta = command else {
-        throw BenchmarkError.invalidDelta
-    }
+/// Apply, as the app does for one A2 frame: the core reads the packet the reader thread framed and settles it, and the window is read back from the committed snapshot. Swift decodes nothing (#5957).
+private func applyFrame(_ fixture: CoreFixture, _ edit: (payload: Data, packet: Data)) throws -> CommittedWindow {
     guard fixture.session.feedData(edit.packet).framesCommitted == 1,
           let projection = MingaWindowProjection(snapshot: fixture.session.editorSnapshot(), windowID: 1) else {
         throw BenchmarkError.deltaRefused
@@ -202,7 +198,7 @@ private func percentile(_ samples: [Double], _ ratio: Double) -> Double {
 
 private func measureBatch(_ fixture: CoreFixture, sink: inout UInt64) throws -> RenderPerformanceMeasurement {
     for _ in 0..<warmupIterations {
-        let window = try decodeAndApply(fixture, fixture.nextEditPacket())
+        let window = try applyFrame(fixture, fixture.nextEditPacket())
         _ = consumePreparedCommands(prepareVisibleCommands(window, fixture))
     }
 
@@ -216,14 +212,14 @@ private func measureBatch(_ fixture: CoreFixture, sink: inout UInt64) throws -> 
     for _ in 0..<measuredIterations {
         let edit = fixture.nextEditPacket()
         var window: CommittedWindow?
-        decodeSamples.append(try elapsedMs { window = try decodeAndApply(fixture, edit) })
+        decodeSamples.append(try elapsedMs { window = try applyFrame(fixture, edit) })
         guard let window else { throw BenchmarkError.deltaRefused }
         preparationSamples.append(elapsedMs {
             sink &+= consumePreparedCommands(prepareVisibleCommands(window, fixture))
         })
         let combinedEdit = fixture.nextEditPacket()
         combinedSamples.append(try elapsedMs {
-            let combinedWindow = try decodeAndApply(fixture, combinedEdit)
+            let combinedWindow = try applyFrame(fixture, combinedEdit)
             sink &+= consumePreparedCommands(prepareVisibleCommands(combinedWindow, fixture))
         })
     }
@@ -240,7 +236,7 @@ private func measureBatch(_ fixture: CoreFixture, sink: inout UInt64) throws -> 
 
 private func summary(_ measurement: RenderPerformanceMeasurement) -> String {
     String(
-        format: "decode+apply p50 %.3fms p95 %.3fms | command-prep p50 %.3fms p95 %.3fms | combined p50 %.3fms p95 %.3fms",
+        format: "apply p50 %.3fms p95 %.3fms | command-prep p50 %.3fms p95 %.3fms | combined p50 %.3fms p95 %.3fms",
         measurement.decodeApplyP50Ms,
         measurement.decodeApplyP95Ms,
         measurement.commandPreparationP50Ms,
@@ -250,7 +246,7 @@ private func summary(_ measurement: RenderPerformanceMeasurement) -> String {
     )
 }
 
-enum BenchmarkError: Error { case invalidDelta, keyframeRefused, deltaRefused }
+enum BenchmarkError: Error { case keyframeRefused, deltaRefused }
 
 private enum BenchmarkMode {
     case baseline(URL)

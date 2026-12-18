@@ -1338,13 +1338,13 @@ private struct SplitMix64: RandomNumberGenerator {
 /// The frames that committed each window a test made, so a delta can follow any earlier window in a core of its own.
 @MainActor
 final class WindowHistory {
-    private var frames: [UUID: [[RenderCommand]]] = [:]
+    private var frames: [UUID: [[FrameCommand]]] = [:]
 
     /// Commits `commands` for window 1, as a keyframe when `previous` is nil and otherwise as a delta on the frames that committed `previous`, and returns window 1 after them.
-    func commit(_ commands: [RenderCommand], after previous: CommittedWindow?) throws -> CommittedWindow {
+    func commit(_ commands: [FrameCommand], after previous: CommittedWindow?) throws -> CommittedWindow {
         let earlier = try previous.map { try #require(frames[$0.renderIdentity], "a window this history did not make") } ?? []
         // The core draws only placed windows, so a window without pane geometry fills the frame.
-        let commands = commands.map { command -> RenderCommand in
+        let commands = commands.map { command -> FrameCommand in
             guard case .guiWindowContent(let content) = command else { return command }
             return .guiWindowContent(data: normalizedRendererContent(content, gutter: nil, frameState: FrameState(cols: 80, rows: 24)))
         }

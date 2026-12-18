@@ -161,7 +161,7 @@ struct FocusReplayWindowTests {
         let title: String
         // The shared Rust core owns the tasks drawer, so its frames reach the core as bytes; the other drawers are Swift commands.
         struct DrawerFrame {
-            var commands: [RenderCommand] = []
+            var commands: [FrameCommand] = []
             var chrome = Data()
         }
         let hidden: DrawerFrame
@@ -486,7 +486,7 @@ struct FocusReplayWindowTests {
                 .init(kind: 0, key: "PgDn", label: "Page down")
             ])
         var frameSequence: UInt32 = 2
-        func commit(_ commands: [RenderCommand], focus: Wire.FocusOwner, chrome: Data = Data()) throws {
+        func commit(_ commands: [FrameCommand], focus: Wire.FocusOwner, chrome: Data = Data()) throws {
             frameSequence += 1
             context.commit(frameSeq: frameSequence, commands, focus: focus, chrome: chrome)
             dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
@@ -781,14 +781,14 @@ private final class FocusReplayWindowContext {
         self.window = window
     }
 
-    /// Delivers a recorded BEAM packet as the reader thread does: the core frames and settles its bytes, and Swift decodes them.
+    /// Delivers a recorded BEAM packet as the reader thread does: the core frames and settles its bytes.
     func dispatchRecorded(_ payload: Data) {
         dispatcher.dispatch(harness.recorded(payload))
     }
 
     /// Commits a hand-built delta against the previous frame, naming `focus` as its owner in the bytes the core reads.
     /// Commits `commands` with the focus owner; `chrome` adds other bytes only the core reads, such as the picker or which-key.
-    func commit(frameSeq: UInt32, _ commands: [RenderCommand], focus: Wire.FocusOwner, chrome: Data = Data()) {
+    func commit(frameSeq: UInt32, _ commands: [FrameCommand], focus: Wire.FocusOwner, chrome: Data = Data()) {
         harness.send(
             CoreFrameHarness.delta(frameSeq: frameSeq, base: frameSeq - 1, commands),
             to: dispatcher, coreOnly: CoreFrameHarness.focusOwner(focus) + chrome

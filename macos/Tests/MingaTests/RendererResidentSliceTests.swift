@@ -159,7 +159,7 @@ import Testing
         #expect(prepared.commands.count == 44)
         #expect(nativeDemand.atlasSlots == largeDemand)
         #expect(nativeDemand.textureHeight < 16_384)
-        #expect(nativeDemand.aggregateDrawBufferBytes < FrameResourcePolicy.NativeRendererLimits.default.aggregateDrawBufferBytes)
+        #expect(nativeDemand.aggregateDrawBufferBytes < NativeRendererLimits.default.aggregateDrawBufferBytes)
     }
 
     @Test("shared CoreText preparation clips text and spans with bounded gutter commands")
@@ -359,7 +359,7 @@ import Testing
                 gutterMetrics: GUIGutterMetrics(lineNumberWidth: 2, signColWidth: 0), hitRegions: []
             )
         )
-        func gutter(_ overview: Wire.DiagnosticOverviewUpdate?, review: [UInt64: Wire.GutterReviewMark]) -> RenderCommand {
+        func gutter(_ overview: Wire.DiagnosticOverviewUpdate?, review: [UInt64: Wire.GutterReviewMark]) -> FrameCommand {
             .guiGutter(data: Wire.WindowGutterUpdate(
                 windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 4, isActive: true, contentWidth: 80,
                 cursorLine: 0, lineNumberStyle: .absolute, lineNumberWidth: 2, signColWidth: 0,

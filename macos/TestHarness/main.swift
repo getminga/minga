@@ -10,6 +10,9 @@
 import Foundation
 import MingaProtocol
 
+/// The harness drives the app's `ProtocolHandoff` with frames Swift's reference decoder produced; the app itself hands only `InboundPacket`s.
+extension DecodedFrame: ProtocolHandoffEvent {}
+
 // MARK: - I/O helpers
 
 let stdin = FileHandle.standardInput

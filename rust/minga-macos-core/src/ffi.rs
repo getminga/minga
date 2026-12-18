@@ -29,10 +29,9 @@ use crate::encode::{
 };
 use crate::outbound::{OutboundSlots, build as build_outbound};
 use crate::quit::QuitDirectives;
-use crate::state::{MingaCore, SettleStep, SettledStatus, Settlement, SwiftInput};
+use crate::state::{MingaCore, SettleStep, SettledStatus, Settlement};
 use crate::stream::{PacketAssembler, StreamError};
 use minga_model::connection::Delivery;
-use minga_wire::generated::enums::FrameRejectionReason;
 
 mod overlays;
 pub use overlays::*;
@@ -624,7 +623,6 @@ pub struct MingaDeliveries(Vec<Delivery>, Vec<(u32, u32)>);
 pub struct MingaSettlement {
     /// 0 dropped (no status sent), 1 `frame_applied`, 2 `frame_rejected`, 3 `window_ref_miss`.
     pub status: u8,
-    pub paired: bool,
     pub generation: u32,
     pub frame_seq: u32,
     pub base_frame_seq: u32,
@@ -632,27 +630,14 @@ pub struct MingaSettlement {
     pub reason: u8,
     pub disposition: u8,
     pub window_id: u16,
-    pub disagreement: bool,
-    pub has_core_verdict: bool,
-    /// 0 accepted, otherwise a `FrameRejectionReason` wire byte.
-    pub core_verdict: u8,
-    pub has_swift_verdict: bool,
-    /// 0 accepted, otherwise a `FrameRejectionReason` wire byte.
-    pub swift_verdict: u8,
+    /// The `input_seq` the frame's `commit_frame` echoed; 0 for a failed transaction.
+    pub input_seq: u32,
     /// The `presentation_target` the settled frame sent, whether or not it committed; false for a failed transaction.
     pub has_presentation_target: bool,
     pub presentation_target_token: u64,
     pub presentation_target_window_id: u16,
     pub presentation_target_revision: u32,
     pub presentation_target_focus_required: bool,
-}
-
-fn verdict_byte(verdict: Option<Option<FrameRejectionReason>>) -> (bool, u8) {
-    match verdict {
-        None => (false, 0),
-        Some(None) => (true, 0),
-        Some(Some(reason)) => (true, reason.to_wire()),
-    }
 }
 
 impl From<Settlement> for MingaSettlement {
@@ -666,12 +651,9 @@ impl From<Settlement> for MingaSettlement {
             } => (2, reason, disposition, 0),
             SettledStatus::RefMiss { window_id } => (3, 0, 0, window_id),
         };
-        let (has_core_verdict, core_verdict) = verdict_byte(settlement.core_verdict);
-        let (has_swift_verdict, swift_verdict) = verdict_byte(settlement.swift_verdict);
         let target = settlement.presentation_target;
         Self {
             status,
-            paired: settlement.paired,
             generation: settlement.generation,
             frame_seq: settlement.frame_seq,
             base_frame_seq: settlement.base_frame_seq,
@@ -679,11 +661,7 @@ impl From<Settlement> for MingaSettlement {
             reason,
             disposition,
             window_id,
-            disagreement: settlement.disagreement,
-            has_core_verdict,
-            core_verdict,
-            has_swift_verdict,
-            swift_verdict,
+            input_seq: settlement.input_seq,
             has_presentation_target: target.is_some(),
             presentation_target_token: target.map_or(0, |t| t.token),
             presentation_target_window_id: target.map_or(0, |t| t.window_id),
@@ -711,17 +689,6 @@ pub struct MingaTransactionLimits {
     pub commands: u64,
     pub staged_bytes: u64,
     pub wire_bytes: u64,
-    pub rows: u64,
-    pub spans: u64,
-    pub overlays: u64,
-    pub splice_entries: u64,
-    pub locator_entries: u64,
-}
-
-/// The structural dimensions Swift's decoder charges, as `MingaTransactionLimits` names them.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MingaStructuralWeight {
     pub rows: u64,
     pub spans: u64,
     pub overlays: u64,
@@ -775,7 +742,7 @@ pub unsafe extern "C" fn minga_transaction_limits_default(out: *mut MingaTransac
     }
 }
 
-/// Creates a framer like `minga_framer_new` whose open transactions may grow only to `*limits`. Tests use it to hold the framer and Swift's staging to the same limits; NULL `limits` means the production ones.
+/// Creates a framer like `minga_framer_new` whose open transactions may grow only to `*limits`. Tests use it to reach the limits with small frames; NULL `limits` means the production ones.
 ///
 /// # Safety
 /// If non-null, `limits` must be valid for one read.
@@ -799,57 +766,32 @@ pub unsafe extern "C" fn minga_framer_new_with_limits(
     .unwrap_or(ptr::null_mut())
 }
 
-/// Test seam: sums the structural weight of every command in one packet payload into `out`. Returns false, writing nothing, when the payload does not decode.
+/// Writes the identity of the transaction `framer` holds open, waiting for its `commit_frame`, and returns true; returns false, writing nothing, between frames or for NULL arguments.
 ///
 /// # Safety
-/// `bytes` must be valid for `len` reads (or `len` 0), and a non-null `out` valid for one write.
+/// `framer` must be valid or NULL; non-null `out_generation` and `out_frame_seq` must be valid for one write.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_structural_weight(
-    bytes: *const u8,
-    len: usize,
-    out: *mut MingaStructuralWeight,
+pub unsafe extern "C" fn minga_framer_open_transaction(
+    framer: *const MingaInboundFramer,
+    out_generation: *mut u32,
+    out_frame_seq: *mut u32,
 ) -> bool {
-    if out.is_null() || (bytes.is_null() && len > 0) {
+    if framer.is_null() || out_generation.is_null() || out_frame_seq.is_null() {
         return false;
     }
-    let payload: &[u8] = if len == 0 {
-        &[]
-    } else {
-        // SAFETY: the caller guarantees `bytes` is valid for `len` reads.
-        unsafe { slice::from_raw_parts(bytes, len) }
-    };
-    let weight = catch_unwind(|| {
-        let mut total = crate::weight::StructuralWeight::default();
-        let mut pos = 0;
-        while pos < payload.len() {
-            let span = minga_wire::next_command(payload, pos).ok()?;
-            if span.name().is_some() {
-                let (command, _) = minga_wire::decode_command(payload, span.start).ok()?;
-                let w = crate::weight::StructuralWeight::of(&command);
-                total.rows += w.rows;
-                total.spans += w.spans;
-                total.overlays += w.overlays;
-                total.splice_entries += w.splice_entries;
-                total.locator_entries += w.locator_entries;
-            }
-            pos = span.end;
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `framer` is non-null and valid by the caller's guarantee.
+        let Some((generation, frame_seq)) = unsafe { &*framer }.0.open_transaction() else {
+            return false;
+        };
+        // SAFETY: both outputs are non-null and valid for one write.
+        unsafe {
+            out_generation.write(generation);
+            out_frame_seq.write(frame_seq);
         }
-        Some(total)
-    })
-    .ok()
-    .flatten();
-    let Some(w) = weight else { return false };
-    // SAFETY: `out` is non-null and the caller guarantees it is valid for one write.
-    unsafe {
-        out.write(MingaStructuralWeight {
-            rows: w.rows as u64,
-            spans: w.spans as u64,
-            overlays: w.overlays as u64,
-            splice_entries: w.splice_entries as u64,
-            locator_entries: w.locator_entries as u64,
-        })
-    };
-    true
+        true
+    }))
+    .unwrap_or(false)
 }
 
 /// Frees a framer. Safe with NULL.
@@ -983,7 +925,7 @@ pub unsafe extern "C" fn minga_core_receive(
     }));
 }
 
-/// Settles the next waiting delivery. `swift_mode` 0 means Swift staged the frame `swift_frame_seq` with `swift_verdict` (0 accepted, otherwise a `FrameRejectionReason` wire byte); 1 means Swift staged nothing for the rest of the packet, for reason `swift_verdict`; 2 settles with no Swift check.
+/// Settles the next waiting delivery. The core alone decides each frame; Swift passes no verdict.
 ///
 /// Returns 0 when nothing is waiting, 1 when out-of-band commands queued their effects, 2 when a frame was settled into `out`, and 255 for invalid arguments.
 ///
@@ -992,34 +934,14 @@ pub unsafe extern "C" fn minga_core_receive(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn minga_core_settle_step(
     handle: *mut MingaCoreHandle,
-    swift_mode: u8,
-    swift_generation: u32,
-    swift_frame_seq: u32,
-    swift_verdict: u8,
     out: *mut MingaSettlement,
 ) -> u8 {
     catch_unwind(AssertUnwindSafe(|| {
         if handle.is_null() || out.is_null() {
             return 255;
         }
-        let reason =
-            |raw: u8| FrameRejectionReason::from_wire(raw).unwrap_or(FrameRejectionReason::Unknown);
-        let input = match swift_mode {
-            0 => SwiftInput::Staged {
-                generation: swift_generation,
-                frame_seq: swift_frame_seq,
-                refusal: (swift_verdict != 0).then(|| reason(swift_verdict)),
-            },
-            1 => SwiftInput::Unstaged(if swift_verdict == 0 {
-                FrameRejectionReason::DecodeFailure
-            } else {
-                reason(swift_verdict)
-            }),
-            2 => SwiftInput::CoreOnly,
-            _ => return 255,
-        };
         // SAFETY: `handle` is non-null and exclusively owned by this call.
-        match unsafe { &mut *handle }.0.settle_step(input) {
+        match unsafe { &mut *handle }.0.settle_step() {
             SettleStep::Exhausted => 0,
             SettleStep::OutOfBand => 1,
             SettleStep::Settled(settlement) => {
@@ -1027,7 +949,6 @@ pub unsafe extern "C" fn minga_core_settle_step(
                 unsafe { *out = settlement.into() };
                 2
             }
-            SettleStep::Unmatched => 3,
         }
     }))
     .unwrap_or(255)

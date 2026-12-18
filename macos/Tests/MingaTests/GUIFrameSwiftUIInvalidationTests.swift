@@ -416,7 +416,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             "stagedExtension",
             "stagedPicker"
         )
-        // A frame still open at the end of its packet publishes nothing: Swift has staged its commands and the core has read its chrome.
+        // A frame still open at the end of its packet publishes nothing: the core holds its chrome until the commit.
         harness.send(
             [.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1)],
             to: dispatcher, rawTail: Self.coreBytes(staged)
@@ -449,10 +449,10 @@ struct GUIFrameSwiftUIInvalidationTests {
             "resourceRejectedExtension",
             "resourceRejectedPicker"
         )
+        // A byte the core cannot decode after the chrome makes it refuse the whole frame, so it never publishes.
         harness.send(
             CoreFrameHarness.keyframe(frameSeq: 4),
-            to: dispatcher, coreOnly: Self.coreBytes(resourceRejected),
-            swiftFailure: DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil)
+            to: dispatcher, coreOnly: Self.coreBytes(resourceRejected) + Data([0xFF])
         )
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
@@ -470,7 +470,7 @@ struct GUIFrameSwiftUIInvalidationTests {
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
 
-        gui.menuBarState.update(RenderCommand.shellWitnessItems(["local.ex"]))
+        gui.menuBarState.update(FrameCommand.shellWitnessItems(["local.ex"]))
         await recorder.waitForValue("local.ex", point: .shell)
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
@@ -511,9 +511,9 @@ struct GUIFrameSwiftUIInvalidationTests {
         let countsBeforeEditorOnlyCommits = updateCounts(recorder)
         var baseFrameSeq: UInt32 = 5
         for frameSeq: UInt32 in 6...8 {
-            dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: 1))
-            dispatcher.dispatch(.setCursorShape(frameSeq.isMultiple(of: 2) ? .beam : .block))
-            dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
+            dispatcher.deliver(.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: 1))
+            dispatcher.deliver(.setCursorShape(frameSeq.isMultiple(of: 2) ? .beam : .block))
+            dispatcher.deliver(.commitFrame(frameSeq: frameSeq, seq: 0))
             baseFrameSeq = frameSeq
         }
         hostingView.layoutSubtreeIfNeeded()
@@ -572,7 +572,7 @@ struct GUIFrameSwiftUIInvalidationTests {
 
         for iteration in 0..<100 {
             let label = "menu-\(iteration).ex"
-            gui.menuBarState.update(RenderCommand.shellWitnessItems([label]))
+            gui.menuBarState.update(FrameCommand.shellWitnessItems([label]))
             await recorder.waitForValue(label, point: .shell)
         }
 
@@ -814,7 +814,7 @@ struct GUIFrameSwiftUIInvalidationTests {
         await recorder.waitForValue("old.ex", point: .shell)
         await recorder.waitForValue("old.ex", point: .fileTree)
 
-        // A frame still open at the end of its packet publishes nothing: Swift has staged the menu and the core has read the tree.
+        // A frame still open at the end of its packet publishes nothing: the core holds the menu and the tree until the commit.
         let baselineCounts = updateCounts(recorder)
         harness.send(
             [.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 2)], to: dispatcher,
@@ -826,17 +826,14 @@ struct GUIFrameSwiftUIInvalidationTests {
         #expect(recorder.installedMenuAndTree()?.tree == "old.ex")
         expectUnchangedCounts(baselineCounts, recorder: recorder)
 
-        // Swift fails to decode the packet that commits it, so the frame is refused.
-        harness.send(
-            [.commitFrame(frameSeq: 2, seq: 0)], to: dispatcher,
-            swiftFailure: DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil)
-        )
+        // The core fails to decode the packet that commits it, so the frame is refused.
+        harness.send([.commitFrame(frameSeq: 2, seq: 0)], to: dispatcher, coreOnly: Data([0xFF]))
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
         #expect(recorder.installedMenuAndTree()?.menu == "old.ex")
         #expect(recorder.installedMenuAndTree()?.tree == "old.ex")
 
-        // An incomplete theme makes Swift refuse the frame, so it never publishes.
+        // An incomplete theme makes the core refuse the frame, so it never publishes.
         commitCanonicalShellFrame(
             harness,
             dispatcher,
@@ -1176,7 +1173,7 @@ struct GUIFrameSwiftUIInvalidationTests {
         )
     }
 
-    /// Commits one canonical shell frame through the core: Swift decodes the menu witness, and the core reads the file tree, which it owns.
+    /// Commits one canonical shell frame through the core, which reads the menu witness and the file tree.
     private func commitCanonicalShellFrame(
         _ harness: CoreFrameHarness,
         _ dispatcher: CommandDispatcher,
@@ -1205,7 +1202,7 @@ struct GUIFrameSwiftUIInvalidationTests {
         selectedFile: String,
         generation: UInt32 = 1
     ) throws {
-        let commands: [RenderCommand] = [
+        let commands: [FrameCommand] = [
             .beginFrame(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation),
             .guiWindowContent(data: try Self.windowValue(text: editorText, epoch: frameSeq)),
             .commitFrame(frameSeq: frameSeq, seq: 0),

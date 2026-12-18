@@ -115,7 +115,7 @@ struct AgentPromptPresentationTests {
 
     /// Commits the prompt window through the shared Rust core, which owns the agent chat and the surface layout: the chat with its read-only prompt and as many visible rows as the window has, and the conversation's placement when `conversationRect` names one.
     private func commit(_ content: GUIWindowContent, dispatcher: CommandDispatcher, frame: UInt32 = 1, alongside source: GUIWindowContent? = nil, gutter: Wire.WindowGutter? = nil, conversationRect: GUICellRect? = nil, through harness: CoreFrameHarness) throws -> CommittedEditorSnapshot {
-        var commands: [RenderCommand] = [.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1)]
+        var commands: [FrameCommand] = [.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1)]
         // The first frame carries the preview theme as bytes the core commits.
         let theme = frame == 1 ? CoreFrameHarness.theme(PreviewFixtures.themeSlots) : nil
         commands.append(.guiLineSpacing(spacing: 1.25))
@@ -516,10 +516,10 @@ struct AgentPromptPresentationTests {
                        through: harness)
         let vertical = Wire.VerticalSeparator(col: rect.col - 1, startRow: rect.row, endRow: rect.row + rect.height - 1)
         let horizontal = Wire.HorizontalSeparator(row: rect.row - 1, col: 0, width: 102)
-        func separators(verticals: [Wire.VerticalSeparator]) -> RenderCommand {
+        func separators(verticals: [Wire.VerticalSeparator]) -> FrameCommand {
             .guiSplitSeparators(borderColor: 0x808080, verticals: verticals, horizontals: [horizontal])
         }
-        func publish(_ frame: UInt32, _ commands: RenderCommand...) throws -> CommittedEditorSnapshot {
+        func publish(_ frame: UInt32, _ commands: FrameCommand...) throws -> CommittedEditorSnapshot {
             harness.send(CoreFrameHarness.delta(frameSeq: frame, base: frame - 1, commands), to: dispatcher)
             let snapshot = try #require(dispatcher.committedEditorSnapshot)
             try #require(snapshot.frameSeq == frame)

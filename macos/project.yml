@@ -435,8 +435,6 @@ targets:
         type: file
       - path: Tests/NativePerformance/FrameStagingReplay.swift
         type: file
-      - path: Tests/NativePerformance/ProtocolDecodeReplay.swift
-        type: file
       - path: Tests/NativePerformance/AgentTranscriptViewReplay.swift
         type: file
       - path: Tests/SharedTestSupport/TranscriptWire.swift

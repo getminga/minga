@@ -26,7 +26,7 @@ use minga_wire::hand::set_cursor_shape::{CursorShape, SetCursorShape};
 
 use super::super::{minga_core_free, minga_core_new};
 use super::*;
-use crate::state::{SettleStep, SwiftInput};
+use crate::state::SettleStep;
 
 struct Session(*mut MingaCoreHandle);
 
@@ -51,10 +51,7 @@ impl Session {
             commands: frame.commands().to_vec(),
             commit: commit.clone(),
         })]);
-        while !matches!(
-            self.core().settle_step(SwiftInput::CoreOnly),
-            SettleStep::Exhausted | SettleStep::Unmatched
-        ) {}
+        while !matches!(self.core().settle_step(), SettleStep::Exhausted) {}
         while self.core().take_outbound().is_some() {}
         self.core().revision() != before
     }

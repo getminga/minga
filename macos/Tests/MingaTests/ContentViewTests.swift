@@ -3413,7 +3413,6 @@ struct ContentViewTests {
             connectionID: 2,
             readHandle: replacementInput.fileHandleForReading,
             writeHandle: replacementOutput.fileHandleForWriting,
-            resourcePolicy: .default,
             isCurrent: { $0 == currentConnectionID },
             consume: { packet, deliveredConnectionID in
                 dispatcher.dispatch(packet, connectionID: deliveredConnectionID)
@@ -3475,7 +3474,6 @@ struct ContentViewTests {
             connectionID: 1,
             readHandle: oldInput.fileHandleForReading,
             writeHandle: oldOutput.fileHandleForWriting,
-            resourcePolicy: .default,
             isCurrent: { $0 == currentConnectionID },
             consume: { _, _ in oldDeliveries += 1 },
             onTransportFailure: { _ in },
@@ -3495,7 +3493,6 @@ struct ContentViewTests {
             connectionID: 2,
             readHandle: replacementInput.fileHandleForReading,
             writeHandle: replacementOutput.fileHandleForWriting,
-            resourcePolicy: .default,
             invalidate: {
                 currentConnectionID = 2
                 dispatcher.replaceConnection(with: 2)
@@ -3572,7 +3569,7 @@ struct ContentViewTests {
         let selectedRange = fieldEditor.selectedRange()
         let markedRange = fieldEditor.markedRange()
 
-        gui.menuBarState.update(RenderCommand.shellWitnessItems(["updated.ex"]))
+        gui.menuBarState.update(FrameCommand.shellWitnessItems(["updated.ex"]))
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
         await Task.yield()
