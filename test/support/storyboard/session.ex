@@ -2491,14 +2491,10 @@ defmodule Minga.Test.Storyboard.Session do
     if approval_mark(state) == mark or not Process.alive?(session) or still_asking?(session, id) do
       state
     else
-      # The frame is drawn from the Editor's copy of the transcript, so the Editor's read of the ended call has to be in too.
-      EditorCase.wait_until(
-        ctx,
-        fn state ->
-          tool_call_ended?(session, id) and is_nil(state.agent_connection.transcript_sync)
-        end,
+      # The frame is drawn from the Editor's copy of the transcript, which arrives after the Session ends the call, so the wait reads that copy.
+      EditorCase.wait_until(ctx, &shows_ended_tool_call?(&1, id),
         observe: [session],
-        message: "expected the tool call the key answered to end and the Editor to show it"
+        message: "expected the Editor to show the end of the tool call the key answered"
       )
     end
   end
@@ -2513,14 +2509,17 @@ defmodule Minga.Test.Storyboard.Session do
     :exit, _reason -> false
   end
 
-  @spec tool_call_ended?(pid(), String.t()) :: boolean()
-  defp tool_call_ended?(session, id) do
-    Enum.any?(MingaAgent.Session.messages(session), fn
-      {:tool_call, %MingaAgent.ToolCall{id: ^id, status: status}} -> status != :running
-      _other -> false
+  @spec shows_ended_tool_call?(map(), String.t()) :: boolean()
+  defp shows_ended_tool_call?(state, id) do
+    state.workspace.agent_ui.panel.transcript
+    |> MingaEditor.Agent.UIState.TranscriptProjection.presentation()
+    |> Enum.any?(fn
+      {_item, {:tool_call, %MingaAgent.ToolCall{id: ^id, status: status}}, _rendered} ->
+        status != :running
+
+      _other ->
+        false
     end)
-  catch
-    :exit, _reason -> true
   end
 
   @spec shown_messages(map()) :: non_neg_integer()
