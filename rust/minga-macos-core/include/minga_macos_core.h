@@ -2226,6 +2226,432 @@ bool minga_core_frame_packet(
     MingaByteBuffer *out_buf
 );
 
+/* --- Editor snapshot (rust/minga-macos-core/src/ffi/editor.rs) --- */
+
+/**
+ * The committed editor panes of one published frame: every window's rows, cursor, overlays,
+ * geometry, scroll presentation and resident semantics, with what the chrome keeps beside each
+ * window and the editor-wide facts. Immutable and safe to read on any thread. Every pointer it
+ * returns borrows from it and stays valid until `minga_editor_snapshot_free`.
+ */
+typedef struct MingaEditorSnapshot MingaEditorSnapshot;
+
+/** What no single window owns. `cursor_shape` is the wire byte (0 block, 1 beam, 2 underline); a `has_*` flag false means no frame since the last keyframe sent the command (the cursor shape: since the connection began). The presentation target is the published frame's own, or none. */
+typedef struct MingaEditorChrome {
+    bool has_cursor_shape;
+    uint8_t cursor_shape;
+    bool has_gutter_separator;
+    uint16_t gutter_separator_col;
+    uint32_t gutter_separator_rgb;
+    bool has_split_separators;
+    uint32_t split_separator_rgb;
+    size_t vertical_separator_count;
+    size_t horizontal_separator_count;
+    bool has_presentation_target;
+    uint64_t presentation_target_token;
+    uint16_t presentation_target_window_id;
+    uint32_t presentation_target_revision;
+    bool presentation_target_focus_required;
+    uint16_t line_spacing_x100;
+    bool has_cursor_animation;
+    bool cursor_animation_enabled;
+} MingaEditorChrome;
+
+/** One vertical split line at `col`, from `start_row` to `end_row`. */
+typedef struct MingaVerticalSeparator {
+    uint16_t col;
+    uint16_t start_row;
+    uint16_t end_row;
+} MingaVerticalSeparator;
+
+/** One horizontal split line on `row`, from `col`, `width` cells long. */
+typedef struct MingaHorizontalSeparator {
+    uint16_t row;
+    uint16_t col;
+    uint16_t width;
+} MingaHorizontalSeparator;
+
+/** A committed window's scalars and the counts of its lists. `store_mode` is 0 windowed, 1 resident, 2 wrapped resident; `cursor_shape` the wire byte. A `has_*` flag false means the window holds no such section. The anchor is where a resident window's committed top resolved. */
+typedef struct MingaEditorWindow {
+    uint16_t window_id;
+    uint32_t content_epoch;
+    uint8_t store_mode;
+    bool cursor_visible;
+    uint16_t cursor_row;
+    uint16_t cursor_col;
+    uint8_t cursor_shape;
+    uint16_t scroll_left;
+    size_t row_count;
+    uint64_t line_total;
+    size_t hidden_range_count;
+    bool has_selection;
+    uint8_t selection_type;
+    uint16_t selection_start_row;
+    uint16_t selection_start_col;
+    uint16_t selection_end_row;
+    uint16_t selection_end_col;
+    size_t search_match_count;
+    size_t diagnostic_count;
+    size_t document_highlight_count;
+    size_t annotation_count;
+    bool has_cursorline;
+    uint16_t cursorline_row;
+    uint32_t cursorline_rgb;
+    bool has_anchor;
+    uint64_t anchor_row;
+    uint64_t anchor_line;
+    size_t source_line_shift_count;
+    bool source_line_shifts_known;
+    bool has_semantics;
+} MingaEditorWindow;
+
+/** A window's pane geometry (section 0x08). Its hit regions are read by index. */
+typedef struct MingaPaneGeometry {
+    uint16_t window_id;
+    MingaRect total_rect;
+    MingaRect content_rect;
+    MingaRect text_rect;
+    MingaRect gutter_rect;
+    MingaRect clip_rect;
+    uint32_t viewport_top;
+    uint16_t viewport_left;
+    uint16_t viewport_rows;
+    uint16_t viewport_cols;
+    uint32_t viewport_total_lines;
+    uint32_t viewport_visual_row_offset;
+    uint32_t viewport_total_visual_rows;
+    uint16_t line_number_width;
+    uint16_t sign_col_width;
+    size_t hit_region_count;
+} MingaPaneGeometry;
+
+/** One pointer hit region of a pane: `kind` is the wire byte, `id` the window it belongs to. */
+typedef struct MingaHitRegion {
+    uint8_t kind;
+    MingaRect rect;
+    uint16_t id;
+} MingaHitRegion;
+
+/** A window's scroll presentation (section 0x0A), as sent. */
+typedef struct MingaScrollPresentation {
+    uint16_t window_id;
+    uint8_t flags;
+    uint32_t anchor_top;
+    uint16_t anchor_left;
+    uint16_t anchor_visual_row_offset;
+    uint32_t visible_start_line;
+    uint32_t visible_end_line;
+    uint32_t overscan_start_line;
+    uint32_t overscan_end_line;
+    uint32_t content_epoch;
+    uint32_t layout_generation;
+    uint32_t scroll_seq;
+    uint32_t horizontal_pan_ack;
+    uint16_t horizontal_pan_limit;
+    uint32_t scroll_ack;
+    uint64_t authoritative_scroll_seq;
+    uint32_t fold_generation;
+    uint64_t buffer_sequence;
+} MingaScrollPresentation;
+
+/** One range of store rows a closed fold hides. */
+typedef struct MingaHiddenRange {
+    uint64_t start_row;
+    uint64_t row_count;
+} MingaHiddenRange;
+
+/** A viewport-relative overlay range: a search match (`kind` is `is_current`), a diagnostic (`kind` is the severity) or a document highlight (`kind` is the highlight kind). A search match is one row, so its end row is its start row. */
+typedef struct MingaOverlayRange {
+    uint16_t start_row;
+    uint16_t start_col;
+    uint16_t end_row;
+    uint16_t end_col;
+    uint8_t kind;
+} MingaOverlayRange;
+
+/** One line annotation of section 0x07. `kind` is the wire byte; `text` is the model's checked text. */
+typedef struct MingaWindowAnnotation {
+    uint32_t row;
+    uint8_t kind;
+    uint32_t fg;
+    uint32_t bg;
+    MingaBytes text;
+} MingaWindowAnnotation;
+
+/** One inline object of a row. `kind` is the wire byte; the labels are the model's checked text. */
+typedef struct MingaInlineObject {
+    uint16_t start_col;
+    uint16_t end_col;
+    uint8_t kind;
+    uint32_t object_id;
+    MingaBytes label;
+    MingaBytes accessibility_label;
+} MingaInlineObject;
+
+/** One source-line shift the window's last row splice made, for rebasing a pending scroll line. */
+typedef struct MingaSourceLineShift {
+    uint32_t start_line;
+    uint32_t deleted_lines;
+    uint32_t inserted_lines;
+    uint32_t previous_last_text_line;
+    uint32_t new_last_text_line;
+} MingaSourceLineShift;
+
+/** What the last `gui_resident_semantics` left for a resident window. Rows are store indices; `selection_type` is the wire byte (0 when there is no selection). */
+typedef struct MingaResidentSemantics {
+    uint32_t content_epoch;
+    uint32_t revision;
+    uint32_t row_revision;
+    uint32_t row_count;
+    uint64_t first_row_id;
+    uint64_t last_row_id;
+    bool cursor_eligible;
+    uint32_t cursor_row;
+    uint16_t cursor_col;
+    bool has_cursorline;
+    uint32_t cursorline_row;
+    uint32_t cursorline_rgb;
+    bool has_selection;
+    uint8_t selection_type;
+    uint32_t selection_start_row;
+    uint16_t selection_start_col;
+    uint32_t selection_end_row;
+    uint16_t selection_end_col;
+    uint8_t tab_width;
+    uint16_t active_guide_col;
+    size_t guide_col_count;
+} MingaResidentSemantics;
+
+/** A resident diagnostic in store rows. `severity` is the wire byte. */
+typedef struct MingaResidentDiagnostic {
+    uint32_t start_row;
+    uint16_t start_col;
+    uint32_t end_row;
+    uint16_t end_col;
+    uint8_t severity;
+} MingaResidentDiagnostic;
+
+/** What the chrome keeps beside window `window_id`, apart from its gutter and guides. A `has_*` flag false means the window holds no such value. The pane label strings are the bytes the BEAM sent; `file_identity_flags` is the wire byte. The accessibility label and ranges are the last whole window command's section, and the accessible cursor the last one an accessibility section or an overlay delta named. */
+typedef struct MingaPaneChrome {
+    bool has_presentation_id;
+    uint64_t presentation_id;
+    bool has_file_identity;
+    uint8_t file_identity_flags;
+    MingaBytes file_basename;
+    MingaBytes file_directory;
+    MingaBytes file_qualifier;
+    bool has_file_icon;
+    MingaBytes file_icon;
+    uint32_t file_icon_rgb;
+    bool has_review_source;
+    uint32_t review_source_ordinal;
+    uint32_t review_source_total;
+    MingaBytes review_source_path;
+    uint64_t accessibility_generation;
+    bool has_accessibility;
+    MingaBytes accessibility_label;
+    size_t accessibility_range_count;
+    bool has_accessibility_cursor;
+    uint16_t accessibility_cursor_row;
+    uint32_t accessibility_cursor_utf16;
+    size_t minga_cursor_count;
+} MingaPaneChrome;
+
+/** One accessibility selection range, row-local UTF-16. */
+typedef struct MingaAccessibilityRange {
+    uint16_t row;
+    uint32_t start_utf16;
+    uint32_t end_utf16;
+} MingaAccessibilityRange;
+
+/** One task cursor, in the row with id `row_id`. Its strings are the bytes the BEAM sent. */
+typedef struct MingaTaskCursor {
+    uint64_t row_id;
+    uint32_t column;
+    uint32_t label_column;
+    MingaBytes title;
+    MingaBytes target;
+    MingaBytes label;
+} MingaTaskCursor;
+
+/** Window `window_id`'s committed gutter. `line_number_style` is the wire byte. A resident gutter's entries are the exceptions to its defaults, keyed by source line; a dense gutter's are keyed by the line each entry names, the first entry for a line winning. The overview and review marks are read by index. */
+typedef struct MingaEditorGutter {
+    uint16_t content_row;
+    uint16_t content_col;
+    uint16_t content_height;
+    uint16_t content_width;
+    bool is_active;
+    bool has_config;
+    uint32_t cursor_line;
+    uint8_t line_number_style;
+    uint16_t line_number_width;
+    uint16_t sign_col_width;
+    size_t entry_count;
+    bool is_resident;
+    uint32_t resident_content_epoch;
+    uint32_t resident_line_count;
+    bool has_cursor_diagnostic;
+    MingaBytes cursor_diagnostic;
+    bool has_overview;
+    uint64_t overview_revision;
+    size_t overview_mark_count;
+    size_t review_mark_count;
+    bool has_authorship;
+} MingaEditorGutter;
+
+/** One gutter entry. `sign_text` is the bytes the BEAM sent. */
+typedef struct MingaGutterEntry {
+    uint32_t buf_line;
+    uint8_t display_type;
+    uint8_t sign_type;
+    uint32_t fold_end_line;
+    uint32_t sign_rgb;
+    MingaBytes sign_text;
+} MingaGutterEntry;
+
+/** One diagnostic overview mark: a source line and the wire severity byte. */
+typedef struct MingaOverviewMark {
+    uint32_t line;
+    uint8_t severity;
+} MingaOverviewMark;
+
+/** One review row mark: the exact row id and the wire kind byte (1 removed, 2 added). */
+typedef struct MingaReviewMark {
+    uint64_t row_id;
+    uint8_t kind;
+} MingaReviewMark;
+
+/** Window `window_id`'s last `gui_indent_guides`: the tab width, the guide that holds the cursor (0xFFFF for none) and the counts of its guide columns and per-line levels. `has_levels` is false when the payload ended after the guide columns. */
+typedef struct MingaIndentGuides {
+    uint8_t tab_width;
+    uint16_t active_guide_col;
+    size_t guide_col_count;
+    bool has_levels;
+    size_t level_count;
+} MingaIndentGuides;
+
+/** Returns the editor panes the session's last published frame left, as a new snapshot the caller owns and frees with `minga_editor_snapshot_free`. NULL when `handle` is NULL. Take it at the same settlement as `minga_core_chrome_snapshot`, so both describe one frame. */
+MingaEditorSnapshot *minga_core_editor_snapshot(const MingaCoreHandle *handle);
+
+/** Frees a snapshot. Safe with NULL. */
+void minga_editor_snapshot_free(MingaEditorSnapshot *snapshot);
+
+/** The number of committed windows. */
+size_t minga_editor_snapshot_window_count(const MingaEditorSnapshot *snapshot);
+
+/** Writes the id of the window at `index`, in ascending id order. */
+bool minga_editor_snapshot_window_id(const MingaEditorSnapshot *snapshot, size_t index, uint16_t *out);
+
+/** Writes the active editor window: the focus owner's window when the snapshot holds it, else the window whose gutter is active. Returns false when neither names one. */
+bool minga_editor_snapshot_active_window_id(const MingaEditorSnapshot *snapshot, uint16_t *out);
+
+/** Writes the editor-wide facts. Returns false only for NULL. */
+bool minga_editor_snapshot_chrome(const MingaEditorSnapshot *snapshot, MingaEditorChrome *out);
+
+/** Writes vertical split separator `index`. */
+bool minga_editor_snapshot_vertical_separator(const MingaEditorSnapshot *snapshot, size_t index, MingaVerticalSeparator *out);
+
+/** Writes horizontal split separator `index`. */
+bool minga_editor_snapshot_horizontal_separator(const MingaEditorSnapshot *snapshot, size_t index, MingaHorizontalSeparator *out);
+
+/** Writes window `window_id`'s scalars and list counts. */
+bool minga_editor_snapshot_window(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaEditorWindow *out);
+
+/** Writes window `window_id`'s pane geometry. Returns false when the window holds none. */
+bool minga_editor_snapshot_geometry(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaPaneGeometry *out);
+
+/** Writes hit region `index` of window `window_id`'s pane geometry. */
+bool minga_editor_snapshot_hit_region(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaHitRegion *out);
+
+/** Writes window `window_id`'s scroll presentation. Returns false when the window holds none. */
+bool minga_editor_snapshot_scroll_presentation(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaScrollPresentation *out);
+
+/** Writes hidden range `index` of window `window_id`, ascending. */
+bool minga_editor_snapshot_hidden_range(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaHiddenRange *out);
+
+/** Writes search match `index` of window `window_id`. */
+bool minga_editor_snapshot_search_match(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaOverlayRange *out);
+
+/** Writes diagnostic range `index` of window `window_id`. */
+bool minga_editor_snapshot_diagnostic(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaOverlayRange *out);
+
+/** Writes document highlight `index` of window `window_id`. */
+bool minga_editor_snapshot_document_highlight(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaOverlayRange *out);
+
+/** Writes line annotation `index` of window `window_id`. */
+bool minga_editor_snapshot_annotation(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaWindowAnnotation *out);
+
+/** Writes source-line shift `index` of window `window_id`'s last row splice. */
+bool minga_editor_snapshot_source_line_shift(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaSourceLineShift *out);
+
+/** Writes store row `index` of window `window_id`, hidden rows included. `text_ptr` borrows the row's text, zero-copy. */
+bool minga_editor_snapshot_row(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaWindowRowView *out);
+
+/** Writes the row of window `window_id` whose id is `row_id`. */
+bool minga_editor_snapshot_row_by_id(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint64_t row_id, MingaWindowRowView *out);
+
+/** Writes highlight span `span` of store row `index` of window `window_id`. */
+bool minga_editor_snapshot_row_span(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, size_t span, MingaRowSpan *out);
+
+/** Writes inline object `object` of store row `index` of window `window_id`. */
+bool minga_editor_snapshot_row_inline_object(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, size_t object, MingaInlineObject *out);
+
+/** Writes window `window_id`'s resident semantics. Returns false when it holds none. */
+bool minga_editor_snapshot_semantics(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaResidentSemantics *out);
+
+/** Writes resident guide column `index` of window `window_id`. */
+/** Writes resident guide column `index` of window `window_id`. */
+bool minga_editor_snapshot_semantics_guide_col(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, uint16_t *out);
+
+/** Writes the indent-guide level of store row `row` of window `window_id`. */
+bool minga_editor_snapshot_semantics_guide_level(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t row, uint16_t *out);
+
+/** The number of resident diagnostics that cover store row `row` of window `window_id`; read them with `minga_editor_snapshot_semantics_diagnostics`. */
+size_t minga_editor_snapshot_semantics_diagnostic_count(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t row);
+
+/** Writes up to `capacity` of the resident diagnostics covering store row `row` of window `window_id` into `out`, by first row and then in the order sent, and returns how many it wrote. The covering set is found once per call, so read a row's diagnostics in one call sized by `minga_editor_snapshot_semantics_diagnostic_count`. */
+size_t minga_editor_snapshot_semantics_diagnostics(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t row, MingaResidentDiagnostic *out, size_t capacity);
+
+/** The number of resident annotations on store row `row` of window `window_id`. */
+size_t minga_editor_snapshot_semantics_annotation_count(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t row);
+
+/** Writes resident annotation `index` on store row `row` of window `window_id`. Its `row` is `row`. */
+bool minga_editor_snapshot_semantics_annotation(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t row, size_t index, MingaWindowAnnotation *out);
+
+/** Writes what the chrome keeps beside window `window_id`. Returns false when the chrome holds nothing for it. */
+bool minga_editor_snapshot_pane_chrome(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaPaneChrome *out);
+
+/** Writes accessibility selection range `index` of window `window_id`. */
+bool minga_editor_snapshot_accessibility_range(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaAccessibilityRange *out);
+
+/** Writes task cursor `index` of window `window_id`, primary first. */
+bool minga_editor_snapshot_task_cursor(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaTaskCursor *out);
+
+/** Writes window `window_id`'s gutter. Returns false when the window has none. */
+bool minga_editor_snapshot_gutter(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaEditorGutter *out);
+
+/** Writes the gutter entry window `window_id`'s gutter holds for source line `line`. */
+bool minga_editor_snapshot_gutter_entry(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t line, MingaGutterEntry *out);
+
+/** Writes diagnostic overview mark `index` of window `window_id`'s gutter, ascending by line. */
+bool minga_editor_snapshot_overview_mark(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaOverviewMark *out);
+
+/** Writes review mark `index` of window `window_id`'s gutter, in the order sent. */
+bool minga_editor_snapshot_review_mark(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaReviewMark *out);
+
+/** Window `window_id`'s committed authorship, or NULL when its gutter carries none. Read it with the `minga_authorship_*` accessors; it borrows from the snapshot. */
+const MingaAuthorship *minga_editor_snapshot_authorship(const MingaEditorSnapshot *snapshot, uint16_t window_id);
+
+/** Writes window `window_id`'s indent guides. Returns false when it has none. */
+bool minga_editor_snapshot_indent_guides(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaIndentGuides *out);
+
+/** Writes guide column `index` of window `window_id`'s indent guides. */
+bool minga_editor_snapshot_indent_guide_col(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, uint16_t *out);
+
+/** Writes the indent level of visible line `index` of window `window_id`'s indent guides. */
+bool minga_editor_snapshot_indent_level(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, uint8_t *out);
+
+
 #ifdef __cplusplus
 }
 #endif
