@@ -2,6 +2,8 @@
 //!
 //! Both share every node a change does not touch, so a delta that splices a few rows into a 100,000-row window copies a few chunks and a few map paths, not the window.
 //!
+//! Beside the rows the store keeps a line index (`line_index`): each row's source-line count in a persistent B-tree with per-node sums, which the same splice cuts and joins as the rows, so the lines before any row and the row that holds any line are found in time logarithmic in the row count, and a snapshot still shares everything.
+//!
 //! **Retention rule.** A committed row owns its own text, spans and inline objects, copied out of the frame's `RowBuffer` when the frame is applied. Nothing in the committed model holds a `RowBuffer` or any other part of a packet, so a row keeps alive only its own bytes, and a packet's buffer is freed with the decoded frame as soon as the frame has been applied or rejected. A row that later deltas keep by ref is shared, not copied: they hold the same `Arc<RowContent>`.
 
 use std::hash::{BuildHasherDefault, Hasher};
@@ -12,10 +14,14 @@ use imbl::{GenericHashMap, Vector};
 use minga_wire::generated::messages::Span;
 use minga_wire::hand::window_rows::{RowBuffer, RowEntry, RowRef, RowSplices};
 
-use crate::pure::anchor::{LineCounts, LinePosition};
+use crate::pure::anchor::{LineCounts, LinePosition, ResolvedAnchor, resolve_anchor};
 use crate::pure::rows::{SpliceShape, StoreMode, continuation_is_misplaced, row_fits, splices_fit};
 use crate::pure::seq::{Seq, splice};
 use crate::pure::text::text_or_empty;
+
+mod line_index;
+
+use line_index::LineIndex;
 
 impl<T: Clone> Seq for Vector<T> {
     fn length(&self) -> usize {
@@ -227,13 +233,53 @@ pub enum RowsError {
 pub struct RowStore {
     rows: Vector<Row>,
     index: RowIndex,
-    /// The sum of the source-line counts.
-    line_total: u64,
+    /// Each row's source-line count, in the same order as `rows`, with the sums that answer line queries. Only `splice` and `build` write it, together with `rows`.
+    lines: LineIndex,
     /// How many wrap continuations are first or follow a virtual line or a block decoration, which a resident store may not leave committed.
     misplaced_continuations: u64,
 }
 
-/// What a splice moved, so the window can move its anchor hint with it.
+/// The rows and their line index as one sequence, so the store's one `splice` cuts and joins both in the same steps.
+struct Spliced {
+    rows: Vector<Row>,
+    lines: LineIndex,
+}
+
+impl Spliced {
+    fn new(rows: Vec<Row>) -> Spliced {
+        Spliced {
+            lines: LineIndex::from_counts(rows.iter().map(|row| row.source_lines)),
+            rows: Vector::from(rows),
+        }
+    }
+}
+
+impl Seq for Spliced {
+    fn length(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn split_tail(&mut self, at: usize) -> Spliced {
+        Spliced {
+            rows: self.rows.split_tail(at),
+            lines: self.lines.split_tail(at),
+        }
+    }
+
+    fn join(&mut self, other: Spliced) {
+        self.rows.join(other.rows);
+        self.lines.join(other.lines);
+    }
+
+    fn overwrite(&mut self, at: usize, from: Spliced) -> Spliced {
+        Spliced {
+            rows: self.rows.overwrite(at, from.rows),
+            lines: self.lines.overwrite(at, from.lines),
+        }
+    }
+}
+
+/// What a splice moved: the rows and source lines it deleted and inserted, and the last text line before and after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Moved {
     pub start: u64,
@@ -303,7 +349,23 @@ impl RowStore {
 
     /// The sum of every row's source-line count.
     pub fn line_total(&self) -> u64 {
-        self.line_total
+        self.lines.line_total()
+    }
+
+    /// The number of source lines in the rows before store index `index`, or the line total for an index at or past the end. Logarithmic in the row count.
+    pub fn lines_before(&self, index: u64) -> u64 {
+        self.lines.lines_before(index)
+    }
+
+    /// The counting row whose lines include source line `line`, with the number of lines before it, or `None` when the store holds no more than `line` lines. This is the row that starts the line's group (`crate::pure::anchor::group_of_line`). Logarithmic in the row count.
+    pub fn group_of_line(&self, line: u64) -> Option<LinePosition> {
+        self.lines.group_of_line(line)
+    }
+
+    /// The row a resident anchor (`line`, `offset`) names, as `crate::pure::anchor::resolve_anchor` finds it, starting from the exact position of the line's group so it walks no rows before it. Logarithmic in the row count, plus the rows of the line's group up to `offset`.
+    pub fn resolve_anchor(&self, line: u32, offset: u32) -> Option<ResolvedAnchor> {
+        let hint = self.group_of_line(u64::from(line))?;
+        resolve_anchor(&self.rows, hint, line, offset)
     }
 
     pub(crate) fn misplaced_continuations(&self) -> u64 {
@@ -330,12 +392,12 @@ impl RowStore {
                 store.misplaced_continuations += 1;
             }
             previous = Some((row.row_type, row.buf_line));
-            store.line_total += u64::from(row.source_lines);
             if store.index.insert(row.row_id, row.clone()).is_some() {
                 return Err(RowsError::Invalid);
             }
             store.rows.push_back(row);
         }
+        store.lines = LineIndex::from_counts(store.rows.iter().map(|row| row.source_lines));
         Ok(store)
     }
 
@@ -368,7 +430,7 @@ impl RowStore {
 
     /// Applies the splices of `gui_window_rows_delta` section 0x0B and returns the new store and what each splice moved.
     ///
-    /// In the reference's order (`rust/reference/src/rows.rs`, `apply_splices`): each splice's entries are found and resolved against this store, in splice order; then the list must fit (`crate::pure::rows::splices_fit`); then the splices are applied one after another, each in the coordinates the ones before it left, which is the same as applying them all in base coordinates because they are ordered and apart. Only the rows a splice touches are read: the index loses the deleted ids and gains the inserted ones, the line total and the count of misplaced continuations change by what the splice removed and added, and a windowed store checks its buffer lines only where inserted rows meet their neighbours.
+    /// In the reference's order (`rust/reference/src/rows.rs`, `apply_splices`): each splice's entries are found and resolved against this store, in splice order; then the list must fit (`crate::pure::rows::splices_fit`); then the splices are applied one after another, each in the coordinates the ones before it left, which is the same as applying them all in base coordinates because they are ordered and apart. Only the rows a splice touches are read: the index loses the deleted ids and gains the inserted ones, the line index is cut and joined with the rows in the same `splice`, the count of misplaced continuations changes by what the splice removed and added, and a windowed store checks its buffer lines only where inserted rows meet their neighbours.
     pub fn splice(
         &self,
         splices: &RowSplices,
@@ -421,7 +483,7 @@ impl RowStore {
         let mut store = RowStore {
             rows: self.rows.clone(),
             index,
-            line_total: self.line_total,
+            lines: self.lines.clone(),
             misplaced_continuations: self.misplaced_continuations,
         };
         let mut moved = Vec::with_capacity(shapes.len());
@@ -436,12 +498,17 @@ impl RowStore {
                 resident_store_last_text_line(&store)
             };
             let misplaced_before = store.misplaced_in(start, start + deleted);
-            let inserted_lines: u64 = rows.iter().map(|row| u64::from(row.source_lines)).sum();
-            let (rows, removed) =
-                splice(store.rows, start, deleted, Vector::from(rows)).ok_or(RowsError::Invalid)?;
-            store.rows = rows;
-            let deleted_lines: u64 = removed.iter().map(|row| u64::from(row.source_lines)).sum();
-            store.line_total = store.line_total - deleted_lines + inserted_lines;
+            let inserted = Spliced::new(rows);
+            let inserted_lines = inserted.lines.line_total();
+            let current = Spliced {
+                rows: std::mem::take(&mut store.rows),
+                lines: std::mem::take(&mut store.lines),
+            };
+            let (spliced, removed) =
+                splice(current, start, deleted, inserted).ok_or(RowsError::Invalid)?;
+            store.rows = spliced.rows;
+            store.lines = spliced.lines;
+            let deleted_lines = removed.lines.line_total();
             store.misplaced_continuations = store.misplaced_continuations - misplaced_before
                 + store.misplaced_in(start, start + count);
             let new_last_text_line = if mode == StoreMode::Windowed {
@@ -519,24 +586,216 @@ impl RowStore {
     }
 }
 
-/// Moves an anchor hint by one splice: a splice wholly before the hint shifts it by the rows and lines it changed, one after it leaves it, and one that deletes the hint's row sends the walk back to row 0.
-pub fn move_hint(hint: LinePosition, step: &Moved) -> LinePosition {
-    if step.start + step.deleted <= hint.index {
-        LinePosition {
-            index: hint.index - step.deleted + step.inserted,
-            lines_before: hint.lines_before - step.deleted_lines + step.inserted_lines,
-        }
-    } else if step.start > hint.index {
-        hint
-    } else {
-        LinePosition::default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use minga_reference::build::{Entry, Sections, Splice, SpliceList, rows_delta};
+    use minga_reference::generate::{Rng, content_hash};
+    use minga_reference::rows::{anchor_index, apply_splices, source_lines};
+    use minga_reference::state::Row as ReferenceRow;
+    use minga_wire::Command;
+
     use super::*;
     use crate::pure::seq::splice as plain_splice;
+
+    /// A row a wrapped resident store may hold: mostly one-line rows, with fold headers of up to four lines, virtual lines, block decorations and wrap continuations.
+    fn reference_row(rng: &mut Rng, row_id: u64) -> ReferenceRow {
+        let (row_type, source_lines) = match rng.below(10) {
+            0..=4 => (0, 1),
+            5 => (1, 1 + rng.below(4) as u32),
+            6 => (2, 0),
+            7 => (3, 0),
+            _ => (4, 0),
+        };
+        let mut row = ReferenceRow {
+            row_type,
+            row_id,
+            buf_line: 0,
+            content_hash: 0,
+            source_lines,
+            text: if rng.chance(20) {
+                Vec::new()
+            } else {
+                format!("row {row_id}").into_bytes()
+            },
+            spans: Vec::new(),
+            inline_objects: Vec::new(),
+        };
+        row.content_hash = content_hash(&row);
+        row
+    }
+
+    fn model_row(row: &ReferenceRow) -> Row {
+        let mut model = test_row(
+            row.row_id,
+            row.row_type,
+            row.source_lines,
+            std::str::from_utf8(&row.text).unwrap(),
+        );
+        model.content_hash = row.content_hash;
+        model
+    }
+
+    /// Up to four ascending, disjoint splices of `base`, each deleting and inserting runs that are sometimes one row and sometimes thousands, with fresh row ids from `next_id`.
+    fn splice_list(rng: &mut Rng, base: usize, next_id: &mut u64) -> SpliceList {
+        let mut splices = Vec::new();
+        let mut at = 0usize;
+        let mut result = base;
+        for _ in 0..1 + rng.below(4) {
+            if at > base {
+                break;
+            }
+            let start = at + rng.below((base - at) as u64 / 2 + 1) as usize;
+            let left = base - start;
+            let delete = match rng.below(4) {
+                0 => 0,
+                1 => rng.below(left.min(3) as u64 + 1) as usize,
+                2 => rng.below(left.min(2_000) as u64 + 1) as usize,
+                _ => rng.below(left as u64 + 1) as usize,
+            };
+            let insert = match rng.below(4) {
+                0 => 0,
+                1 => 1 + rng.below(3) as usize,
+                2 => rng.below(2_000) as usize,
+                _ => delete,
+            };
+            let insert = (0..insert)
+                .map(|_| {
+                    *next_id += 1;
+                    Entry::Full(reference_row(rng, *next_id))
+                })
+                .collect();
+            splices.push(Splice {
+                start_index: start as u32,
+                delete_count: delete as u32,
+                insert,
+            });
+            result = result - delete + splices.last().map_or(0, |s| s.insert.len());
+            // The next splice starts after this one's start, and at or after its end.
+            at = start + delete.max(1);
+        }
+        SpliceList {
+            base_row_count: base as u32,
+            result_row_count: result as u32,
+            splices,
+        }
+    }
+
+    fn row_splices(list: &SpliceList) -> RowSplices {
+        match rows_delta(None, None, Some(list), &Sections::default()) {
+            Command::GuiWindowRowsDelta(delta) => {
+                delta.row_splices.expect("the command carries splices")
+            }
+            other => panic!("a rows delta, not {other:?}"),
+        }
+    }
+
+    /// Both line queries, and anchors resolved through them, agree with the reference's source lines (`minga_reference::rows::source_lines`) and prefix sums of the rows' counts: at every row and line when the store is small, and at sampled ones when it is not.
+    fn assert_matches_reference(rng: &mut Rng, store: &RowStore, rows: &[ReferenceRow]) {
+        let ids: Vec<u64> = store.rows().iter().map(Row::row_id).collect();
+        let want_ids: Vec<u64> = rows.iter().map(|row| row.row_id).collect();
+        assert_eq!(ids, want_ids, "the store holds the reference's rows");
+        let lines = source_lines(rows);
+        let mut prefix = Vec::with_capacity(rows.len() + 1);
+        let mut total = 0u64;
+        for (index, row) in rows.iter().enumerate() {
+            if row.source_lines > 0 {
+                // A counting row is on the line that is the sum of the counts before it.
+                assert_eq!(u64::from(lines[index]), total);
+            }
+            prefix.push(total);
+            total += u64::from(row.source_lines);
+        }
+        prefix.push(total);
+        assert_eq!(store.line_total(), total);
+        let samples = 200usize;
+        let indexes: Vec<usize> = if rows.len() <= samples {
+            (0..=rows.len() + 1).collect()
+        } else {
+            (0..samples)
+                .map(|_| rng.below(rows.len() as u64 + 2) as usize)
+                .collect()
+        };
+        for index in indexes {
+            assert_eq!(
+                store.lines_before(index as u64),
+                prefix[index.min(rows.len())],
+                "lines before row {index}"
+            );
+        }
+        let probes: Vec<u64> = if total <= samples as u64 {
+            (0..=total + 1).collect()
+        } else {
+            (0..samples)
+                .map(|_| rng.below(total + 2))
+                .chain([0, total - 1, total])
+                .collect()
+        };
+        // The counting rows in order, with the line each is on by the reference; their lines ascend, so the one whose lines include a line is found by bisection.
+        let counting: Vec<(u64, u64, usize)> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.source_lines > 0)
+            .map(|(index, row)| {
+                let line = u64::from(lines[index]);
+                (line, line + u64::from(row.source_lines), index)
+            })
+            .collect();
+        for (probe, line) in probes.into_iter().enumerate() {
+            let at = counting.partition_point(|(_, end, _)| *end <= line);
+            let want = counting.get(at).map(|(start, _, index)| LinePosition {
+                index: *index as u64,
+                lines_before: *start,
+            });
+            assert_eq!(store.group_of_line(line), want, "group of line {line}");
+            // The reference resolves an anchor by a scan of the whole store, so only some probes check one.
+            if probe % 10 == 0
+                && let Ok(line) = u32::try_from(line)
+            {
+                let offset = rng.below(3) as u32;
+                assert_eq!(
+                    store.resolve_anchor(line, offset).map(|anchor| anchor.row),
+                    anchor_index(rows, line, offset),
+                    "anchor of line {line} offset {offset}"
+                );
+            }
+        }
+    }
+
+    /// Generated splice lists applied through `RowStore::splice`, beside the reference's `apply_splices`: after every list, both line queries equal the reference's lines and the prefix sums of the counts, and the store taken before the splice still answers for its own rows.
+    #[test]
+    fn line_queries_match_the_reference_after_generated_splices() {
+        for seed in 0..10u64 {
+            let mut rng = Rng::new(0x5947 ^ seed);
+            let len = match seed % 3 {
+                0 => rng.below(40) as usize,
+                1 => rng.below(2_500) as usize,
+                _ => rng.below(25_000) as usize,
+            };
+            let mut next_id = 0u64;
+            let mut rows: Vec<ReferenceRow> = (0..len)
+                .map(|_| {
+                    next_id += 1;
+                    reference_row(&mut rng, next_id)
+                })
+                .collect();
+            let mut store =
+                RowStore::build(rows.iter().map(model_row), StoreMode::ResidentWrapped).unwrap();
+            assert_matches_reference(&mut rng, &store, &rows);
+            for _ in 0..60 {
+                let list = splice_list(&mut rng, rows.len(), &mut next_id);
+                let splices = row_splices(&list);
+                let next_rows = apply_splices(&rows, &splices).expect("the reference applies it");
+                let (next, moved) = store
+                    .splice(&splices, StoreMode::ResidentWrapped)
+                    .expect("the store applies it");
+                assert_eq!(moved.len(), list.splices.len());
+                assert_matches_reference(&mut rng, &next, &next_rows);
+                assert_matches_reference(&mut rng, &store, &rows);
+                store = next;
+                rows = next_rows;
+            }
+        }
+    }
 
     /// The `imbl` instance of the splice returns what the `Vec` instance returns, for every splice of every sequence up to six items: the statement the proofs ticket proves the `Vec` side of.
     #[test]
