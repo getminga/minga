@@ -139,6 +139,36 @@ class TlcSimulateTest(unittest.TestCase):
         entries = tlc_sim.exhaustive_entries("scroll", "Scroll", output, 1)
         self.assertEqual([(e["status"], e["violation"]) for e in entries], [("fail", "TLCError")])
 
+    def test_exhaustive_entries_report_the_config_running_at_the_time_limit(self) -> None:
+        output = (
+            "=== scroll: Scroll.cfg must pass\nPASS scroll/Scroll.cfg (12 s)\n"
+            "=== scroll: checks/wide.cfg must pass\nProgress(30) at 2026-12-18: 9,000,000 states generated\n"
+        )
+        entries = tlc_sim.exhaustive_entries("scroll", "Scroll", output, -15, timed_out=True)
+        self.assertEqual([(e["config"], e["status"], e["violation"]) for e in entries], [
+            ("specs/scroll/Scroll.cfg", "pass", None),
+            ("specs/scroll/checks/wide.cfg", "fail", "Timeout"),
+        ])
+
+    def test_exhaustive_run_stops_at_its_time_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            specs = Path(tmp)
+            (specs / "scroll").mkdir()
+            (specs / "scroll/Scroll.tla").write_text("")
+            (specs / "scroll/Scroll.cfg").write_text("")
+            original = tlc_sim.ROOT
+            fake_root = Path(tmp) / "root"
+            (fake_root / "scripts").mkdir(parents=True)
+            script = fake_root / "scripts/tlc"
+            script.write_text("#!/bin/sh\necho '=== scroll: checks/wide.cfg must pass'\nexec sleep 30\n")
+            script.chmod(0o755)
+            tlc_sim.ROOT = fake_root
+            try:
+                entries = tlc_sim.run_protocol_exhaustive("scroll", workers="1", seconds=1, specs_dir=specs)
+            finally:
+                tlc_sim.ROOT = original
+        self.assertEqual([(e["config"], e["violation"]) for e in entries], [("specs/scroll/checks/wide.cfg", "Timeout")])
+
     def test_exhaustive_entries_name_a_temporal_violation(self) -> None:
         output = "=== scroll: checks/live.cfg must pass\nError: Temporal properties were violated.\nFAIL scroll/checks/live.cfg (5 s)\n"
         entries = tlc_sim.exhaustive_entries("scroll", "Scroll", output, 1)

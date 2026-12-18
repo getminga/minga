@@ -67,7 +67,7 @@ jobs:
     name: Simulate ${{ matrix.model }}
     needs: discover
     runs-on: ubuntu-latest
-    # The slowest model's exhaustive check takes about 25 minutes on top of the simulation.
+    # The slowest model's exhaustive check takes about 25 minutes on top of the simulation. The exhaustive step stops itself at 40 minutes and reports the config still running as a Timeout issue, so this limit must exceed the simulation, the exhaustive limit and setup.
     timeout-minutes: 50
     strategy:
       fail-fast: false

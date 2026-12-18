@@ -347,12 +347,21 @@ def config_result(protocol: str, name: str, section: str) -> tuple[str, float | 
     return match.group(1).lower(), float(match.group(2))
 
 
-def exhaustive_entries(protocol: str, module: str, output: str, returncode: int) -> list[dict[str, Any]]:
-    """One report entry per config `scripts/tlc <protocol>` checked, plus one for a failure outside every config."""
+def exhaustive_entries(
+    protocol: str, module: str, output: str, returncode: int, timed_out: bool = False
+) -> list[dict[str, Any]]:
+    """One report entry per config `scripts/tlc <protocol>` checked, plus one for a failure outside every config.
+
+    When the run was stopped at its time limit, the config still running is reported as a Timeout.
+    """
     entries: list[dict[str, Any]] = []
-    for name, section in split_config_sections(output):
+    sections = split_config_sections(output)
+    for index, (name, section) in enumerate(sections):
         status, seconds = config_result(protocol, name, section)
         parsed = parse_tlc_output(section)
+        if timed_out and index == len(sections) - 1 and seconds is None and not parsed["violation"]:
+            parsed["violation"] = "Timeout"
+            parsed["counterexample"] = extract_counterexample(section)
         # Simulation strips temporal properties, but an exhaustive check keeps them, and TLC does not name the one it violated.
         if status == "fail" and parsed["violation"] == "TLCError" and TEMPORAL_RE.search(section):
             parsed["violation"] = "TemporalProperties"
@@ -370,7 +379,7 @@ def exhaustive_entries(protocol: str, module: str, output: str, returncode: int)
                 **parsed,
             }
         )
-    if returncode != 0 and not any(entry["status"] == "fail" for entry in entries):
+    if (timed_out or returncode != 0) and not any(entry["status"] == "fail" for entry in entries):
         # A stale PlusCal translation or a missing jar fails before any config runs.
         entries.append(
             {
@@ -381,7 +390,7 @@ def exhaustive_entries(protocol: str, module: str, output: str, returncode: int)
                 "status": "fail",
                 "duration_seconds": None,
                 **parse_tlc_output(""),
-                "violation": f"ExitCode{returncode}",
+                "violation": "Timeout" if timed_out else f"ExitCode{returncode}",
                 "counterexample": extract_counterexample(output),
             }
         )
@@ -391,15 +400,17 @@ def exhaustive_entries(protocol: str, module: str, output: str, returncode: int)
 def run_protocol_exhaustive(
     protocol: str,
     workers: str,
+    seconds: int,
     log_dir: Path | None = None,
     specs_dir: Path = SPECS_DIR,
 ) -> list[dict[str, Any]]:
+    """Runs `scripts/tlc <protocol>` for at most `seconds`, so a model that outgrows the nightly job is reported rather than killed with it."""
     protocol_dir = specs_dir / protocol
     if not protocol_dir.is_dir():
         raise RuntimeError(f"no model at {protocol_dir}")
     module = resolve_main_module(protocol_dir)
     env = dict(os.environ, TLC_WORKERS=str(workers))
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         [str(ROOT / "scripts/tlc"), protocol],
         cwd=ROOT,
         env=env,
@@ -408,11 +419,21 @@ def run_protocol_exhaustive(
         text=True,
         encoding="utf-8",
         errors="replace",
+        start_new_session=True,
     )
+    timed_out = False
+    try:
+        output, _ = proc.communicate(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        terminate_process_group(proc)
+        # After a timeout, communicate() returns everything the process wrote, including what exc.stdout already holds.
+        output, _ = proc.communicate()
+        output = output or ""
     if log_dir is not None:
         log_dir.mkdir(parents=True, exist_ok=True)
-        (log_dir / f"{protocol}-exhaustive.log").write_text(proc.stdout, encoding="utf-8")
-    return exhaustive_entries(protocol, module, proc.stdout, proc.returncode)
+        (log_dir / f"{protocol}-exhaustive.log").write_text(output, encoding="utf-8")
+    return exhaustive_entries(protocol, module, output, proc.returncode, timed_out)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -430,6 +451,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--exhaustive",
         action="store_true",
         help="Check the main config and every checks/ slice exhaustively with scripts/tlc instead of simulating",
+    )
+    parser.add_argument(
+        "--exhaustive-seconds",
+        type=int,
+        default=2400,
+        help="Wall-clock seconds per protocol for --exhaustive before the config still running is reported as a Timeout (default: 2400)",
     )
     return parser
 
@@ -461,7 +488,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.exhaustive:
         for protocol in protocols:
             print(f"=== exhaustive {protocol}", flush=True)
-            for entry in run_protocol_exhaustive(protocol, workers=args.workers, log_dir=log_dir):
+            for entry in run_protocol_exhaustive(
+                protocol, workers=args.workers, seconds=args.exhaustive_seconds, log_dir=log_dir
+            ):
                 results.append(entry)
                 label = entry["config"].removeprefix(f"specs/{protocol}/")
                 if entry["status"] == "pass":
