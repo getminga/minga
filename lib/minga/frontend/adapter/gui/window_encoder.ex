@@ -1186,7 +1186,7 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
     |> Writer.uint32(:horizontal_pan_ack, presentation.horizontal_pan_ack)
     |> Writer.uint16(:horizontal_pan_limit, presentation.horizontal_pan_limit)
     |> Writer.uint32(:scroll_ack, presentation.scroll_ack)
-    |> Writer.uint32(:authoritative_scroll_seq, presentation.authoritative_scroll_seq)
+    |> Writer.uint64(:authoritative_scroll_seq, presentation.authoritative_scroll_seq)
     |> Writer.uint32(:fold_generation, presentation.fold_generation)
     |> Writer.uint64(:buffer_sequence, presentation.buffer_sequence)
     |> Writer.finish()

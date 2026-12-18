@@ -48,6 +48,7 @@ pub fn rules() -> String {
     css.push_str(&window_frame());
     css.push_str(&modeline());
     css.push_str(&shell());
+    css.push_str(&notifications());
     css.push_str(&which_key());
     css.push_str(&minibuffer());
     css.push_str(&picker());
@@ -57,6 +58,7 @@ pub fn rules() -> String {
     css.push_str(&agent_wave4c());
     css.push_str(&tasks_drawer());
     css.push_str(&output_drawer());
+    css.push_str(&install_output_drawer());
     css.push_str(&task_review());
     css.push_str(&pane_header());
     css.push_str(&act_menu());
@@ -87,6 +89,77 @@ image {{ -gtk-icon-size: 16px; }}
 box, grid, overlay, scrolledwindow, viewport {{ background-color: transparent; }}
 /* GTK marks every ancestor of the focus widget focus-visible too, so only the widget that has focus draws the ring. */
 *:focus:focus-visible {{ outline: 2px solid @minga_focus; outline-offset: -2px; }}
+"
+    )
+}
+
+fn notifications() -> String {
+    let (lg, md, sm, xs, hairline) = (
+        spacing::LG,
+        spacing::MD,
+        spacing::SM,
+        spacing::XS,
+        spacing::HAIRLINE,
+    );
+    let (card_radius, action_radius) = (radius::LG, radius::SM);
+    // The error card's button chips are 24 pt tall (docs/design/anatomy.md, "Error card").
+    let chip_height = 24;
+    format!(
+        "
+.minga-notification {{
+  padding: {lg}px;
+  color: @minga_text;
+  background: @minga_surface_raised;
+  border: 1px solid alpha(currentColor, 0.58);
+  border-radius: {card_radius}px;
+}}
+@keyframes minga-notification-fade {{
+  from {{ opacity: 0; }}
+  to {{ opacity: 1; }}
+}}
+.minga-notification-enter {{ animation: minga-notification-fade 160ms ease-out; }}
+.minga-notification:hover.minga-notification-opens-messages {{
+  background: mix(@minga_surface_raised, @minga_text, 0.06);
+}}
+.minga-notification:backdrop {{ border-color: alpha(currentColor, 0.35); }}
+.minga-notification-error {{ color: @minga_failure; }}
+.minga-notification-warning {{ color: @minga_warning; }}
+.minga-notification-success {{ color: @minga_done; }}
+.minga-notification-progress {{ color: @minga_focus; }}
+.minga-notification-info {{ color: @minga_text_muted; }}
+.minga-notification-content {{ color: @minga_text; }}
+.minga-notification-title {{ font-weight: 600; }}
+.minga-notification-close {{ padding: {hairline}px {xs}px; color: @minga_text_muted; }}
+button.minga-notification-action {{
+  padding: {hairline}px {md}px;
+  border-radius: {action_radius}px;
+  color: @minga_focus;
+  background: alpha(@minga_focus, 0.14);
+}}
+button.minga-notification-action:hover {{ background: alpha(@minga_focus, 0.24); }}
+.minga-notification-reason {{ color: @minga_text_muted; }}
+separator.minga-notification-rule {{ margin: 0 -{lg}px; background: @minga_border; min-height: 1px; }}
+button.minga-notification-chip {{
+  min-height: {chip_height}px;
+  padding: 0 {sm}px;
+  border-radius: {action_radius}px;
+  background: alpha(@minga_focus, 0.14);
+}}
+button.minga-notification-chip:hover {{ background: alpha(@minga_focus, 0.24); }}
+.minga-notification-chip-label {{ color: @minga_focus; font-weight: 500; }}
+.minga-notification-keycap {{
+  padding: 0 {xs}px;
+  border-radius: {action_radius}px;
+  background: @minga_surface_bar;
+  color: @minga_text_muted;
+}}
+button.minga-notification-more {{
+  padding: {xs}px {md}px;
+  border: 1px solid @minga_border;
+  border-radius: {card_radius}px;
+  background: @minga_surface_raised;
+}}
+button.minga-notification-more:hover {{ background: mix(@minga_surface_raised, @minga_text, 0.08); }}
 "
     )
 }
@@ -2753,6 +2826,71 @@ button.minga-output-trace:hover {{ background-color: @minga_surface; }}
     )
 }
 
+/// Show output for one extension install (`InstallOutputDrawerView.swift`, `Batch12_errors_extension_install_failed`).
+fn install_output_drawer() -> String {
+    use metrics::list_drawer as drawer;
+
+    let (pixel, xl) = (spacing::PIXEL, spacing::XL);
+    let (body, emphasis) = (TypeStep::Body.px(), TypeStep::Emphasis.px());
+    format!(
+        "
+.minga-install-output-drawer {{ background-color: @minga_surface; box-shadow: inset 0 {pixel}px @minga_border; }}
+.minga-install-output-focused {{ box-shadow: inset 0 {pixel}px @minga_focus; }}
+.minga-install-output-header {{
+  min-height: {header_height}px;
+  padding: 0 {xl}px;
+  background-color: alpha(@minga_text, {header_fill});
+}}
+.minga-install-output-title {{ font-size: {emphasis}px; font-weight: 600; }}
+.minga-install-output-state {{ font-size: {body}px; color: @minga_text_muted; }}
+.minga-install-output-list {{ padding: {pixel}px 0; }}
+button.minga-install-output-line {{
+  min-height: {mono_pitch}px;
+  padding: 0 {xl}px;
+  border-radius: 0;
+  background-color: transparent;
+}}
+button.minga-install-output-line:hover {{ background-color: alpha(@minga_text, {row_fill}); }}
+.minga-install-output-text {{ font-family: monospace; font-size: {body}px; }}
+button.minga-install-output-line.minga-install-output-cursor {{
+  background-color: alpha(@minga_surface_raised, {selected_fill});
+}}
+button.minga-install-output-line.minga-install-output-failing {{
+  background-color: alpha(@minga_failure, {tint_fill});
+  box-shadow: inset {edge}px 0 @minga_failure;
+}}
+.minga-install-output-hints {{
+  min-height: {row_height}px;
+  padding: 0 {xl}px;
+  box-shadow: inset 0 {pixel}px alpha(@minga_text_muted, 0.2);
+}}
+.minga-install-output-footer {{ font-size: {body}px; color: @minga_text_muted; }}
+button.minga-install-output-pill {{
+  min-height: {pill_height}px;
+  padding: 0 {pill_side}px;
+  border-radius: {pill_radius}px;
+  font-size: {body}px;
+  color: @minga_text_muted;
+  background-color: transparent;
+}}
+button.minga-install-output-pill:hover {{ background-color: alpha(@minga_text, {chip_fill}); }}
+.minga-install-output-key {{ font-family: monospace; font-weight: 600; color: @minga_focus; }}
+",
+        header_height = drawer::HEADER_HEIGHT_PX,
+        header_fill = drawer::FILL_HEADER,
+        mono_pitch = drawer::MONO_LINE_HEIGHT_PX,
+        row_height = drawer::ROW_HEIGHT_PX,
+        row_fill = drawer::FILL_ROW,
+        selected_fill = drawer::FILL_SELECTED,
+        tint_fill = drawer::FILL_TINT,
+        edge = drawer::SELECTION_EDGE_WIDTH_PX,
+        pill_height = drawer::PILL_HEIGHT_PX,
+        pill_side = drawer::PILL_SIDE_PX,
+        pill_radius = radius::XL,
+        chip_fill = drawer::FILL_CHIP,
+    )
+}
+
 /// Act menu overlay (`ActMenuOverlay.swift`, `ActMenu_DirectionA.dc.html`, `Mouse_ActMenu.dc.html`).
 fn act_menu() -> String {
     let pixel = spacing::PIXEL;
@@ -3236,6 +3374,10 @@ mod tests {
         let rules = rules();
         let defined: Vec<String> = ColorRole::ALL.iter().map(|r| colour_name(*r)).collect();
         for word in rules.split('@').skip(1) {
+            // A keyframe at-rule declares an animation, not a named colour.
+            if word.starts_with("keyframes ") {
+                continue;
+            }
             let name: String = word
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')

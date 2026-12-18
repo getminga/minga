@@ -1,6 +1,6 @@
 //! The fallback a surface shows while the Linux app does not draw it.
 //!
-//! No board draws a missing surface, so the fallback is the design's empty-state anatomy (`docs/design/surfaces.md`, "Empty states and notices with actions"; `docs/design/anatomy.md`, "Empty state"): what happened as a title in the emphasis step, semibold, then one muted line saying why, left-aligned in a raised panel with the panel inset. It has no actions: every key still goes to the BEAM, which still runs the surface, so the keyboard path keeps working. The modeline's fallback is the same two facts on one line of the modeline bar, which the window always shows.
+//! No board draws a missing surface, so the fallback uses the design's empty-state anatomy (`docs/design/surfaces.md`, "Empty states and notices with actions"). Keys still go to the BEAM, and a popup can add a close button when the protocol gives it a dismiss action. The modeline's fallback is a single line.
 //!
 //! It is shown exactly while the BEAM says the surface is open, never blank and never left behind after it closes.
 
@@ -20,6 +20,14 @@ pub struct Fallback {
 impl Fallback {
     /// The empty-state card for a surface that opens over the editor.
     pub fn card(kind: SurfaceKind) -> Fallback {
+        Self::popup_card(kind, WHY, None)
+    }
+
+    pub(super) fn popup_card(
+        kind: SurfaceKind,
+        why: &str,
+        close: Option<&gtk::Button>,
+    ) -> Fallback {
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .css_classes(["minga-fallback"])
@@ -31,16 +39,27 @@ impl Fallback {
             .wrap(true)
             .css_classes(["minga-fallback-title"])
             .build();
-        let why = gtk::Label::builder()
-            .label(WHY)
+        let detail = gtk::Label::builder()
+            .label(why)
             .xalign(0.0)
             .wrap(true)
             .css_classes(["minga-fallback-why"])
             .build();
-        root.append(&heading);
-        root.append(&why);
+        if let Some(close) = close {
+            let header = gtk::Box::new(
+                gtk::Orientation::Horizontal,
+                crate::style::metrics::spacing::MD as i32,
+            );
+            heading.set_hexpand(true);
+            header.append(&heading);
+            header.append(close);
+            root.append(&header);
+        } else {
+            root.append(&heading);
+        }
+        root.append(&detail);
         root.update_property(&[gtk::accessible::Property::Label(&format!(
-            "{} {WHY}",
+            "{} {why}",
             title(kind)
         ))]);
         Fallback { root }

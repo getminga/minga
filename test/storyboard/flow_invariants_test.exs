@@ -247,6 +247,13 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
        }),
        do: Enum.any?(rows, &(&1.actions != []))
 
+  # Show output offers its keys in its footer: r retry after a failure, and q close.
+  defp drawer_offers_action?(%Model{
+         ui: %{install_output_drawer: %{offer: offer, focused?: true, hints: [_ | _]}}
+       })
+       when offer > 0,
+       do: true
+
   defp drawer_offers_action?(%Model{}), do: false
 
   defp peek_offers_action?(%Model{

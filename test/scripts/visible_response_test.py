@@ -1,16 +1,136 @@
 """Offline checks for bench/visible_response.py. No macOS window or live input required."""
 
+import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bench"))
 import visible_response as runner
 import visible_response_report as response
+import compare_response as comparison
+import gtk_response
+
+
+class PairedResponseTest(unittest.TestCase):
+    def test_redirected_cargo_build_uses_its_executable_despite_a_stale_default(self):
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Path(folder).resolve()
+            stale = workspace / "target/release/minga-gtk"
+            stale.parent.mkdir(parents=True)
+            stale.write_bytes(b"older renderer")
+            (workspace / "Cargo.toml").write_text(
+                '[package]\nname = "minga-gtk"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[features]\nvisible-response = []\n')
+            (workspace / "src").mkdir()
+            (workspace / "src/main.rs").write_text('fn main() { println!("current renderer"); }\n')
+            subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=workspace, check=True)
+            target = workspace / "redirected"
+            host = subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
+            with patch.dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_BUILD_TARGET=host):
+                app, digest = gtk_response.build_renderer(workspace)
+            self.assertEqual(app, target / host / "release/minga-gtk")
+            self.assertEqual(subprocess.check_output([app], text=True), "current renderer\n")
+            self.assertEqual(digest, hashlib.sha256(app.read_bytes()).hexdigest())
+
+    def test_matching_checkout_cannot_cover_a_different_renderer_or_viewport(self):
+        mac = dict(checkout="a", rendererBuild=dict(commit="a"), smoke=False, build="Release")
+        with self.assertRaisesRegex(ValueError, "revision"):
+            comparison.check_pair(mac, dict(mac, rendererBuild=dict(commit="b")))
+        window = dict(rows=30, cols=106)
+        with self.assertRaisesRegex(ValueError, "cols"):
+            comparison.check_windows(window, dict(window, cols=104))
+
+    def test_a_paint_and_the_next_clocks_feedback_cannot_close_a_snapshot(self):
+        events = [dict(kind="snapshot", clock=9, t=1), dict(kind="paint", clock=9, t=1.01),
+                  dict(kind="timing", clock=9, complete=False, presentation_us=1011000),
+                  dict(kind="timing", clock=10, complete=True, presentation_us=1012000)]
+        draw, = comparison.gtk_attempts(events)
+        self.assertEqual(draw["paint"], 1.01)
+        self.assertIsNone(draw["displayed"])
+
+    def test_a_later_drawable_does_not_erase_stale_state_at_the_first_attempt(self):
+        commits = [dict(id=(2, 9), t=1.001, input=4)]
+        draws = [dict(id=(1, 9), t=1.004, row=0, col=0),
+                 dict(id=(2, 9), t=1.020, row=1, col=0, displayed=1.032)]
+        sample = comparison.link(1, 4, {"cursor": [1, 0]}, commits, draws, False)
+        self.assertTrue(sample["stale"])
+        self.assertEqual(sample["commit_draw"], 3)
+        self.assertEqual(sample["input_feedback"], 32)
+
+    def test_a_mac_echo_does_not_prove_text_selection_or_cursor_shape_at_draw(self):
+        commits = [dict(id=(2, 9), t=1.001, input=4)]
+        draws = [dict(id=(2, 9), t=1.004, row=2, col=40, mode="VISUAL", displayed=1.016)]
+        for target in ({"range": [2, 4, 40]}, {"lines": [0, 1]}, {"inserted_prefix": "x000 one two"},
+                       {"cursor": [2, 40], "selection": [], "row_text": True}, {"beam": True}):
+            with self.subTest(target=target):
+                seq = None if "range" in target else 4
+                result = comparison.link(1, seq, target, commits, draws, False)
+                self.assertEqual(result["chosen_fields"]["cursor"], [2, 40])
+                self.assertEqual(result["commit_draw"], 3)
+                self.assertNotIn("input_draw", result)
+                self.assertNotIn("input_feedback", result)
+                self.assertNotIn("matching_frame", result)
+
+    def test_translucent_drawer_is_neither_opaque_nor_dismissed(self):
+        closed = np.full((6, 6, 3), [48, 52, 70])
+        faded = np.full_like(closed, [81, 87, 109])
+        opened = np.full_like(closed, [198, 208, 245])
+        self.assertEqual(comparison.drawer_pixels(faded, closed, True), "unsettled")
+        self.assertEqual(comparison.drawer_pixels(faded, closed, False), "unsettled")
+        self.assertEqual(comparison.drawer_pixels(opened, closed, True), "verified")
+        self.assertEqual(comparison.drawer_pixels(closed, closed, False), "verified")
+
+    def test_mapped_without_final_pixels_cannot_verify_opening(self):
+        plan = [dict(case="open", run=0)]
+        events = [dict(kind="input", action=0, step=0, t=1), dict(kind="paint", drawer=True, t=1.35, clock=6)]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "numbered"
+            path.mkdir()
+            (path / "events.json").write_text(json.dumps(events))
+            rows, period, _ = comparison.records(path, plan, dict(refresh_mHz=60000), True)
+            result = comparison.summarize(rows, period)
+            self.assertEqual(result["mapped"], {"matched": 1})
+            self.assertEqual(result["final"], {"unsupported": 1})
+
+    def test_cadence_uses_dispatch_not_planned_delay_or_press_and_release(self):
+        plan = [dict(case="drag", run=1, steps=2, intervalMs=10,
+                     **{"from": dict(row=2, col=4), "to": dict(row=2, col=8)})]
+        events = [dict(kind="input", action=0, step=i, t=t) for i, t in enumerate((1, 1.005, 1.017, 1.035))]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "numbered"
+            path.mkdir()
+            (path / "events.json").write_text(json.dumps(events))
+            rows, period, _ = comparison.records(path, plan, dict(refresh_mHz=60000), True)
+            self.assertEqual(comparison.summarize(rows, period)["dispatch_interval"]["ms"]["median"], 12)
+
+    def test_skipped_commit_counts_as_coalesced_not_stale_or_visible(self):
+        commits = [dict(id=(2, 9), t=1.001, input=4), dict(id=(2, 10), t=1.002, input=5)]
+        draws = [dict(id=(2, 10), t=1.004, row=2, col=0, displayed=1.016)]
+        sample = comparison.link(1, 4, {"cursor": [1, 0]}, commits, draws, False)
+        self.assertTrue(sample["coalesced"])
+        self.assertFalse(sample["stale"])
+        self.assertNotIn("input_feedback", sample)
+
+    def test_scroll_preview_is_not_the_commit_or_a_key_echo(self):
+        draws = [dict(id=(3, 1), t=1.001, state=dict(top=0), offset=1.04, paint=1.002),
+                 dict(id=(3, 2), t=1.008, state=dict(top=1), offset=.04, paint=1.01)]
+        commits = [dict(id=(3, 2), t=1.004, state=dict(top=1), input=77)]
+        sample = comparison.link(1, None, {"top": 1}, commits, draws, True)
+        self.assertEqual(sample["preview_to_commit"], 3)
+        self.assertEqual(sample["commit_draw"], 4)
+        self.assertEqual(sample["matching_frame"], (3, 1))
+
+    def test_drag_requires_both_selection_edges_not_just_the_caret(self):
+        draw = dict(state=dict(cursor=[2, 40], selection=["Char", 2, 6, 2, 41]))
+        self.assertFalse(comparison.gtk_match(draw, {"range": [2, 4, 40]}))
 
 
 class VisibleResponseTest(unittest.TestCase):

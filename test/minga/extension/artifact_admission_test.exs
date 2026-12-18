@@ -207,6 +207,25 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
     assert :error = ArtifactAdmission.source_modules(new_source, server: admission)
   end
 
+  test "a sealed generation still admits a source reserved for a background install, once", %{
+    admission: admission
+  } do
+    reserved = {:extension, unique_name(:installing_after_seal)}
+    other = {:extension, unique_name(:declared_after_seal)}
+    module = unique_module("InstallingAfterSeal")
+
+    assert :ok = ArtifactAdmission.seal(server: admission, reserve: [reserved])
+
+    assert {:ok, %{acquired?: true} = acquired} =
+             claim(admission, reserved, [module], "installed-later")
+
+    assert :ok = ArtifactAdmission.commit_attempt(acquired, server: admission)
+    assert {:ok, [^module]} = ArtifactAdmission.source_modules(reserved, server: admission)
+
+    assert {:error, {:generation_sealed, ^other}} =
+             claim(admission, other, [unique_module("DeclaredAfterSeal")], "other")
+  end
+
   test "commit reports admission unavailability for acquired and idempotent claims", %{
     admission: admission
   } do

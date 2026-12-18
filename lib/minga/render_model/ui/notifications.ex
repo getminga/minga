@@ -9,7 +9,11 @@ defmodule Minga.RenderModel.UI.Notifications do
           key: String.t()
         }
 
+  @typedoc "`:chips` draws the actions as button chips with short keys and no Messages button (docs/design/anatomy.md, \"Error card\")."
+  @type style :: :standard | :chips
+
   @type notification_item :: %{
+          optional(:style) => style(),
           id: String.t(),
           level: level(),
           title: String.t(),

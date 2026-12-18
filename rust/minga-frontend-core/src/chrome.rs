@@ -16,24 +16,32 @@ pub use minga_model::{MAX_FRAME_COMMANDS, MAX_STAGING_BYTES, MAX_WINDOW_ROWS};
 use minga_wire::Command;
 use minga_wire::generated::enums::{AgentQueueAction, FrameRejectionReason};
 use minga_wire::generated::messages::{
-    GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiFocusOwner, GuiGutter, GuiGutterWindow,
-    GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery, GuiSearchState,
-    GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel,
-    GutterEntry, KeyHint, PaneFileIcon, PaneFileIdentity, PaneReviewSource, PickerItem, PickerKey,
-    Rect,
+    GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion, GuiFocusOwner, GuiGutter,
+    GuiGutterWindow, GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery,
+    GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
+    GuiWhichKeyPanel, GutterEntry, KeyHint, NotificationCard, PaneFileIcon, PaneFileIdentity,
+    PaneReviewSource, PickerItem, PickerKey, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
 use minga_wire::hand::gui_agent_chat::AgentChatSection;
 use minga_wire::hand::gui_agent_help::GuiAgentHelp;
+use minga_wire::hand::gui_file_tree::TreeState;
+use minga_wire::hand::gui_file_tree_selection::GuiFileTreeSelection;
+use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
+use minga_wire::hand::gui_hover_action::{GuiHoverAction, HoverOffer};
+use minga_wire::hand::gui_hover_popup::{GuiHoverPopup, HoverPopup};
 use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
 use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine};
 use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
+use minga_wire::hand::gui_sidebars::GuiSidebars;
+use minga_wire::hand::gui_signature_help::{GuiSignatureHelp, SignatureHelp};
 use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
 use minga_wire::hand::gui_status_bar::GuiStatusBar;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
+use minga_wire::hand::rich_lines::{self, Line, SegmentStyle};
 use minga_wire::hand::set_font::SetFont;
 use minga_wire::hand::window_rows::WindowSections;
 
@@ -43,8 +51,14 @@ use crate::gutter::{GutterLayout, LineNumberStyle};
 use crate::keys::CommitOwner;
 use crate::surface::SurfaceKind;
 
+mod install_output_drawer;
 mod output_drawer;
+pub use install_output_drawer::InstallOutputDrawer;
 pub use output_drawer::OutputDrawer;
+mod sidebar;
+
+pub use sidebar::{FileTreeChrome, GitStatusChrome, ObservatoryChrome};
+use sidebar::{check_file_tree, check_observatory, check_sidebars};
 
 const INVALID_ROWS: FrameRejectionReason = FrameRejectionReason::InvalidRetainedRows;
 
@@ -94,6 +108,31 @@ pub struct PickerChrome {
     pub selected_item_id: u32,
 }
 
+/// The committed completion popup, with the selection merged into it since its `gui_completion` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompletionChrome {
+    /// The command as sent, its `selected_item_id` replaced by a selection merged since.
+    pub completion: GuiCompletion,
+    /// The documentation of the selected item, from the last selection merged; empty until one is.
+    pub documentation: Vec<Line>,
+}
+
+/// A `gui_completion_selection` as sent, its documentation decoded.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompletionSelection {
+    pub generation: u32,
+    pub selected_item_id: Vec<u8>,
+    pub documentation: Vec<Line>,
+}
+
+/// The visible hover popup and the footer offer merged into it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HoverChrome {
+    pub popup: HoverPopup,
+    /// The offer of the last `gui_hover_action` that named one, or `None` once one cleared it or before any did.
+    pub offer: Option<HoverOffer>,
+}
+
 /// The chrome a published frame left.
 #[derive(Clone, Debug, Default)]
 pub struct Chrome {
@@ -106,6 +145,7 @@ pub struct Chrome {
     search_state: Option<Arc<GuiSearchState>>,
     /// Which surfaces the BEAM last said are open.
     open: BTreeMap<SurfaceKind, bool>,
+    notifications: Arc<[NotificationCard]>,
     extension_overlay_open: bool,
     extension_panel_open: bool,
     which_key: Option<Arc<WhichKeyPanel>>,
@@ -120,6 +160,7 @@ pub struct Chrome {
     last_input_seq: u32,
     tasks_drawer: Option<Arc<GuiTasksDrawer>>,
     output_drawer: Option<Arc<OutputDrawer>>,
+    install_output_drawer: Option<Arc<InstallOutputDrawer>>,
     surface_layout: Option<Arc<GuiSurfaceLayout>>,
     agent_queue: Option<Arc<GuiAgentQueue>>,
     agent_help: Option<Arc<GuiAgentHelp>>,
@@ -130,6 +171,20 @@ pub struct Chrome {
     agent_pane_target: Option<GuiAgentChatPaneTarget>,
     split_separators: Option<Arc<GuiSplitSeparators>>,
     act_menu: Option<Arc<GuiActMenu>>,
+    completion: Option<Arc<CompletionChrome>>,
+    /// Identifies the `gui_completion` command `completion` came from: a selection merged into it keeps it, a new completion command replaces it.
+    completion_command: Option<Arc<()>>,
+    /// The `gui_completion_selection` the BEAM sent since the last completion command, whether or not it landed.
+    completion_selection: Option<Arc<CompletionSelection>>,
+    hover: Option<Arc<HoverChrome>>,
+    signature_help: Option<Arc<SignatureHelp>>,
+    float_popup: Option<Arc<FloatPopup>>,
+    file_tree: Option<Arc<FileTreeChrome>>,
+    /// The `gui_file_tree_selection` the BEAM sent since the last file tree command, whether or not it landed.
+    file_tree_selection: Option<Arc<GuiFileTreeSelection>>,
+    git_status: Option<Arc<GitStatusChrome>>,
+    sidebars: Option<Arc<GuiSidebars>>,
+    observatory: Option<Arc<ObservatoryChrome>>,
 }
 
 /// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
@@ -254,6 +309,119 @@ impl Chrome {
         )
     }
 
+    /// Whether `self` and `other` hold the completion of the very same `gui_completion` command. A selection merged into it since does not make it a new command.
+    pub fn same_completion_command(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.completion_command.as_ref(),
+            other.completion_command.as_ref(),
+        )
+    }
+
+    /// Whether `self` and `other` hold the very `gui_completion_selection` one frame sent.
+    pub fn same_completion_selection_command(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.completion_selection.as_ref(),
+            other.completion_selection.as_ref(),
+        )
+    }
+
+    /// Whether `self` and `other` hold the very hover one frame committed, its offer included: a frame that sends the popup or its action again holds a new one.
+    pub fn same_hover_command(&self, other: &Chrome) -> bool {
+        same_arc(self.hover.as_ref(), other.hover.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very signature help one frame committed.
+    pub fn same_signature_help_command(&self, other: &Chrome) -> bool {
+        same_arc(self.signature_help.as_ref(), other.signature_help.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very float popup one frame committed.
+    pub fn same_float_popup_command(&self, other: &Chrome) -> bool {
+        same_arc(self.float_popup.as_ref(), other.float_popup.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the file tree of the very same `gui_file_tree` command. A selection merged into it since does not make it a new command.
+    pub fn same_file_tree_command(&self, other: &Chrome) -> bool {
+        match (self.file_tree.as_deref(), other.file_tree.as_deref()) {
+            (Some(a), Some(b)) => Arc::ptr_eq(&a.tree, &b.tree),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether `self` and `other` hold the very `gui_file_tree_selection` one frame sent.
+    pub fn same_file_tree_selection_command(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.file_tree_selection.as_ref(),
+            other.file_tree_selection.as_ref(),
+        )
+    }
+
+    /// Whether `self` and `other` hold the very git status one frame committed.
+    pub fn same_git_status_command(&self, other: &Chrome) -> bool {
+        same_arc(self.git_status.as_ref(), other.git_status.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very sidebar host one frame committed.
+    pub fn same_sidebars_command(&self, other: &Chrome) -> bool {
+        same_arc(self.sidebars.as_ref(), other.sidebars.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very Observatory one frame committed.
+    pub fn same_observatory_command(&self, other: &Chrome) -> bool {
+        same_arc(self.observatory.as_ref(), other.observatory.as_ref())
+    }
+
+    /// The last file tree command, hidden or not, with the selections merged into it since.
+    pub fn file_tree(&self) -> Option<&FileTreeChrome> {
+        self.file_tree.as_deref()
+    }
+
+    /// The `gui_file_tree_selection` sent since the last file tree command, as sent.
+    pub fn file_tree_selection(&self) -> Option<&GuiFileTreeSelection> {
+        self.file_tree_selection.as_deref()
+    }
+
+    /// The last git status command, which hides the panel when its `panel_id` is 0.
+    pub fn git_status(&self) -> Option<&GitStatusChrome> {
+        self.git_status.as_deref()
+    }
+
+    /// The last sidebar host command.
+    pub fn sidebars(&self) -> Option<&GuiSidebars> {
+        self.sidebars.as_deref()
+    }
+
+    /// The visible Observatory.
+    pub fn observatory(&self) -> Option<&ObservatoryChrome> {
+        self.observatory.as_deref()
+    }
+
+    /// The open completion, with the selection merged into it since its command.
+    pub fn completion(&self) -> Option<&CompletionChrome> {
+        self.completion.as_deref()
+    }
+
+    /// The `gui_completion_selection` sent since the last completion command, as sent.
+    pub fn completion_selection(&self) -> Option<&CompletionSelection> {
+        self.completion_selection.as_deref()
+    }
+
+    /// The visible hover popup and its offer.
+    pub fn hover(&self) -> Option<&HoverChrome> {
+        self.hover.as_deref()
+    }
+
+    /// The visible signature help.
+    pub fn signature_help(&self) -> Option<&SignatureHelp> {
+        self.signature_help.as_deref()
+    }
+
+    /// The visible float popup.
+    pub fn float_popup(&self) -> Option<&FloatPopup> {
+        self.float_popup.as_deref()
+    }
+
     pub fn cursor_animation(&self) -> Option<bool> {
         self.cursor_animation
     }
@@ -347,6 +515,11 @@ impl Chrome {
         self.output_drawer.as_ref()
     }
 
+    /// The committed Show output run for one extension install, shared until another drawer command.
+    pub fn install_output_drawer(&self) -> Option<&Arc<InstallOutputDrawer>> {
+        self.install_output_drawer.as_ref()
+    }
+
     pub fn surface_layout(&self) -> Option<&GuiSurfaceLayout> {
         self.surface_layout.as_deref()
     }
@@ -377,6 +550,11 @@ impl Chrome {
 
     pub fn act_menu(&self) -> Option<&GuiActMenu> {
         self.act_menu.as_deref()
+    }
+
+    /// The in-app notifications the BEAM committed, oldest first. Deltas without notifications keep the same snapshot.
+    pub fn notifications(&self) -> &Arc<[NotificationCard]> {
+        &self.notifications
     }
 
     /// Returns `(window_id, displayed_token)` when the subagent peek composer owns keyboard focus (`surface == 2`, `focused && editing`).
@@ -502,6 +680,9 @@ impl Chrome {
         }
         let mut effects = Vec::new();
         let mut gutters_seen = HashSet::new();
+        // The frame's last hover popup and last hover action pair once the frame is read, so their order in the frame does not decide what the popup shows.
+        let mut hover_popup: Option<&GuiHoverPopup> = None;
+        let mut hover_action: Option<&GuiHoverAction> = None;
         for command in frame.commands {
             match command {
                 Command::GuiGutter(gutter) => {
@@ -670,11 +851,29 @@ impl Chrome {
                         .open
                         .insert(SurfaceKind::OutputDrawer, chrome.output_drawer.is_some());
                 }
+                Command::GuiInstallOutputDrawer(drawer) => {
+                    chrome.install_output_drawer = InstallOutputDrawer::stage(
+                        chrome.install_output_drawer.as_deref(),
+                        drawer,
+                    )?
+                    .map(Arc::new);
+                    chrome.open.insert(
+                        SurfaceKind::InstallOutputDrawer,
+                        chrome.install_output_drawer.is_some(),
+                    );
+                }
                 Command::GuiActMenu(menu) => {
                     check_act_menu(menu)?;
                     let open = menu.visible != 0;
                     chrome.open.insert(SurfaceKind::ActMenu, open);
                     chrome.act_menu = open.then(|| Arc::new(menu.clone()));
+                }
+                Command::GuiNotifications(notifications) => {
+                    chrome.open.insert(
+                        SurfaceKind::Notifications,
+                        !notifications.notifications.is_empty(),
+                    );
+                    chrome.notifications = Arc::from(notifications.notifications.as_slice());
                 }
                 Command::GuiSurfaceLayout(layout) => {
                     chrome.surface_layout = Some(Arc::new(layout.clone()));
@@ -685,19 +884,16 @@ impl Chrome {
                     chrome.open.insert(SurfaceKind::AgentQueue, open);
                     chrome.agent_queue = open.then(|| Arc::new(queue.clone()));
                 }
-                Command::GuiAgentHelp(help) => {
-                    check_agent_help(help)?;
-                    match help {
-                        GuiAgentHelp::Hidden => {
-                            chrome.open.insert(SurfaceKind::AgentHelp, false);
-                            chrome.agent_help = None;
-                        }
-                        GuiAgentHelp::Visible(_) => {
-                            chrome.open.insert(SurfaceKind::AgentHelp, true);
-                            chrome.agent_help = Some(Arc::new(help.clone()));
-                        }
+                Command::GuiAgentHelp(help) => match help {
+                    GuiAgentHelp::Hidden => {
+                        chrome.open.insert(SurfaceKind::AgentHelp, false);
+                        chrome.agent_help = None;
                     }
-                }
+                    GuiAgentHelp::Visible(_) => {
+                        chrome.open.insert(SurfaceKind::AgentHelp, true);
+                        chrome.agent_help = Some(Arc::new(help.clone()));
+                    }
+                },
                 Command::GuiSubagentPeek(peek) => {
                     let open = !peek.panes.is_empty() || !peek.steps.is_empty();
                     chrome.open.insert(SurfaceKind::SubagentPeek, open);
@@ -782,6 +978,114 @@ impl Chrome {
                 Command::GuiSplitSeparators(separators) => {
                     chrome.split_separators = Some(Arc::new(separators.clone()));
                 }
+                Command::GuiCompletion(completion) => {
+                    let open = completion.visible != 0;
+                    chrome.open.insert(SurfaceKind::Completion, open);
+                    chrome.completion_selection = None;
+                    chrome.completion = open.then(|| {
+                        Arc::new(CompletionChrome {
+                            completion: completion.clone(),
+                            documentation: Vec::new(),
+                        })
+                    });
+                    chrome.completion_command = open.then(|| Arc::new(()));
+                }
+                Command::GuiCompletionSelection(selection) => {
+                    // The protocol requires UTF-8 for every text field, and the shell matches the id against item ids.
+                    if !is_utf8(&selection.selected_item_id) {
+                        return Err(FrameRejectionReason::DecodeFailure);
+                    }
+                    let documentation = if selection.documentation.is_empty() {
+                        Vec::new()
+                    } else {
+                        rich_lines::decode_lines(&selection.documentation)
+                            .map_err(|_| FrameRejectionReason::DecodeFailure)?
+                    };
+                    check_rich_lines(&documentation)?;
+                    let selection = CompletionSelection {
+                        generation: selection.generation,
+                        selected_item_id: selection.selected_item_id.clone(),
+                        documentation,
+                    };
+                    if let Some(current) = chrome.completion.as_deref()
+                        && current.completion.generation == selection.generation
+                        && current
+                            .completion
+                            .items
+                            .iter()
+                            .any(|item| item.id == selection.selected_item_id)
+                    {
+                        let mut merged = current.clone();
+                        merged.completion.selected_item_id = selection.selected_item_id.clone();
+                        merged.documentation = selection.documentation.clone();
+                        chrome.completion = Some(Arc::new(merged));
+                    }
+                    chrome.completion_selection = Some(Arc::new(selection));
+                }
+                Command::GuiHoverPopup(popup) => {
+                    if let GuiHoverPopup::Visible(visible) = popup {
+                        check_rich_lines(&visible.lines)?;
+                    }
+                    chrome.open.insert(
+                        SurfaceKind::Hover,
+                        matches!(popup, GuiHoverPopup::Visible(_)),
+                    );
+                    hover_popup = Some(popup);
+                }
+                // Every offer is accepted: an offer id of 0 is drawn as sent, since the BEAM refuses an activation for an offer it did not make, and flag bits the shell does not know are ignored.
+                Command::GuiHoverAction(action) => hover_action = Some(action),
+                Command::GuiSignatureHelp(help) => match help {
+                    GuiSignatureHelp::Hidden => {
+                        chrome.open.insert(SurfaceKind::SignatureHelp, false);
+                        chrome.signature_help = None;
+                    }
+                    GuiSignatureHelp::Visible(help) => {
+                        chrome.open.insert(SurfaceKind::SignatureHelp, true);
+                        chrome.signature_help = Some(Arc::new(help.clone()));
+                    }
+                },
+                Command::GuiFloatPopup(popup) => match popup {
+                    GuiFloatPopup::Hidden => {
+                        chrome.open.insert(SurfaceKind::FloatPopup, false);
+                        chrome.float_popup = None;
+                    }
+                    GuiFloatPopup::Visible(popup) => {
+                        chrome.open.insert(SurfaceKind::FloatPopup, true);
+                        chrome.float_popup = Some(Arc::new(popup.clone()));
+                    }
+                },
+                Command::GuiFileTree(tree) => {
+                    check_file_tree(tree)?;
+                    chrome
+                        .open
+                        .insert(SurfaceKind::FileTree, tree.tree_state != TreeState::Hidden);
+                    chrome.file_tree = Some(Arc::new(FileTreeChrome::new(tree)));
+                    chrome.file_tree_selection = None;
+                }
+                Command::GuiFileTreeSelection(selection) => {
+                    if let Some(merged) = chrome
+                        .file_tree
+                        .as_deref()
+                        .and_then(|tree| tree.merging(selection))
+                    {
+                        chrome.file_tree = Some(Arc::new(merged));
+                    }
+                    chrome.file_tree_selection = Some(Arc::new(selection.clone()));
+                }
+                Command::GuiGitStatus(status) => {
+                    chrome.git_status = Some(Arc::new(GitStatusChrome::new(status)));
+                }
+                Command::GuiSidebars(sidebars) => {
+                    check_sidebars(sidebars)?;
+                    if let Some((kind, Some(open))) = SurfaceKind::of(command) {
+                        chrome.open.insert(kind, open);
+                    }
+                    chrome.sidebars = Some(Arc::new(sidebars.clone()));
+                }
+                Command::GuiObservatory(observatory) => {
+                    check_observatory(observatory)?;
+                    chrome.observatory = ObservatoryChrome::new(observatory).map(Arc::new);
+                }
                 Command::GuiExtensionOverlay(overlay) => {
                     chrome.extension_overlay_open = !overlay.entries.is_empty();
                     chrome.open.insert(
@@ -807,6 +1111,7 @@ impl Chrome {
                 }
             }
         }
+        stage_hover(&mut chrome, hover_popup, hover_action);
         // Chrome for a window the model no longer holds goes with it.
         chrome
             .windows
@@ -879,8 +1184,8 @@ fn precheck_frame_limits(
 
 /// The largest `gui_focus_owner` responder: `3`, the inline edit field.
 const MAX_FOCUS_RESPONDER: u8 = 3;
-/// The largest `gui_focus_owner` surface the protocol names (`19`, quickfix).
-const MAX_FOCUS_SURFACE: u8 = 19;
+/// The largest `gui_focus_owner` surface the protocol names (`20`, Show output for an extension install).
+const MAX_FOCUS_SURFACE: u8 = 20;
 /// The first surface (`16`, the act menu) that only the editor view responder may own.
 const FIRST_EDITOR_VIEW_SURFACE: u8 = 16;
 /// The largest `gui_search_state` status: `3`, failed.
@@ -952,31 +1257,12 @@ fn check_status_bar(bar: &GuiStatusBar) -> Result<(), FrameRejectionReason> {
     }
 }
 
-/// Whether `bytes` are UTF-8, as every protocol text field must be (`docs/PROTOCOL.md`, "Text encoding").
+/// Whether `bytes` are UTF-8. The protocol requires UTF-8 of the sender (`docs/PROTOCOL.md`, "Text encoding"), but the core refuses a frame for it only where the frontend uses the text as an identity or sends it back to the BEAM, because a lossy decode would change what it names. Display text that is not UTF-8 is kept as sent, and the shell shows it with replacement characters.
 fn is_utf8(bytes: &[u8]) -> bool {
     std::str::from_utf8(bytes).is_ok()
 }
 
-/// Refuses agent help whose text is not UTF-8: a group title, a binding key or a description.
-fn check_agent_help(help: &GuiAgentHelp) -> Result<(), FrameRejectionReason> {
-    let GuiAgentHelp::Visible(groups) = help else {
-        return Ok(());
-    };
-    let text = groups.iter().all(|group| {
-        is_utf8(&group.title)
-            && group
-                .bindings
-                .iter()
-                .all(|binding| is_utf8(&binding.key) && is_utf8(&binding.description))
-    });
-    if text {
-        Ok(())
-    } else {
-        Err(FrameRejectionReason::DecodeFailure)
-    }
-}
-
-/// Refuses an agent queue the protocol does not name (`docs/GUI_PROTOCOL.md`, 0xAD): `visible` other than 0 or 1, and for a shown queue `focused` or a row's `send_now` other than 0 or 1, a hint whose action the vocabulary reserves for unknown, a row kind other than steering (0) or follow-up (1), a row whose id or revision is 0, or text that is not UTF-8 in the record id, the header, a hint or a row (its label, preview or an attachment). The shared empty state is held as sent, as every `empty_list` is.
+/// Refuses an agent queue the protocol does not name (`docs/GUI_PROTOCOL.md`, 0xAD): `visible` other than 0 or 1, and for a shown queue `focused` or a row's `send_now` other than 0 or 1, a hint whose action the vocabulary reserves for unknown, a row kind other than steering (0) or follow-up (1), a row whose id or revision is 0, or a record id that is not UTF-8, since queue actions echo it to the BEAM. The header, hint and row text is display text and is held as sent even when it is not UTF-8, as is the shared empty state, as every `empty_list` is.
 fn check_agent_queue(queue: &GuiAgentQueue) -> Result<(), FrameRejectionReason> {
     if queue.visible > 1 {
         return Err(FrameRejectionReason::DecodeFailure);
@@ -984,27 +1270,16 @@ fn check_agent_queue(queue: &GuiAgentQueue) -> Result<(), FrameRejectionReason> 
     if queue.visible == 0 {
         return Ok(());
     }
-    let rows_named = queue.pending.iter().chain(&queue.removed).all(|row| {
-        row.id != 0
-            && row.revision != 0
-            && row.kind <= 1
-            && row.send_now <= 1
-            && is_utf8(&row.label)
-            && is_utf8(&row.preview)
-            && row.attachments.iter().all(|a| is_utf8(&a.label))
-    });
-    let hints_named = queue.hints.iter().all(|hint| {
-        hint.action != AgentQueueAction::Unknown && is_utf8(&hint.key) && is_utf8(&hint.label)
-    });
-    let header_text = [
-        &queue.record_id,
-        &queue.title,
-        &queue.summary,
-        &queue.removed_note,
-    ]
-    .into_iter()
-    .all(|text| is_utf8(text));
-    if queue.focused <= 1 && rows_named && hints_named && header_text {
+    let rows_named = queue
+        .pending
+        .iter()
+        .chain(&queue.removed)
+        .all(|row| row.id != 0 && row.revision != 0 && row.kind <= 1 && row.send_now <= 1);
+    let hints_named = queue
+        .hints
+        .iter()
+        .all(|hint| hint.action != AgentQueueAction::Unknown);
+    if queue.focused <= 1 && rows_named && hints_named && is_utf8(&queue.record_id) {
         Ok(())
     } else {
         Err(FrameRejectionReason::DecodeFailure)
@@ -1049,6 +1324,54 @@ fn check_task_review_nodes(review: &GuiTaskReview) -> Result<(), FrameRejectionR
         }
     }
     Ok(())
+}
+
+/// Pairs the frame's last hover popup and last hover action (`docs/GUI_PROTOCOL.md`, 0x81 and 0x96). A visible popup keeps the offer the hover showed unless the frame's action replaces it; a hidden popup clears both; an action alone updates the open hover's offer and is ignored while none is open. A `NoOffer` action clears the offer.
+fn stage_hover(
+    chrome: &mut Chrome,
+    popup: Option<&GuiHoverPopup>,
+    action: Option<&GuiHoverAction>,
+) {
+    let offer = |current: Option<&HoverChrome>| match action {
+        Some(GuiHoverAction::Offer(offer)) => Some(offer.clone()),
+        Some(GuiHoverAction::NoOffer) => None,
+        None => current.and_then(|hover| hover.offer.clone()),
+    };
+    match popup {
+        Some(GuiHoverPopup::Hidden) => chrome.hover = None,
+        Some(GuiHoverPopup::Visible(popup)) => {
+            let offer = offer(chrome.hover.as_deref());
+            chrome.hover = Some(Arc::new(HoverChrome {
+                popup: popup.clone(),
+                offer,
+            }));
+        }
+        None if action.is_some() => {
+            if let Some(current) = chrome.hover.as_deref() {
+                let offer = offer(Some(current));
+                chrome.hover = Some(Arc::new(HoverChrome {
+                    popup: current.popup.clone(),
+                    offer,
+                }));
+            }
+        }
+        None => {}
+    }
+}
+
+/// The smallest documentation link id; `0` and `1` are the Open and Actions footer actions.
+const MIN_HOVER_LINK_ID: u16 = 2;
+
+/// Refuses documentation lines whose link names a footer action instead of a link (`docs/GUI_PROTOCOL.md`, 0x96: link ids start at 2).
+fn check_rich_lines(lines: &[Line]) -> Result<(), FrameRejectionReason> {
+    let footer_link = lines.iter().flat_map(|line| &line.segments).any(|segment| {
+        matches!(segment.style, SegmentStyle::Link { link_id, .. } if link_id < MIN_HOVER_LINK_ID)
+    });
+    if footer_link {
+        Err(FrameRejectionReason::DecodeFailure)
+    } else {
+        Ok(())
+    }
 }
 
 fn same_arc<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {

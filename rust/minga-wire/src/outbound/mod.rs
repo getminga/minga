@@ -179,6 +179,43 @@ mod tests {
         assert_eq!(error.opcode, opcodes::PASTE_EVENT);
     }
 
+    /// The install_output_drawer_action bytes match the `gui_action.install_output_drawer_action.*` fixtures in
+    /// `test/fixtures/protocol_golden/frontend_to_beam.json`. The golden test still lists those fixtures as not encoded
+    /// until the spec moves them, so this test proves the bytes meanwhile.
+    #[test]
+    fn install_output_drawer_actions_encode_to_the_documented_bytes() {
+        let cases = [
+            (
+                7,
+                InstallOutputDrawerCommand::Close,
+                "078700000000000000070000000000",
+            ),
+            (
+                7,
+                InstallOutputDrawerCommand::Retry,
+                "078700000000000000070100000000",
+            ),
+            (
+                7,
+                InstallOutputDrawerCommand::Select { line: 4 },
+                "078700000000000000070200000004",
+            ),
+            (
+                u64::MAX,
+                InstallOutputDrawerCommand::Select { line: u32::MAX },
+                "0787ffffffffffffffff02ffffffff",
+            ),
+        ];
+        for (offer, command, hex) in cases {
+            let mut out = Vec::new();
+            let action =
+                Outbound::GuiAction(GuiAction::InstallOutputDrawerAction { offer, command });
+            encode_outbound(&action, &mut out).unwrap();
+            let encoded: String = out.iter().map(|byte| format!("{byte:02x}")).collect();
+            assert_eq!(encoded, hex);
+        }
+    }
+
     #[test]
     fn a_failed_message_leaves_the_callers_buffer_as_it_was() {
         let mut out = vec![0xAA, 0xBB];

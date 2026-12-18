@@ -134,7 +134,12 @@ defmodule Minga.Services.Supervisor do
       ),
       StartupTimer.timed_child_spec(:svc_session_manager, MingaAgent.SessionManager),
       StartupTimer.timed_child_spec(:svc_reactive_diag, MingaAgent.ReactiveDiagnostics),
-      StartupTimer.timed_child_spec(:svc_remote_maintenance, Minga.Remote.Maintenance)
+      StartupTimer.timed_child_spec(:svc_remote_maintenance, Minga.Remote.Maintenance),
+      # Last, so a crash restarts only the installs: it installs the extensions the config loader left pending.
+      StartupTimer.timed_child_spec(
+        :svc_background_install,
+        Minga.Extension.BackgroundInstallSupervisor
+      )
     ]
 
     Supervisor.init(children, strategy: :rest_for_one)

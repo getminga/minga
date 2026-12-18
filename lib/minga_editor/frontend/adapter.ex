@@ -16,7 +16,8 @@ defmodule MingaEditor.Frontend.Adapter do
 
   Frontends receive pre-encoded binary commands via `send_commands/2`
   and deliver input events to subscribers as `{:minga_input, event}`
-  messages. The event types are defined in `MingaEditor.Frontend.Protocol`.
+  messages. Input events are defined in `MingaEditor.Frontend.Protocol`.
+  Accepted handshakes are reported as `{:ready, width, height, text_inset, origin}`.
   """
 
   @typedoc "Non-suspending frontend output admission result."
@@ -28,6 +29,9 @@ defmodule MingaEditor.Frontend.Adapter do
   `{:refused, :not_ready}` means the frontend has not completed its `ready` handshake, so the frame was discarded without entering the transport or retained output. No acknowledgement will follow. `:unwritable` means the frame was retained or coalesced under output pressure and may still be delivered.
   """
   @type frame_admission :: admission() | {:refused, :not_ready}
+
+  @typedoc "Whether readiness opens a fresh connection or resumes the current one after a reset probe."
+  @type ready_origin :: :new_connection | :in_place_reset
 
   @doc "Starts the frontend process."
   @callback start_link(opts :: keyword()) :: GenServer.on_start()
@@ -43,8 +47,8 @@ defmodule MingaEditor.Frontend.Adapter do
   @doc """
   Subscribes the calling process to receive input events.
 
-  The subscriber will receive `{:minga_input, event}` messages where
-  `event` is a `MingaEditor.Frontend.Protocol.input_event()`.
+  The subscriber will receive `{:minga_input, event}` messages. Readiness events
+  carry the origin of the accepted handshake, including when replayed to a late subscriber.
   """
   @callback subscribe(server :: GenServer.server()) :: :ok
 

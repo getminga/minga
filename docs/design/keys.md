@@ -31,7 +31,7 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 - **In a file, `y n = Y q` are always Vim.** Minga's changes are handled with leader keys, a text object and ex commands. Bare single-letter actions live only in special buffers.
 - **Live prompts move into the list.** While a prompt has focus (find file, project search, new background agent, rename, the command line), actions are rows you reach with `⌃J` / `⌃K` or the arrows and run with `↩`, or click. Typing edits the query, except that `@` in New background agent opens the context chooser.
 - **Bulk actions confirm.** Keep all and Reject all ask "y/n" in the minibuffer first.
-- **Notices and error cards act through leader keys only.** A notice in the echo area and an error card never take bare keys or focus; their actions are leader bindings such as `SPC c l r` and `SPC b m`, or clicks. `esc` dismisses the newest card or notice in Normal mode only.
+- **Notices and error cards act through leader keys only.** A notice in the echo area and an error card never take bare keys or focus. An error card's actions are `SPC !` and the letter the card shows (`SPC ! r`), or clicks; a notice's are leader bindings such as `SPC b m`. A command a card runs may keep its own long binding as well (`SPC c l r` restarts the language server from anywhere), but cards show the short `SPC !` form. `esc` dismisses the newest card or notice in Normal mode only.
 - **`q` closes special buffers and splits; `esc` closes anything transient.** `q` in special buffers and splits (conversation, queue, subagent peek, checklist, attachments, retained history, the observatory) returns you to the window you came from, the way `quit-window` works in Emacs `special-mode` buffers and Doom popups. `esc` cancels or dismisses any transient surface (prompts, pickers, menus, overlays). In the conversation, `q` applies in Normal mode outside the composer, where it is not text.
 - **Groups read like leaves.** In which-key a group is written in Title Case like an action, in the group colour, with a trailing `›` and an optional dim count ("Session › 7"). Group labels never start with `+`. See [surfaces](surfaces.md#which-key).
 
@@ -61,6 +61,7 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 | `SPC c j` | (retired; duplicate of document symbols) | shipped, retired (107) |
 | `SPC s q` | Quickfix group: open the list (`:copen`), with `:cdo` / `:cfdo` listed as hints in which-key | new |
 | `SPC h a` | Apropos (Doom): commands and options in one search | shipped; was a duplicate of `SPC h c` (86) |
+| `SPC !` then a letter | Run an action on the newest error card: the card shows each action as a button with its key (`SPC ! r` Retry, `SPC ! o` Show output). The card's own action list decides what each letter does, as the approval card's does, so one prefix serves every card and a letter the card does not show does nothing. A click on a button acts on its own card. `esc` still dismisses | new (#5792); `SPC !` is free in `defaults.ex` |
 | `SPC h m` | Inspect modeline: read complete facts and their keys, select with Tab and activate with Enter in the focused hover, even in Visual mode | shipped |
 | `SPC o s` | Find a registered sidebar; selecting the active one closes it | shipped |
 | `SPC o t` | Toggle the terminal drawer (Doom) | new |

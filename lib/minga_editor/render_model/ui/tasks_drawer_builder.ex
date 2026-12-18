@@ -667,7 +667,14 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
         nil -> "No valid local file:line in the remaining output"
       end
 
-    summary = if state == :failed, do: "◆ Failed", else: Entry.words(entry, now)
+    summary =
+      if state == :failed do
+        token = Tokens.state(:failed)
+        "#{token.tui_glyph} #{token.word}"
+      else
+        Entry.words(entry, now)
+      end
+
     summary = "#{summary} · #{fit(Entry.title(entry))}"
 
     summary =

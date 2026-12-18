@@ -10,7 +10,10 @@ pub mod quit;
 pub mod surface;
 
 pub use authorship::{AuthorMark, AuthorRole, AuthoredRegion, Authorship, AuthorshipError};
-pub use chrome::{Chrome, Effect, Gutter, PickerChrome, Staged, WindowChrome, effect_of};
+pub use chrome::{
+    Chrome, CompletionChrome, CompletionSelection, Effect, FileTreeChrome, GitStatusChrome, Gutter,
+    HoverChrome, ObservatoryChrome, PickerChrome, Staged, WindowChrome, effect_of,
+};
 pub use columns::{Cluster, RowColumns, checked_text, grapheme_width};
 pub use gutter::{GutterLayout, LineNumberStyle};
 pub use keys::{CommitOwner, mods};

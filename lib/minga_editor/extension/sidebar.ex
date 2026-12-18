@@ -417,7 +417,7 @@ defmodule MingaEditor.Extension.Sidebar do
   defp build_entry(source, attrs) do
     attrs = Map.new(attrs)
 
-    with {:ok, id} <- required_string(attrs, :id),
+    with {:ok, id} <- sidebar_id(attrs),
          {:ok, display_name} <- required_string(attrs, :display_name),
          {:ok, preferred_width} <- preferred_width(attrs),
          {:ok, placement} <- placement(attrs),
@@ -441,6 +441,15 @@ defmodule MingaEditor.Extension.Sidebar do
          badge_count: Map.get(attrs, :badge_count),
          snapshot: normalize_snapshot(Map.get(attrs, :snapshot, Snapshot.new()))
        }}
+    end
+  end
+
+  # A sidebar id crosses to every frontend as an identity (the sidebar host's `active_id` and each sidebar's `id`, `docs/GUI_PROTOCOL.md` 0x9F), and a frontend refuses a frame whose id is not UTF-8, so an id that is not valid UTF-8 never enters the registry.
+  @spec sidebar_id(map()) :: {:ok, String.t()} | {:error, term()}
+  defp sidebar_id(attrs) do
+    case required_string(attrs, :id) do
+      {:ok, id} -> if String.valid?(id), do: {:ok, id}, else: {:error, {:invalid, :id}}
+      error -> error
     end
   end
 

@@ -250,6 +250,12 @@ struct AgentConversationList: View {
     var peekState: SubagentPeekState? = nil
     var followStreamingRevisions = false
 
+    private struct RailChoiceUpdate: Equatable {
+        let transcriptRevision: UInt64
+        let showWorkingTail: Bool
+        let peekSteps: [Wire.SubagentPeek.Step]?
+    }
+
     @Environment(\.themeColors) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.motionPaused) private var motionPaused
@@ -269,8 +275,9 @@ struct AgentConversationList: View {
     var body: some View {
         let _ = evaluationProbe?.record()
         let showWorkingTail = state.hasActiveTurn && state.status.isWorking && state.question == nil
+        let messages = state.messages
         let segmentation = AgentTranscriptSegmentation.build(
-            state.messages,
+            messages,
             peekState: peekState,
             showWorkingTail: showWorkingTail
         )
@@ -287,7 +294,7 @@ struct AgentConversationList: View {
                     ForEach(segmentation.segments) { segment in
                         segmentRow(
                             segment,
-                            messages: state.messages,
+                            messages: messages,
                             activeUserID: segmentation.activeUserID,
                             animateIncremental: animateIncremental
                         )
@@ -305,6 +312,13 @@ struct AgentConversationList: View {
             // than the pane directly above the composer.
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.bottom, for: .alignment)
+            .onChange(of: RailChoiceUpdate(
+                transcriptRevision: state.transcriptRevision,
+                showWorkingTail: showWorkingTail,
+                peekSteps: peekState?.metadata.steps
+            ), initial: true) {
+                state.reconcileRailChoices(in: segmentation.segments, messages: messages)
+            }
             .onScrollGeometryChange(for: TranscriptScrollGeometry.self) { geometry in
                 TranscriptScrollGeometry(
                     offsetY: geometry.contentOffset.y.rounded(),
@@ -438,6 +452,7 @@ struct AgentConversationList: View {
                     let railEntries = range.map { messages[$0] }
                     AgentActivityRailView(
                         entries: railEntries,
+                        state: state,
                         isActivePhase: isActivePhase,
                         followedByProse: followedByProse,
                         animateIncremental: animateIncremental,
@@ -449,6 +464,7 @@ struct AgentConversationList: View {
                 case .workingPlaceholder:
                     AgentActivityRailView(
                         entries: [],
+                        state: state,
                         isActivePhase: true,
                         followedByProse: false,
                         animateIncremental: animateIncremental,
@@ -673,11 +689,12 @@ struct AgentConversationList: View {
     }
 
     private func userMessage(_ text: String) -> some View {
+        // The turn's "You" heading names the speaker. Overriding the label on
+        // selectable Text can recurse through its AppKit view when a row is recreated.
         Text(AgentInlineCode.attributedString(text, step: .title, color: theme.agentTextFg, theme: theme))
             .textSelection(.enabled)
             .lineSpacing(ConversationMetrics.proseLineSpacing)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel("You: \(text)")
     }
 
     // A message sent into a working turn stays inside Minga's reply, where Minga read it, under a small "You ↑ sent now" header.

@@ -30,17 +30,13 @@ package extension GUIFrameImpact {
         case .guiSubagentPeek, .guiSubagentPeekTranscript:
             return .editor
 
-        case .guiCompletion, .guiCompletionSelection, .guiHoverPopup, .guiHoverAction,
-             .guiSignatureHelp, .guiExtensionOverlay:
+        case .guiExtensionOverlay:
             return .editorOverlay
 
-        case .guiFloatPopup, .guiNotifications, .guiExtensionRuntime, .protocolError:
+        case .guiNotifications, .guiExtensionRuntime, .protocolError:
             return .windowOverlay
 
-        case .guiFileTree, .guiFileTreeSelection, .guiObservatory,
-             .guiGitStatus,
-             .guiEditTimeline, .guiDiagnosticsDrawer, .guiQuickfixDrawer,
-             .guiSidebars:
+        case .guiEditTimeline, .guiDiagnosticsDrawer, .guiQuickfixDrawer, .guiInstallOutputDrawer:
             return .shell
 
         case .guiAgentChat, .guiEmptyState:
@@ -215,55 +211,7 @@ struct PreparedSubagentPeekUpdate {
     let transcript: AgentTranscriptSnapshot?
 }
 
-struct PreparedHoverPopupPayload: Sendable {
-    let visible: Bool
-    let anchorRow: UInt16
-    let anchorCol: UInt16
-    let focused: Bool
-    let scrollOffset: UInt16
-    let lines: [Wire.HoverLine]
-}
-
-/// One transaction-local hover presentation update. Popup and action commands
-/// are paired here so protocol arrival order cannot create owner state.
-struct PreparedHoverPopupUpdate: Sendable {
-    let payload: PreparedHoverPopupPayload?
-    let action: Wire.HoverOffer?
-}
-
-struct PreparedOverlayUpdates: Sendable {
-    let commands: [RenderCommand]
-    let hoverPopup: PreparedHoverPopupUpdate?
-
-    init(commands: [RenderCommand]) {
-        var ordinaryCommands: [RenderCommand] = []
-        var hoverPayload: PreparedHoverPopupPayload?
-        var hoverAction: Wire.HoverOffer?
-
-        for command in commands {
-            switch command {
-            case .guiHoverPopup(let visible, let anchorRow, let anchorCol, let focused, let scrollOffset, let lines):
-                hoverPayload = PreparedHoverPopupPayload(
-                    visible: visible,
-                    anchorRow: anchorRow,
-                    anchorCol: anchorCol,
-                    focused: focused,
-                    scrollOffset: scrollOffset,
-                    lines: lines
-                )
-            case .guiHoverAction(let offer):
-                hoverAction = offer
-            default:
-                ordinaryCommands.append(command)
-            }
-        }
-
-        self.commands = ordinaryCommands
-        self.hoverPopup = hoverPayload == nil && hoverAction == nil
-            ? nil
-            : PreparedHoverPopupUpdate(payload: hoverPayload, action: hoverAction)
-    }
-}
+struct PreparedOverlayUpdates: Sendable { let commands: [RenderCommand] }
 struct PreparedResourceUpdates: Sendable { let commands: [RenderCommand] }
 struct PreparedFocusUpdates: Sendable { let commands: [RenderCommand] }
 struct PreparedMetadataUpdates: Sendable { let commands: [RenderCommand] }
@@ -418,6 +366,8 @@ struct PreparedFrameTransactionBuilder {
     private var transcriptAccountingCounters = AgentTranscriptAccountingCounters()
     private var stagingWeight = FrameResourceWeight()
     private var rejection: PreparedFrameRejection?
+    /// The Show output lines the frontend will hold once the commands staged so far apply.
+    private var workingInstallOutput: InstallOutputCursor
     private let stagingLimit: FrameResourceWeight
     private let residentLimit: FrameResourceWeight
 
@@ -434,6 +384,7 @@ struct PreparedFrameTransactionBuilder {
         committedTranscript: AgentTranscriptSnapshot,
         committedPeek: Wire.SubagentPeek = .empty,
         committedPeekTranscript: AgentTranscriptSnapshot = .empty,
+        committedInstallOutput: InstallOutputCursor = .hidden,
         stagingLimit: FrameResourceWeight = FrameResourcePolicy.default.staging.weight,
         residentLimit: FrameResourceWeight = FrameResourcePolicy.default.resident.weightPerWindow
     ) {
@@ -461,6 +412,7 @@ struct PreparedFrameTransactionBuilder {
             self.changedPeek = .empty
             self.changedPeekTranscript = .empty
         }
+        self.workingInstallOutput = committedInstallOutput
         self.stagingLimit = stagingLimit
         self.residentLimit = residentLimit
 
@@ -605,15 +557,13 @@ struct PreparedFrameTransactionBuilder {
             registeredFontIds.insert(id)
             stageReplacing(command, key: .font(id), weight: resourceWeight, domain: .resource)
 
-        case .setCursorShape, .setLinkCursor, .guiFileTreeSelection:
+        case .setCursorShape, .setLinkCursor:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .focus
             )
 
-        case .guiCompletion, .guiCompletionSelection,
-             .guiAgentChat, .guiHoverPopup, .guiHoverAction,
-             .guiSignatureHelp, .guiFloatPopup, .guiExtensionOverlay,
+        case .guiAgentChat, .guiExtensionOverlay,
              .guiEmptyState, .protocolError:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
@@ -655,13 +605,20 @@ struct PreparedFrameTransactionBuilder {
                 trimFront: Int(trimFront), baseCount: Int(baseCount), messages: messages, child: true
             )
 
+        case .guiInstallOutputDrawer(let drawer):
+            // An append for another offer, or one that does not continue the held lines, is malformed (0xBA).
+            guard let next = workingInstallOutput.applying(drawer) else {
+                rejection = .decodeFailure(frameSeq: frameSeq)
+                return
+            }
+            workingInstallOutput = next
+            stageAppending(command, weight: resourceWeight, domain: .chrome)
+
         case .guiOutputDrawer, .guiExtensionRuntime, .guiDiagnosticsDrawer, .guiQuickfixDrawer:
             // Appends, upserts and same-offer retains depend on earlier payloads in the frame.
             stageAppending(command, weight: resourceWeight, domain: .chrome)
 
-        case .guiFileTree, .guiObservatory,
-             .guiGitStatus, .guiNotifications,
-             .guiEditTimeline, .guiExtensionPanel, .guiSidebars:
+        case .guiNotifications, .guiEditTimeline, .guiExtensionPanel:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .chrome
@@ -1147,10 +1104,6 @@ private extension RenderCommand {
         case .setFontFallback: 9
         case .registerFont: 10
         case .guiTheme: 11
-        case .guiFileTree: 13
-        case .guiFileTreeSelection: 14
-        case .guiObservatory: 15
-        case .guiCompletion: 16
         case .guiAgentChat: 22
         case .guiAgentTranscript: 23
         case .guiGutterSeparator: 24
@@ -1162,29 +1115,22 @@ private extension RenderCommand {
         case .guiWindowViewportDelta: 30
         case .guiWindowRowsDelta: 31
         case .guiResidentSemantics: 63
-        case .guiHoverPopup: 34
-        case .guiHoverAction: 35
-        case .guiSignatureHelp: 36
-        case .guiFloatPopup: 37
         case .clipboardWrite: 38
         case .guiIndentGuides: 39
         case .guiLineSpacing: 40
         case .guiCursorAnimation: 41
         case .guiSplitSeparators: 42
-        case .guiGitStatus: 43
         case .guiConfigState: 47
         case .guiNotifications: 48
         case .guiEditTimeline: 49
         case .guiExtensionOverlay: 50
         case .guiExtensionPanel: 51
         case .guiExtensionRuntime: 52
-        case .guiSidebars: 54
         case .guiEmptyState: 55
         case .applicationQuitResponse: 56
         case .presentationTarget: 57
         case .presentationOperation: 58
         case .guiRequest: 59
-        case .guiCompletionSelection: 60
         case .guiTextPresentation: 62
         case .agentDesktopNotification: 66
         case .guiMenuBar: 68
@@ -1193,6 +1139,7 @@ private extension RenderCommand {
         case .guiFileLocationAction: 73
         case .guiDiagnosticsDrawer: 74
         case .guiQuickfixDrawer: 75
+        case .guiInstallOutputDrawer: 80
         case .guiDropResult: 78
         case .resetProbe: 79
         }

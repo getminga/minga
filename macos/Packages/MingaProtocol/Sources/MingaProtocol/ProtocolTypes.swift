@@ -529,6 +529,87 @@ public enum Wire {
         )
     }
 
+    /// One line of an extension's install output. Its id is its line number in the run, starting at 1.
+    public struct InstallOutputLine: Identifiable, Equatable, Sendable {
+        public let id: UInt32
+        public let text: String
+
+        public init(id: UInt32, text: String) {
+            self.id = id
+            self.text = text
+        }
+    }
+
+    /// One committed Show output drawer update (`gui_install_output_drawer`, docs/GUI_PROTOCOL.md 0xBA). The offer names
+    /// one run of one install, so a retry is a new offer. With `replaceLines` the lines are every line the BEAM retains;
+    /// without it the frontend drops its lines below `firstRetainedID` and appends `lines`.
+    public struct InstallOutputDrawer: Equatable, Sendable {
+        /// The install's stage (`install_stage`).
+        public enum Stage: UInt8, Sendable { case waiting = 0, resolving, downloading, compiling, ready, failed }
+
+        /// A footer hint and the action a click on it sends.
+        public struct Hint: Equatable, Sendable {
+            public enum Action: UInt8, Sendable { case close = 0, retry = 1 }
+
+            public let action: Action
+            public let key: String
+            public let label: String
+
+            public init(action: Action, key: String, label: String) {
+                self.action = action
+                self.key = key
+                self.label = label
+            }
+        }
+
+        public let offer: UInt64
+        public let focused: Bool
+        public let name: String
+        public let stage: Stage
+        public let stageLabel: String
+        public let caption: String
+        public let hints: [Hint]
+        public let follow: Bool
+        public let selectedID: UInt32
+        public let markedID: UInt32
+        public let replaceLines: Bool
+        public let firstRetainedID: UInt32
+        public let lines: [InstallOutputLine]
+
+        public init(
+            offer: UInt64, focused: Bool, name: String, stage: Stage, stageLabel: String,
+            caption: String, hints: [Hint], follow: Bool, selectedID: UInt32, markedID: UInt32, replaceLines: Bool,
+            firstRetainedID: UInt32, lines: [InstallOutputLine]
+        ) {
+            self.offer = offer
+            self.focused = focused
+            self.name = name
+            self.stage = stage
+            self.stageLabel = stageLabel
+            self.caption = caption
+            self.hints = hints
+            self.follow = follow
+            self.selectedID = selectedID
+            self.markedID = markedID
+            self.replaceLines = replaceLines
+            self.firstRetainedID = firstRetainedID
+            self.lines = lines
+        }
+
+        /// The hidden drawer: offer 0, `replaceLines`, every other field empty.
+        public static let hidden = InstallOutputDrawer(
+            offer: 0, focused: false, name: "", stage: .waiting, stageLabel: "", caption: "", hints: [],
+            follow: false, selectedID: 0, markedID: 0, replaceLines: true, firstRetainedID: 0, lines: []
+        )
+
+        /// The id the first line of the next append must carry, given the lines a frontend holds after this update:
+        /// one past the newest, or `firstRetainedID` when it holds none.
+        public func nextLineID(after held: UInt32?) -> UInt32 {
+            guard let held, held >= firstRetainedID else { return firstRetainedID }
+            return held &+ 1
+        }
+    }
+
     /// Rendered log text and row identity; source authority never leaves the editor.
     public struct OutputDrawerRow: Identifiable, Equatable, Sendable {
         public let id: UInt32
@@ -924,6 +1005,8 @@ public enum Wire {
         public let repeatCount: UInt16
 
         public var dismissable: Bool { flags & 0x01 != 0 }
+        /// Flag bit 1: the actions are button chips with short `SPC !` keys, and the card carries no Messages action (docs/GUI_PROTOCOL.md, 0x99).
+        public var chipActions: Bool { flags & 0x02 != 0 }
 
         public init(id: String, level: NotificationLevel, flags: UInt8, createdAt: UInt64, updatedAt: UInt64, autoDismissMs: UInt32?, title: String, body: String, source: String, actions: [NotificationAction], repeatCount: UInt16 = 1) {
             self.id = id
@@ -1137,12 +1220,16 @@ public enum Wire {
         public let editingType: UInt8
         /// Pre-filled text for the editing field.
         public let editingText: String
+        /// Whether `editingText` was not valid UTF-8, so it shows U+FFFD where the BEAM's bytes were and does not stand for them.
+        public let editingTextIsLossy: Bool
+        /// Whether `path` or `relPath` was not valid UTF-8, so it reads as "" and no local URL can be built from it.
+        public let pathIsLossy: Bool
         /// BEAM-owned token for the admitted inline edit, or zero when no edit is active.
         public let editingToken: UInt32
         /// Extension-contributed familiarity/heat bucket 0...4, or 255 for none.
         public let heatLevel: UInt8
 
-        public init(pathHash: UInt32, id: String, path: String, isDir: Bool, isExpanded: Bool, isSelected: Bool, isFocused: Bool, isActive: Bool, isDirty: Bool, isEditing: Bool, isLastChild: Bool, depth: UInt8, gitStatus: UInt8, diagnosticErrorCount: UInt16, diagnosticWarningCount: UInt16, diagnosticInfoCount: UInt16, diagnosticHintCount: UInt16, guides: [Bool], icon: String, iconColorR: UInt8, iconColorG: UInt8, iconColorB: UInt8, name: String, relPath: String, editingType: UInt8, editingText: String, editingToken: UInt32 = 0, heatLevel: UInt8 = 255) {
+        public init(pathHash: UInt32, id: String, path: String, isDir: Bool, isExpanded: Bool, isSelected: Bool, isFocused: Bool, isActive: Bool, isDirty: Bool, isEditing: Bool, isLastChild: Bool, depth: UInt8, gitStatus: UInt8, diagnosticErrorCount: UInt16, diagnosticWarningCount: UInt16, diagnosticInfoCount: UInt16, diagnosticHintCount: UInt16, guides: [Bool], icon: String, iconColorR: UInt8, iconColorG: UInt8, iconColorB: UInt8, name: String, relPath: String, editingType: UInt8, editingText: String, editingTextIsLossy: Bool = false, pathIsLossy: Bool = false, editingToken: UInt32 = 0, heatLevel: UInt8 = 255) {
             self.pathHash = pathHash
             self.id = id
             self.path = path
@@ -1169,6 +1256,8 @@ public enum Wire {
             self.relPath = relPath
             self.editingType = editingType
             self.editingText = editingText
+            self.editingTextIsLossy = editingTextIsLossy
+            self.pathIsLossy = pathIsLossy
             self.editingToken = editingToken
             self.heatLevel = heatLevel
         }

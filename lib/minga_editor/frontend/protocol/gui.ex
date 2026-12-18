@@ -25,6 +25,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   | 0x7A   | gui_cursorline  | Cursorline row + bg color      |
   | 0x7B   | gui_gutter      | Structured gutter data         |
   | 0xB4   | gui_output_drawer | Messages or Warnings and retained matching rows |
+  | 0xBA   | gui_install_output_drawer | Show output for one extension install |
   | 0x7D   | gui_picker_preview | Picker preview content      |
   | 0x7F   | gui_minibuffer  | Native minibuffer + candidates|
   | 0x81   | gui_hover_popup | Native hover tooltip popup    |
@@ -132,6 +133,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_tasks_drawer_action Opcodes.gui_action_tasks_drawer_action()
   @gui_action_diagnostics_drawer_action Opcodes.gui_action_diagnostics_drawer_action()
   @gui_action_quickfix_drawer_action Opcodes.gui_action_quickfix_drawer_action()
+  @gui_action_install_output_drawer_action Opcodes.gui_action_install_output_drawer_action()
   @gui_action_task_review_action Opcodes.gui_action_task_review_action()
   @gui_action_agent_notification_open Opcodes.gui_action_agent_notification_open()
   @gui_action_agent_question_action Opcodes.gui_action_agent_question_action()
@@ -301,6 +303,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow.action()}
           | {:quickfix_drawer_action, pos_integer(),
              MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.action()}
+          | {:install_output_drawer_action, non_neg_integer(),
+             MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.action()}
           | {:task_review_action, non_neg_integer(), pos_integer(), non_neg_integer(),
              {:press, non_neg_integer(), non_neg_integer()}
              | {:decision,
@@ -867,6 +871,16 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   def decode_gui_action(@gui_action_quickfix_drawer_action, <<offer::64, 1, row::32>>)
       when offer > 0 and row > 0,
       do: {:ok, {:quickfix_drawer_action, offer, {:visit, row - 1}}}
+
+  # A close or a retry carries no line, and a select names a line by its id; any other shape is malformed. A close is
+  # honoured whatever its offer, so it decodes for every offer.
+  def decode_gui_action(@gui_action_install_output_drawer_action, <<offer::64, kind, 0::32>>)
+      when kind in [0, 1],
+      do: {:ok, {:install_output_drawer_action, offer, elem({:close, :retry}, kind)}}
+
+  def decode_gui_action(@gui_action_install_output_drawer_action, <<offer::64, 2, line::32>>)
+      when line > 0,
+      do: {:ok, {:install_output_drawer_action, offer, {:select, line}}}
 
   def decode_gui_action(
         @gui_action_task_review_action,

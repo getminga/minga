@@ -18,6 +18,7 @@ defmodule MingaEditor.Shell.Traditional.State do
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.GitToast
   alias MingaEditor.Shell.Traditional.InputState
+  alias MingaEditor.Shell.Traditional.InstallOutputDrawer
   alias MingaEditor.Shell.Traditional.Notice
   alias MingaEditor.Shell.Traditional.Observatory
   alias MingaEditor.Shell.Traditional.QuickfixDrawer
@@ -56,6 +57,7 @@ defmodule MingaEditor.Shell.Traditional.State do
           drawers: Drawers.t(),
           diagnostics_drawer: DiagnosticsDrawer.t() | nil,
           quickfix_drawer: QuickfixDrawer.t() | nil,
+          install_output_drawer: InstallOutputDrawer.t() | nil,
           sidebars: Sidebars.t(),
           git_toast: GitToast.t(),
           tab_bar: TabBar.t() | nil,
@@ -78,6 +80,7 @@ defmodule MingaEditor.Shell.Traditional.State do
             drawers: %Drawers{},
             diagnostics_drawer: nil,
             quickfix_drawer: nil,
+            install_output_drawer: nil,
             sidebars: %Sidebars{},
             git_toast: %GitToast{},
             tab_bar: nil,
@@ -469,6 +472,32 @@ defmodule MingaEditor.Shell.Traditional.State do
 
   def clear_quickfix_selection(%__MODULE__{} = state),
     do: %{state | quickfix_drawer: QuickfixDrawer.clear_choice(state.quickfix_drawer)}
+
+  @doc "Returns the Show output drawer's presentation state only while it is on screen."
+  @spec install_output_drawer(t()) :: InstallOutputDrawer.t() | nil
+  def install_output_drawer(%__MODULE__{} = state) do
+    if Drawers.showing?(state.drawers, :install_output), do: state.install_output_drawer
+  end
+
+  @doc "Shows `drawer` in the Show output drawer with the keyboard."
+  @spec open_install_output_drawer(t(), InstallOutputDrawer.t()) :: t()
+  def open_install_output_drawer(%__MODULE__{} = state, %InstallOutputDrawer{} = drawer),
+    do: %{open_drawer(state, :install_output) | install_output_drawer: drawer}
+
+  @doc "Installs a transition of the Show output drawer, on screen or covered by another drawer."
+  @spec update_install_output_drawer(t(), InstallOutputDrawer.t()) :: t()
+  def update_install_output_drawer(
+        %__MODULE__{install_output_drawer: %InstallOutputDrawer{}} = state,
+        drawer
+      ),
+      do: %{state | install_output_drawer: drawer}
+
+  def update_install_output_drawer(%__MODULE__{} = state, _drawer), do: state
+
+  @doc "Closes the Show output drawer and restores the drawer it covered."
+  @spec close_install_output_drawer(t(), OutputDrawer.offer() | nil) :: t()
+  def close_install_output_drawer(%__MODULE__{} = state, revealed_offer),
+    do: %{close_drawer(state, :install_output, revealed_offer) | install_output_drawer: nil}
 
   @doc "Opens the tasks drawer with keyboard focus."
   @spec open_tasks_drawer(t()) :: t()

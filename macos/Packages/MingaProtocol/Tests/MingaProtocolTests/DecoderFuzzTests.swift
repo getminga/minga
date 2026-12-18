@@ -171,13 +171,13 @@ struct DecoderFuzzVariableLengthTests {
         }
     }
 
-    @Test("gui_completion with random items never crashes")
+    @Test("gui_completion with random items is stepped over by its framing, never crashes")
     func fuzzGuiCompletion() throws {
         for _ in 0..<fuzzIterations {
             let data = randomGuiCompletion()
             let (cmd, size) = try decodeCommand(data: data, offset: 0)
             #expect(size == data.count)
-            guard case .guiCompletion = cmd else { Issue.record("Expected .guiCompletion"); return }
+            #expect(cmd == nil, "the shared Rust core decodes gui_completion; Swift only steps over it")
         }
     }
 }

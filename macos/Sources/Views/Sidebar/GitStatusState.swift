@@ -35,11 +35,12 @@ public enum GitStatusSection: UInt8, Sendable, CaseIterable {
 
 /// A single file entry in the git status panel.
 public struct GitStatusEntry: Identifiable, Sendable, Equatable {
-    public init(pathHash: UInt32, section: GitStatusSection, status: GitFileStatus, path: String) {
+    nonisolated public init(pathHash: UInt32, section: GitStatusSection, status: GitFileStatus, path: String, pathIsLossy: Bool = false) {
         self.pathHash = pathHash
         self.section = section
         self.status = status
         self.path = path
+        self.pathIsLossy = pathIsLossy
     }
     /// Stable path hash from the BEAM. This stays stable when the entry moves between sections, which lets SwiftUI animate staged/unstaged moves.
     public let pathHash: UInt32
@@ -49,6 +50,8 @@ public struct GitStatusEntry: Identifiable, Sendable, Equatable {
     public let status: GitFileStatus
     /// Relative path from project root (e.g., "lib/minga/editor.ex").
     public let path: String
+    /// Whether the BEAM's path was not valid UTF-8, so `path` does not name the file and no local URL can be built from it.
+    public let pathIsLossy: Bool
     /// Just the filename for display (e.g., "editor.ex").
     public var filename: String {
         (path as NSString).lastPathComponent
@@ -155,12 +158,16 @@ public struct GitStatusSnapshot: Sendable, Equatable {
     public fileprivate(set) var ahead: UInt16 = 0
     public fileprivate(set) var behind: UInt16 = 0
     public fileprivate(set) var entryBasePath: String = ""
+    /// Whether the BEAM's entry base path was not valid UTF-8, so `entryBasePath` does not name the directory.
+    public fileprivate(set) var entryBasePathIsLossy: Bool = false
     public fileprivate(set) var stashCount: UInt16 = 0
     public fileprivate(set) var toastMessage: String? = nil
     public fileprivate(set) var toastLevel: ToastLevel = .success
     public fileprivate(set) var toastAction: ToastAction = .none
     public fileprivate(set) var toastID: UInt64 = 0
     public fileprivate(set) var lastCommitMessage: String = ""
+    /// Whether the BEAM's last commit message was not valid UTF-8, so `lastCommitMessage` shows U+FFFD where its bytes were.
+    public fileprivate(set) var lastCommitMessageIsLossy: Bool = false
     fileprivate var entryGroups = GitStatusEntriesSnapshot()
 
     public var stagedEntries: [GitStatusEntry] { entryGroups.staged }
@@ -191,7 +198,14 @@ public struct GitStatusSnapshot: Sendable, Equatable {
         entryGroups.animationID(for: entry)
     }
 
-    fileprivate func updating(repoState: GitRepoState, branchName: String, ahead: UInt16, behind: UInt16, syncing: Bool, entries: [GitStatusEntry], toast: (String, ToastLevel, ToastAction)?, entryBasePath: String, lastCommitMessage: String, stashCount: UInt16, toastID: UInt64, panelID: UInt64, commitTargetID: UInt64) -> Self {
+    /// The local path Reveal in Finder selects for `entry`, or nil when its path or the base path was not valid UTF-8: the shell reads such a path as "", and a URL built from it would select another file or folder, so Reveal is not offered for that entry.
+    public func revealPath(for entry: GitStatusEntry) -> String? {
+        guard !entry.pathIsLossy, !entryBasePathIsLossy else { return nil }
+        guard !entryBasePath.isEmpty else { return entry.path }
+        return URL(fileURLWithPath: entryBasePath).appendingPathComponent(entry.path).path
+    }
+
+    fileprivate func updating(repoState: GitRepoState, branchName: String, ahead: UInt16, behind: UInt16, syncing: Bool, entries: [GitStatusEntry], toast: (String, ToastLevel, ToastAction)?, entryBasePath: String, entryBasePathIsLossy: Bool, lastCommitMessage: String, lastCommitMessageIsLossy: Bool, stashCount: UInt16, toastID: UInt64, panelID: UInt64, commitTargetID: UInt64) -> Self {
         var updated = self
         updated.visible = true
         updated.panelID = panelID
@@ -202,7 +216,9 @@ public struct GitStatusSnapshot: Sendable, Equatable {
         updated.behind = behind
         updated.syncing = syncing
         updated.entryBasePath = entryBasePath
+        updated.entryBasePathIsLossy = entryBasePathIsLossy
         updated.lastCommitMessage = lastCommitMessage
+        updated.lastCommitMessageIsLossy = lastCommitMessageIsLossy
         updated.stashCount = stashCount
         updated.entryGroups = entryGroups.installing(entries)
         updated.applyToast(toast, id: toastID)
@@ -216,6 +232,7 @@ public struct GitStatusSnapshot: Sendable, Equatable {
         updated.commitTargetID = 0
         updated.syncing = syncing
         updated.entryBasePath = ""
+        updated.entryBasePathIsLossy = false
         updated.stashCount = 0
         updated.applyToast(toast, id: toastID)
         return updated
@@ -277,13 +294,14 @@ public struct GitStatusSession: Sendable, Equatable {
         return updated
     }
 
-    fileprivate func settingAmendMode(_ enabled: Bool, commitTargetID: UInt64, lastCommitMessage: String) -> Self {
+    /// `lastCommitMessage` is nil when the last message was not valid UTF-8: its U+FFFD rendering does not stand for the message, so the draft stays empty and the user writes the amended message on purpose.
+    fileprivate func settingAmendMode(_ enabled: Bool, commitTargetID: UInt64, lastCommitMessage: String?) -> Self {
         guard amendMode != enabled else { return self }
         var updated = self
         updated.amendMode = enabled
         updated.draftCommitTargetID = enabled || !draft.isEmpty ? draftCommitTargetID ?? commitTargetID : nil
         if enabled && updated.draftCommitTargetID == commitTargetID && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            updated.draft = lastCommitMessage
+            updated.draft = lastCommitMessage ?? ""
         }
         return updated
     }
@@ -348,9 +366,9 @@ public final class GitStatusState {
     /// A clean tree's empty-state anatomy from the BEAM: what happened and the next steps. Nil while the tree has changes.
     public private(set) var cleanTree: Wire.EmptyList? = nil
 
-    public func update(repoState: GitRepoState, branchName: String, ahead: UInt16, behind: UInt16, syncing: Bool, entries: [GitStatusEntry], toast: (String, ToastLevel, ToastAction)?, entryBasePath: String, lastCommitMessage: String, stashCount: UInt16, toastID: UInt64 = 0, panelID: UInt64, commitTargetID: UInt64, cleanTree: Wire.EmptyList? = nil) {
+    public func update(repoState: GitRepoState, branchName: String, ahead: UInt16, behind: UInt16, syncing: Bool, entries: [GitStatusEntry], toast: (String, ToastLevel, ToastAction)?, entryBasePath: String, entryBasePathIsLossy: Bool = false, lastCommitMessage: String, lastCommitMessageIsLossy: Bool = false, stashCount: UInt16, toastID: UInt64 = 0, panelID: UInt64, commitTargetID: UInt64, cleanTree: Wire.EmptyList? = nil) {
         if self.cleanTree != cleanTree { self.cleanTree = cleanTree }
-        snapshot = snapshot.updating(repoState: repoState, branchName: branchName, ahead: ahead, behind: behind, syncing: syncing, entries: entries, toast: toast, entryBasePath: entryBasePath, lastCommitMessage: lastCommitMessage, stashCount: stashCount, toastID: toastID, panelID: panelID, commitTargetID: commitTargetID)
+        snapshot = snapshot.updating(repoState: repoState, branchName: branchName, ahead: ahead, behind: behind, syncing: syncing, entries: entries, toast: toast, entryBasePath: entryBasePath, entryBasePathIsLossy: entryBasePathIsLossy, lastCommitMessage: lastCommitMessage, lastCommitMessageIsLossy: lastCommitMessageIsLossy, stashCount: stashCount, toastID: toastID, panelID: panelID, commitTargetID: commitTargetID)
     }
 
     /// Matched-geometry identity for section moves. Falls back to row identity when the same path appears in multiple sections at once.
@@ -370,10 +388,10 @@ public final class GitStatusState {
         session = session.updatingDraft(draft, commitTargetID: snapshot.commitTargetID)
     }
 
-    /// Toggle amend mode and prefill the input with the last commit message when the user has not typed a message yet.
+    /// Toggle amend mode and prefill the input with the last commit message when the user has not typed a message yet, unless that message was not valid UTF-8.
     public func setAmendMode(_ enabled: Bool, for panelID: UInt64) {
         guard panelID != 0, panelID == snapshot.panelID else { return }
-        session = session.settingAmendMode(enabled, commitTargetID: snapshot.commitTargetID, lastCommitMessage: snapshot.lastCommitMessage)
+        session = session.settingAmendMode(enabled, commitTargetID: snapshot.commitTargetID, lastCommitMessage: snapshot.lastCommitMessageIsLossy ? nil : snapshot.lastCommitMessage)
     }
 
     /// Toggle one file section's collapsed state.

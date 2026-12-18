@@ -119,16 +119,16 @@ defmodule Minga.Mode do
   def initial_state, do: %Minga.Mode.State{}
 
   @doc """
-  Cancels a pending leader sequence in any mode state that can hold one.
+  Cancels a pending leader sequence and discards the count typed before it.
 
   The next `SPC` then starts a new sequence instead of continuing the old one. A state without a pending leader is returned unchanged.
   """
   @spec cancel_leader(state()) :: state()
   def cancel_leader(%Minga.Mode.State{leader_node: node} = state) when node != nil,
-    do: %{state | leader_node: nil, leader_keys: [], leader_stack: []}
+    do: %{state | leader_node: nil, leader_keys: [], leader_stack: [], count: nil}
 
   def cancel_leader(%Minga.Mode.VisualState{leader_node: node} = state) when node != nil,
-    do: %{state | leader_node: nil, leader_keys: [], leader_stack: []}
+    do: %{state | leader_node: nil, leader_keys: [], leader_stack: [], count: nil}
 
   def cancel_leader(%{leader_node: node, leader_keys: _keys} = state) when node != nil,
     do: %{state | leader_node: nil, leader_keys: []}
@@ -182,6 +182,7 @@ defmodule Minga.Mode do
         filetype: filetype,
         visual_type: visual_type,
         visual_anchor: visual_anchor,
+        anchor_source: anchor_source,
         mode_trie: mode_trie,
         leader_trie: leader_trie
       }) do
@@ -189,6 +190,7 @@ defmodule Minga.Mode do
       filetype: filetype,
       visual_type: visual_type,
       visual_anchor: visual_anchor,
+      anchor_source: anchor_source,
       mode_trie: mode_trie,
       leader_trie: leader_trie
     }

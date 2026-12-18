@@ -64,7 +64,6 @@ lib/minga_agent/providers/apple.ex	93d7d208ac8ed3bfaab02309c88efeebbb77bdb925a4d
 lib/minga_agent/providers/native.ex	c477ef1d6b722e55d30b93a69a33545a2477b20762fdfdcb053a9aa0579e5f00	"current_identity == identity or Prefix.requalifies_replay_identity?(identity, current_identity)"
 lib/minga_agent/providers/native.ex	feca13c8712207ba9daf3f1008ac162c37c7a65482d1ea79b2d39ca95da32772	"binding.identity == expected"
 lib/minga_agent/session.ex	00369b1d5ffbd7f80f1c3bce35c03f027e3aeba8a0a75203a52a7aaa2c287daf	"authorize_connection_actor(state, caller, :writer) == :ok or\n  authorize_connection_actor(state, caller, :owner) == :ok"
-lib/minga_agent/session.ex	022e2af88b3d1cdc4ab6516dae464d6e1e461ef36ef55847c81e31886a7f4009	"TurnExecution.active?(state.turn_execution)"
 lib/minga_agent/session.ex	0bffe507201aa40372e18d434b0260d3c18920d6b87d45297e79a7ee92f3fea7	"SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle) or\n  {:error, :no_question_driver}"
 lib/minga_agent/session.ex	1a433012d7becae55dac4d077d81daa0600295c9b789f1961b82c1e6513ef387	"SubscriberLifecycle.question_driver?(state.subscriber_lifecycle, authority)"
 lib/minga_agent/session.ex	2073f23f1cda1b3723bf1e10c2f3e8ab36bf8cf732588bf64099e67fb3bf5ec1	"ModelSelection.id(selection) == attempt.selection_id"

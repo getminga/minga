@@ -1435,6 +1435,119 @@ defmodule MingaAgent.SessionManagerTest do
     assert log =~ "could not restore prior context"
   end
 
+  test "managed restarts distinguish checkpoint reconciliation uncertainty from failed restore",
+       %{manager: manager} do
+    Minga.Events.subscribe(:agent_session_restarted)
+
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "session-manager-restore-uncertain-#{System.unique_integer([:positive])}"
+      )
+
+    session_id = "restore-uncertain-#{System.unique_integer([:positive])}"
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+
+    {:ok, req, cont} =
+      MingaAgent.Session.Continuation.begin_request(
+        MingaAgent.Session.Continuation.new(),
+        "req-uncertain-restart",
+        1,
+        [ReqLLM.Context.user("survived crash")]
+      )
+
+    args = %{"path" => "crash.txt"}
+
+    assistant =
+      ReqLLM.Context.assistant("",
+        tool_calls: [ReqLLM.ToolCall.new("crash-call-1", "write_file", JSON.encode!(args))]
+      )
+
+    {:ok, _cp_id, checkpointed} =
+      MingaAgent.Session.Continuation.checkpoint_tool_group(
+        Minga.Test.SessionCase.admit_continuation_dispatch(cont, req.request_id),
+        req.request_id,
+        Enum.concat(req.messages, [assistant]),
+        [%{tool_call_id: "crash-call-1", name: "write_file", arguments: args}]
+      )
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: session_id,
+                 timestamp: DateTime.to_iso8601(DateTime.utc_now()),
+                 model_name: "test-model",
+                 provider_name: "stub",
+                 messages: [{:user, "survived crash"}],
+                 continuation: checkpointed,
+                 usage: MingaAgent.TurnUsage.new()
+               },
+               dir
+             )
+
+    fault_calls = :atomics.new(1, [])
+
+    injector = fn
+      :after_session_snapshot_rename ->
+        if :atomics.add_get(fault_calls, 1, 1) == 1 do
+          {:error, :post_rename_sync_failed}
+        else
+          :ok
+        end
+
+      _other ->
+        :ok
+    end
+
+    log =
+      capture_log(fn ->
+        {:ok, ^session_id, pid} =
+          SessionManager.start_session(manager,
+            session_id: session_id,
+            provider: RecordingProvider,
+            provider_opts: [],
+            session_store_dir: dir,
+            session_store_fault_injector: injector
+          )
+
+        new_pid = crash_and_wait_for_restart(manager, session_id, pid)
+
+        assert_receive {
+          :minga_event,
+          :agent_session_restarted,
+          %SessionRestartedEvent{
+            session_id: ^session_id,
+            old_pid: ^pid,
+            new_pid: ^new_pid
+          }
+        }
+
+        Call.state(new_pid)
+        messages = Session.messages(new_pid)
+        assert {:user, "survived crash"} in messages
+
+        assert Enum.any?(messages, fn
+                 {:system, text, :error} ->
+                   text =~ "restored prior context, but disk durability"
+
+                 _other ->
+                   false
+               end)
+
+        refute Enum.any?(messages, fn
+                 {:system, text, :error} ->
+                   text =~ "could not restore prior context"
+
+                 _other ->
+                   false
+               end)
+      end)
+
+    assert log =~ "disk durability after checkpoint reconciliation is uncertain"
+    refute log =~ "could not restore prior context"
+  end
+
   @spec write_legacy_session(String.t(), String.t(), String.t()) :: :ok
   defp write_legacy_session(session_id, token, dir) do
     data = %{
@@ -1531,5 +1644,179 @@ defmodule MingaAgent.SessionManagerTest do
     listing = Enum.find(SessionManager.list_sessions(manager), &(&1.id == session_id))
     {:available, metadata} = listing.details
     metadata.active_request_id
+  end
+
+  test "stop_session_by_pid and process death serialize with staged identity commits", %{
+    manager: manager
+  } do
+    Minga.Events.subscribe(:agent_session_restarted)
+    Minga.Events.subscribe(:agent_session_stopped)
+
+    assert {:error, :stale_identity_reservation} =
+             SessionManager.finish_session_identity_commit(manager, {:staged, make_ref()})
+
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "session-manager-staged-stop-#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+
+    commit_target_id = "staged-stop-by-pid-#{System.unique_integer([:positive])}"
+    crash_target_id = "staged-stop-crash-#{System.unique_integer([:positive])}"
+
+    for record_id <- [commit_target_id, crash_target_id] do
+      {:ok, req, cont} =
+        MingaAgent.Session.Continuation.begin_request(
+          MingaAgent.Session.Continuation.new(),
+          "req-#{record_id}",
+          1,
+          [ReqLLM.Context.user("saved message #{record_id}")]
+        )
+
+      args = %{"path" => "#{record_id}.txt"}
+
+      assistant =
+        ReqLLM.Context.assistant("",
+          tool_calls: [ReqLLM.ToolCall.new("call-#{record_id}", "write_file", JSON.encode!(args))]
+        )
+
+      {:ok, _cp_id, checkpointed} =
+        MingaAgent.Session.Continuation.checkpoint_tool_group(
+          Minga.Test.SessionCase.admit_continuation_dispatch(cont, req.request_id),
+          req.request_id,
+          Enum.concat(req.messages, [assistant]),
+          [%{tool_call_id: "call-#{record_id}", name: "write_file", arguments: args}]
+        )
+
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   id: record_id,
+                   timestamp: DateTime.to_iso8601(DateTime.utc_now()),
+                   model_name: "test-model",
+                   provider_name: "stub",
+                   messages: [{:user, "saved message #{record_id}"}],
+                   continuation: checkpointed,
+                   usage: MingaAgent.TurnUsage.new()
+                 },
+                 dir
+               )
+    end
+
+    test_pid = self()
+    commit_calls = :atomics.new(1, [])
+
+    commit_injector = fn
+      :before_session_snapshot_rename ->
+        if :atomics.add_get(commit_calls, 1, 1) == 2 do
+          send(test_pid, {:staged_write_paused, self()})
+
+          receive do
+            {:release_staged_write, result} -> result
+          end
+        else
+          :ok
+        end
+
+      _other ->
+        :ok
+    end
+
+    {:ok, source_id, pid} =
+      SessionManager.start_session(manager,
+        provider: RecordingProvider,
+        provider_opts: [],
+        session_store_dir: dir,
+        session_store_fault_injector: commit_injector
+      )
+
+    load_task = Task.async(fn -> Session.load_session(pid, commit_target_id) end)
+    assert_receive {:staged_write_paused, writer_pid}
+
+    stop_task = Task.async(fn -> SessionManager.stop_session_by_pid(manager, pid) end)
+
+    refute_receive {:minga_event, :agent_session_stopped, %SessionStoppedEvent{pid: ^pid}}, 100
+    assert Process.alive?(pid)
+
+    send(writer_pid, {:release_staged_write, :ok})
+    assert :ok = Task.await(load_task, 5_000)
+    assert :ok = Task.await(stop_task, 5_000)
+
+    assert_receive {:minga_event, :agent_session_stopped,
+                    %SessionStoppedEvent{
+                      session_id: ^commit_target_id,
+                      pid: ^pid,
+                      reason: :shutdown
+                    }}
+
+    assert {:error, :not_found} = SessionManager.get_session(manager, source_id)
+    assert {:error, :not_found} = SessionManager.get_session(manager, commit_target_id)
+
+    # If the reloading session crashes while stop_session is waiting on the staged write,
+    # the manager stops waiting cleanly without restarting the session and frees the target reservation.
+    crash_calls = :atomics.new(1, [])
+
+    crash_injector = fn
+      :before_session_snapshot_rename ->
+        if :atomics.add_get(crash_calls, 1, 1) == 2 do
+          send(test_pid, {:crash_write_paused, self()})
+
+          receive do
+            {:release_crash_write, result} -> result
+          end
+        else
+          :ok
+        end
+
+      _other ->
+        :ok
+    end
+
+    {:ok, crash_source_id, crash_pid} =
+      SessionManager.start_session(manager,
+        provider: RecordingProvider,
+        provider_opts: [],
+        session_store_dir: dir,
+        session_store_fault_injector: crash_injector
+      )
+
+    crash_load_task =
+      Task.async(fn ->
+        try do
+          Session.load_session(crash_pid, crash_target_id)
+        catch
+          :exit, reason -> {:exit, reason}
+        end
+      end)
+
+    assert_receive {:crash_write_paused, _crash_writer_pid}
+    crash_stop_task = Task.async(fn -> SessionManager.stop_session(manager, crash_source_id) end)
+
+    refute_receive {:minga_event, :agent_session_stopped, %SessionStoppedEvent{pid: ^crash_pid}},
+                   100
+
+    Process.exit(crash_pid, :kill)
+
+    assert :ok = Task.await(crash_stop_task, 5_000)
+    assert {:exit, _reason} = Task.await(crash_load_task, 5_000)
+
+    assert_receive {:minga_event, :agent_session_stopped,
+                    %SessionStoppedEvent{
+                      session_id: ^crash_source_id,
+                      pid: ^crash_pid,
+                      reason: :killed
+                    }}
+
+    refute_receive {:minga_event, :agent_session_restarted,
+                    %SessionRestartedEvent{session_id: ^crash_source_id}},
+                   100
+
+    assert {:ok, ^crash_target_id, claimed_pid} =
+             SessionManager.start_session(manager, session_id: crash_target_id, persist?: false)
+
+    assert is_pid(claimed_pid)
   end
 end

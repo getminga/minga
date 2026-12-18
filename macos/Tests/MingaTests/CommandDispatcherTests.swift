@@ -37,6 +37,7 @@ fileprivate final class StatusBarFeed {
     let gui = GUIState()
     let dispatcher: CommandDispatcher
     private var frameSeq: UInt32 = 0
+    private var committedFrameSeq: UInt32 = 0
 
     init(applicationEffectSink: @escaping CommandDispatcher.ApplicationEffectSink = { _ in }) {
         dispatcher = harness.makeDispatcher(guiState: gui, applicationEffectSink: applicationEffectSink)
@@ -44,17 +45,33 @@ fileprivate final class StatusBarFeed {
 
     /// Commits one frame holding `update`, or holding no status bar when it is `nil`.
     func send(_ update: StatusBarUpdate?) {
+        send(chrome: update.map(CoreFrameHarness.statusBar) ?? Data())
+    }
+
+    /// Commits one frame holding the core-only chrome bytes `coreOnly`.
+    func send(chrome coreOnly: Data) {
+        sendFrame(coreOnly)
+        committedFrameSeq = frameSeq
+    }
+
+    /// Sends one frame holding `coreOnly` that the core refuses, so the next frame is based on the last one it committed.
+    func sendRefused(chrome coreOnly: Data) {
+        sendFrame(coreOnly)
+    }
+
+    private func sendFrame(_ coreOnly: Data) {
         frameSeq += 1
-        let frame = frameSeq == 1
+        let frame = committedFrameSeq == 0
             ? CoreFrameHarness.keyframe(frameSeq: frameSeq)
-            : CoreFrameHarness.delta(frameSeq: frameSeq, base: frameSeq - 1)
-        harness.send(frame, to: dispatcher, coreOnly: update.map(CoreFrameHarness.statusBar) ?? Data())
+            : CoreFrameHarness.delta(frameSeq: frameSeq, base: committedFrameSeq)
+        harness.send(frame, to: dispatcher, coreOnly: coreOnly)
     }
 
     /// Replaces the BEAM connection, so the next frame is a keyframe again.
     func replaceConnection(with connectionID: UInt64) {
         dispatcher.replaceConnection(with: connectionID)
         frameSeq = 0
+        committedFrameSeq = 0
     }
 }
 
@@ -578,33 +595,12 @@ struct CommandDispatcherRoutingTests {
     @Test("canonical chrome payloads install every owner from one publication")
     @MainActor func canonicalChromeCompatibilityParity() {
         let feed = StatusBarFeed()
-        let (dispatcher, gui) = (feed.dispatcher, feed.gui)
-        dispatcher.applyForTesting(.guiSidebars(
-            version: 1,
-            activeId: "file_tree",
-            sidebars: [Wire.SidebarMetadata(
-                id: "file_tree",
-                displayName: "File Tree",
-                semanticKind: "file_tree",
-                icon: "folder",
-                order: 10,
-                visible: true,
-                focused: true,
-                preferredWidth: 30,
-                badgeCount: nil
-            )]
-        ))
-        dispatcher.applyForTesting(.guiFileTree(
-            version: 1,
-            treeFlags: 0x03,
-            treeState: FileTreeVisibilityState.ready.rawValue,
-            selectedId: "",
-            treeWidth: 30,
-            rootPath: "/tmp",
-            errorReason: "",
-            entries: []
-        ))
-        feed.send(StatusBarUpdate(
+        let gui = feed.gui
+        let sidebar = Wire.SidebarMetadata(
+            id: "file_tree", displayName: "File Tree", semanticKind: "file_tree", icon: "folder", order: 10,
+            visible: true, focused: true, preferredWidth: 30, badgeCount: nil
+        )
+        let status = StatusBarUpdate(
             contentKind: 0, mode: 0, cursorLine: 1, cursorCol: 1, lineCount: 1,
             flags: 0x02, lspStatus: 0, gitBranch: "feature/publication",
             message: "", filetype: "elixir", errorCount: 0, warningCount: 0,
@@ -614,21 +610,11 @@ struct CommandDispatcherRoutingTests {
             iconColorR: 0, iconColorG: 0, iconColorB: 0, filename: "",
             backgroundSubagentCount: 0,
             backgroundSubagentLabel: ""
-        ))
-        dispatcher.applyForTesting(.guiGitStatus(
-            repoState: 0,
-            syncing: false,
-            ahead: 0,
-            behind: 0,
-            branchName: "feature/publication",
-            entries: [],
-            toast: nil,
-            entryBasePath: "/tmp",
-            lastCommitMessage: "",
-            stashCount: 0,
-            panelID: 1,
-            commitTargetID: 101
-        ))
+        )
+        feed.send(chrome: CoreFrameHarness.sidebars(activeId: "file_tree", sidebars: [sidebar])
+            + CoreFrameHarness.fileTree(treeState: FileTreeVisibilityState.ready.rawValue, rootPath: "/tmp")
+            + CoreFrameHarness.statusBar(status)
+            + CoreFrameHarness.gitStatus(branchName: "feature/publication", entryBasePath: "/tmp", panelID: 1, commitTargetID: 101))
 
         #expect(gui.sidebarHostState.activeSidebar?.semanticKind == .fileTree)
         #expect(gui.fileTreeState.visible)
@@ -636,58 +622,85 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.gitStatusState.snapshot.branchName == "feature/publication")
     }
 
-    @Test("guiObservatory updates observatoryState")
+    @Test("the Observatory from the chrome snapshot updates observatoryState")
     @MainActor func guiObservatoryRouting() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        let nodes = [Wire.ObservatoryNode(pid: "<0.1.0>", parentPid: "", name: "Minga.Supervisor", processClass: 0, depth: 0, memory: 1024, messageQueueLen: 0, reductions: 10, sparkline: [0, 0.5])]
+        let feed = StatusBarFeed()
+        let nodes = [Wire.ObservatoryNode(pid: "<0.1.0>", parentPid: "", name: "Minga.Supervisor", processClass: 0, depth: 0, memory: 1024, messageQueueLen: 0, reductions: 10, sparkline: [0, 1])]
 
-        dispatcher.applyForTesting(.guiObservatory(visible: true, nodeCount: 1, nodes: nodes))
+        feed.send(chrome: CoreFrameHarness.observatory(nodes: nodes))
 
-        #expect(gui.observatoryState.visible == true)
-        #expect(gui.observatoryState.nodes.count == 1)
-        #expect(gui.observatoryState.nodes[0].pid == "<0.1.0>")
-        #expect(gui.observatoryState.nodes[0].sparkline == [0, 0.5])
+        #expect(feed.gui.observatoryState.visible == true)
+        #expect(feed.gui.observatoryState.nodes.count == 1)
+        #expect(feed.gui.observatoryState.nodes[0].pid == "<0.1.0>")
+        #expect(feed.gui.observatoryState.nodes[0].sparkline == [0, 1])
     }
 
-    @Test("guiObservatory hidden payload hides observatoryState")
+    @Test("a hidden Observatory from the chrome snapshot hides observatoryState")
     @MainActor func guiObservatoryHiddenRouting() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let feed = StatusBarFeed()
         let nodes = [Wire.ObservatoryNode(pid: "<0.1.0>", parentPid: "", name: "Minga.Supervisor", processClass: 0, depth: 0, memory: 1024, messageQueueLen: 0, reductions: 10, sparkline: [])]
-        dispatcher.applyForTesting(.guiObservatory(visible: true, nodeCount: 1, nodes: nodes))
+        feed.send(chrome: CoreFrameHarness.observatory(nodes: nodes))
 
-        dispatcher.applyForTesting(.guiObservatory(visible: false, nodeCount: 0, nodes: []))
+        feed.send(chrome: CoreFrameHarness.observatory(visible: false))
 
-        #expect(gui.observatoryState.visible == false)
-        #expect(gui.observatoryState.nodes.isEmpty)
+        #expect(feed.gui.observatoryState.visible == false)
+        #expect(feed.gui.observatoryState.nodes.isEmpty)
     }
 
-    @Test("guiFileTree updates fileTreeState when entries present")
-    @MainActor func guiFileTreeRouting() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        let entries = [wireFileTreeEntry(pathHash: 123, isDir: true, isExpanded: true, id: "/project/lib", path: "/project/lib", name: "lib", relPath: "lib")]
-        dispatcher.applyForTesting(.guiFileTree(version: 2, treeFlags: 0x03, treeState: 3, selectedId: "/project/lib", treeWidth: 30,
-                                          rootPath: "/project", errorReason: "", entries: entries))
+    @Test("a keyframe that sends none of the sidebar surfaces hides each one")
+    @MainActor func sidebarSurfacesHideWhenAKeyframeSendsNone() throws {
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        let sidebar = Wire.SidebarMetadata(
+            id: "git_status", displayName: "Git", semanticKind: "git_status", icon: "", order: 0,
+            visible: true, focused: false, preferredWidth: 30, badgeCount: 3
+        )
+        let node = Wire.ObservatoryNode(pid: "<0.1.0>", parentPid: "", name: "Root", processClass: 0, depth: 0, memory: 1, messageQueueLen: 0, reductions: 1, sparkline: [])
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.fileTree(rootPath: "/project")
+            + CoreFrameHarness.gitStatus(branchName: "main", panelID: 41, commitTargetID: 101)
+            + CoreFrameHarness.sidebars(activeId: "git_status", sidebars: [sidebar])
+            + CoreFrameHarness.observatory(nodes: [node]))
+        #expect(gui.fileTreeState.visible && gui.gitStatusState.snapshot.visible && gui.observatoryState.visible)
+        #expect(gui.sidebarHostState.activeSidebar?.id == "git_status")
 
+        // A delta that sends none keeps every surface as it was.
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher)
+        #expect(gui.fileTreeState.visible && gui.gitStatusState.snapshot.visible && gui.observatoryState.visible)
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher)
+        #expect(!gui.fileTreeState.visible && gui.fileTreeState.projectRoot == "")
+        #expect(!gui.gitStatusState.snapshot.visible)
+        #expect(gui.sidebarHostState.activeSidebar == nil)
+        #expect(!gui.observatoryState.visible)
+    }
+
+    @Test("the file tree from the chrome snapshot updates fileTreeState when entries are present")
+    @MainActor func guiFileTreeRouting() throws {
+        let feed = StatusBarFeed()
+        let entries = [wireFileTreeEntry(pathHash: 123, isDir: true, isExpanded: true, id: "/project/lib", path: "/project/lib", name: "lib", relPath: "lib")]
+        feed.send(chrome: CoreFrameHarness.fileTree(treeFlags: 0x03, treeState: 3, selectedId: "/project/lib", rootPath: "/project", entries: entries))
+
+        let gui = feed.gui
         #expect(gui.fileTreeState.visible == true)
         #expect(gui.fileTreeState.focused == true)
         #expect(gui.fileTreeState.treeState == .ready)
         #expect(gui.fileTreeState.entries.count == 1)
         #expect(gui.fileTreeState.entries[0].name == "lib")
+        #expect(gui.fileTreeState.entries[0].isDir && gui.fileTreeState.entries[0].isExpanded)
         #expect(gui.fileTreeState.projectRoot == "/project")
     }
 
-    @Test("guiFileTreeSelection updates selection and focus without replacing entries")
+    @Test("a file tree selection from the chrome snapshot updates selection and focus without replacing entries")
     @MainActor func guiFileTreeSelectionRouting() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let feed = StatusBarFeed()
         let entries = [
             wireFileTreeEntry(pathHash: 1, isSelected: true, isFocused: true, id: "/project/a", path: "/project/a", name: "a", relPath: "a"),
             wireFileTreeEntry(pathHash: 2, id: "/project/b", path: "/project/b", name: "b", relPath: "b")
         ]
-        dispatcher.applyForTesting(.guiFileTree(version: 2, treeFlags: 0x03, treeState: 3, selectedId: "/project/a", treeWidth: 30,
-                                          rootPath: "/project", errorReason: "", entries: entries))
+        feed.send(chrome: CoreFrameHarness.fileTree(generation: 4, treeFlags: 0x03, treeState: 3, selectedId: "/project/a", rootPath: "/project", entries: entries))
 
-        dispatcher.applyForTesting(.guiFileTreeSelection(selectedId: "/project/b", focused: false))
+        feed.send(chrome: CoreFrameHarness.fileTreeSelection(generation: 4, selectedId: "/project/b", focused: false))
 
+        let gui = feed.gui
         #expect(gui.fileTreeState.entries.count == 2)
         #expect(gui.fileTreeState.entries[0].id == "/project/a")
         #expect(gui.fileTreeState.entries[1].id == "/project/b")
@@ -699,17 +712,17 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.fileTreeState.entries.allSatisfy { $0.isFocused == false })
     }
 
-    @Test("guiFileTreeSelection ignores unknown selected id without clearing selection")
+    @Test("a file tree selection of an id the tree does not hold moves focus without clearing the selection")
     @MainActor func guiFileTreeSelectionIgnoresUnknownId() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let feed = StatusBarFeed()
         let entries = [
             wireFileTreeEntry(pathHash: 1, isSelected: true, isFocused: true, id: "/project/a", path: "/project/a", name: "a", relPath: "a")
         ]
-        dispatcher.applyForTesting(.guiFileTree(version: 2, treeFlags: 0x03, treeState: 3, selectedId: "/project/a", treeWidth: 30,
-                                          rootPath: "/project", errorReason: "", entries: entries))
+        feed.send(chrome: CoreFrameHarness.fileTree(treeFlags: 0x03, treeState: 3, selectedId: "/project/a", rootPath: "/project", entries: entries))
 
-        dispatcher.applyForTesting(.guiFileTreeSelection(selectedId: "/project/missing", focused: false))
+        feed.send(chrome: CoreFrameHarness.fileTreeSelection(selectedId: "/project/missing", focused: false))
 
+        let gui = feed.gui
         #expect(gui.fileTreeState.selectedId == "/project/a")
         #expect(gui.fileTreeState.selectedIndex == 0)
         #expect(gui.fileTreeState.focused == false)
@@ -719,16 +732,16 @@ struct CommandDispatcherRoutingTests {
 
     @Test("file tree local navigation preview moves selection when eligible")
     @MainActor func fileTreeLocalNavigationPreviewMovesSelectionWhenEligible() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let feed = StatusBarFeed()
         let entries = [
             wireFileTreeEntry(pathHash: 1, isSelected: true, isFocused: true, id: "/project/a", path: "/project/a", name: "a", relPath: "a"),
             wireFileTreeEntry(pathHash: 2, isFocused: true, id: "/project/b", path: "/project/b", name: "b", relPath: "b")
         ]
-        dispatcher.applyForTesting(.guiFileTree(version: 2, treeFlags: 0x23, treeState: 3, selectedId: "/project/a", treeWidth: 30,
-                                          rootPath: "/project", errorReason: "", entries: entries))
+        feed.send(chrome: CoreFrameHarness.fileTree(treeFlags: 0x23, treeState: 3, selectedId: "/project/a", rootPath: "/project", entries: entries))
 
-        let moved = dispatcher.previewFileTreeNavigation(codepoint: 106, modifiers: 0)
+        let moved = feed.dispatcher.previewFileTreeNavigation(codepoint: 106, modifiers: 0)
 
+        let gui = feed.gui
         #expect(moved == true)
         #expect(gui.fileTreeState.selectedId == "/project/b")
         #expect(gui.fileTreeState.selectedIndex == 1)
@@ -736,18 +749,74 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.fileTreeState.entries[1].isSelected == true)
     }
 
-    @Test("file tree local navigation preview is disabled without BEAM eligibility flag")
-    @MainActor func fileTreeLocalNavigationPreviewRequiresEligibilityFlag() throws {
-        let (dispatcher, gui) = makeDispatcher()
+    @Test("file tree local navigation previews over the last committed snapshot: a frame without the tree keeps the preview, a selection of another generation changes nothing shown, and one of the tree's generation lands")
+    @MainActor func fileTreeLocalNavigationPreviewSurvivesUnrelatedFrames() throws {
+        let feed = StatusBarFeed()
         let entries = [
             wireFileTreeEntry(pathHash: 1, isSelected: true, isFocused: true, id: "/project/a", path: "/project/a", name: "a", relPath: "a"),
             wireFileTreeEntry(pathHash: 2, isFocused: true, id: "/project/b", path: "/project/b", name: "b", relPath: "b")
         ]
-        dispatcher.applyForTesting(.guiFileTree(version: 2, treeFlags: 0x03, treeState: 3, selectedId: "/project/a", treeWidth: 30,
-                                          rootPath: "/project", errorReason: "", entries: entries))
+        feed.send(chrome: CoreFrameHarness.fileTree(generation: 3, treeFlags: 0x23, treeState: 3, selectedId: "/project/a", rootPath: "/project", entries: entries))
 
-        let moved = dispatcher.previewFileTreeNavigation(codepoint: 106, modifiers: 0)
+        #expect(feed.dispatcher.previewFileTreeNavigation(codepoint: 106, modifiers: 0))
+        feed.send(chrome: Data())
+        #expect(feed.gui.fileTreeState.selectedId == "/project/b")
 
+        feed.send(chrome: CoreFrameHarness.fileTreeSelection(generation: 2, selectedId: "/project/a", focused: true))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/b")
+        feed.send(chrome: CoreFrameHarness.fileTreeSelection(generation: 3, selectedId: "/project/a", focused: true))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/a")
+        #expect(feed.gui.fileTreeState.selectedIndex == 0)
+        #expect(feed.dispatcher.previewFileTreeNavigation(codepoint: 106, modifiers: 0))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/b")
+    }
+
+    @Test("a frame carrying a file tree and a selection merged into it reconciles a pending local preview once, in wire order: a selection that acknowledges the preview clears it, and a new generation discards it")
+    @MainActor func fileTreeTreeAndMergedSelectionInOneFrameReconcileThePreview() throws {
+        let feed = StatusBarFeed()
+        func entries(selected: String) -> [Wire.FileTreeEntry] {
+            ["a", "b", "c"].enumerated().map { index, name in
+                wireFileTreeEntry(pathHash: UInt32(index + 1), isSelected: name == selected, isFocused: true, id: "/project/\(name)", path: "/project/\(name)", name: name, relPath: name)
+            }
+        }
+        func tree(generation: UInt32) -> Data {
+            CoreFrameHarness.fileTree(generation: generation, treeFlags: 0x23, treeState: 3, selectedId: "/project/a", rootPath: "/project", entries: entries(selected: "/project/a"))
+        }
+        feed.send(chrome: tree(generation: 3))
+        #expect(feed.dispatcher.previewFileTreeNavigation(codepoint: 106, modifiers: 0))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/b")
+
+        // The BEAM resends the tree and, in the same frame, the selection the key moved to. The core merges the selection into the tree, so the tree arrives already naming b, and the selection acknowledges the preview.
+        feed.send(chrome: tree(generation: 3) + CoreFrameHarness.fileTreeSelection(generation: 3, selectedId: "/project/b", focused: true))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/b")
+        #expect(feed.gui.fileTreeState.selectedIndex == 1)
+        #expect(feed.gui.fileTreeState.entries.map(\.isSelected) == [false, true, false])
+        // The preview is gone: a later selection of a shows a, which a surviving preview of b would have hidden.
+        feed.send(chrome: CoreFrameHarness.fileTreeSelection(generation: 3, selectedId: "/project/a", focused: true))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/a")
+
+        // A pending preview against a tree the frame replaces with a new generation is discarded, and the merged selection shows.
+        #expect(feed.dispatcher.previewFileTreeNavigation(codepoint: 106, modifiers: 0))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/b")
+        feed.send(chrome: tree(generation: 4) + CoreFrameHarness.fileTreeSelection(generation: 4, selectedId: "/project/c", focused: true))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/c")
+        #expect(feed.gui.fileTreeState.selectedIndex == 2)
+        feed.send(chrome: CoreFrameHarness.fileTreeSelection(generation: 4, selectedId: "/project/a", focused: true))
+        #expect(feed.gui.fileTreeState.selectedId == "/project/a")
+    }
+
+    @Test("file tree local navigation preview is disabled without BEAM eligibility flag")
+    @MainActor func fileTreeLocalNavigationPreviewRequiresEligibilityFlag() throws {
+        let feed = StatusBarFeed()
+        let entries = [
+            wireFileTreeEntry(pathHash: 1, isSelected: true, isFocused: true, id: "/project/a", path: "/project/a", name: "a", relPath: "a"),
+            wireFileTreeEntry(pathHash: 2, isFocused: true, id: "/project/b", path: "/project/b", name: "b", relPath: "b")
+        ]
+        feed.send(chrome: CoreFrameHarness.fileTree(treeFlags: 0x03, treeState: 3, selectedId: "/project/a", rootPath: "/project", entries: entries))
+
+        let moved = feed.dispatcher.previewFileTreeNavigation(codepoint: 106, modifiers: 0)
+
+        let gui = feed.gui
         #expect(moved == false)
         #expect(gui.fileTreeState.selectedId == "/project/a")
         #expect(gui.fileTreeState.selectedIndex == 0)
@@ -755,72 +824,70 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.fileTreeState.entries[1].isSelected == false)
     }
 
-    @Test("guiFileTree hides when explicit tree state is hidden")
+    @Test("the file tree hides when its tree state is hidden, keeping its root")
     @MainActor func guiFileTreeHidesOnHiddenState() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        dispatcher.applyForTesting(.guiFileTree(version: 2, treeFlags: 0x01, treeState: 3, selectedId: "/project/a", treeWidth: 30,
-                                          rootPath: "/project", errorReason: "",
-                                          entries: [wireFileTreeEntry(pathHash: 1, id: "/project/a", path: "/project/a", name: "a", relPath: "a")]))
-        #expect(gui.fileTreeState.visible == true)
+        let feed = StatusBarFeed()
+        feed.send(chrome: CoreFrameHarness.fileTree(treeFlags: 0x01, treeState: 3, selectedId: "/project/a", rootPath: "/project",
+                                                    entries: [wireFileTreeEntry(pathHash: 1, id: "/project/a", path: "/project/a", name: "a", relPath: "a")]))
+        #expect(feed.gui.fileTreeState.visible == true)
 
-        dispatcher.applyForTesting(.guiFileTree(version: 2, treeFlags: 0x00, treeState: 0, selectedId: "", treeWidth: 0,
-                                          rootPath: "/project", errorReason: "", entries: []))
-        #expect(gui.fileTreeState.visible == false)
-        #expect(gui.fileTreeState.projectRoot == "/project")
+        feed.send(chrome: CoreFrameHarness.fileTree(treeFlags: 0x00, treeState: 0, treeWidth: 0, rootPath: "/project"))
+        #expect(feed.gui.fileTreeState.visible == false)
+        #expect(feed.gui.fileTreeState.projectRoot == "/project")
     }
 
-    @Test("guiFileTree clears project root when hidden payload has no root")
+    @Test("the file tree clears its project root when the hidden tree has no root")
     @MainActor func guiFileTreeClearsRootOnHiddenPayload() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        dispatcher.applyForTesting(.guiFileTree(version: 2, treeFlags: 0x01, treeState: 3, selectedId: "/project/a", treeWidth: 30,
-                                          rootPath: "/project", errorReason: "",
-                                          entries: [wireFileTreeEntry(pathHash: 1, id: "/project/a", path: "/project/a", name: "a", relPath: "a")]))
+        let feed = StatusBarFeed()
+        feed.send(chrome: CoreFrameHarness.fileTree(treeFlags: 0x01, treeState: 3, selectedId: "/project/a", rootPath: "/project",
+                                                    entries: [wireFileTreeEntry(pathHash: 1, id: "/project/a", path: "/project/a", name: "a", relPath: "a")]))
 
-        dispatcher.applyForTesting(.guiFileTree(version: 2, treeFlags: 0x00, treeState: 0, selectedId: "", treeWidth: 0,
-                                          rootPath: "", errorReason: "", entries: []))
+        feed.send(chrome: CoreFrameHarness.fileTree(treeFlags: 0x00, treeState: 0, treeWidth: 0))
 
-        #expect(gui.fileTreeState.visible == false)
-        #expect(gui.fileTreeState.projectRoot == "")
+        #expect(feed.gui.fileTreeState.visible == false)
+        #expect(feed.gui.fileTreeState.projectRoot == "")
     }
 
-    @Test("guiFileTree keeps an empty visible tree open")
+    @Test("the file tree keeps an empty visible tree open with its next steps and close hint")
     @MainActor func guiFileTreeKeepsEmptyVisibleTreeOpen() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let feed = StatusBarFeed()
+        let empty = Wire.EmptyList(title: "notes/ is empty.", selected: 1, actions: [Wire.EmptyListAction(id: "tree_new_file", key: "a", label: "New file")])
 
-        dispatcher.applyForTesting(.guiFileTree(version: 2, treeFlags: 0x11, treeState: 2, selectedId: "", treeWidth: 30,
-                                          rootPath: "/empty-project", errorReason: "", entries: []))
+        feed.send(chrome: CoreFrameHarness.fileTree(treeFlags: 0x11, treeState: 2, rootPath: "/empty-project", empty: empty,
+                                                    closeHint: Wire.EmptyListAction(id: "tree_close:3", key: "q", label: "close")))
 
+        let gui = feed.gui
         #expect(gui.fileTreeState.visible == true)
         #expect(gui.fileTreeState.treeState == .empty)
         #expect(gui.fileTreeState.entries.isEmpty)
         #expect(gui.fileTreeState.projectRoot == "/empty-project")
+        #expect(gui.fileTreeState.empty == empty)
+        #expect(gui.fileTreeState.closeHint == Wire.EmptyListAction(id: "tree_close:3", key: "q", label: "close"))
     }
 
-    @Test("guiFileTree preserves loading and error states with empty entries")
+    @Test("the file tree preserves loading and error states with empty entries")
     @MainActor func guiFileTreePreservesLoadingAndErrorStates() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let feed = StatusBarFeed()
 
-        dispatcher.applyForTesting(.guiFileTree(version: 2, treeFlags: 0x01, treeState: 1, selectedId: "", treeWidth: 30,
-                                          rootPath: "/project", errorReason: "", entries: []))
-        #expect(gui.fileTreeState.visible == true)
-        #expect(gui.fileTreeState.treeState == .loading)
+        feed.send(chrome: CoreFrameHarness.fileTree(treeFlags: 0x01, treeState: 1, rootPath: "/project"))
+        #expect(feed.gui.fileTreeState.visible == true)
+        #expect(feed.gui.fileTreeState.treeState == .loading)
 
-        dispatcher.applyForTesting(.guiFileTree(version: 2, treeFlags: 0x01, treeState: 4, selectedId: "", treeWidth: 30,
-                                          rootPath: "/project", errorReason: "permission denied", entries: []))
-        #expect(gui.fileTreeState.visible == true)
-        #expect(gui.fileTreeState.treeState == .error)
-        #expect(gui.fileTreeState.errorReason == "permission denied")
+        feed.send(chrome: CoreFrameHarness.fileTree(treeFlags: 0x01, treeState: 4, rootPath: "/project", errorReason: "permission denied"))
+        #expect(feed.gui.fileTreeState.visible == true)
+        #expect(feed.gui.fileTreeState.treeState == .error)
+        #expect(feed.gui.fileTreeState.errorReason == "permission denied")
     }
 
-    @Test("guiGitStatus updates state when repo has entries")
+    @Test("git status from the chrome snapshot updates state when the repo has entries")
     @MainActor func guiGitStatusRouting() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let feed = StatusBarFeed()
         let rawEntries = [
             Wire.GitStatusEntry(pathHash: 12345, section: 1, status: 1, path: "lib/editor.ex")
         ]
-        dispatcher.applyForTesting(.guiGitStatus(repoState: 0, syncing: false, ahead: 2, behind: 0,
-                                           branchName: "main", entries: rawEntries, toast: nil, entryBasePath: "", lastCommitMessage: "", stashCount: 4, panelID: 41, commitTargetID: 101))
+        feed.send(chrome: CoreFrameHarness.gitStatus(ahead: 2, branchName: "main", entries: rawEntries, stashCount: 4, panelID: 41, commitTargetID: 101))
 
+        let gui = feed.gui
         #expect(gui.gitStatusState.snapshot.visible == true)
         #expect(gui.gitStatusState.snapshot.panelID == 41)
         #expect(gui.gitStatusState.snapshot.commitTargetID == 101)
@@ -833,23 +900,17 @@ struct CommandDispatcherRoutingTests {
 
     @Test("git status refresh rotates the panel but preserves the commit target session")
     @MainActor func guiGitStatusRefreshPreservesLocalSession() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let feed = StatusBarFeed()
+        let gui = feed.gui
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiGitStatus(repoState: 0, syncing: false, ahead: 0, behind: 0,
-                                          branchName: "main", entries: [], toast: nil, entryBasePath: "/repo", lastCommitMessage: "old subject", stashCount: 0, panelID: 41, commitTargetID: 101))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", entryBasePath: "/repo", lastCommitMessage: "old subject", panelID: 41, commitTargetID: 101))
 
         gui.gitStatusState.updateDraft("typed subject\n\nbody", for: 41)
         gui.gitStatusState.setAmendMode(true, for: 41)
         gui.gitStatusState.toggleSection(.changed)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiGitStatus(repoState: 0, syncing: true, ahead: 3, behind: 1,
-                                          branchName: "main", entries: [], toast: nil, entryBasePath: "/repo", lastCommitMessage: "new subject", stashCount: 2, panelID: 42, commitTargetID: 101))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        feed.send(chrome: CoreFrameHarness.gitStatus(syncing: true, ahead: 3, behind: 1, branchName: "main", entryBasePath: "/repo",
+                                                     lastCommitMessage: "new subject", stashCount: 2, panelID: 42, commitTargetID: 101))
 
         #expect(gui.gitStatusState.snapshot.branchName == "main")
         #expect(gui.gitStatusState.snapshot.panelID == 42)
@@ -862,22 +923,19 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.gitStatusState.canSubmit)
     }
 
-    @Test("rejected frame preserves last-good git snapshot and local session")
+    @Test("a frame the core refuses preserves the last-good git snapshot and local session")
     @MainActor func rejectedFramePreservesGitStatusAuthorities() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let feed = StatusBarFeed()
+        let gui = feed.gui
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiGitStatus(repoState: 0, syncing: false, ahead: 0, behind: 0,
-                                          branchName: "last-good", entries: [], toast: nil, entryBasePath: "/repo", lastCommitMessage: "last good subject", stashCount: 0, panelID: 41, commitTargetID: 101))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "last-good", entryBasePath: "/repo", lastCommitMessage: "last good subject", panelID: 41, commitTargetID: 101))
         gui.gitStatusState.updateDraft("local draft", for: 41)
         gui.gitStatusState.toggleSection(.staged)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiGitStatus(repoState: 0, syncing: true, ahead: 9, behind: 0,
-                                          branchName: "rejected", entries: [], toast: nil, entryBasePath: "/other", lastCommitMessage: "rejected subject", stashCount: 4, panelID: 42, commitTargetID: 102))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        // A repo state the schema does not name is refused.
+        let refused = CoreFrameHarness.gitStatus(repoState: 9, syncing: true, ahead: 9, branchName: "rejected", entryBasePath: "/other-base",
+                                                 lastCommitMessage: "rejected subject", stashCount: 4, panelID: 42, commitTargetID: 43)
+        feed.sendRefused(chrome: refused)
 
         #expect(gui.gitStatusState.snapshot.branchName == "last-good")
         #expect(gui.gitStatusState.snapshot.panelID == 41)
@@ -887,20 +945,124 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.gitStatusState.session.collapsedSections == [.staged])
     }
 
-    @Test("guiGitStatus hides when no panel token is installed")
+    @Test("a git status whose paths are not UTF-8 commits: the paths read as empty as before the core owned git status, and the rest of the panel shows")
+    @MainActor func gitStatusPathsThatAreNotUTF8Commit() throws {
+        let feed = StatusBarFeed()
+        let gui = feed.gui
+        var status = CoreFrameHarness.gitStatus(branchName: "main", entries: [Wire.GitStatusEntry(pathHash: 1, section: 1, status: 1, path: "lib/bad.ex")],
+                                                entryBasePath: "/odd-base", lastCommitMessage: "subject", panelID: 41, commitTargetID: 101)
+        let base = try #require(status.firstRange(of: Data("/odd-base".utf8)))
+        status[base.lowerBound + 1] = 0xFF
+        let path = try #require(status.firstRange(of: Data("lib/bad.ex".utf8)))
+        status[path.lowerBound + 4] = 0xFF
+        feed.send(chrome: status)
+
+        #expect(gui.gitStatusState.snapshot.panelID == 41)
+        #expect(gui.gitStatusState.snapshot.branchName == "main")
+        #expect(gui.gitStatusState.snapshot.entryBasePath == "")
+        #expect(gui.gitStatusState.snapshot.changedEntries.map(\.path) == [""])
+    }
+
+    /// Replaces the first byte after the first `marker` in `data` with 0xFF, so that text is no longer valid UTF-8.
+    private func corrupting(_ data: Data, after marker: String) throws -> Data {
+        var corrupted = data
+        let range = try #require(corrupted.firstRange(of: Data(marker.utf8)))
+        corrupted[range.upperBound] = 0xFF
+        return corrupted
+    }
+
+    @Test("an inline rename whose prefilled text was not UTF-8 cancels when confirmed unchanged, and sends a name the user changed")
+    @MainActor func lossyRenameTextConfirmedUnchangedCancels() throws {
+        let feed = StatusBarFeed()
+        let editing = wireFileTreeEntry(pathHash: 1, isSelected: true, isFocused: true, isEditing: true, id: "/project/a", path: "/project/a", name: "a",
+                                        relPath: "a", editingType: 2, editingText: "old~name")
+        let plain = wireFileTreeEntry(pathHash: 2, isEditing: true, id: "/project/b", path: "/project/b", name: "b", relPath: "b", editingType: 2, editingText: "b")
+        feed.send(chrome: try corrupting(CoreFrameHarness.fileTree(treeFlags: 0x03, treeState: 3, selectedId: "/project/a", rootPath: "/project", entries: [editing, plain]), after: "old"))
+
+        let lossy = try #require(feed.gui.fileTreeState.entry(withID: "/project/a"))
+        #expect(lossy.editingTextIsLossy && lossy.editingText == "old\u{FFFD}name")
+        #expect(lossy.inlineEditCommit(lossy.editingText) == "")
+        #expect(lossy.inlineEditCommit("new name") == "new name")
+
+        let healthy = try #require(feed.gui.fileTreeState.entry(withID: "/project/b"))
+        #expect(!healthy.editingTextIsLossy && healthy.inlineEditCommit("b") == "b")
+    }
+
+    @Test("a file tree row whose path is not UTF-8, or that needs a project root that is not UTF-8, has no local URL to drag, and the other rows keep theirs")
+    @MainActor func fileTreeRowWithLossyPathHasNoLocalURL() throws {
+        let feed = StatusBarFeed()
+        let entries = [
+            wireFileTreeEntry(pathHash: 1, id: "/project/odd~", path: "/project/odd~", name: "odd", relPath: "odd~"),
+            wireFileTreeEntry(pathHash: 2, id: "/project/b", path: "/project/b", name: "b", relPath: "b"),
+            wireFileTreeEntry(pathHash: 3, id: "c", path: "", name: "c", relPath: "c"),
+        ]
+        var tree = CoreFrameHarness.fileTree(treeFlags: 0x03, treeState: 3, selectedId: "/project/b", rootPath: "/project", entries: entries)
+        // Corrupt the row's id, path and relative path, which all end in "odd~".
+        while let range = tree.firstRange(of: Data("odd~".utf8)) { tree[range.upperBound - 1] = 0xFF }
+        feed.send(chrome: tree)
+
+        let state = feed.gui.fileTreeState
+        let rows = state.entries
+        #expect(rows.count == 3)
+        #expect(rows[0].pathIsLossy && state.localFileURL(for: rows[0]) == nil)
+        #expect(state.localFileURL(for: rows[1]) == URL(fileURLWithPath: "/project/b"))
+        #expect(state.localFileURL(for: rows[2]) == URL(fileURLWithPath: "/project/c"))
+
+        // A root that is not UTF-8 reads as "", so a row that needs it to name its file has no local URL.
+        feed.send(chrome: try corrupting(CoreFrameHarness.fileTree(generation: 2, treeFlags: 0x03, treeState: 3, selectedId: "c", rootPath: "/proj~", entries: [entries[2]]), after: "/proj"))
+        let rooted = try #require(feed.gui.fileTreeState.entries.first)
+        #expect(feed.gui.fileTreeState.projectRootIsLossy && feed.gui.fileTreeState.localFileURL(for: rooted) == nil)
+    }
+
+    @Test("amend mode leaves the draft empty when the last commit message was not UTF-8, and prefills a message that was")
+    @MainActor func amendDraftSkipsALossyLastCommitMessage() throws {
+        let feed = StatusBarFeed()
+        let gui = feed.gui
+        feed.send(chrome: try corrupting(CoreFrameHarness.gitStatus(branchName: "main", entryBasePath: "/repo", lastCommitMessage: "fix it", panelID: 41, commitTargetID: 101), after: "fix"))
+        #expect(gui.gitStatusState.snapshot.lastCommitMessageIsLossy && gui.gitStatusState.snapshot.lastCommitMessage == "fix\u{FFFD}it")
+        gui.gitStatusState.setAmendMode(true, for: 41)
+        #expect(gui.gitStatusState.session.amendMode && gui.gitStatusState.session.draft == "")
+
+        let fresh = StatusBarFeed()
+        fresh.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", entryBasePath: "/repo", lastCommitMessage: "fix it", panelID: 41, commitTargetID: 101))
+        fresh.gui.gitStatusState.setAmendMode(true, for: 41)
+        #expect(fresh.gui.gitStatusState.session.draft == "fix it")
+    }
+
+    @Test("Reveal in Finder is not offered for a git status entry whose path, or the base path, is not UTF-8, and the rest of the panel keeps working")
+    @MainActor func revealIsWithheldForLossyGitPaths() throws {
+        let feed = StatusBarFeed()
+        let gui = feed.gui
+        let entries = [
+            Wire.GitStatusEntry(pathHash: 1, section: 1, status: 1, path: "lib/odd.ex"),
+            Wire.GitStatusEntry(pathHash: 2, section: 1, status: 1, path: "lib/fine.ex"),
+        ]
+        feed.send(chrome: try corrupting(CoreFrameHarness.gitStatus(branchName: "main", entries: entries, entryBasePath: "/repo", panelID: 41, commitTargetID: 101), after: "lib/odd"))
+        let snapshot = gui.gitStatusState.snapshot
+        let rows = snapshot.changedEntries
+        #expect(snapshot.visible && rows.count == 2)
+        #expect(rows[0].pathIsLossy && snapshot.revealPath(for: rows[0]) == nil)
+        #expect(snapshot.revealPath(for: rows[1]) == "/repo/lib/fine.ex")
+
+        feed.send(chrome: try corrupting(CoreFrameHarness.gitStatus(branchName: "main", entries: [entries[1]], entryBasePath: "/repo", panelID: 42, commitTargetID: 101), after: "/rep"))
+        let based = gui.gitStatusState.snapshot
+        #expect(based.entryBasePathIsLossy && based.changedEntries.count == 1)
+        #expect(based.revealPath(for: based.changedEntries[0]) == nil)
+    }
+
+    @Test("git status hides when no panel token is installed, keeping its syncing state and toast")
     @MainActor func guiGitStatusHidesOnClearSignal() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let feed = StatusBarFeed()
+        let gui = feed.gui
         // First show it with real data
         let rawEntries = [
             Wire.GitStatusEntry(pathHash: 12345, section: 1, status: 1, path: "lib/editor.ex")
         ]
-        dispatcher.applyForTesting(.guiGitStatus(repoState: 0, syncing: false, ahead: 0, behind: 0,
-                                           branchName: "main", entries: rawEntries, toast: nil, entryBasePath: "", lastCommitMessage: "", stashCount: 0, panelID: 41, commitTargetID: 101))
+        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", entries: rawEntries, panelID: 41, commitTargetID: 101))
         #expect(gui.gitStatusState.snapshot.visible == true)
 
         // Syncing and toast can update even after the installed panel closes.
-        dispatcher.applyForTesting(.guiGitStatus(repoState: 1, syncing: true, ahead: 0, behind: 0,
-                                           branchName: "", entries: [], toast: (message: "Push failed", level: 1, action: 1), entryBasePath: "", lastCommitMessage: "", stashCount: 0, panelID: 0, commitTargetID: 0))
+        feed.send(chrome: CoreFrameHarness.gitStatus(repoState: 1, syncing: true, toast: (message: "Push failed", level: 1, action: 1), toastID: 7))
         #expect(gui.gitStatusState.snapshot.visible == false)
         #expect(gui.gitStatusState.snapshot.panelID == 0)
         #expect(gui.gitStatusState.snapshot.commitTargetID == 0)
@@ -909,122 +1071,160 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.gitStatusState.snapshot.toastAction == .pullAndRetry)
     }
 
-    @Test("guiGitStatus keeps unknown git status entries")
+    @Test("git status keeps unknown-status entries, and the core refuses a status byte the schema does not name")
     @MainActor func guiGitStatusKeepsUnknownStatus() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        let rawEntries = [
-            Wire.GitStatusEntry(pathHash: 12345, section: 1, status: 0, path: "lib/unknown.ex"),
-            Wire.GitStatusEntry(pathHash: 12346, section: 1, status: 99, path: "lib/invalid-status.ex")
-        ]
-        dispatcher.applyForTesting(.guiGitStatus(repoState: 0, syncing: false, ahead: 0, behind: 0,
-                                           branchName: "main", entries: rawEntries, toast: nil, entryBasePath: "", lastCommitMessage: "", stashCount: 0, panelID: 41, commitTargetID: 101))
+        let feed = StatusBarFeed()
+        let gui = feed.gui
+        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", entries: [
+            Wire.GitStatusEntry(pathHash: 12345, section: 1, status: 0, path: "lib/unknown.ex")
+        ], panelID: 41, commitTargetID: 101))
 
-        #expect(gui.gitStatusState.snapshot.changedEntries.count == 2)
+        #expect(gui.gitStatusState.snapshot.changedEntries.count == 1)
         #expect(gui.gitStatusState.snapshot.changedEntries[0].status == .unknown)
-        #expect(gui.gitStatusState.snapshot.changedEntries[1].status == .unknown)
-    }
 
-    @Test("guiGitStatus drops entries with invalid sections")
-    @MainActor func guiGitStatusDropsInvalidSections() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        let rawEntries = [
-            Wire.GitStatusEntry(pathHash: 12345, section: 99, status: 1, path: "lib/bad-section.ex")
-        ]
-        dispatcher.applyForTesting(.guiGitStatus(repoState: 0, syncing: false, ahead: 0, behind: 0,
-                                           branchName: "main", entries: rawEntries, toast: nil, entryBasePath: "", lastCommitMessage: "", stashCount: 0, panelID: 41, commitTargetID: 101))
-
-        #expect(gui.gitStatusState.snapshot.totalCount == 0)
-    }
-
-    @Test("guiGitStatus shows an installed not-a-repo panel without a project root")
-    @MainActor func guiGitStatusShowsNotARepoPanel() throws {
-        let (dispatcher, gui) = makeDispatcher()
-
-        dispatcher.applyForTesting(.guiGitStatus(repoState: 1, syncing: false, ahead: 0, behind: 0,
-                                           branchName: "", entries: [], toast: nil, entryBasePath: "", lastCommitMessage: "", stashCount: 0, panelID: 41, commitTargetID: 101))
-
-        #expect(gui.gitStatusState.snapshot.visible == true)
-        #expect(gui.gitStatusState.snapshot.repoState == .notARepo)
-        #expect(gui.gitStatusState.snapshot.panelID == 41)
-    }
-
-    @Test("guiGitStatus shows panel for normal repo with clean working tree")
-    @MainActor func guiGitStatusShowsCleanRepo() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        dispatcher.applyForTesting(.guiGitStatus(repoState: 0, syncing: false, ahead: 0, behind: 0,
-                                           branchName: "main", entries: [], toast: nil, entryBasePath: "", lastCommitMessage: "", stashCount: 0, panelID: 41, commitTargetID: 101))
-        #expect(gui.gitStatusState.snapshot.visible == true)
+        // The BEAM's encoder writes 0 for any status it does not name, so a larger byte is malformed and the frame is refused.
+        feed.sendRefused(chrome: CoreFrameHarness.gitStatus(branchName: "next", entries: [
+            Wire.GitStatusEntry(pathHash: 12346, section: 1, status: 99, path: "lib/invalid-status.ex")
+        ], panelID: 41, commitTargetID: 101))
         #expect(gui.gitStatusState.snapshot.branchName == "main")
+        #expect(gui.gitStatusState.snapshot.changedEntries.map(\.path) == ["lib/unknown.ex"])
     }
 
-    @Test("guiGitStatus preserves toast message when metadata is unknown")
+    @Test("git status drops entries with invalid sections")
+    @MainActor func guiGitStatusDropsInvalidSections() throws {
+        let feed = StatusBarFeed()
+        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", entries: [
+            Wire.GitStatusEntry(pathHash: 12345, section: 99, status: 1, path: "lib/bad-section.ex"),
+            Wire.GitStatusEntry(pathHash: 12346, section: 1, status: 1, path: "lib/good.ex")
+        ], panelID: 41, commitTargetID: 101))
+
+        #expect(feed.gui.gitStatusState.snapshot.totalCount == 1)
+        #expect(feed.gui.gitStatusState.snapshot.changedEntries.map(\.path) == ["lib/good.ex"])
+    }
+
+    @Test("git status shows an installed not-a-repo panel without a project root")
+    @MainActor func guiGitStatusShowsNotARepoPanel() throws {
+        let feed = StatusBarFeed()
+
+        feed.send(chrome: CoreFrameHarness.gitStatus(repoState: 1, panelID: 41, commitTargetID: 101))
+
+        #expect(feed.gui.gitStatusState.snapshot.visible == true)
+        #expect(feed.gui.gitStatusState.snapshot.repoState == .notARepo)
+        #expect(feed.gui.gitStatusState.snapshot.panelID == 41)
+    }
+
+    @Test("git status shows the panel for a normal repo with a clean working tree and its next steps")
+    @MainActor func guiGitStatusShowsCleanRepo() throws {
+        let feed = StatusBarFeed()
+        let cleanTree = Wire.EmptyList(glyph: "●", title: "Nothing to commit on main.", why: "2 commits to push.",
+                                       actions: [Wire.EmptyListAction(id: "git_status_push", key: "P", label: "Push to remote")])
+        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", panelID: 41, commitTargetID: 101, cleanTree: cleanTree))
+        #expect(feed.gui.gitStatusState.snapshot.visible == true)
+        #expect(feed.gui.gitStatusState.snapshot.branchName == "main")
+        #expect(feed.gui.gitStatusState.cleanTree == cleanTree)
+
+        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", panelID: 42, commitTargetID: 101))
+        #expect(feed.gui.gitStatusState.cleanTree == nil)
+    }
+
+    @Test("a git status toast clears when the next status carries none, and the core refuses a toast level or action the schema does not name")
     @MainActor func guiGitStatusToastFallback() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        dispatcher.applyForTesting(.guiGitStatus(repoState: 0, syncing: false, ahead: 0, behind: 0,
-                                           branchName: "main", entries: [], toast: (message: "Remote failed", level: 99, action: 99), entryBasePath: "", lastCommitMessage: "", stashCount: 0, panelID: 41, commitTargetID: 101))
+        let feed = StatusBarFeed()
+        let gui = feed.gui
+        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", toast: (message: "Remote failed", level: 1, action: 0), toastID: 3, panelID: 41, commitTargetID: 101))
 
         #expect(gui.gitStatusState.snapshot.toastMessage == "Remote failed")
         #expect(gui.gitStatusState.snapshot.toastLevel == .error)
         #expect(gui.gitStatusState.snapshot.toastAction == .none)
 
-        dispatcher.applyForTesting(.guiGitStatus(repoState: 0, syncing: false, ahead: 0, behind: 0,
-                                           branchName: "main", entries: [], toast: nil, entryBasePath: "", lastCommitMessage: "", stashCount: 0, panelID: 42, commitTargetID: 101))
+        for (level, action) in [(UInt8(99), UInt8(0)), (UInt8(0), UInt8(99))] {
+            feed.sendRefused(chrome: CoreFrameHarness.gitStatus(branchName: "main", toast: (message: "Unknown", level: level, action: action), toastID: 4, panelID: 41, commitTargetID: 101))
+            #expect(gui.gitStatusState.snapshot.toastMessage == "Remote failed")
+        }
+
+        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", panelID: 42, commitTargetID: 101))
 
         #expect(gui.gitStatusState.snapshot.toastMessage == nil)
         #expect(gui.gitStatusState.snapshot.toastLevel == .success)
         #expect(gui.gitStatusState.snapshot.toastAction == .none)
     }
 
-    @Test("guiCompletion visible updates completionState")
+    @Test("completion from the chrome snapshot shows its items, and a selection brings its documentation")
     @MainActor func guiCompletionVisible() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        let items = [Wire.CompletionItem(kind: 1, label: "def", detail: "keyword")]
-        dispatcher.applyForTesting(.guiCompletion(visible: true, anchorRow: 5, anchorCol: 10,
-                                            selectedIndex: 0, items: items, documentation: docLines("Defines a function.")))
-
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        let items = [Wire.CompletionItem(kind: 1, label: "def", detail: "keyword", id: "def-id")]
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.completion(anchorRow: 5, anchorCol: 10, items: items, generation: 3))
         #expect(gui.completionState.content?.items.count == 1)
         #expect(gui.completionState.content?.anchorRow == 5)
+        #expect(gui.completionState.content?.documentation.isEmpty == true)
+
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.completionSelection(generation: 3, selectedItemID: "def-id", documentation: docLines("Defines a function.")))
         #expect(gui.completionState.content?.documentation.map { $0.segments.map(\.text).joined() } == ["Defines a function."])
     }
 
-    @Test("guiCompletion hidden clears completionState")
+    @Test("a committed hidden completion clears completionState")
     @MainActor func guiCompletionHidden() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        // Show then hide
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         let items = [Wire.CompletionItem(kind: 1, label: "def", detail: "keyword")]
-        dispatcher.applyForTesting(.guiCompletion(visible: true, anchorRow: 5, anchorCol: 10,
-                                            selectedIndex: 0, items: items, documentation: docLines("doc")))
-        dispatcher.applyForTesting(.guiCompletion(visible: false, anchorRow: 0, anchorCol: 0,
-                                            selectedIndex: 0, items: [], documentation: []))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.completion(anchorRow: 5, anchorCol: 10, items: items))
+        #expect(gui.completionState.content != nil)
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.completion(visible: false))
 
         #expect(gui.completionState.content == nil)
     }
 
     @Test("completion replacement and hide cannot leak preview or documentation")
     @MainActor func guiCompletionReplacementLifecycle() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        dispatcher.applyForTesting(.guiCompletion(
-            visible: true, anchorRow: 2, anchorCol: 3, selectedIndex: 0,
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        let first = CoreFrameHarness.completion(
+            anchorRow: 2, anchorCol: 3,
             items: [
-                Wire.CompletionItem(kind: 1, label: "old", detail: ""),
-                Wire.CompletionItem(kind: 1, label: "old second", detail: ""),
+                Wire.CompletionItem(kind: 1, label: "old", detail: "", id: "old"),
+                Wire.CompletionItem(kind: 1, label: "old second", detail: "", id: "old-2"),
             ],
-            documentation: docLines("old docs")
-        ))
-        #expect(gui.completionState.previewNavigation(delta: 1))
+            generation: 1
+        )
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+                     coreOnly: first + CoreFrameHarness.completionSelection(generation: 1, selectedItemID: "old", documentation: docLines("old docs")))
+        #expect(gui.completionState.content?.documentation.map { $0.segments.map(\.text).joined() } == ["old docs"])
+        // The local preview moves over the last committed snapshot.
+        #expect(dispatcher.previewCompletionNavigation(codepoint: 57353, modifiers: 0))
+        #expect(gui.completionState.content?.previewSelectedIndex == 1)
 
-        dispatcher.applyForTesting(.guiCompletion(
-            visible: true, anchorRow: 7, anchorCol: 8, selectedIndex: 0,
-            items: [Wire.CompletionItem(kind: 2, label: "replacement", detail: "")],
-            documentation: docLines("replacement docs")
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.completion(
+            anchorRow: 7, anchorCol: 8, items: [Wire.CompletionItem(kind: 2, label: "replacement", detail: "", id: "new")], generation: 2
         ))
 
         #expect(gui.completionState.content?.items.map(\.label) == ["replacement"])
         #expect(gui.completionState.content?.previewSelectedIndex == nil)
-        #expect(gui.completionState.content?.documentation.map { $0.segments.map(\.text).joined() } == ["replacement docs"])
+        #expect(gui.completionState.content?.documentation.isEmpty == true)
 
-        dispatcher.applyForTesting(.guiCompletion(visible: false, anchorRow: 0, anchorCol: 0, selectedIndex: 0, items: [], documentation: []))
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.completion(visible: false))
         #expect(gui.completionState.content == nil)
+    }
+
+    @Test("a completion selection lands only on the completion of its generation that holds its item")
+    @MainActor func staleCompletionSelectionDiscardsPreview() throws {
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        let items = [
+            Wire.CompletionItem(kind: 1, label: "a", detail: "", id: "a"),
+            Wire.CompletionItem(kind: 1, label: "b", detail: "", id: "b"),
+        ]
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.completion(items: items, generation: 4))
+        #expect(gui.completionState.previewNavigation(delta: 1))
+        #expect(gui.completionState.content?.previewSelectedIndex == 1)
+
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.completionSelection(generation: 3, selectedItemID: "b"))
+        #expect(gui.completionState.content?.selectedItemID == "a")
+
+        // The committed selection the BEAM confirms lands and keeps the list.
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher,
+                     coreOnly: CoreFrameHarness.completionSelection(generation: 4, selectedItemID: "b", documentation: docLines("b docs")))
+        #expect(gui.completionState.content?.selectedItemID == "b")
+        #expect(gui.completionState.content?.items.map(\.id) == ["a", "b"])
+        #expect(gui.completionState.content?.documentation.map { $0.segments.map(\.text).joined() } == ["b docs"])
     }
 
     @Test("which-key from the chrome snapshot shows its panel, and a committed hide clears it")
@@ -1972,66 +2172,63 @@ struct CommandDispatcherRoutingTests {
         #expect(snapshot.gutterCol == 5) // 4 + 1
     }
 
-    @Test("guiHoverPopup exposes lines after scroll offset")
+    @Test("the hover popup exposes lines after scroll offset")
     @MainActor func guiHoverPopupScrollOffset() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        let lines = [
-            Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "one")]),
-            Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "two")]),
-            Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "three")])
-        ]
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        let lines = ["one", "two", "three"].map { text in
+            Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: text)])
+        }
 
-        dispatcher.applyForTesting(.guiHoverPopup(visible: true, anchorRow: 4, anchorCol: 8, focused: true, scrollOffset: 1, lines: lines))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.hoverPopup(anchorRow: 4, anchorCol: 8, focused: true, scrollOffset: 1, lines: lines))
 
         #expect(gui.hoverPopupState.content?.scrollOffset == 1)
         #expect(gui.hoverPopupState.content?.visibleLines.map { $0.segments.first?.text } == ["two", "three"])
     }
 
-    @Test("guiHoverAction preserves action-first and payload-first delivery")
+    @Test("a hover action lands on its popup before or after it in the frame, and no offer clears it")
     @MainActor func guiHoverActionOrdering() throws {
         let line = Wire.HoverLine(lineType: .text, segments: [
             Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "hover"),
         ])
 
-        let (actionFirstDispatcher, actionFirstGUI) = makeDispatcher()
-        actionFirstDispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        actionFirstDispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        actionFirstDispatcher.dispatch(.guiHoverAction(.init(id: 32, showsActions: true, openLabel: "Open docs")))
-        actionFirstDispatcher.dispatch(.guiHoverPopup(visible: true, anchorRow: 1, anchorCol: 2, focused: false, scrollOffset: 0, lines: [line]))
-        actionFirstDispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        let (actionFirstHarness, actionFirstDispatcher, actionFirstGUI) = makeCoreDispatcher()
+        actionFirstHarness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: actionFirstDispatcher, coreOnly:
+            CoreFrameHarness.hoverAction(.init(id: 32, showsActions: true, openLabel: "Open docs"))
+            + CoreFrameHarness.hoverPopup(anchorRow: 1, anchorCol: 2, lines: [line]))
         #expect(actionFirstGUI.hoverPopupState.content?.offer == .init(id: 32, showsActions: true, openLabel: "Open docs"))
 
-        let (payloadFirstDispatcher, payloadFirstGUI) = makeDispatcher()
-        payloadFirstDispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        payloadFirstDispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        payloadFirstDispatcher.dispatch(.guiHoverPopup(visible: true, anchorRow: 3, anchorCol: 4, focused: false, scrollOffset: 0, lines: [line]))
-        payloadFirstDispatcher.dispatch(.guiHoverAction(.init(id: 33, showsActions: false, openLabel: "Open source")))
-        payloadFirstDispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        let (payloadFirstHarness, payloadFirstDispatcher, payloadFirstGUI) = makeCoreDispatcher()
+        payloadFirstHarness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: payloadFirstDispatcher, coreOnly:
+            CoreFrameHarness.hoverPopup(anchorRow: 3, anchorCol: 4, lines: [line])
+            + CoreFrameHarness.hoverAction(.init(id: 33, showsActions: false, openLabel: "Open source")))
         #expect(payloadFirstGUI.hoverPopupState.content?.offer == .init(id: 33, showsActions: false, openLabel: "Open source"))
 
-        payloadFirstDispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        payloadFirstDispatcher.dispatch(.guiHoverAction(.hidden))
-        payloadFirstDispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        // A popup sent again without an action keeps the offer.
+        payloadFirstHarness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: payloadFirstDispatcher,
+                                 coreOnly: CoreFrameHarness.hoverPopup(anchorRow: 5, anchorCol: 6, lines: [line]))
+        #expect(payloadFirstGUI.hoverPopupState.content?.anchorRow == 5)
+        #expect(payloadFirstGUI.hoverPopupState.content?.offer?.id == 33)
+
+        payloadFirstHarness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: payloadFirstDispatcher,
+                                 coreOnly: CoreFrameHarness.hoverAction(.hidden))
         #expect(payloadFirstGUI.hoverPopupState.content?.offer == nil)
         #expect(payloadFirstGUI.hoverPopupState.content?.lines.count == 1)
     }
 
     @Test("unmatched hover action cannot attach to a later popup lifecycle")
     @MainActor func unmatchedHoverActionIsDiscarded() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         let line = Wire.HoverLine(lineType: .text, segments: [
             Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "later hover"),
         ])
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiHoverAction(.init(id: 32, showsActions: true, openLabel: "Stale action")))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.hoverAction(.init(id: 32, showsActions: true, openLabel: "Stale action")))
         #expect(gui.hoverPopupState.content == nil)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiHoverPopup(visible: true, anchorRow: 6, anchorCol: 7, focused: false, scrollOffset: 0, lines: [line]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.hoverPopup(anchorRow: 6, anchorCol: 7, lines: [line]))
 
         #expect(gui.hoverPopupState.content?.lines.first?.segments.first?.text == "later hover")
         #expect(gui.hoverPopupState.content?.offer == nil)
@@ -2039,66 +2236,58 @@ struct CommandDispatcherRoutingTests {
 
     @Test("signature help and float popup route complete visible content")
     @MainActor func completeOverlayRouting() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         let signature = Wire.Signature(label: "call(value)", documentation: "docs", parameters: [
             Wire.SignatureParameter(label: "value", documentation: "parameter docs"),
         ])
 
-        dispatcher.applyForTesting(.guiSignatureHelp(visible: true, anchorRow: 5, anchorCol: 6, activeSignature: 0, activeParameter: 0, signatures: [signature]))
-        dispatcher.applyForTesting(.guiFloatPopup(visible: true, width: 40, height: 12, title: "Help", lines: ["line"]))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly:
+            CoreFrameHarness.signatureHelp(anchorRow: 5, anchorCol: 6, signatures: [signature])
+            + CoreFrameHarness.floatPopup(width: 40, height: 12, title: "Help", lines: ["line"]))
 
         #expect(gui.signatureHelpState.content?.anchorRow == 5)
         #expect(gui.signatureHelpState.content?.signatures.first?.label == "call(value)")
+        #expect(gui.signatureHelpState.content?.signatures.first?.parameters.first?.documentation == "parameter docs")
         #expect(gui.floatPopupState.content?.title == "Help")
         #expect(gui.floatPopupState.content?.lines == ["line"])
 
-        dispatcher.applyForTesting(.guiSignatureHelp(visible: false, anchorRow: 0, anchorCol: 0, activeSignature: 0, activeParameter: 0, signatures: []))
-        dispatcher.applyForTesting(.guiFloatPopup(visible: false, width: 0, height: 0, title: "", lines: []))
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly:
+            CoreFrameHarness.signatureHelp(visible: false) + CoreFrameHarness.floatPopup(visible: false))
         #expect(gui.signatureHelpState.content == nil)
         #expect(gui.floatPopupState.content == nil)
+
+        // A keyframe that sends neither hides both.
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly:
+            CoreFrameHarness.signatureHelp(anchorRow: 1, signatures: [signature]) + CoreFrameHarness.floatPopup(title: "Again"))
+        #expect(gui.signatureHelpState.content != nil && gui.floatPopupState.content != nil)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 4), to: dispatcher)
+        #expect(gui.signatureHelpState.content == nil && gui.floatPopupState.content == nil)
     }
 
     @Test("failed frame preparation preserves last-good overlay content")
     @MainActor func failedFramePreservesOverlayContent() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
+        func hoverLine(_ text: String) -> [Wire.HoverLine] {
+            [Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: text)])]
+        }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiCompletion(
-            visible: true, anchorRow: 2, anchorCol: 3, selectedIndex: 0,
-            items: [Wire.CompletionItem(kind: 1, label: "last good", detail: "")],
-            documentation: docLines("published")
-        ))
-        dispatcher.dispatch(.guiHoverPopup(
-            visible: true, anchorRow: 4, anchorCol: 5, focused: false,
-            scrollOffset: 0,
-            lines: [Wire.HoverLine(lineType: .text, segments: [
-                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "last good hover"),
-            ])]
-        ))
-        dispatcher.dispatch(.guiHoverAction(.init(id: 30, showsActions: true, openLabel: "Open last good")))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly:
+            CoreFrameHarness.completion(anchorRow: 2, anchorCol: 3, items: [Wire.CompletionItem(kind: 1, label: "last good", detail: "", id: "good")], generation: 1)
+            + CoreFrameHarness.completionSelection(generation: 1, selectedItemID: "good", documentation: docLines("published"))
+            + CoreFrameHarness.hoverPopup(anchorRow: 4, anchorCol: 5, lines: hoverLine("last good hover"))
+            + CoreFrameHarness.hoverAction(.init(id: 30, showsActions: true, openLabel: "Open last good")))
         #expect(gui.completionState.content?.items.first?.label == "last good")
         #expect(gui.hoverPopupState.content?.offer?.id == 30)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiCompletion(
-            visible: true, anchorRow: 9, anchorCol: 10, selectedIndex: 0,
-            items: [Wire.CompletionItem(kind: 2, label: "rejected", detail: "")],
-            documentation: docLines("must not publish")
-        ))
-        dispatcher.dispatch(.guiHoverAction(.init(id: 31, showsActions: false, openLabel: "Rejected action")))
-        dispatcher.dispatch(.guiHoverPopup(
-            visible: true, anchorRow: 9, anchorCol: 10, focused: true,
-            scrollOffset: 0,
-            lines: [Wire.HoverLine(lineType: .text, segments: [
-                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "rejected hover"),
-            ])]
-        ))
-        dispatcher.dispatch(.guiWindowContent(data: try editorContentRequiringFont(fontId: 7)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiWindowContent(data: try editorContentRequiringFont(fontId: 7))]),
+            to: dispatcher,
+            coreOnly: CoreFrameHarness.completion(anchorRow: 9, anchorCol: 10, items: [Wire.CompletionItem(kind: 2, label: "rejected", detail: "")], generation: 2)
+                + CoreFrameHarness.hoverAction(.init(id: 31, showsActions: false, openLabel: "Rejected action"))
+                + CoreFrameHarness.hoverPopup(anchorRow: 9, anchorCol: 10, focused: true, lines: hoverLine("rejected hover"))
+        )
 
         #expect(results.last == .rejected(
             generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
@@ -4492,13 +4681,10 @@ struct CommandDispatcherStagingTests {
             .setFont(family: "Menlo", size: 14, ligatures: true, weight: 1),
             .guiTheme(slots: completeThemeSlots()),
             .guiWindowContent(data: try windowContent()),
-            .guiCompletion(
-                visible: true, anchorRow: 3, anchorCol: 4, selectedIndex: 0,
-                items: [Wire.CompletionItem(kind: 1, label: "commit", detail: "state")],
-                documentation: docLines("installed after the resource domain")
-            ),
             .commitFrame(frameSeq: 1, seq: 0),
-        ], to: dispatcher, coreOnly: CoreFrameHarness.statusBar(status()))
+        ], to: dispatcher, coreOnly: CoreFrameHarness.statusBar(status()) + CoreFrameHarness.completion(
+            anchorRow: 3, anchorCol: 4, items: [Wire.CompletionItem(kind: 1, label: "commit", detail: "state")]
+        ))
 
         #expect(observation?.0 == true)
         #expect(observation?.1 == "old")
@@ -5344,6 +5530,63 @@ struct CommandDispatcherStagingTests {
             reason: GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue,
             disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
         ))
+    }
+
+    @Test("A Show output append that does not continue the held lines rejects the frame for a keyframe")
+    @MainActor func installOutputAppendThatDoesNotContinueRejects() throws {
+        func drawer(offer: UInt64, replace: Bool, first: UInt32 = 1, _ lines: [UInt32]) -> RenderCommand {
+            .guiInstallOutputDrawer(Wire.InstallOutputDrawer(
+                offer: offer, focused: true, name: "minga_org", stage: .compiling, stageLabel: "Compiling",
+                caption: "install output", hints: [.init(action: .close, key: "q", label: "close")], follow: true,
+                selectedID: 0, markedID: 0, replaceLines: replace, firstRetainedID: first,
+                lines: lines.map { Wire.InstallOutputLine(id: $0, text: "line \($0)") }
+            ))
+        }
+        let invalid: [RenderCommand] = [
+            drawer(offer: 7, replace: false, [4]),
+            drawer(offer: 7, replace: false, [2]),
+            drawer(offer: 8, replace: false, [3]),
+        ]
+
+        for command in invalid {
+            let (dispatcher, gui) = makeDispatcher()
+            var results: [FrameTransactionResult] = []
+            dispatcher.onTransactionResult = { results.append($0) }
+
+            dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+            dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+            dispatcher.dispatch(drawer(offer: 7, replace: true, [1, 2]))
+            dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+
+            dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+            dispatcher.dispatch(command)
+            dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+
+            #expect(gui.installOutputDrawerState.lines.map(\.id) == [1, 2])
+            #expect(results.last == .rejected(
+                generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
+                reason: GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue,
+                disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
+            ))
+        }
+
+        // Two appends in one frame chain from each other, and pruning past every held line restarts at first_retained_id.
+        let (dispatcher, gui) = makeDispatcher()
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(drawer(offer: 7, replace: true, [1, 2]))
+        dispatcher.dispatch(drawer(offer: 7, replace: false, [3]))
+        dispatcher.dispatch(drawer(offer: 7, replace: false, first: 2, [4, 5]))
+        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        #expect(gui.installOutputDrawerState.lines.map(\.id) == [2, 3, 4, 5])
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.dispatch(drawer(offer: 7, replace: false, first: 9, [9]))
+        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        #expect(results.last == .applied(generation: 1, frameSeq: 2))
+        #expect(gui.installOutputDrawerState.lines.map(\.id) == [9])
     }
 
     @Test("unregistered font resources reject a prepared frame")

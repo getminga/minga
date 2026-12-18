@@ -367,7 +367,7 @@ public struct FileTreeView: View {
                 .accessibilityAction(named: Text("Show Actions")) {
                     sendAction?(.openActMenu(generation: generation, itemID: entry.id))
                 }
-                .draggable(URL(fileURLWithPath: fileTreeState.fullPath(for: entry))) {
+                .modifier(FileTreeRowDrag(url: fileTreeState.localFileURL(for: entry)) {
                     HStack(spacing: Spacing.xs) {
                         Text(entry.icon)
                             .font(.custom("Symbols Nerd Font Mono", size: Typography.Step.emphasis.rawValue))
@@ -377,7 +377,7 @@ public struct FileTreeView: View {
                     .padding(.horizontal, Spacing.sm)
                     .padding(.vertical, Spacing.hairline)
                     .background(theme.popupBg, in: RoundedRectangle(cornerRadius: Radius.sm))
-                }
+                })
                 .dropDestination(for: URL.self) { urls, _ in
                     handleDrop(urls: urls, onto: entry, generation: generation)
                 } isTargeted: { isTargeted in
@@ -397,7 +397,7 @@ public struct FileTreeView: View {
             animDuration: animDuration,
             onActivate: onActivate,
             onEditCommit: { text in
-                sendAction?(.editConfirm(token: entry.editingToken, text: text))
+                sendAction?(.editConfirm(token: entry.editingToken, text: entry.inlineEditCommit(text)))
             },
             onEditCancel: {
                 sendAction?(.editCancel)
@@ -597,4 +597,19 @@ private func fileTreePreviewState() -> FileTreeState {
         .frame(width: 280, height: 600)
         .background(theme.treeBg)
         .environment(\.themeColors, theme)
+}
+
+/// Makes a file tree row draggable as its local file URL, and leaves it undraggable when the shell cannot name the file (`FileTreeState.localFileURL(for:)`).
+private struct FileTreeRowDrag<Preview: View>: ViewModifier {
+    let url: URL?
+    @ViewBuilder let preview: () -> Preview
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let url {
+            content.draggable(url, preview: preview)
+        } else {
+            content
+        }
+    }
 }

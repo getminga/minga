@@ -30,6 +30,8 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
           last_tasks_drawer_fp: integer() | nil,
           last_diagnostics_drawer: term(),
           last_quickfix_drawer: term(),
+          last_install_output_drawer:
+            Minga.Frontend.Adapter.GUI.InstallOutputDrawerEncoder.cursor() | nil,
           last_task_review: term(),
           last_empty_state_fp: integer() | nil,
           last_agent_transcript: AgentTranscriptSentState.t(),
@@ -91,6 +93,7 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
             last_tasks_drawer_fp: nil,
             last_diagnostics_drawer: nil,
             last_quickfix_drawer: nil,
+            last_install_output_drawer: nil,
             last_task_review: nil,
             last_empty_state_fp: nil,
             last_agent_transcript: %AgentTranscriptSentState{},

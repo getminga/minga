@@ -63,12 +63,18 @@ defmodule Minga.Test.SessionContinuationProvider do
        subscriber: Keyword.fetch!(opts, :subscriber),
        test_pid: Keyword.fetch!(opts, :test_pid),
        requests: %{},
+       prompt_history: [],
+       set_model_calls: [],
        model_result: Keyword.get(opts, :model_result, :ok),
+       model_results: Keyword.get(opts, :model_results, []),
+       set_model_gate: Keyword.get(opts, :set_model_gate),
+       new_session_result: Keyword.get(opts, :new_session_result, :ok),
        summary: Keyword.get(opts, :summary, "test summary"),
        server_compaction: Keyword.get(opts, :server_compaction),
        # Scripted replies to successive prompts; once exhausted, every prompt is accepted.
        send_results: Keyword.get(opts, :send_results, []),
-       system_prompt: Keyword.get(opts, :system_prompt)
+       system_prompt: Keyword.get(opts, :system_prompt),
+       notify_new_session?: Keyword.get(opts, :notify_new_session?, false)
      }}
   end
 
@@ -83,9 +89,41 @@ defmodule Minga.Test.SessionContinuationProvider do
       }}, state}
   end
 
+  def handle_call(:prompt_history, _from, state) do
+    {:reply, Enum.reverse(state.prompt_history), state}
+  end
+
+  def handle_call(:set_model_calls, _from, state) do
+    {:reply, Enum.reverse(state.set_model_calls), state}
+  end
+
   @impl GenServer
-  def handle_call({:set_model, _model}, _from, state),
-    do: {:reply, state.model_result, state}
+  def handle_call({:set_model, model}, _from, %{set_model_gate: gate_pid} = state)
+      when is_pid(gate_pid) do
+    send(gate_pid, {:provider_set_model_paused, self(), model})
+
+    result =
+      receive do
+        {:release_set_model, override} -> override
+      end
+
+    {:reply, result,
+     %{state | set_model_gate: nil, set_model_calls: [model | state.set_model_calls]}}
+  end
+
+  def handle_call({:set_model, model}, _from, state) do
+    {result, next_state} = next_model_result(state)
+    {:reply, result, %{next_state | set_model_calls: [model | next_state.set_model_calls]}}
+  end
+
+  def handle_call({:set_model_result, result}, _from, state),
+    do: {:reply, :ok, %{state | model_result: result, model_results: []}}
+
+  def handle_call({:set_model_gate, gate_pid}, _from, state),
+    do: {:reply, :ok, %{state | set_model_gate: gate_pid}}
+
+  def handle_call({:set_new_session_result, result}, _from, state),
+    do: {:reply, :ok, %{state | new_session_result: result}}
 
   def handle_call(:server_compactor, _from, %{server_compaction: nil} = state),
     do: {:reply, {:error, :unsupported}, state}
@@ -147,6 +185,7 @@ defmodule Minga.Test.SessionContinuationProvider do
      %{
        state
        | requests: Map.put(state.requests, request.request_id, request),
+         prompt_history: [request | state.prompt_history],
          send_results: Enum.drop(state.send_results, 1)
      }}
   end
@@ -197,5 +236,21 @@ defmodule Minga.Test.SessionContinuationProvider do
   end
 
   def handle_call(:abort, _from, state), do: {:reply, :ok, %{state | requests: %{}}}
-  def handle_call(:new_session, _from, state), do: {:reply, :ok, %{state | requests: %{}}}
+
+  def handle_call(:new_session, _from, state) do
+    if state.notify_new_session?, do: send(state.test_pid, :provider_new_session_called)
+
+    case state.new_session_result do
+      :ok ->
+        {:reply, :ok, %{state | requests: %{}, prompt_history: []}}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  defp next_model_result(%{model_results: [result | rest]} = state),
+    do: {result, %{state | model_results: rest}}
+
+  defp next_model_result(state), do: {state.model_result, state}
 end

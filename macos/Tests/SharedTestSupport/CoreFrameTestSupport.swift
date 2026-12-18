@@ -5,7 +5,7 @@ import MingaRustCore
 import MingaUI
 
 /// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. Only the commands the core reads for identity, theme and shell effects are encoded; Swift-only content (menus, windows) reaches Swift alone, which the core accepts because it does not judge that content.
-/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout and task review) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
+/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host and the Observatory) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
 @MainActor
 final class CoreFrameHarness {
     let core: EditorCoreSession
@@ -844,6 +844,283 @@ final class CoreFrameHarness {
         for hint in hints {
             appendString16(hint.keys, to: &data)
             appendString16(hint.word, to: &data)
+        }
+    }
+
+    // MARK: - Editor popups
+
+    /// A `gui_completion` (0x73) command. `selectedItemID` defaults to the item at `selectedIndex`.
+    static func completion(
+        visible: Bool = true, anchorRow: UInt16 = 0, anchorCol: UInt16 = 0, selectedIndex: UInt16 = 0,
+        selectedItemID: String? = nil, items: [Wire.CompletionItem] = [], totalCount: UInt32? = nil,
+        matchedCount: UInt32? = nil, incomplete: Bool = false, generation: UInt32 = 0
+    ) -> Data {
+        var data = Data([OP_GUI_COMPLETION, visible ? 1 : 0])
+        guard visible else { return data }
+        appendU16(anchorRow, to: &data)
+        appendU16(anchorCol, to: &data)
+        appendU16(selectedIndex, to: &data)
+        appendU16(UInt16(items.count), to: &data)
+        for item in items {
+            data.append(item.kind.rawValue)
+            appendString16(item.label, to: &data)
+            appendString16(item.detail, to: &data)
+            appendString8(item.id, to: &data)
+            appendString16(item.source, to: &data)
+            data.append(UInt8(item.matchRanges.count))
+            for range in item.matchRanges {
+                appendU16(range.start, to: &data)
+                appendU16(range.length, to: &data)
+            }
+        }
+        let fallbackID = items.indices.contains(Int(selectedIndex)) ? items[Int(selectedIndex)].id : ""
+        appendString8(selectedItemID ?? fallbackID, to: &data)
+        appendU32(totalCount ?? UInt32(items.count), to: &data)
+        appendU32(matchedCount ?? UInt32(items.count), to: &data)
+        data.append(incomplete ? 1 : 0)
+        appendU32(generation, to: &data)
+        return data
+    }
+
+    /// A `gui_completion_selection` (0xA6) command carrying `documentation` as styled lines.
+    static func completionSelection(generation: UInt32 = 0, selectedItemID: String, documentation: [Wire.HoverLine] = []) -> Data {
+        var body = Data()
+        appendU32(generation, to: &body)
+        appendString8(selectedItemID, to: &body)
+        var lines = Data()
+        if !documentation.isEmpty { appendRichLines(documentation, to: &lines) }
+        appendU16(UInt16(lines.count), to: &body)
+        body.append(lines)
+        return length16(OP_GUI_COMPLETION_SELECTION, body)
+    }
+
+    /// A `gui_hover_popup` (0x81) command.
+    static func hoverPopup(
+        visible: Bool = true, anchorRow: UInt16 = 0, anchorCol: UInt16 = 0, focused: Bool = false,
+        scrollOffset: UInt16 = 0, lines: [Wire.HoverLine] = []
+    ) -> Data {
+        var data = Data([OP_GUI_HOVER_POPUP, visible ? 1 : 0])
+        guard visible else { return data }
+        appendU16(anchorRow, to: &data)
+        appendU16(anchorCol, to: &data)
+        data.append(focused ? 1 : 0)
+        appendU16(scrollOffset, to: &data)
+        appendRichLines(lines, to: &data)
+        return data
+    }
+
+    /// A `gui_hover_action` (0x96) command; an offer with id 0 clears the footer.
+    static func hoverAction(_ offer: Wire.HoverOffer) -> Data {
+        guard offer.id != 0 else { return length16(OP_GUI_HOVER_ACTION, Data([0])) }
+        var body = Data([1])
+        appendU64(offer.id, to: &body)
+        var flags: UInt8 = 0
+        if offer.showsActions { flags |= 0x01 }
+        if offer.canFocusDocument { flags |= 0x02 }
+        if offer.canCopyDocument { flags |= 0x04 }
+        if offer.canCloseDocument { flags |= 0x08 }
+        if offer.hasDocumentLinks { flags |= 0x10 }
+        body.append(flags)
+        appendString16(offer.openLabel, to: &body)
+        appendString16(offer.openKey, to: &body)
+        appendString16(offer.actionsKey, to: &body)
+        return length16(OP_GUI_HOVER_ACTION, body)
+    }
+
+    /// A `gui_signature_help` (0x82) command.
+    static func signatureHelp(
+        visible: Bool = true, anchorRow: UInt16 = 0, anchorCol: UInt16 = 0, activeSignature: UInt8 = 0,
+        activeParameter: UInt8 = 0, signatures: [Wire.Signature] = []
+    ) -> Data {
+        var data = Data([OP_GUI_SIGNATURE_HELP, visible ? 1 : 0])
+        guard visible else { return data }
+        appendU16(anchorRow, to: &data)
+        appendU16(anchorCol, to: &data)
+        data.append(contentsOf: [activeSignature, activeParameter, UInt8(signatures.count)])
+        for signature in signatures {
+            appendString16(signature.label, to: &data)
+            appendString16(signature.documentation, to: &data)
+            data.append(UInt8(signature.parameters.count))
+            for parameter in signature.parameters {
+                appendString16(parameter.label, to: &data)
+                appendString16(parameter.documentation, to: &data)
+            }
+        }
+        return data
+    }
+
+    /// A `gui_float_popup` (0x83) command.
+    static func floatPopup(visible: Bool = true, width: UInt16 = 0, height: UInt16 = 0, title: String = "", lines: [String] = []) -> Data {
+        var data = Data([OP_GUI_FLOAT_POPUP, visible ? 1 : 0])
+        guard visible else { return data }
+        appendU16(width, to: &data)
+        appendU16(height, to: &data)
+        appendString16(title, to: &data)
+        appendU16(UInt16(lines.count), to: &data)
+        for line in lines { appendString16(line, to: &data) }
+        return data
+    }
+
+    // MARK: - Sidebar surfaces
+
+    /// A v4 `gui_file_tree` (0x93) command. Row flags come from each entry's booleans, as `FileTreeEncoder` packs them.
+    static func fileTree(
+        generation: UInt32 = 0, treeFlags: UInt8 = 0x03, treeState: UInt8 = 3, selectedId: String = "", treeWidth: UInt16 = 30,
+        rootPath: String = "", errorReason: String = "", entries: [Wire.FileTreeEntry] = [],
+        empty: Wire.EmptyList? = nil, closeHint: Wire.EmptyListAction? = nil
+    ) -> Data {
+        var body = Data([4, treeFlags, treeState])
+        appendU32(generation, to: &body)
+        appendString16(selectedId, to: &body)
+        appendString16(rootPath, to: &body)
+        appendU16(treeWidth, to: &body)
+        appendU16(UInt16(entries.count), to: &body)
+        appendString16(errorReason, to: &body)
+        for entry in entries {
+            appendU32(entry.pathHash, to: &body)
+            let bits: [Bool] = [entry.isDir, entry.isExpanded, entry.isSelected, entry.isFocused, entry.isActive, entry.isDirty, entry.isEditing, entry.isLastChild]
+            appendU16(bits.enumerated().reduce(0) { $1.element ? $0 | (1 << $1.offset) : $0 }, to: &body)
+            body.append(contentsOf: [entry.depth, entry.gitStatus])
+            for count in [entry.diagnosticErrorCount, entry.diagnosticWarningCount, entry.diagnosticInfoCount, entry.diagnosticHintCount] { appendU16(count, to: &body) }
+            body.append(UInt8(entry.guides.count))
+            body.append(contentsOf: entry.guides.map { $0 ? 1 : 0 })
+            for text in [entry.id, entry.path, entry.relPath, entry.name] { appendString16(text, to: &body) }
+            appendString8(entry.icon, to: &body)
+            body.append(entry.editingType)
+            appendU32(entry.editingToken, to: &body)
+            appendString16(entry.editingText, to: &body)
+            body.append(contentsOf: [entry.iconColorR, entry.iconColorG, entry.iconColorB, entry.heatLevel])
+        }
+        if let empty {
+            appendEmptyList(empty, to: &body)
+            if let closeHint { appendEmptyListAction(closeHint, to: &body) }
+        }
+        return length32(OP_GUI_FILE_TREE, body)
+    }
+
+    /// A `gui_file_tree_selection` (0x94) command.
+    static func fileTreeSelection(generation: UInt32 = 0, selectedId: String, focused: Bool) -> Data {
+        var body = Data([focused ? 1 : 0])
+        appendU32(generation, to: &body)
+        appendString16(selectedId, to: &body)
+        return length16(OP_GUI_FILE_TREE_SELECTION, body)
+    }
+
+    /// A `gui_git_status` (0x85) command. Panel id 0 with commit target 0 is the hidden panel.
+    static func gitStatus(
+        repoState: UInt8 = 0, syncing: Bool = false, ahead: UInt16 = 0, behind: UInt16 = 0, branchName: String = "",
+        entries: [Wire.GitStatusEntry] = [], toast: (message: String, level: UInt8, action: UInt8)? = nil, toastID: UInt64 = 0,
+        entryBasePath: String = "", lastCommitMessage: String = "", stashCount: UInt16 = 0,
+        panelID: UInt64 = 0, commitTargetID: UInt64 = 0, cleanTree: Wire.EmptyList? = nil
+    ) -> Data {
+        var data = Data([OP_GUI_GIT_STATUS, repoState, syncing ? 1 : 0])
+        appendU16(ahead, to: &data)
+        appendU16(behind, to: &data)
+        appendString16(branchName, to: &data)
+        appendU16(UInt16(entries.count), to: &data)
+        for entry in entries {
+            appendU32(entry.pathHash, to: &data)
+            data.append(contentsOf: [entry.section, entry.status])
+            appendString16(entry.path, to: &data)
+        }
+        if let toast {
+            data.append(contentsOf: [1, toast.level, toast.action])
+            appendString16(toast.message, to: &data)
+            appendU64(toastID, to: &data)
+        } else {
+            data.append(0)
+        }
+        appendString16(entryBasePath, to: &data)
+        appendString16(lastCommitMessage, to: &data)
+        appendU16(stashCount, to: &data)
+        appendU32(0, to: &data) // terminal cursor
+        data.append(0) // terminal collapsed sections
+        appendU64(panelID, to: &data)
+        appendU64(commitTargetID, to: &data)
+        appendEmptyList(cleanTree ?? Wire.EmptyList(glyph: "", title: "", why: "", selected: 0, actions: []), to: &data)
+        return data
+    }
+
+    /// A `gui_sidebars` (0x9F) command. A sidebar with no badge carries 0xFFFF.
+    static func sidebars(activeId: String, sidebars: [Wire.SidebarMetadata]) -> Data {
+        var body = Data([1])
+        appendU16(UInt16(sidebars.count), to: &body)
+        appendString16(activeId, to: &body)
+        for sidebar in sidebars {
+            for text in [sidebar.id, sidebar.displayName, sidebar.semanticKind, sidebar.icon] { appendString16(text, to: &body) }
+            appendU16(sidebar.order, to: &body)
+            body.append((sidebar.visible ? 0x01 : 0) | (sidebar.focused ? 0x02 : 0))
+            appendU16(sidebar.preferredWidth, to: &body)
+            appendU16(sidebar.badgeCount ?? .max, to: &body)
+        }
+        return length32(OP_GUI_SIDEBARS, body)
+    }
+
+    /// A `gui_observatory` (0x9A) command: the header, one node section and one sparkline section, with each sample scaled back to 0...65535.
+    static func observatory(visible: Bool = true, nodes: [Wire.ObservatoryNode] = []) -> Data {
+        func section(_ id: UInt8, _ payload: Data) -> Data {
+            var out = Data([id])
+            appendU16(UInt16(payload.count), to: &out)
+            out.append(payload)
+            return out
+        }
+        var header = Data([visible ? 1 : 0])
+        appendU16(visible ? UInt16(nodes.count) : 0, to: &header)
+        var body = section(0x01, header)
+        if visible {
+            var entries = Data()
+            var sparklines = Data()
+            for node in nodes {
+                appendString8(node.pid, to: &entries)
+                appendString8(node.parentPid, to: &entries)
+                appendString16(node.name, to: &entries)
+                entries.append(contentsOf: [node.processClass, node.depth])
+                appendU32(node.memory, to: &entries)
+                appendU16(node.messageQueueLen, to: &entries)
+                appendU32(node.reductions, to: &entries)
+                appendString8(node.pid, to: &sparklines)
+                sparklines.append(UInt8(node.sparkline.count))
+                for sample in node.sparkline { appendU16(UInt16((sample * 65535).rounded()), to: &sparklines) }
+            }
+            body.append(section(0x02, entries))
+            body.append(section(0x03, sparklines))
+        }
+        return length32(OP_GUI_OBSERVATORY, body)
+    }
+
+    private static func appendEmptyList(_ empty: Wire.EmptyList, to data: inout Data) {
+        appendString8(empty.glyph, to: &data)
+        appendString16(empty.title, to: &data)
+        appendString16(empty.why, to: &data)
+        data.append(contentsOf: [empty.selected, UInt8(empty.actions.count)])
+        for action in empty.actions { appendEmptyListAction(action, to: &data) }
+    }
+
+    private static func appendEmptyListAction(_ action: Wire.EmptyListAction, to data: inout Data) {
+        appendString8(action.id, to: &data)
+        appendString16(action.key, to: &data)
+        appendString16(action.label, to: &data)
+    }
+
+    /// `line_count(u16)` and the lines, as `RichLineEncoder` writes them.
+    private static func appendRichLines(_ lines: [Wire.HoverLine], to data: inout Data) {
+        appendU16(UInt16(lines.count), to: &data)
+        for line in lines {
+            data.append(line.lineType.rawValue)
+            appendU16(UInt16(line.segments.count), to: &data)
+            for segment in line.segments {
+                data.append(segment.style.rawValue)
+                switch segment.style {
+                case .syntaxHighlighted:
+                    let rgb = segment.fgColor ?? 0
+                    data.append(contentsOf: [UInt8(rgb >> 16 & 0xFF), UInt8(rgb >> 8 & 0xFF), UInt8(rgb & 0xFF), segment.flags])
+                case .link, .selectedLink:
+                    appendU16(segment.linkID ?? 2, to: &data)
+                default:
+                    break
+                }
+                appendString16(segment.text, to: &data)
+            }
         }
     }
 

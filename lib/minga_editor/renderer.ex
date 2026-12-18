@@ -86,14 +86,16 @@ defmodule MingaEditor.Renderer do
   defp submit_frame(state), do: render(state)
 
   @doc """
-  Renders the first frame for a newly ready frontend connection.
+  Resets frame bases when a frontend becomes ready.
 
-  The live renderer abandons credit owned by the replaced connection before preparing a base-zero keyframe in a fresh recovery generation. The editor does not wait for the renderer mailbox.
+  The live renderer retires the old frame credit and starts a fresh keyframe
+  generation. An in-place reset keeps the rejection of an unchanged intent.
+  The editor does not wait for the live renderer mailbox.
   """
-  @spec reset_connection(state()) :: state()
-  def reset_connection(%EditorState{frontend: %{rendering: :disabled}} = state), do: state
+  @spec frontend_ready(state(), MingaEditor.Frontend.Adapter.ready_origin()) :: state()
+  def frontend_ready(%EditorState{frontend: %{rendering: :disabled}} = state, _origin), do: state
 
-  def reset_connection(%EditorState{frontend: %{backend: :headless}} = state) do
+  def frontend_ready(%EditorState{frontend: %{backend: :headless}} = state, :new_connection) do
     {state, renderer} = ensure_synchronous_renderer(state)
     {state, revision} = EditorState.submit_render_intent(state)
     {_keyframe?, state} = EditorState.take_keyframe_request(state)
@@ -106,22 +108,22 @@ defmodule MingaEditor.Renderer do
     end
   end
 
-  def reset_connection(%EditorState{render: %{renderer: pid}} = state) when is_pid(pid) do
+  def frontend_ready(%EditorState{render: %{renderer: pid}} = state, origin) when is_pid(pid) do
     state = MingaEditor.Shell.Workflow.ensure_available(state)
 
-    if async_render?(state) do
+    if origin == :in_place_reset or async_render?(state) do
       {state, revision} = EditorState.submit_render_intent(state)
       {_keyframe?, state} = EditorState.take_keyframe_request(state)
       {state, submission} = prepare_submission(state, revision)
       seq = System.unique_integer([:positive, :monotonic])
-      RendererServer.cast_recovery(pid, :connection, submission, seq)
+      RendererServer.cast_recovery(pid, origin, submission, seq)
       state
     else
       render(state)
     end
   end
 
-  def reset_connection(state), do: render(state)
+  def frontend_ready(state, _origin), do: render(state)
 
   @spec render_synchronously_or_reset(state(), pid()) :: state()
   defp render_synchronously_or_reset(state, renderer) do

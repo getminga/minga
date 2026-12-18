@@ -31,7 +31,8 @@ defmodule Minga.Config.ModelineSegments do
     :merge_conflict,
     :selection,
     :mcp,
-    :remote_hosts
+    :remote_hosts,
+    :installing
   ]
 
   @type table :: atom()

@@ -34,11 +34,14 @@ defmodule MingaEditor.FilesystemFindFileTest do
   alias MingaEditor.Commands.Project, as: ProjectCommands
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Effect.Outcome
+  alias MingaEditor.Effect.Policy
+  alias MingaEditor.Effect.Request
   alias MingaEditor.FindFileWorkflow
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Handlers.FileEventHandler
   alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.Handlers.SessionRestore
   alias MingaEditor.Input.Router
   alias MingaEditor.PickerUI
   alias MingaEditor.RenderModel.UI.{AgentChatBuilder, AgentChatResident}
@@ -1280,6 +1283,174 @@ defmodule MingaEditor.FilesystemFindFileTest do
       refute Windows.find_conversation(refused.workspace.windows, a)
       assert Buffer.content(draft_b) == "Draft for B"
       assert Buffer.content(draft_a) == "Draft for A"
+    end
+
+    test "ConversationRestore and SessionRestore open installed conversations with durability warnings on post-rename uncertainty",
+         %{tmp_dir: dir} do
+      home = project_home(dir)
+      manager = start_conversation_manager()
+      store_dir = Path.join(dir, "uncertain-restore-store-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf(store_dir) end)
+      uncertain_id = "uncertain-editor-restore"
+      pre_rename_id = "pre-rename-editor-restore"
+
+      for record_id <- [uncertain_id, pre_rename_id] do
+        {:ok, req, cont} =
+          Continuation.begin_request(Continuation.new(), "req-#{record_id}", 1, [
+            ReqLLM.Context.user("saved message #{record_id}")
+          ])
+
+        args = %{"path" => "#{record_id}.txt"}
+
+        assistant =
+          ReqLLM.Context.assistant("",
+            tool_calls: [
+              ReqLLM.ToolCall.new("call-#{record_id}", "write_file", JSON.encode!(args))
+            ]
+          )
+
+        {:ok, _cp_id, checkpointed} =
+          Continuation.checkpoint_tool_group(
+            SessionCase.admit_continuation_dispatch(cont, req.request_id),
+            req.request_id,
+            Enum.concat(req.messages, [assistant]),
+            [%{tool_call_id: "call-#{record_id}", name: "write_file", arguments: args}]
+          )
+
+        assert :ok =
+                 SessionStore.save(
+                   %{
+                     id: record_id,
+                     timestamp: DateTime.to_iso8601(DateTime.utc_now()),
+                     model_name: "test-model",
+                     provider_name: "stub",
+                     messages: [{:user, "saved message #{record_id}"}],
+                     continuation: checkpointed,
+                     usage: MingaAgent.TurnUsage.new()
+                   },
+                   store_dir
+                 )
+      end
+
+      uncertain_calls = :atomics.new(1, [])
+
+      uncertain_injector = fn
+        :after_session_snapshot_rename ->
+          if :atomics.add_get(uncertain_calls, 1, 1) == 1,
+            do: {:error, :post_rename_sync_fault},
+            else: :ok
+
+        _other ->
+          :ok
+      end
+
+      base_context = ConversationRestore.context(home)
+
+      uncertain_context = %{
+        base_context
+        | manager: manager,
+          opts: [
+            provider: Minga.Test.SessionMockProvider,
+            provider_opts: [],
+            session_store_dir: store_dir,
+            session_store_fault_injector: uncertain_injector,
+            hooks_enabled?: false,
+            persist?: true
+          ]
+      }
+
+      assert {:ok,
+              {%Conversation{id: ^uncertain_id, session: session}, {:local, _title, warning}} =
+                attachment} =
+               ConversationRestore.acquire(uncertain_context, {uncertain_id, nil})
+
+      assert warning =~ "disk durability after checkpoint reconciliation could not be confirmed"
+      assert {:ok, ^session} = SessionManager.get_session(manager, uncertain_id)
+      assert Session.session_id(session) == uncertain_id
+
+      active = active_window(home)
+      origin = {active.id, active.content}
+
+      effect = %ConversationRestore{
+        context: uncertain_context,
+        key: {uncertain_id, nil},
+        origin: origin
+      }
+
+      request = Request.new(effect, :open_conversation, Policy.latest_wins())
+      {opened, _outcome} = ConversationRestore.apply(home, Outcome.completed(request, attachment))
+
+      assert Conversations.focused_id(opened) == uncertain_id
+      assert Conversations.session(opened) == session
+      assert NoticeWorkflow.message(opened) == warning
+
+      Call.state(session)
+      messages = Session.messages(session)
+      assert {:user, "saved message #{uncertain_id}"} in messages
+
+      assert {:system, ^warning, :error} =
+               Enum.find(messages, &match?({:system, ^warning, :error}, &1))
+
+      # Startup session recovery also opens the conversation and surfaces the durability warning.
+      pane = %Minga.Session.Pane{
+        session_id: uncertain_id,
+        server_name: nil
+      }
+
+      snapshot = %Minga.Session.Snapshot{
+        version: 1,
+        buffers: [],
+        layout: {:pane, pane},
+        active_pane: 0
+      }
+
+      resumed =
+        SessionRestore.resume(home, %{
+          snapshot: snapshot,
+          recovered: [],
+          held_back: [],
+          waiting_elsewhere: 0,
+          waiting_projects: [],
+          lost_review_marks: 0,
+          conversations: %{{uncertain_id, nil} => attachment}
+        })
+
+      assert {:ok, %Conversation{session: ^session}} = Conversations.fetch(resumed, uncertain_id)
+      assert NoticeWorkflow.message(resumed) == warning
+
+      # Pre-rename refusals still fail acquire cleanly without opening the conversation.
+      pre_context = %{
+        base_context
+        | manager: manager,
+          opts: [
+            provider: Minga.Test.SessionMockProvider,
+            provider_opts: [],
+            session_store_dir: store_dir,
+            session_store_fault_injector: %{before_session_snapshot_rename: {:error, :disk_full}},
+            hooks_enabled?: false,
+            persist?: true
+          ]
+      }
+
+      assert {:error, {:checkpoint_reconciliation_failed, :disk_full}} =
+               ConversationRestore.acquire(pre_context, {pre_rename_id, nil})
+
+      pre_effect = %ConversationRestore{
+        context: pre_context,
+        key: {pre_rename_id, nil},
+        origin: origin
+      }
+
+      pre_request = Request.new(pre_effect, :open_conversation, Policy.latest_wins())
+
+      {refused, _outcome} =
+        ConversationRestore.apply(
+          home,
+          Outcome.failed(pre_request, {:checkpoint_reconciliation_failed, :disk_full})
+        )
+
+      assert NoticeWorkflow.message(refused) == "That conversation is unavailable"
+      assert Conversations.focused_id(refused) == nil
     end
 
     test "a picker preview from a conversation stays in the conversation", %{tmp_dir: dir} do

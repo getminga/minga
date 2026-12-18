@@ -145,7 +145,11 @@ defmodule MingaEditor.Renderer.StateTest do
 
     assert {:ok, %TextTarget{line: 4}} = Reader.resolve(reader, event(replacement))
 
-    reset = State.reset_connection(recovered, 3)
+    reset_in_place = State.reset_after_ready(recovered, 3, :in_place_reset)
+    assert State.text_interaction_reader(reset_in_place) == reader
+    assert {:ok, %TextTarget{line: 4}} = Reader.resolve(reader, event(replacement))
+
+    reset = State.reset_after_ready(recovered, 3, :new_connection)
     assert State.text_interaction_reader(reset) == reader
     assert {:error, :inactive} = Reader.resolve(reader, event(replacement))
   end

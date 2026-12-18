@@ -270,7 +270,7 @@ fn build(fixture: &Json) -> Option<Outbound> {
             anchor_line: u32_of(v, "AnchorLine"),
             anchor_offset: u16_of(v, "AnchorOffset"),
             buffer_sequence: u64_of(v, "BufferSequence"),
-            authoritative_scroll_seq: u32_of(v, "AuthoritativeScrollSeq"),
+            authoritative_scroll_seq: u64_of(v, "AuthoritativeScrollSeq"),
             fold_generation: u32_of(v, "FoldGeneration"),
             content_epoch: u32_of(v, "ContentEpoch"),
         }),

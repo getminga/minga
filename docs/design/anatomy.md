@@ -322,7 +322,7 @@ On macOS, every entry row is a single full-row soft pill button (`26 pt` tall, `
 
 The modeline height is a frame metric owned by the status bar. Primary text, the file name and needs-you, uses `emphasis` (13 pt) semibold. Every other word uses `body` (12 pt): the other items, the file's folder, the echo text and the More control; the mode pill uses `body` semibold. The bar is set apart from the editor by its surface fill, with no rule above it. The left cluster starts at the leading inset and the right cluster (MCP, filetype, position) is right-aligned at the trailing inset. Truncation follows [surfaces.md](surfaces.md#modeline) and never changes the gaps.
 
-Every item except the mode pill and the position has an icon before its words, so it can be told apart at a glance: a state's mark for needs-you and Minga, and otherwise the icon the BEAM names (a document for the file, a pencil for Minga's edit, a branch for git, a cross and a triangle for errors and warnings, a plug for MCP, code brackets for the filetype). Error and warning icons take their role colour; other icons are muted so the words lead. The words say what the item is, without shorthand:
+Every item except the mode pill and the position has an icon before its words, so it can be told apart at a glance: a state's mark for needs-you and Minga, and otherwise the icon the BEAM names (a document for the file, a pencil for Minga's edit, a branch for git, a cross and a triangle for errors and warnings, a plug for MCP, a package box for extensions installing, code brackets for the filetype). Error and warning icons take their role colour; other icons are muted so the words lead. The words say what the item is, without shorthand:
 
 | Item | Reads |
 |---|---|
@@ -330,6 +330,7 @@ Every item except the mode pill and the position has an icon before its words, s
 | Minga's edit | `Minga's edit 1 of 2` |
 | Git | the branch, `main`; the count of changed lines is in its tooltip |
 | Diagnostics | the error icon and count, then the warning icon and count |
+| Installing | `Installing 3 extensions` or `Installing 1 extension`, and `Installing 3` when the window narrows; absent while nothing installs |
 | MCP | `MCP on · 1 client`, `MCP on · 2 clients` or `MCP on · no clients`, and `MCP on` when the window narrows; absent while the server is off |
 | Position | `Ln 240, Col 31` |
 
@@ -419,7 +420,11 @@ The echo lane starts at its leading edge, just after the retained left modeline 
 
 ## Error card
 
-A failure that waits for you, at the bottom right of the window (`Batch3_errors_notice`). The rules for which errors get one are in [surfaces.md](surfaces.md#errors-and-notices).
+A failure that waits for you, at the bottom right of the window. The rules for which errors get one are in [surfaces.md](surfaces.md#errors-and-notices).
+
+**The card from #5792 on** (`Batch12_errors_extension_install_failed`) is the error card anatomy going forward. It has three parts: the title row (the Failed mark in an 18 × 14 pt slot, the title in `emphasis` semibold, ✕ at the trailing end), one reason line in `body` secondary text aligned with the title, and a footer row under a 1 pt rule. The footer holds the actions as button chips, right-aligned on one row: each chip is 24 pt tall on `Radius.sm`, tinted with the accent at 14%, its label `small` medium in the accent colour, `xs` (4 pt) before a recessed keycap that shows `SPC !` and the action's letter in `caption` monospaced muted text on `surface_bar`. Chips sit `sm` (6 pt) apart, and the footer is inset `lg` (12 pt). There is no source and time line and no Messages button; clicking the card opens Messages. With the short keys, three actions fit on one row at 360 pt. The width, corner, edge colour, placement and stacking in the table below still apply.
+
+The language server and config cards (`Batch3_errors_notice`, `Batch3_errors_lsp_failed`, `Batch3_errors_config_error`) still ship the older layout that the table and paragraph below describe, until they move to this one.
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|

@@ -111,296 +111,6 @@ func decodeGUIEmptyStateCommand(data: Data, rest: Int) throws -> (RenderCommand?
     return (.guiEmptyState(visible: true, header: header, focusedId: esFocusedId, sections: esSections), 1 + 2 + payloadLen)
 }
 
-func decodeGUIFileTreeCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
-    // Semantic file tree uses a 32-bit payload length because expanded project trees can exceed 64KB.
-    // v1: opcode(1) + payload_len(4) + version(1) + tree_flags(1) + selected_id + root + tree_width(2) + row_count(2) + rows...
-    // v2: adds tree_state(1) after tree_flags and error_reason after row_count.
-    guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }
-    let payloadLen = Int(try readU32(data, rest))
-    let payloadStart = rest + 4
-    guard data.count >= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-    guard payloadLen >= 6 else { throw ProtocolDecodeError.malformed }
-
-    let version = data[payloadStart]
-    let treeFlags = data[payloadStart + 1]
-    var pos = payloadStart + 2
-    let treeState: UInt8
-    if version >= 2 {
-        guard pos + 1 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        treeState = data[pos]
-        pos += 1
-    } else {
-        treeState = legacyFileTreeState(treeFlags: treeFlags)
-    }
-
-    let generation: UInt32
-    if version >= 4 {
-        guard pos + 4 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        generation = try readU32(data, pos)
-        pos += 4
-    } else {
-        generation = 0
-    }
-
-    guard pos + 2 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-    let selectedIdLen = Int(try readU16(data, pos)); pos += 2
-    guard pos + selectedIdLen <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-    let selectedId = try decodeUTF8(data[pos..<(pos + selectedIdLen)]) ?? ""
-    pos += selectedIdLen
-
-    guard pos + 2 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-    let rootLen = Int(try readU16(data, pos)); pos += 2
-    guard pos + rootLen <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-    let rootPath = try decodeUTF8(data[pos..<(pos + rootLen)]) ?? ""
-    pos += rootLen
-
-    guard pos + 4 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-    let treeWidth = try readU16(data, pos); pos += 2
-    let rowCount = Int(try readU16(data, pos)); pos += 2
-
-    let errorReason: String
-    if version >= 2 {
-        guard pos + 2 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let errorReasonLen = Int(try readU16(data, pos)); pos += 2
-        guard pos + errorReasonLen <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        errorReason = try decodeUTF8(data[pos..<(pos + errorReasonLen)]) ?? ""
-        pos += errorReasonLen
-    } else {
-        errorReason = ""
-    }
-
-    var entries: [Wire.FileTreeEntry] = []
-    try FrameDecodeAccounting.reserve(.arrayEntries, rowCount)
-    entries.reserveCapacity(rowCount)
-
-    for _ in 0..<rowCount {
-        guard pos + 17 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let pathHash = try readU32(data, pos); pos += 4
-        let flags = try readU16(data, pos); pos += 2
-        let depth = data[pos]; pos += 1
-        let gitStatus = data[pos]; pos += 1
-        let diagnosticErrorCount = try readU16(data, pos); pos += 2
-        let diagnosticWarningCount = try readU16(data, pos); pos += 2
-        let diagnosticInfoCount = try readU16(data, pos); pos += 2
-        let diagnosticHintCount = try readU16(data, pos); pos += 2
-        let guideCount = Int(data[pos]); pos += 1
-        guard pos + guideCount <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        try FrameDecodeAccounting.reserve(.arrayEntries, guideCount)
-        let guides = (0..<guideCount).map { index in data[pos + index] != 0 }
-        pos += guideCount
-
-        guard pos + 2 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let idLen = Int(try readU16(data, pos)); pos += 2
-        guard pos + idLen <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let id = try decodeUTF8(data[pos..<(pos + idLen)]) ?? ""
-        pos += idLen
-
-        guard pos + 2 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let pathLen = Int(try readU16(data, pos)); pos += 2
-        guard pos + pathLen <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let path = try decodeUTF8(data[pos..<(pos + pathLen)]) ?? ""
-        pos += pathLen
-
-        guard pos + 2 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let relPathLen = Int(try readU16(data, pos)); pos += 2
-        guard pos + relPathLen <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let relPath = try decodeUTF8(data[pos..<(pos + relPathLen)]) ?? ""
-        pos += relPathLen
-
-        guard pos + 2 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let nameLen = Int(try readU16(data, pos)); pos += 2
-        guard pos + nameLen <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let name = try decodeUTF8(data[pos..<(pos + nameLen)]) ?? ""
-        pos += nameLen
-
-        guard pos + 1 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let iconLen = Int(data[pos]); pos += 1
-        guard pos + iconLen <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let icon = try decodeUTF8(data[pos..<(pos + iconLen)]) ?? ""
-        pos += iconLen
-
-        guard pos + 3 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let editingType = data[pos]; pos += 1
-        let editingToken: UInt32
-        if version >= 3 {
-            guard pos + 4 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-            editingToken = try readU32(data, pos)
-            pos += 4
-        } else {
-            editingToken = 0
-        }
-        let editingTextLen = Int(try readU16(data, pos)); pos += 2
-        guard pos + editingTextLen <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let editingText = try decodeUTF8(data[pos..<(pos + editingTextLen)]) ?? ""
-        pos += editingTextLen
-
-        guard pos + 3 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let iconColorR = data[pos]; pos += 1
-        let iconColorG = data[pos]; pos += 1
-        let iconColorB = data[pos]; pos += 1
-
-        guard pos + 1 <= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        let heatLevel = data[pos]; pos += 1
-
-        try FrameDecodeAccounting.reserve(.arrayEntries, 1)
-        entries.append(Wire.FileTreeEntry(
-            pathHash: pathHash,
-            id: id,
-            path: path,
-            isDir: flags & 0x0001 != 0,
-            isExpanded: flags & 0x0002 != 0,
-            isSelected: flags & 0x0004 != 0,
-            isFocused: flags & 0x0008 != 0,
-            isActive: flags & 0x0010 != 0,
-            isDirty: flags & 0x0020 != 0,
-            isEditing: flags & 0x0040 != 0,
-            isLastChild: flags & 0x0080 != 0,
-            depth: depth,
-            gitStatus: gitStatus,
-            diagnosticErrorCount: diagnosticErrorCount,
-            diagnosticWarningCount: diagnosticWarningCount,
-            diagnosticInfoCount: diagnosticInfoCount,
-            diagnosticHintCount: diagnosticHintCount,
-            guides: guides,
-            icon: icon,
-            iconColorR: iconColorR,
-            iconColorG: iconColorG,
-            iconColorB: iconColorB,
-            name: name,
-            relPath: relPath,
-            editingType: editingType,
-            editingText: editingText,
-            editingToken: editingToken,
-            heatLevel: heatLevel
-        ))
-    }
-
-    // An empty folder carries its empty list and a separate actionable close hint.
-    var empty: Wire.EmptyList? = nil
-    if treeState == 2, entries.isEmpty, pos < payloadStart + payloadLen {
-        guard let (decoded, next) = try? GeneratedProtocol.decodeEmptyList(data, pos, payloadStart + payloadLen) else {
-            throw ProtocolDecodeError.malformed
-        }
-        empty = Wire.EmptyList(
-            glyph: decoded.glyph, title: decoded.title, why: decoded.why, selected: decoded.selected,
-            actions: decoded.actions.map { Wire.EmptyListAction(id: $0.id, key: $0.key, label: $0.label) }
-        )
-        pos = next
-    }
-    var closeHint: Wire.EmptyListAction? = nil
-    if empty != nil, pos < payloadStart + payloadLen {
-        let (hint, next) = try GeneratedProtocol.decodeEmptyListAction(data, pos, payloadStart + payloadLen)
-        closeHint = Wire.EmptyListAction(id: hint.id, key: hint.key, label: hint.label)
-        pos = next
-    }
-
-    guard pos == payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-    return (.guiFileTree(version: version, treeFlags: treeFlags, treeState: treeState, generation: generation, selectedId: selectedId, treeWidth: treeWidth, rootPath: rootPath, errorReason: errorReason, entries: entries, empty: empty, closeHint: closeHint), 5 + payloadLen)
-}
-
-func decodeGUIObservatoryCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
-    guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }
-    let payloadLen = Int(try readU32(data, rest))
-    let payloadStart = rest + 4
-    guard data.count >= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-    let payloadEnd = payloadStart + payloadLen
-    var pos = payloadStart
-    var visible = false
-    var nodeCount: UInt16 = 0
-    var nodeEntries: [Wire.ObservatoryNode] = []
-    var sparklinesByPid: [String: [Float]] = [:]
-
-    while pos < payloadEnd {
-        let section = try readSection16(data, at: pos, containingEnd: payloadEnd)
-        let sectionId = section.id
-        let sectionLen = section.end - section.start
-        let sectionStart = section.start
-        let sectionEnd = section.end
-
-        switch sectionId {
-        case 0x01:
-            guard sectionLen >= 3 else { break }
-            visible = data[sectionStart] != 0
-            nodeCount = try readU16(data, sectionStart + 1)
-
-        case 0x02:
-            var nodePos = sectionStart
-            while nodePos < sectionEnd {
-                guard nodePos + 1 <= sectionEnd else { throw ProtocolDecodeError.malformed }
-                let pidLen = Int(data[nodePos]); nodePos += 1
-                guard nodePos + pidLen + 1 <= sectionEnd else { throw ProtocolDecodeError.malformed }
-                let pid = try decodeUTF8(data[nodePos..<(nodePos + pidLen)]) ?? ""
-                nodePos += pidLen
-                let parentLen = Int(data[nodePos]); nodePos += 1
-                guard nodePos + parentLen + 2 <= sectionEnd else { throw ProtocolDecodeError.malformed }
-                let parentPid = try decodeUTF8(data[nodePos..<(nodePos + parentLen)]) ?? ""
-                nodePos += parentLen
-                let nameLen = Int(try readU16(data, nodePos)); nodePos += 2
-                guard nodePos + nameLen + 12 <= sectionEnd else { throw ProtocolDecodeError.malformed }
-                let name = try decodeUTF8(data[nodePos..<(nodePos + nameLen)]) ?? ""
-                nodePos += nameLen
-                let processClass = data[nodePos]; nodePos += 1
-                let depth = data[nodePos]; nodePos += 1
-                let memory = try readU32(data, nodePos); nodePos += 4
-                let messageQueueLen = try readU16(data, nodePos); nodePos += 2
-                let reductions = try readU32(data, nodePos); nodePos += 4
-                try FrameDecodeAccounting.reserve(.arrayEntries, 1)
-                nodeEntries.append(Wire.ObservatoryNode(pid: pid, parentPid: parentPid, name: name, processClass: processClass, depth: depth, memory: memory, messageQueueLen: messageQueueLen, reductions: reductions, sparkline: []))
-            }
-
-        case 0x03:
-            var sparkPos = sectionStart
-            while sparkPos < sectionEnd {
-                guard sparkPos + 2 <= sectionEnd else { throw ProtocolDecodeError.malformed }
-                let pidLen = Int(data[sparkPos]); sparkPos += 1
-                guard sparkPos + pidLen + 1 <= sectionEnd else { throw ProtocolDecodeError.malformed }
-                let pid = try decodeUTF8(data[sparkPos..<(sparkPos + pidLen)]) ?? ""
-                sparkPos += pidLen
-                let sampleCount = Int(data[sparkPos]); sparkPos += 1
-                guard sparkPos + sampleCount * 2 <= sectionEnd else { throw ProtocolDecodeError.malformed }
-                var samples: [Float] = []
-                try FrameDecodeAccounting.reserve(.arrayEntries, sampleCount)
-                samples.reserveCapacity(sampleCount)
-                for _ in 0..<sampleCount {
-                    let raw = try readU16(data, sparkPos)
-                    try FrameDecodeAccounting.reserve(.arrayEntries, 1)
-                    samples.append(Float(raw) / 65535.0)
-                    sparkPos += 2
-                }
-                sparklinesByPid[pid] = samples
-            }
-
-        default:
-            break
-        }
-
-        pos = sectionEnd
-    }
-
-    try FrameDecodeAccounting.reserve(.arrayEntries, nodeEntries.count)
-    let nodes = nodeEntries.map { node in
-        Wire.ObservatoryNode(pid: node.pid, parentPid: node.parentPid, name: node.name, processClass: node.processClass, depth: node.depth, memory: node.memory, messageQueueLen: node.messageQueueLen, reductions: node.reductions, sparkline: sparklinesByPid[node.pid] ?? [])
-    }
-    guard nodeCount == nodes.count else { throw ProtocolDecodeError.malformed }
-
-    return (.guiObservatory(visible: visible, nodeCount: nodeCount, nodes: nodes), 5 + payloadLen)
-}
-
-func decodeGUIFileTreeSelectionCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
-    guard data.count >= rest + 2 else { throw ProtocolDecodeError.malformed }
-    let payloadLen = Int(try readU16(data, rest))
-    let payloadStart = rest + 2
-    guard data.count >= payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-    guard payloadLen >= 7 else { throw ProtocolDecodeError.malformed }
-    let flags = data[payloadStart]
-    var pos = payloadStart + 1
-    let generation = try readU32(data, pos); pos += 4
-    let selectedIdLen = Int(try readU16(data, pos)); pos += 2
-    guard pos + selectedIdLen == payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-    let selectedId = try decodeUTF8(data[pos..<(pos + selectedIdLen)]) ?? ""
-    return (.guiFileTreeSelection(generation: generation, selectedId: selectedId, focused: flags & 0x01 != 0), 3 + payloadLen)
-}
-
 func decodeGUIThemeCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
     // count:1, then count × (slot_id:1, r:1, g:1, b:1)
     guard data.count >= rest + 1 else { throw ProtocolDecodeError.malformed }
@@ -415,106 +125,6 @@ func decodeGUIThemeCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int
         slots.append((data[base], data[base + 1], data[base + 2], data[base + 3]))
     }
     return (.guiTheme(slots: slots), 1 + 1 + count * 4)
-}
-
-func decodeGUIGitStatusCommand(data: Data, offset: Int, rest: Int) throws -> (RenderCommand?, Int) {
-    // Header: repo_state:1, syncing:1, ahead:2, behind:2, branch_len:2, branch, entry_count:2
-    //
-    // gui_git_status stays hand-written (ticket #2225 ruling): this decoder is
-    // strict where the generated one is lenient. It range-validates repo_state
-    // (<= 2), syncing (0/1), entry section (<= 3) and status (<= 7) and rejects
-    // invalid UTF-8 via readRequiredUTF8, throwing .malformed. The generated
-    // GuiGitStatusFields decoder maps unknown enum bytes to a default and
-    // coalesces invalid UTF-8 to "", so swapping it would silently accept
-    // payloads this path rejects. Strict IS the byte-neutral outcome here, so
-    // it is intentionally not migrated.
-    guard data.count >= rest + 10 else { throw ProtocolDecodeError.malformed }
-    let gsRepoState = data[rest]
-    guard gsRepoState <= 2 else { throw ProtocolDecodeError.malformed }
-    let gsSyncingByte = data[rest + 1]
-    guard gsSyncingByte == 0 || gsSyncingByte == 1 else { throw ProtocolDecodeError.malformed }
-    let gsSyncing = gsSyncingByte == 1
-    let gsAhead = try readU16(data, rest + 2)
-    let gsBehind = try readU16(data, rest + 4)
-    let gsBranchLen = Int(try readU16(data, rest + 6))
-    guard data.count >= rest + 8 + gsBranchLen + 2 else { throw ProtocolDecodeError.malformed }
-    let gsBranchData = data[(rest + 8)..<(rest + 8 + gsBranchLen)]
-    let gsBranchName = try readRequiredUTF8(gsBranchData)
-    let gsEntryCount = Int(try readU16(data, rest + 8 + gsBranchLen))
-    var gsEntries: [Wire.GitStatusEntry] = []
-    try FrameDecodeAccounting.reserve(.arrayEntries, gsEntryCount)
-    gsEntries.reserveCapacity(gsEntryCount)
-    var gsPos = rest + 10 + gsBranchLen
-    for _ in 0..<gsEntryCount {
-        // path_hash:4, section:1, status:1, path_len:2, path
-        guard data.count >= gsPos + 8 else { throw ProtocolDecodeError.malformed }
-        let gsPathHash = try readU32(data, gsPos)
-        let gsSection = data[gsPos + 4]
-        guard gsSection <= 3 else { throw ProtocolDecodeError.malformed }
-        let gsStatus = data[gsPos + 5]
-        guard gsStatus <= 7 else { throw ProtocolDecodeError.malformed }
-        let gsPathLen = Int(try readU16(data, gsPos + 6))
-        guard data.count >= gsPos + 8 + gsPathLen else { throw ProtocolDecodeError.malformed }
-        let gsPathData = data[(gsPos + 8)..<(gsPos + 8 + gsPathLen)]
-        let gsPath = try readRequiredUTF8(gsPathData)
-        try FrameDecodeAccounting.reserve(.arrayEntries, 1)
-        gsEntries.append(Wire.GitStatusEntry(pathHash: gsPathHash, section: gsSection, status: gsStatus, path: gsPath))
-        gsPos += 8 + gsPathLen
-    }
-    // Toast section: toast_present:1, [toast_level:1, action:1, msg_len:2, msg, id:8]
-    var gsToast: (message: String, level: UInt8, action: UInt8)? = nil
-    var gsToastID: UInt64 = 0
-    guard data.count >= gsPos + 1 else { throw ProtocolDecodeError.malformed }
-    let gsToastPresent = data[gsPos]
-    gsPos += 1
-    guard gsToastPresent == 0 || gsToastPresent == 1 else { throw ProtocolDecodeError.malformed }
-    if gsToastPresent == 1 {
-        guard data.count >= gsPos + 4 else { throw ProtocolDecodeError.malformed }
-        let gsToastLevel = data[gsPos]
-        let gsToastAction = data[gsPos + 1]
-        let gsToastMsgLen = Int(try readU16(data, gsPos + 2))
-        gsPos += 4
-        guard data.count >= gsPos + gsToastMsgLen else { throw ProtocolDecodeError.malformed }
-        let gsToastMsgData = data[gsPos..<(gsPos + gsToastMsgLen)]
-        let gsToastMsg = try readRequiredUTF8(gsToastMsgData)
-        gsPos += gsToastMsgLen
-        gsToastID = try readU64(data, gsPos)
-        gsPos += 8
-        gsToast = (message: gsToastMsg, level: gsToastLevel, action: gsToastAction)
-    }
-
-    guard data.count >= gsPos + 2 else { throw ProtocolDecodeError.malformed }
-    let gsEntryBasePathLen = Int(try readU16(data, gsPos))
-    gsPos += 2
-    guard data.count >= gsPos + gsEntryBasePathLen + 2 else { throw ProtocolDecodeError.malformed }
-    let gsEntryBasePathData = data[gsPos..<(gsPos + gsEntryBasePathLen)]
-    let gsEntryBasePath = try readRequiredUTF8(gsEntryBasePathData)
-    gsPos += gsEntryBasePathLen
-
-    let gsLastCommitMessageLen = Int(try readU16(data, gsPos))
-    gsPos += 2
-    guard data.count >= gsPos + gsLastCommitMessageLen else { throw ProtocolDecodeError.malformed }
-    let gsLastCommitMessageData = data[gsPos..<(gsPos + gsLastCommitMessageLen)]
-    let gsLastCommitMessage = try readRequiredUTF8(gsLastCommitMessageData)
-    gsPos += gsLastCommitMessageLen
-    // Terminal cursor (u32) and collapsed section mask (u8) do not affect native presentation.
-    guard data.count >= gsPos + 23 else { throw ProtocolDecodeError.malformed }
-    let gsStashCount = try readU16(data, gsPos)
-    let gsPanelID = try readU64(data, gsPos + 7)
-    let gsCommitTargetID = try readU64(data, gsPos + 15)
-    guard (gsPanelID == 0) == (gsCommitTargetID == 0) else { throw ProtocolDecodeError.malformed }
-    gsPos += 23
-    // The trailing empty_list describes a clean tree; an empty title means the tree is not clean.
-    guard let (gsEmptyList, gsEmptyEnd) = try? GeneratedProtocol.decodeEmptyList(data, gsPos, data.count) else {
-        throw ProtocolDecodeError.malformed
-    }
-    gsPos = gsEmptyEnd
-    let gsEmpty: Wire.EmptyList? = gsEmptyList.title.isEmpty ? nil : Wire.EmptyList(
-        glyph: gsEmptyList.glyph, title: gsEmptyList.title, why: gsEmptyList.why, selected: gsEmptyList.selected,
-        actions: gsEmptyList.actions.map { Wire.EmptyListAction(id: $0.id, key: $0.key, label: $0.label) }
-    )
-    return (.guiGitStatus(repoState: gsRepoState, syncing: gsSyncing, ahead: gsAhead, behind: gsBehind, branchName: gsBranchName, entries: gsEntries, toast: gsToast, entryBasePath: gsEntryBasePath, lastCommitMessage: gsLastCommitMessage, stashCount: gsStashCount, toastID: gsToastID, panelID: gsPanelID, commitTargetID: gsCommitTargetID, empty: gsEmpty),
-            gsPos - offset)
 }
 
 func decodeGUIDiagnosticsDrawerCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
@@ -554,6 +164,86 @@ func decodeGUIDiagnosticsDrawerCommand(data: Data, rest: Int) throws -> (RenderC
         replaceRows: fields.replaceRows != 0, rows: rows
     )
     return (.guiDiagnosticsDrawer(drawer), 5 + payloadLength)
+}
+
+func decodeGUIInstallOutputDrawerCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
+    guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }
+    let payloadLength = Int(try readU32(data, rest))
+    let start = rest + 4
+    let end = start + payloadLength
+    guard end <= data.count else { throw ProtocolDecodeError.malformed }
+    let (fields, next) = try GeneratedProtocol.decodeGuiInstallOutputDrawerFields(data, start, end)
+    try FrameDecodeAccounting.reserve(.arrayEntries, fields.lines.count)
+    guard next == end, installOutputDrawerIsWellFormed(fields) else { throw ProtocolDecodeError.malformed }
+    let hints = fields.hints.compactMap { hint in
+        Wire.InstallOutputDrawer.Hint.Action(rawValue: hint.action.rawValue).map {
+            Wire.InstallOutputDrawer.Hint(action: $0, key: hint.key, label: hint.label)
+        }
+    }
+    let drawer = Wire.InstallOutputDrawer(
+        offer: fields.offer, focused: fields.focused != 0, name: fields.name,
+        stage: Wire.InstallOutputDrawer.Stage(rawValue: fields.stage.rawValue) ?? .waiting,
+        stageLabel: fields.stageLabel, caption: fields.caption, hints: hints, follow: fields.follow != 0,
+        selectedID: fields.selectedID, markedID: fields.markedID, replaceLines: fields.replaceLines != 0,
+        firstRetainedID: fields.firstRetainedID,
+        lines: try installOutputLines(data, start..<end, count: fields.lines.count)
+    )
+    return (.guiInstallOutputDrawer(drawer), 5 + payloadLength)
+}
+
+/// The drawer's lines read again with invalid UTF-8 drawn as U+FFFD, as 0xBA requires: a line is the bytes the
+/// installer wrote, and the generated reader would blank a line that is not valid UTF-8. The generated reader has
+/// already checked the framing and accounted for the bytes, so this only walks to the lines and decodes their text.
+private func installOutputLines(_ data: Data, _ payload: Range<Int>, count: Int) throws -> [Wire.InstallOutputLine] {
+    var cursor = try ByteCursor(data, range: payload)
+    func skipString16() throws { _ = try cursor.readSlice(count: Int(try cursor.readUInt16())) }
+    _ = try cursor.readSlice(count: 9) // offer, focused
+    try skipString16() // name
+    _ = try cursor.readUInt8() // stage
+    try skipString16() // stage_label
+    try skipString16() // caption
+    for _ in 0..<Int(try cursor.readUInt8()) {
+        _ = try cursor.readUInt8() // action
+        _ = try cursor.readSlice(count: Int(try cursor.readUInt8())) // key
+        try skipString16() // label
+    }
+    _ = try cursor.readSlice(count: 1 + 4 + 4 + 1 + 4) // follow, selected_id, marked_id, replace_lines, first_retained_id
+    guard Int(try cursor.readUInt32()) == count else { throw ProtocolDecodeError.malformed }
+    var lines: [Wire.InstallOutputLine] = []
+    lines.reserveCapacity(count)
+    for _ in 0..<count {
+        let id = try cursor.readUInt32()
+        let bytes = try cursor.readSlice(count: Int(try cursor.readUInt16()))
+        lines.append(Wire.InstallOutputLine(id: id, text: String(decoding: bytes, as: UTF8.self)))
+    }
+    return lines
+}
+
+/// What one packet can be checked for on its own (docs/GUI_PROTOCOL.md 0xBA): flags are 0 or 1, the hidden drawer is
+/// empty, a drawer has at most one close and one retry hint, and the lines are consecutive ids from 1 up, starting at
+/// `first_retained_id` in a replacement. Whether an append continues the lines the frontend holds is the frame
+/// transaction's check.
+private func installOutputDrawerIsWellFormed(_ fields: GeneratedProtocol.GuiInstallOutputDrawerFields) -> Bool {
+    guard fields.focused <= 1, fields.follow <= 1, fields.replaceLines <= 1, fields.lines.count <= 10_000 else {
+        return false
+    }
+    if fields.offer == 0 {
+        return fields.replaceLines == 1 && fields.focused == 0 && fields.name.isEmpty && fields.stage == .waiting
+            && fields.stageLabel.isEmpty && fields.caption.isEmpty && fields.hints.isEmpty && fields.follow == 0
+            && fields.selectedID == 0 && fields.markedID == 0 && fields.firstRetainedID == 0 && fields.lines.isEmpty
+    }
+    let actions = fields.hints.map(\.action)
+    guard fields.firstRetainedID > 0, actions.count <= 2, Set(actions).count == actions.count,
+          !actions.contains(.select),
+          fields.markedID == 0 || fields.stage == .failed else {
+        return false
+    }
+    guard let first = fields.lines.first else { return true }
+    guard first.id >= fields.firstRetainedID,
+          fields.replaceLines == 0 || first.id == fields.firstRetainedID else {
+        return false
+    }
+    return zip(fields.lines, fields.lines.dropFirst()).allSatisfy { $0.id != .max && $1.id == $0.id + 1 }
 }
 
 func decodeGUIQuickfixDrawerCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
@@ -893,51 +583,6 @@ func decodeGUIExtensionRuntimeCommand(data: Data, rest: Int) throws -> (RenderCo
     return (.guiExtensionRuntime(FrontendExtensionRuntimeMessage(extensionID: extensionID, channel: channel, payload: Data(payload))), 1 + 4 + payloadLen)
 }
 
-func decodeGUISidebarsCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
-    guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }
-    let payloadLen = Int(try readU32(data, rest))
-    let payloadStart = rest + 4
-    let payloadEnd = payloadStart + payloadLen
-    guard data.count >= payloadEnd, payloadLen >= 5 else { throw ProtocolDecodeError.malformed }
-
-    var pos = payloadStart
-    let version = data[pos]; pos += 1
-    let count = Int(try readU16(data, pos)); pos += 2
-    let activeId = try readString16(data: data, pos: &pos, end: payloadEnd)
-    var sidebars: [Wire.SidebarMetadata] = []
-    try FrameDecodeAccounting.reserve(.arrayEntries, count)
-    sidebars.reserveCapacity(count)
-
-    for _ in 0..<count {
-        let id = try readString16(data: data, pos: &pos, end: payloadEnd)
-        let displayName = try readString16(data: data, pos: &pos, end: payloadEnd)
-        let semanticKind = try readString16(data: data, pos: &pos, end: payloadEnd)
-        let icon = try readString16(data: data, pos: &pos, end: payloadEnd)
-        guard pos + 7 <= payloadEnd else { throw ProtocolDecodeError.malformed }
-        let order = try readU16(data, pos); pos += 2
-        let flags = data[pos]; pos += 1
-        let preferredWidth = try readU16(data, pos); pos += 2
-        let rawBadgeCount = try readU16(data, pos); pos += 2
-        let badgeCount: UInt16? = rawBadgeCount == UInt16.max ? nil : rawBadgeCount
-
-        try FrameDecodeAccounting.reserve(.arrayEntries, 1)
-        sidebars.append(Wire.SidebarMetadata(
-            id: id,
-            displayName: displayName,
-            semanticKind: semanticKind,
-            icon: icon,
-            order: order,
-            visible: flags & 0x01 != 0,
-            focused: flags & 0x02 != 0,
-            preferredWidth: preferredWidth,
-            badgeCount: badgeCount
-        ))
-    }
-
-    guard pos == payloadEnd else { throw ProtocolDecodeError.malformed }
-    return (.guiSidebars(version: version, activeId: activeId, sidebars: sidebars), 5 + payloadLen)
-}
-
 // MARK: - Notification decoder
 
 private func decodeNotifications(data: Data, start: Int, end: Int) throws -> [Wire.EditorNotification] {
@@ -1090,10 +735,4 @@ private func readSettingValue(data: Data, pos: inout Int, end: Int) throws -> Se
     default:
         throw ProtocolDecodeError.malformed
     }
-}
-
-private func legacyFileTreeState(treeFlags: UInt8) -> UInt8 {
-    if treeFlags & 0x01 == 0 { return 0 }
-    if treeFlags & 0x10 != 0 { return 2 }
-    return 3
 }

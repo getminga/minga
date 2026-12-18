@@ -93,7 +93,7 @@ defmodule Minga.Chaos.EditorFuzzerTest do
     {:ok, editor} = MingaEditor.GenerationSupervisor.editor_owner(generation)
 
     ref = HeadlessPort.prepare_await(port)
-    send(editor, {:minga_input, {:ready, width, height}})
+    send(editor, {:minga_input, {:ready, width, height, 0, :new_connection}})
     # Flush the editor's mailbox so the :ready handler runs and renders
     # before we wait for the frame. Without this barrier, collect_frame
     # races against the editor's scheduling on slow CI.

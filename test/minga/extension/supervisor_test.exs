@@ -61,9 +61,16 @@ defmodule Minga.Extension.SupervisorTest do
 
       :ok = ExtRegistry.register(ctx.registry, :valid_ext, path, [])
       {:ok, entry} = ExtRegistry.get(ctx.registry, :valid_ext)
+      authorities = start_runtime_authorities(ctx)
 
       assert {:ok, pid} =
-               ExtSupervisor.start_extension(ctx.supervisor, ctx.registry, :valid_ext, entry)
+               ExtSupervisor.start_extension(
+                 ctx.supervisor,
+                 ctx.registry,
+                 :valid_ext,
+                 entry,
+                 authorities.opts
+               )
 
       assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, :valid_ext)) == {:ok, pid}
 
@@ -720,13 +727,15 @@ defmodule Minga.Extension.SupervisorTest do
 
       :ok = ExtRegistry.register(ctx.registry, :generation_pinned, path, [])
       {:ok, entry} = ExtRegistry.get(ctx.registry, :generation_pinned)
+      authorities = start_runtime_authorities(ctx)
 
       assert {:ok, _pid} =
                ExtSupervisor.start_extension(
                  ctx.supervisor,
                  ctx.registry,
                  :generation_pinned,
-                 entry
+                 entry,
+                 authorities.opts
                )
 
       {:ok, running} = ExtRegistry.get(ctx.registry, :generation_pinned)
@@ -736,7 +745,8 @@ defmodule Minga.Extension.SupervisorTest do
                  ctx.supervisor,
                  ctx.registry,
                  :generation_pinned,
-                 running
+                 running,
+                 authorities.opts
                )
 
       source_file = Path.join(path, "extension.ex")
@@ -751,7 +761,8 @@ defmodule Minga.Extension.SupervisorTest do
                  ctx.supervisor,
                  ctx.registry,
                  :generation_pinned,
-                 stopped
+                 stopped,
+                 authorities.opts
                )
 
       assert [{:generation_pinned, "v1", :running}] =
@@ -1062,8 +1073,9 @@ defmodule Minga.Extension.SupervisorTest do
 
       :ok = ExtRegistry.register(ctx.registry, :ext_a, path_a, [])
       :ok = ExtRegistry.register_module(ctx.registry, :ext_b, module_b, [])
+      authorities = start_runtime_authorities(ctx)
 
-      :ok = ExtSupervisor.start_all(ctx.supervisor, ctx.registry)
+      :ok = ExtSupervisor.start_all(ctx.supervisor, ctx.registry, authorities.opts)
 
       {:ok, a} = ExtRegistry.get(ctx.registry, :ext_a)
       {:ok, b} = ExtRegistry.get(ctx.registry, :ext_b)
@@ -1072,12 +1084,57 @@ defmodule Minga.Extension.SupervisorTest do
       assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, :ext_a)) == {:ok, a.pid}
       assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, :ext_b)) == {:ok, b.pid}
 
-      :ok = ExtSupervisor.stop_all(ctx.supervisor, ctx.registry)
+      :ok = ExtSupervisor.stop_all(ctx.supervisor, ctx.registry, authorities.opts)
 
       {:ok, a_stopped} = ExtRegistry.get(ctx.registry, :ext_a)
       {:ok, b_stopped} = ExtRegistry.get(ctx.registry, :ext_b)
       assert a_stopped.status == :stopped
       assert b_stopped.status == :stopped
+    end
+
+    test "start_all leaves a pending install declared but not started, and activate/4 starts it later",
+         ctx do
+      module =
+        ExtensionFixture.resident!("""
+        defmodule Minga.TestExtensions.PendingInstall do
+          use Minga.Extension
+
+          @impl true
+          def name, do: :pending_install
+
+          @impl true
+          def description, do: "Installs in the background"
+
+          @impl true
+          def version, do: "1.0.0"
+
+          @impl true
+          def init(_config), do: {:ok, %{}}
+        end
+        """)
+
+      :ok = ExtRegistry.register_module(ctx.registry, :pending_install, module, [])
+
+      :ok =
+        ExtSupervisor.start_all(ctx.supervisor, ctx.registry,
+          pending_installs: [:pending_install]
+        )
+
+      assert {:ok, %{status: :stopped, pid: nil}} =
+               ExtRegistry.get(ctx.registry, :pending_install)
+
+      assert :ok = ExtSupervisor.activate(ctx.supervisor, ctx.registry, :pending_install)
+
+      assert {:ok, %{status: :running, pid: pid}} =
+               ExtRegistry.get(ctx.registry, :pending_install)
+
+      assert is_pid(pid)
+
+      # A config reload may have started it first; activating it again is not a failure and starts nothing new.
+      assert :ok = ExtSupervisor.activate(ctx.supervisor, ctx.registry, :pending_install)
+
+      assert {:ok, %{status: :running, pid: ^pid}} =
+               ExtRegistry.get(ctx.registry, :pending_install)
     end
 
     test "start_all surfaces git clone failures with the clone reason and keeps starting later extensions",
@@ -1182,9 +1239,14 @@ defmodule Minga.Extension.SupervisorTest do
       :ok = ExtRegistry.register_module(ctx.registry, :start_all_ok, success_module, [])
 
       test_callbacks = %{cleanup_family => fn _source -> raise "cleanup failure" end}
+      authorities = start_runtime_authorities(ctx)
 
       assert {:error, failures} =
-               ExtSupervisor.start_all(ctx.supervisor, ctx.registry, callbacks: test_callbacks)
+               ExtSupervisor.start_all(
+                 ctx.supervisor,
+                 ctx.registry,
+                 [callbacks: test_callbacks] ++ authorities.opts
+               )
 
       assert Enum.any?(failures, fn
                %{extension: :start_all_fail, reason: {:cleanup_failed, reason, cleanup_failures}} ->
@@ -1290,9 +1352,15 @@ defmodule Minga.Extension.SupervisorTest do
       :ok = ExtRegistry.register(ctx.registry, :temporary_normal_exit, path, config)
       {:ok, entry} = ExtRegistry.get(ctx.registry, :temporary_normal_exit)
 
+      authorities = start_runtime_authorities(ctx)
+
       {:ok, pid} =
-        ExtSupervisor.start_extension(ctx.supervisor, ctx.registry, :temporary_normal_exit, entry,
-          command_registry: ctx.command_registry
+        ExtSupervisor.start_extension(
+          ctx.supervisor,
+          ctx.registry,
+          :temporary_normal_exit,
+          entry,
+          authorities.opts
         )
 
       assert {:ok, _command} =

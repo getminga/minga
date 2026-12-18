@@ -6,7 +6,7 @@ import Foundation
 // Each property copies the committed command out of the snapshot into Swift values through the core's indexed child accessors, and is `nil` while the surface is hidden or no frame since the last keyframe sent it. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again; the shell applies a surface only when it does not. Task review splits its metadata (`taskReview`) from its nodes (`taskReviewNodes`), and `hasSameTaskReviewNodes(as:)` says whether both hold the nodes of the very same command, so the shell reads the nodes only when a frame sent new ones. `nil` for `previous` stands for the empty chrome before any frame.
 
 extension MingaChromeSnapshot {
-    private func emptyList(
+    func emptyList(
         _ read: (OpaquePointer?, UnsafeMutablePointer<CMingaMacosCore.MingaEmptyList>) -> Bool,
         action: (OpaquePointer?, Int, UnsafeMutablePointer<CMingaMacosCore.MingaEmptyListAction>) -> Bool
     ) -> MingaEmptyList? {
@@ -93,7 +93,7 @@ extension MingaChromeSnapshot {
         let hints = (0..<raw.hint_count).compactMap { index -> MingaAgentQueueHint? in
             var h = CMingaMacosCore.MingaAgentQueueHint()
             guard minga_chrome_snapshot_agent_queue_hint(handle, index, &h) else { return nil }
-            return MingaAgentQueueHint(action: h.action, key: MingaText.string(h.key), label: MingaText.string(h.label))
+            return MingaAgentQueueHint(action: h.action, key: MingaText.display(h.key), label: MingaText.display(h.label))
         }
         func rows(removed: Bool, count: Int) -> [MingaAgentQueueRow] {
             (0..<count).compactMap { index in
@@ -102,19 +102,19 @@ extension MingaChromeSnapshot {
                 let attachments = (0..<row.attachment_label_count).compactMap { item -> String? in
                     var label = CMingaMacosCore.MingaBytes()
                     guard minga_chrome_snapshot_agent_queue_row_attachment(handle, removed, index, item, &label) else { return nil }
-                    return MingaText.string(label)
+                    return MingaText.display(label)
                 }
                 return MingaAgentQueueRow(
-                    id: row.id, revision: row.revision, kind: row.kind, label: MingaText.string(row.label),
-                    preview: MingaText.string(row.preview), attachmentCount: row.attachment_count,
+                    id: row.id, revision: row.revision, kind: row.kind, label: MingaText.display(row.label),
+                    preview: MingaText.display(row.preview), attachmentCount: row.attachment_count,
                     moreLines: row.more_lines, sendNow: row.send_now, attachments: attachments
                 )
             }
         }
         return MingaAgentQueue(
             focused: raw.focused, workspaceID: raw.workspace_id, recordID: MingaText.string(raw.record_id),
-            title: MingaText.string(raw.title), summary: MingaText.string(raw.summary),
-            removedNote: MingaText.string(raw.removed_note), selectedID: raw.selected_id, hints: hints,
+            title: MingaText.display(raw.title), summary: MingaText.display(raw.summary),
+            removedNote: MingaText.display(raw.removed_note), selectedID: raw.selected_id, hints: hints,
             pending: rows(removed: false, count: raw.pending_count), removed: rows(removed: true, count: raw.removed_count),
             empty: emptyList(minga_chrome_snapshot_agent_queue_empty, action: minga_chrome_snapshot_agent_queue_empty_action)
                 ?? MingaEmptyList(glyph: "", title: "", why: "", selected: 0, actions: [])
@@ -138,9 +138,9 @@ extension MingaChromeSnapshot {
             let bindings = (0..<group.binding_count).compactMap { item -> MingaAgentHelpBinding? in
                 var binding = CMingaMacosCore.MingaAgentHelpBinding()
                 guard minga_chrome_snapshot_agent_help_binding(handle, index, item, &binding) else { return nil }
-                return MingaAgentHelpBinding(key: MingaText.string(binding.key), description: MingaText.string(binding.description))
+                return MingaAgentHelpBinding(key: MingaText.display(binding.key), description: MingaText.display(binding.description))
             }
-            return MingaAgentHelpGroup(title: MingaText.string(group.title), bindings: bindings)
+            return MingaAgentHelpGroup(title: MingaText.display(group.title), bindings: bindings)
         }
     }
 

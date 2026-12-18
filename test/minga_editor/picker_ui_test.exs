@@ -599,7 +599,9 @@ defmodule MingaEditor.PickerUITest do
         EditorState.accept_frontend_ready(
           state,
           state.frontend.terminal_viewport,
-          state.frontend.capabilities
+          state.frontend.capabilities,
+          0,
+          :new_connection
         )
 
       assert EditorState.picker_page_rows(attached) == 1

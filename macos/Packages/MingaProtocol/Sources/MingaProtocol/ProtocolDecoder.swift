@@ -140,15 +140,11 @@ public enum RenderCommand: Sendable {
     case setFontFallback(families: [String])
     case registerFont(id: UInt8, family: String)
     case guiTheme(slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)])
-    case guiFileTree(version: UInt8, treeFlags: UInt8, treeState: UInt8, generation: UInt32, selectedId: String, treeWidth: UInt16, rootPath: String, errorReason: String, entries: [Wire.FileTreeEntry], empty: Wire.EmptyList? = nil, closeHint: Wire.EmptyListAction? = nil)
-    case guiFileTreeSelection(generation: UInt32, selectedId: String, focused: Bool)
-    case guiObservatory(visible: Bool, nodeCount: UInt16, nodes: [Wire.ObservatoryNode])
-    case guiCompletion(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, selectedItemID: String, items: [Wire.CompletionItem], documentation: [Wire.HoverLine], totalCount: UInt32, matchedCount: UInt32, incomplete: Bool, generation: UInt32)
-    case guiCompletionSelection(generation: UInt32, selectedItemID: String, documentation: [Wire.HoverLine])
     case guiAgentChat(visible: Bool, status: AgentStatus, model: String, thinkingLevel: String, prompt: String, promptLineCount: UInt8, promptCursorLine: UInt16, promptCursorCol: UInt16, promptMode: EditorMode, promptVisibleRows: UInt8, promptCompletion: Wire.PromptCompletion?, pendingToolName: String?, pendingToolSummary: String, draftAttachmentCount: UInt8 = 0, draftAttachmentOffer: UInt64 = 0, question: AgentQuestionOffer? = nil, stopTarget: AgentStopTarget? = nil, promptPresentation: UInt64 = 0, queueTarget: AgentQueueTarget? = nil, lifecycle: AgentChatLifecycle = .conversation, composerHints: [AgentComposerHint] = [], continueTarget: AgentStopTarget? = nil, promptFocused: Bool = false, title: String = "", contextUsage: AgentContextUsage? = nil, pendingModelChange: String = "", thinkingOptions: [AgentThinkingOption] = [], paneLabel: AgentPaneLabel = .none, modelPill: String = "", paneTarget: AgentPaneTarget? = nil)
     case guiDiagnosticsDrawer(Wire.DiagnosticsDrawer)
     case guiOutputDrawer(Wire.OutputDrawer)
     case guiQuickfixDrawer(Wire.QuickfixDrawer)
+    case guiInstallOutputDrawer(Wire.InstallOutputDrawer)
     /// Resident agent-chat transcript stream (0x86, #2654). `mode` is 0=full_replace, 1=append.
     /// `truncated` marks older messages sitting outside the resident byte-cap window. On append,
     /// `trimFront` messages are first evicted from the store front, then over the remainder
@@ -168,16 +164,11 @@ public enum RenderCommand: Sendable {
     case guiWindowViewportDelta(data: GUIWindowRowsDelta)
     case guiWindowRowsDelta(data: GUIWindowRowsDelta)
     case guiResidentSemantics(data: GUIResidentSemanticsUpdate)
-    case guiHoverPopup(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, focused: Bool, scrollOffset: UInt16, lines: [Wire.HoverLine])
-    case guiHoverAction(Wire.HoverOffer)
-    case guiSignatureHelp(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, activeSignature: UInt8, activeParameter: UInt8, signatures: [Wire.Signature])
-    case guiFloatPopup(visible: Bool, width: UInt16, height: UInt16, title: String, lines: [String])
     case clipboardWrite(target: UInt8, text: String)
     case guiIndentGuides(data: IndentGuideData)
     case guiLineSpacing(spacing: Float)
     case guiCursorAnimation(enabled: Bool)
     case guiSplitSeparators(borderColor: UInt32, verticals: [Wire.VerticalSeparator], horizontals: [Wire.HorizontalSeparator])
-    case guiGitStatus(repoState: UInt8, syncing: Bool, ahead: UInt16, behind: UInt16, branchName: String, entries: [Wire.GitStatusEntry], toast: (message: String, level: UInt8, action: UInt8)?, entryBasePath: String, lastCommitMessage: String, stashCount: UInt16, toastID: UInt64 = 0, panelID: UInt64, commitTargetID: UInt64, empty: Wire.EmptyList? = nil)
     case guiConfigState(Wire.ConfigState)
     case guiMenuBar([Wire.MenuBarItem])
     case guiNotifications([Wire.EditorNotification])
@@ -185,7 +176,6 @@ public enum RenderCommand: Sendable {
     case guiExtensionOverlay([Wire.ExtensionOverlayEntry])
     case guiExtensionPanel([Wire.ExtensionPanelEntry])
     case guiExtensionRuntime(FrontendExtensionRuntimeMessage)
-    case guiSidebars(version: UInt8, activeId: String, sidebars: [Wire.SidebarMetadata])
     /// gui_empty_state (0xA5, payload version 2): the project home, shown while no tab is active.
     /// `visible` false means the home is hidden (payload is a single byte).
     /// The header names the project, path, repository status and a note; the sections (recent files or recent projects,
@@ -197,24 +187,6 @@ public extension RenderCommand {
     /// Compatibility constructor for tests and callers that already hold resolved gutter state.
     static func guiGutter(data: Wire.WindowGutter) -> RenderCommand {
         .guiGutter(data: Wire.WindowGutterUpdate(replacing: data))
-    }
-
-    static func guiFileTree(version: UInt8, treeFlags: UInt8, treeState: UInt8, selectedId: String, treeWidth: UInt16, rootPath: String, errorReason: String, entries: [Wire.FileTreeEntry]) -> RenderCommand {
-        .guiFileTree(version: version, treeFlags: treeFlags, treeState: treeState, generation: 0, selectedId: selectedId, treeWidth: treeWidth, rootPath: rootPath, errorReason: errorReason, entries: entries)
-    }
-
-    static func guiFileTreeSelection(selectedId: String, focused: Bool) -> RenderCommand {
-        .guiFileTreeSelection(generation: 0, selectedId: selectedId, focused: focused)
-    }
-
-    static func guiCompletion(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, selectedItemID: String, items: [Wire.CompletionItem], documentation: [Wire.HoverLine], totalCount: UInt32, matchedCount: UInt32, incomplete: Bool) -> RenderCommand {
-        .guiCompletion(visible: visible, anchorRow: anchorRow, anchorCol: anchorCol, selectedIndex: selectedIndex, selectedItemID: selectedItemID, items: items, documentation: documentation, totalCount: totalCount, matchedCount: matchedCount, incomplete: incomplete, generation: 0)
-    }
-
-    /// Compatibility constructor for callers that do not provide completion metadata.
-    static func guiCompletion(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, items: [Wire.CompletionItem], documentation: [Wire.HoverLine]) -> RenderCommand {
-        let selectedItemID = items.indices.contains(Int(selectedIndex)) ? items[Int(selectedIndex)].id : ""
-        return .guiCompletion(visible: visible, anchorRow: anchorRow, anchorCol: anchorCol, selectedIndex: selectedIndex, selectedItemID: selectedItemID, items: items, documentation: documentation, totalCount: UInt32(items.count), matchedCount: UInt32(items.count), incomplete: false, generation: 0)
     }
 }
 
@@ -564,12 +536,8 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiMenuBar: return try decodeGUIMenuBarCommand(data: data, rest: rest)
     case .guiNotifications: return try decodeGUINotificationsCommand(data: data, rest: rest)
     case .guiEmptyState: return try decodeGUIEmptyStateCommand(data: data, rest: rest)
-    case .guiFileTree: return try decodeGUIFileTreeCommand(data: data, rest: rest)
-    case .guiObservatory: return try decodeGUIObservatoryCommand(data: data, rest: rest)
-    case .guiFileTreeSelection: return try decodeGUIFileTreeSelectionCommand(data: data, rest: rest)
     case .guiTheme: return try decodeGUIThemeCommand(data: data, rest: rest)
-    case .guiCompletion: return try decodeGUICompletionCommand(data: data, offset: offset, rest: rest)
-    case .guiCompletionSelection: return try decodeGUICompletionSelectionCommand(data: data, rest: rest)
+    case .guiCompletion: return (nil, try coreOwnedCompletionCommandSize(data: data, rest: rest))
     case .guiWhichKey: return (nil, try coreOwnedWhichKeyCommandSize(data: data, rest: rest))
     case .guiStatusBar: return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
     case .guiPickerPreview: return (nil, try coreOwnedPickerPreviewCommandSize(data: data, rest: rest))
@@ -606,28 +574,29 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         let (semantics, consumed) = try decodeResidentSemantics(data: data, offset: offset)
         return (.guiResidentSemantics(data: semantics), consumed)
     case .guiMinibuffer: return (nil, try coreOwnedMinibufferCommandSize(data: data, rest: rest))
-    case .guiHoverPopup: return try decodeGUIHoverPopupCommand(data: data, offset: offset, rest: rest)
-    case .guiHoverAction: return try decodeGUIHoverActionCommand(data: data, rest: rest)
-    case .guiSignatureHelp: return try decodeGUISignatureHelpCommand(data: data, offset: offset, rest: rest)
-    case .guiFloatPopup: return try decodeGUIFloatPopupCommand(data: data, offset: offset, rest: rest)
+    case .guiHoverPopup: return (nil, try coreOwnedHoverPopupCommandSize(data: data, rest: rest))
+    case .guiSignatureHelp: return (nil, try coreOwnedSignatureHelpCommandSize(data: data, rest: rest))
+    case .guiFloatPopup: return (nil, try coreOwnedFloatPopupCommandSize(data: data, rest: rest))
     case .guiSplitSeparators: return try decodeGUISplitSeparatorsCommand(data: data, offset: offset, rest: rest)
-    case .guiGitStatus: return try decodeGUIGitStatusCommand(data: data, offset: offset, rest: rest)
     case .guiIndentGuides: return try decodeGUIIndentGuidesCommand(data: data, rest: rest)
     case .guiLineSpacing: return try decodeGUILineSpacingCommand(data: data, rest: rest)
     case .guiCursorAnimation: return try decodeGUICursorAnimationCommand(data: data, rest: rest)
     // The shared Rust core decodes and retains these; Swift reads them from its chrome snapshot and only steps over them here.
-    case .guiFocusOwner, .guiSearchState: return (nil, try coreOwnedLength16CommandSize(data: data, rest: rest))
+    case .guiFocusOwner, .guiSearchState, .guiHoverAction, .guiCompletionSelection, .guiFileTreeSelection:
+        return (nil, try coreOwnedLength16CommandSize(data: data, rest: rest))
     case .guiPickerSelection, .guiActMenu, .guiWhichKeyPanel, .guiPicker: return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
-    case .guiTasksDrawer, .guiTaskReview, .guiAgentQueue, .guiAgentHelp, .guiSurfaceLayout:
+    case .guiTasksDrawer, .guiTaskReview, .guiAgentQueue, .guiAgentHelp, .guiSurfaceLayout,
+         .guiFileTree, .guiObservatory, .guiSidebars:
         return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
+    case .guiGitStatus: return (nil, try coreOwnedGitStatusCommandSize(data: data, rest: rest))
     case .guiDiagnosticsDrawer: return try decodeGUIDiagnosticsDrawerCommand(data: data, rest: rest)
     case .guiQuickfixDrawer: return try decodeGUIQuickfixDrawerCommand(data: data, rest: rest)
+    case .guiInstallOutputDrawer: return try decodeGUIInstallOutputDrawerCommand(data: data, rest: rest)
     case .guiOutputDrawer: return try decodeGUIOutputDrawerCommand(data: data, rest: rest)
     case .guiEditTimeline: return try decodeGUIEditTimelineCommand(data: data, rest: rest)
     case .guiExtensionOverlay: return try decodeGUIExtensionOverlayCommand(data: data, rest: rest)
     case .guiExtensionPanel: return try decodeGUIExtensionPanelCommand(data: data, rest: rest)
     case .guiExtensionRuntime: return try decodeGUIExtensionRuntimeCommand(data: data, rest: rest)
-    case .guiSidebars: return try decodeGUISidebarsCommand(data: data, rest: rest)
     case .clipboardWrite:
         // Forward-compatible format: opcode(1) + payload_length(4) + target(1) + text_len(4) + text
         guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }

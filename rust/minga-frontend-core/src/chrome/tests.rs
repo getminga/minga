@@ -12,18 +12,21 @@ use minga_wire::generated::encode::{
     encode_gui_gutter_diagnostic_overview_marks, encode_gui_gutter_review_marks,
 };
 use minga_wire::generated::enums::{
-    FrameRejectionDisposition, FrameRejectionReason, TaskReviewFieldRole, TaskReviewNodeKind,
+    FrameRejectionDisposition, FrameRejectionReason, InstallOutputAction, InstallStage,
+    TaskReviewFieldRole, TaskReviewNodeKind,
 };
 use minga_wire::generated::messages::{
-    ActMenuRow, GuiActMenu, GuiAgentChatHeader, GuiAgentChatPaneTarget, GuiAgentQueue,
-    GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterDiagnosticOverview, GuiGutterResident,
-    GuiGutterWindow, GuiOutputDrawer, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiSearchState,
+    ActMenuRow, CompletionItem, GuiActMenu, GuiAgentChatHeader, GuiAgentChatPaneTarget,
+    GuiAgentQueue, GuiCompletion, GuiFocusOwner, GuiGutter, GuiGutterAuthorship,
+    GuiGutterDiagnosticOverview, GuiGutterResident, GuiGutterWindow, GuiInstallOutputDrawer,
+    GuiOutputDrawer, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiSearchState,
     GuiStatusBarReview, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
     GuiWhichKeyPanel, GuiWindowContentAccessibility, GuiWindowContentFileIcon,
     GuiWindowContentFileIdentity, GuiWindowContentReviewSource, GuiWindowRowsDeltaHeader,
-    GutterDiagnosticMark, GutterEntry, GutterReviewMark, OutputDrawerRow, PaneFileIcon,
-    PaneFileIdentity, PaneReviewSource, PickerItem, Rect, SubagentPeekPane, SurfacePlacement,
-    TaskReviewField, TaskReviewFold, TaskReviewNode, WhichKeyPanelEntry,
+    GutterDiagnosticMark, GutterEntry, GutterReviewMark, InstallOutputHint, InstallOutputLine,
+    OutputDrawerRow, PaneFileIcon, PaneFileIdentity, PaneReviewSource, PickerItem, Rect,
+    SubagentPeekPane, SurfacePlacement, TaskReviewField, TaskReviewFold, TaskReviewNode,
+    WhichKeyPanelEntry,
 };
 use minga_wire::hand::agent_conversation::{
     MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
@@ -31,10 +34,15 @@ use minga_wire::hand::agent_conversation::{
 use minga_wire::hand::agent_desktop_notification::{AgentDesktopNotification, NotificationKind};
 use minga_wire::hand::gui_agent_chat::{AgentChatSection, GuiAgentChat};
 use minga_wire::hand::gui_agent_help::{GuiAgentHelp, HelpBinding, HelpGroup};
+use minga_wire::hand::gui_completion_selection::GuiCompletionSelection;
+use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
+use minga_wire::hand::gui_hover_action::{GuiHoverAction, HoverOffer};
+use minga_wire::hand::gui_hover_popup::{GuiHoverPopup, HoverPopup};
 use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferMode, MinibufferPanel};
 use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine, PreviewSegment};
 use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
+use minga_wire::hand::gui_signature_help::{GuiSignatureHelp, Signature, SignatureHelp};
 use minga_wire::hand::gui_split_separators::{
     GuiSplitSeparators, HorizontalSeparator, VerticalSeparator,
 };
@@ -44,6 +52,7 @@ use minga_wire::hand::gui_status_bar::{
 use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
 use minga_wire::hand::gui_window_rows_delta::GuiWindowRowsDelta;
+use minga_wire::hand::rich_lines;
 use minga_wire::hand::set_title::SetTitle;
 use minga_wire::hand::window_rows::{RowBuffer, RowSplices, WindowSections};
 use minga_wire::{Command, decode_command, encode_command};
@@ -1363,6 +1372,221 @@ fn tasks_drawer_is_stored_retained_hidden_and_cleared_on_keyframe() {
 }
 
 #[test]
+fn install_output_drawer_appends_prunes_and_starts_over_on_a_new_run() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let lines = |lines: &[(u32, &str)]| {
+        lines
+            .iter()
+            .map(|&(id, text)| InstallOutputLine {
+                id,
+                text: text.as_bytes().to_vec(),
+            })
+            .collect()
+    };
+    let ids = |chrome: &Chrome| {
+        chrome
+            .install_output_drawer()
+            .unwrap()
+            .lines
+            .iter()
+            .map(|line| line.id)
+            .collect::<Vec<_>>()
+    };
+    let run = GuiInstallOutputDrawer {
+        offer: 7,
+        focused: 1,
+        name: b"minga_org".to_vec(),
+        stage: InstallStage::Compiling,
+        stage_label: b"Compiling".to_vec(),
+        caption: b"install output".to_vec(),
+        hints: vec![InstallOutputHint {
+            action: InstallOutputAction::Close,
+            key: b"q".to_vec(),
+            label: b"close".to_vec(),
+        }],
+        follow: 1,
+        replace_lines: 1,
+        first_retained_id: 1,
+        lines: lines(&[(1, "Resolving"), (2, "==> minga_org")]),
+        ..GuiInstallOutputDrawer::default()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiInstallOutputDrawer(run.clone()),
+            ],
+        ),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::InstallOutputDrawer));
+
+    let append = |first_retained_id, new: &[(u32, &str)]| GuiInstallOutputDrawer {
+        replace_lines: 0,
+        first_retained_id,
+        lines: lines(new),
+        ..run.clone()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            2,
+            vec![Command::GuiInstallOutputDrawer(append(
+                1,
+                &[(3, "Compiling 4 files")],
+            ))],
+        ),
+    )
+    .unwrap();
+    assert_eq!(ids(&chrome), [1, 2, 3]);
+    assert_eq!(
+        chrome.install_output_drawer().unwrap().line_index(3),
+        Some(2)
+    );
+    assert!(
+        chrome
+            .install_output_drawer()
+            .unwrap()
+            .presentation
+            .lines
+            .is_empty()
+    );
+
+    // Pruning drops the lines below first_retained_id; past every held line, the next starts at first_retained_id.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            3,
+            vec![Command::GuiInstallOutputDrawer(append(3, &[(4, "ok")]))],
+        ),
+    )
+    .unwrap();
+    assert_eq!(ids(&chrome), [3, 4]);
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            4,
+            vec![Command::GuiInstallOutputDrawer(append(9, &[(9, "later")]))],
+        ),
+    )
+    .unwrap();
+    assert_eq!(ids(&chrome), [9]);
+
+    // An append with a gap, one that repeats a line, or one for another offer is malformed, and the frame is refused.
+    for bad in [
+        append(9, &[(11, "gap")]),
+        append(9, &[(9, "again")]),
+        GuiInstallOutputDrawer {
+            offer: 8,
+            ..append(9, &[(10, "other run")])
+        },
+    ] {
+        assert_eq!(
+            publish(
+                &mut model,
+                &mut chrome,
+                &delta(5, vec![Command::GuiInstallOutputDrawer(bad)])
+            )
+            .err(),
+            Some(FrameRejectionReason::DecodeFailure)
+        );
+    }
+    assert_eq!(ids(&chrome), [9]);
+
+    let retry = GuiInstallOutputDrawer {
+        offer: 9,
+        lines: lines(&[(1, "Resolving")]),
+        ..run
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(5, vec![Command::GuiInstallOutputDrawer(retry)]),
+    )
+    .unwrap();
+    assert_eq!(ids(&chrome), [1]);
+
+    let hidden = GuiInstallOutputDrawer {
+        replace_lines: 1,
+        ..GuiInstallOutputDrawer::default()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(6, vec![Command::GuiInstallOutputDrawer(hidden)]),
+    )
+    .unwrap();
+    assert!(chrome.install_output_drawer().is_none());
+    assert!(!chrome.is_open(SurfaceKind::InstallOutputDrawer));
+}
+
+#[test]
+fn install_output_drawer_refuses_malformed_headers() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let shown = GuiInstallOutputDrawer {
+        offer: 7,
+        name: b"minga_org".to_vec(),
+        replace_lines: 1,
+        first_retained_id: 1,
+        ..GuiInstallOutputDrawer::default()
+    };
+    let hint = |action| InstallOutputHint {
+        action,
+        key: b"k".to_vec(),
+        label: b"label".to_vec(),
+    };
+    for bad in [
+        // The hidden drawer always replaces and carries nothing else.
+        GuiInstallOutputDrawer::default(),
+        GuiInstallOutputDrawer {
+            replace_lines: 1,
+            focused: 1,
+            ..GuiInstallOutputDrawer::default()
+        },
+        GuiInstallOutputDrawer {
+            hints: vec![hint(InstallOutputAction::Select)],
+            ..shown.clone()
+        },
+        GuiInstallOutputDrawer {
+            hints: vec![
+                hint(InstallOutputAction::Close),
+                hint(InstallOutputAction::Close),
+            ],
+            ..shown.clone()
+        },
+        GuiInstallOutputDrawer {
+            marked_id: 1,
+            ..shown.clone()
+        },
+        GuiInstallOutputDrawer {
+            focused: 2,
+            ..shown.clone()
+        },
+    ] {
+        assert_eq!(
+            publish(
+                &mut model,
+                &mut chrome,
+                &keyframe(
+                    1,
+                    vec![resident_window(1), Command::GuiInstallOutputDrawer(bad)]
+                )
+            )
+            .err(),
+            Some(FrameRejectionReason::DecodeFailure)
+        );
+    }
+}
+
+#[test]
 fn output_drawer_retains_only_matching_rows_and_replaces_or_hides_on_frame_changes() {
     let mut model = Model::new();
     let mut chrome = Chrome::default();
@@ -2412,7 +2636,7 @@ fn search(status: u8) -> Command {
 
 #[test]
 fn a_focus_owner_the_protocol_does_not_name_refuses_the_frame() {
-    for (responder, surface) in [(4, 0), (0, 20), (1, 16), (2, 19)] {
+    for (responder, surface) in [(4, 0), (0, 21), (1, 16), (2, 19), (1, 20)] {
         let mut model = Model::new();
         let refused = stage(
             &mut model,
@@ -2425,7 +2649,7 @@ fn a_focus_owner_the_protocol_does_not_name_refuses_the_frame() {
             "responder {responder} surface {surface}"
         );
     }
-    for (responder, surface) in [(3, 15), (0, 16), (0, 19)] {
+    for (responder, surface) in [(3, 15), (0, 16), (0, 19), (0, 20)] {
         let mut model = Model::new();
         let staged = stage(
             &mut model,
@@ -3092,65 +3316,12 @@ fn agent_surfaces_are_one_command_until_the_next_and_a_queue_the_protocol_does_n
             }),
         ),
         (
-            "a preview that is not UTF-8",
-            queue(
-                AgentQueueRow {
-                    preview: b"bad \xff text".to_vec(),
-                    ..row.clone()
-                },
-                AgentQueueAction::Close,
-                1,
-            ),
-        ),
-        (
-            "an attachment label that is not UTF-8",
-            queue(
-                AgentQueueRow {
-                    attachments: vec![AgentQueueAttachment {
-                        label: b"\xc0".to_vec(),
-                    }],
-                    ..row.clone()
-                },
-                AgentQueueAction::Close,
-                1,
-            ),
-        ),
-        (
-            "a hint label that is not UTF-8",
+            "a record id that is not UTF-8",
             Command::GuiAgentQueue(GuiAgentQueue {
                 visible: 1,
-                hints: vec![AgentQueueHint {
-                    action: AgentQueueAction::Close,
-                    key: b"q".to_vec(),
-                    label: b"\xfe".to_vec(),
-                }],
+                record_id: b"conv\xff".to_vec(),
                 ..GuiAgentQueue::default()
             }),
-        ),
-        (
-            "a title that is not UTF-8",
-            Command::GuiAgentQueue(GuiAgentQueue {
-                visible: 1,
-                title: b"\xff".to_vec(),
-                ..GuiAgentQueue::default()
-            }),
-        ),
-        (
-            "a help description that is not UTF-8",
-            Command::GuiAgentHelp(GuiAgentHelp::Visible(vec![HelpGroup {
-                title: b"Chat".to_vec(),
-                bindings: vec![HelpBinding {
-                    key: b"q".to_vec(),
-                    description: b"\xff".to_vec(),
-                }],
-            }])),
-        ),
-        (
-            "a help title that is not UTF-8",
-            Command::GuiAgentHelp(GuiAgentHelp::Visible(vec![HelpGroup {
-                title: b"\xc0".to_vec(),
-                bindings: vec![],
-            }])),
         ),
     ] {
         assert_eq!(
@@ -3201,8 +3372,56 @@ fn agent_surfaces_are_one_command_until_the_next_and_a_queue_the_protocol_does_n
     );
     let hidden = lenient_empty;
 
+    // Display text that is not UTF-8 is held as sent: the queue's header, hints and rows, and agent help. Only the record id, which queue actions echo to the BEAM, must be UTF-8.
+    let display_queue = Command::GuiAgentQueue(GuiAgentQueue {
+        visible: 1,
+        record_id: b"conversation".to_vec(),
+        title: b"\xff".to_vec(),
+        summary: b"\xfe".to_vec(),
+        removed_note: b"\xc0".to_vec(),
+        hints: vec![AgentQueueHint {
+            action: AgentQueueAction::Close,
+            key: b"\xff".to_vec(),
+            label: b"\xfe".to_vec(),
+        }],
+        pending: vec![AgentQueueRow {
+            label: b"\xc0".to_vec(),
+            preview: b"bad \xff\xfe text \xc0".to_vec(),
+            attachments: vec![AgentQueueAttachment {
+                label: b"\xc0".to_vec(),
+            }],
+            ..row.clone()
+        }],
+        ..GuiAgentQueue::default()
+    });
+    let display_help = GuiAgentHelp::Visible(vec![HelpGroup {
+        title: b"\xc0".to_vec(),
+        bindings: vec![HelpBinding {
+            key: b"\xfe".to_vec(),
+            description: b"\xff".to_vec(),
+        }],
+    }]);
+    let shown = stage(
+        &mut model,
+        &hidden,
+        &delta(
+            6,
+            vec![
+                display_queue.clone(),
+                Command::GuiAgentHelp(display_help.clone()),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    let Command::GuiAgentQueue(sent_queue) = &display_queue else {
+        unreachable!()
+    };
+    assert_eq!(shown.agent_queue(), Some(sent_queue));
+    assert_eq!(shown.agent_help(), Some(&display_help));
+
     // A keyframe that sends none leaves none.
-    let cleared = stage(&mut model, &hidden, &keyframe(6, vec![resident_window(1)]))
+    let cleared = stage(&mut model, &shown, &keyframe(7, vec![resident_window(1)]))
         .unwrap()
         .chrome;
     assert!(
@@ -3211,4 +3430,986 @@ fn agent_surfaces_are_one_command_until_the_next_and_a_queue_the_protocol_does_n
             && cleared.agent_help().is_none()
     );
     assert!(cleared.same_surface_layout_command(&Chrome::default()));
+}
+
+fn completion(generation: u32, ids: &[&[u8]]) -> Command {
+    Command::GuiCompletion(GuiCompletion {
+        visible: 1,
+        cursor_row: 3,
+        cursor_col: 4,
+        items: ids
+            .iter()
+            .map(|id| CompletionItem {
+                id: id.to_vec(),
+                label: id.to_vec(),
+                ..CompletionItem::default()
+            })
+            .collect(),
+        selected_item_id: ids.first().map_or_else(Vec::new, |id| id.to_vec()),
+        generation,
+        ..GuiCompletion::default()
+    })
+}
+
+/// `documentation` as `RichLineEncoder` writes one plain line of `text`.
+fn rich_line(style: u8, link_id: Option<u16>, text: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0, 1, 0, 0, 1, style];
+    if let Some(id) = link_id {
+        bytes.extend_from_slice(&id.to_be_bytes());
+    }
+    bytes.extend_from_slice(&(text.len() as u16).to_be_bytes());
+    bytes.extend_from_slice(text);
+    bytes
+}
+
+fn completion_selection(generation: u32, id: &[u8], documentation: Vec<u8>) -> Command {
+    Command::GuiCompletionSelection(GuiCompletionSelection {
+        generation,
+        selected_item_id: id.to_vec(),
+        documentation,
+    })
+}
+
+#[test]
+fn completion_selection_lands_only_on_the_completion_of_its_generation_that_holds_its_item() {
+    let mut model = Model::new();
+    let first = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), completion(7, &[b"a", b"b"])]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(first.is_open(SurfaceKind::Completion));
+    assert!(!first.same_completion_command(&Chrome::default()));
+    assert!(first.same_completion_selection_command(&Chrome::default()));
+    let held = first.completion().unwrap();
+    assert_eq!(held.completion.selected_item_id, b"a");
+    assert!(held.documentation.is_empty());
+
+    // A selection of the same generation for an item the list holds merges into the completion and keeps its command.
+    let selected = stage(
+        &mut model,
+        &first,
+        &delta(
+            2,
+            vec![completion_selection(7, b"b", rich_line(0, None, b"docs"))],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert!(selected.same_completion_command(&first));
+    assert!(!selected.same_completion_selection_command(&first));
+    let merged = selected.completion().unwrap();
+    assert_eq!(merged.completion.selected_item_id, b"b");
+    assert_eq!(merged.documentation.len(), 1);
+    assert_eq!(merged.documentation[0].segments[0].text, b"docs");
+    assert_eq!(
+        selected.completion_selection().unwrap().selected_item_id,
+        b"b"
+    );
+
+    // Another generation, or an item the list does not hold, is still sent but changes nothing it shows.
+    for (seq, generation, id) in [(3, 8, &b"a"[..]), (4, 7, &b"z"[..])] {
+        let stale = stage(
+            &mut model,
+            &selected,
+            &delta(seq, vec![completion_selection(generation, id, Vec::new())]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!stale.same_completion_selection_command(&selected));
+        assert_eq!(stale.completion(), selected.completion());
+        assert_eq!(
+            stale.completion_selection().unwrap().selected_item_id,
+            id.to_vec()
+        );
+        // The model moves with the frame either way, so later frames base on it.
+        if seq == 4 {
+            // A new completion command is a new command and drops the selection.
+            let resent = stage(
+                &mut model,
+                &stale,
+                &delta(5, vec![completion(7, &[b"a", b"b"])]),
+            )
+            .unwrap()
+            .chrome;
+            assert!(!resent.same_completion_command(&stale));
+            assert!(resent.completion_selection().is_none());
+            assert_eq!(
+                resent.completion().unwrap().completion.selected_item_id,
+                b"a"
+            );
+
+            // A hidden completion holds nothing; a selection after it is held but lands nowhere.
+            let hidden = stage(
+                &mut model,
+                &resent,
+                &delta(
+                    6,
+                    vec![
+                        Command::GuiCompletion(GuiCompletion::default()),
+                        completion_selection(7, b"a", Vec::new()),
+                    ],
+                ),
+            )
+            .unwrap()
+            .chrome;
+            assert!(!hidden.is_open(SurfaceKind::Completion));
+            assert!(hidden.completion().is_none());
+            assert!(!hidden.same_completion_command(&resent));
+            assert!(hidden.completion_selection().is_some());
+
+            // Documentation that does not decode, or links a footer action, refuses the frame.
+            for documentation in [vec![0, 1, 0], rich_line(14, Some(1), b"x")] {
+                assert_eq!(
+                    stage(
+                        &mut model,
+                        &hidden,
+                        &delta(7, vec![completion_selection(7, b"a", documentation)]),
+                    )
+                    .unwrap_err(),
+                    FrameRejectionReason::DecodeFailure
+                );
+            }
+
+            // A selected item id that is not UTF-8 refuses the frame.
+            assert_eq!(
+                stage(
+                    &mut model,
+                    &hidden,
+                    &delta(7, vec![completion_selection(7, &[0xFF], Vec::new())]),
+                )
+                .unwrap_err(),
+                FrameRejectionReason::DecodeFailure
+            );
+
+            // A keyframe that sends no completion clears it.
+            let cleared = stage(&mut model, &resent, &keyframe(7, vec![resident_window(1)]))
+                .unwrap()
+                .chrome;
+            assert!(cleared.completion().is_none() && cleared.completion_selection().is_none());
+        }
+    }
+}
+
+fn hover_popup(text: &[u8]) -> Command {
+    Command::GuiHoverPopup(GuiHoverPopup::Visible(HoverPopup {
+        anchor_row: 2,
+        anchor_col: 5,
+        lines: rich_lines::decode_lines(&rich_line(0, None, text)).unwrap(),
+        ..HoverPopup::default()
+    }))
+}
+
+fn hover_offer(offer_id: u64) -> Command {
+    Command::GuiHoverAction(GuiHoverAction::Offer(HoverOffer {
+        offer_id,
+        flags: 0x01,
+        open_label: b"Open".to_vec(),
+        ..HoverOffer::default()
+    }))
+}
+
+#[test]
+fn hover_action_merges_into_the_open_popup_whatever_its_place_in_the_frame() {
+    let mut model = Model::new();
+    let empty = Chrome::default();
+    let offer_of = |chrome: &Chrome| {
+        chrome
+            .hover()
+            .and_then(|h| h.offer.as_ref().map(|o| o.offer_id))
+    };
+
+    // An action with no popup open is ignored.
+    let alone = stage(
+        &mut model,
+        &empty,
+        &keyframe(1, vec![resident_window(1), hover_offer(5)]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(alone.hover().is_none() && alone.same_hover_command(&empty));
+
+    // An action before its popup in one frame still lands on it.
+    let shown = stage(
+        &mut model,
+        &alone,
+        &delta(2, vec![hover_offer(9), hover_popup(b"one")]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(shown.is_open(SurfaceKind::Hover));
+    assert_eq!(offer_of(&shown), Some(9));
+    assert_eq!(
+        shown.hover().unwrap().popup.lines[0].segments[0].text,
+        b"one"
+    );
+
+    // A popup command without an action keeps the earlier offer.
+    let moved = stage(&mut model, &shown, &delta(3, vec![hover_popup(b"two")]))
+        .unwrap()
+        .chrome;
+    assert!(!moved.same_hover_command(&shown));
+    assert_eq!(offer_of(&moved), Some(9));
+
+    // An action alone replaces the offer on the open popup; no offer clears it.
+    let replaced = stage(&mut model, &moved, &delta(4, vec![hover_offer(11)]))
+        .unwrap()
+        .chrome;
+    assert_eq!(offer_of(&replaced), Some(11));
+    assert_eq!(
+        replaced.hover().unwrap().popup,
+        moved.hover().unwrap().popup
+    );
+    let cleared = stage(
+        &mut model,
+        &replaced,
+        &delta(5, vec![Command::GuiHoverAction(GuiHoverAction::NoOffer)]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(cleared.hover().is_some() && offer_of(&cleared).is_none());
+
+    // A frame with no hover command keeps the very hover.
+    let kept = stage(&mut model, &cleared, &delta(6, vec![]))
+        .unwrap()
+        .chrome;
+    assert!(kept.same_hover_command(&cleared));
+
+    // A hidden popup hides it, its offer with it, and a later popup starts without one.
+    let hidden = stage(
+        &mut model,
+        &kept,
+        &delta(
+            7,
+            vec![
+                hover_offer(12),
+                Command::GuiHoverPopup(GuiHoverPopup::Hidden),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert!(hidden.hover().is_none() && !hidden.is_open(SurfaceKind::Hover));
+    let reopened = stage(&mut model, &hidden, &delta(8, vec![hover_popup(b"three")]))
+        .unwrap()
+        .chrome;
+    assert!(offer_of(&reopened).is_none());
+
+    // A link to a footer action refuses the frame: link ids start at 2, and 0 and 1 name Open and Actions.
+    let footer_link = Command::GuiHoverPopup(GuiHoverPopup::Visible(HoverPopup {
+        lines: rich_lines::decode_lines(&rich_line(15, Some(0), b"x")).unwrap(),
+        ..HoverPopup::default()
+    }));
+    assert_eq!(
+        stage(&mut model, &reopened, &delta(9, vec![footer_link])).unwrap_err(),
+        FrameRejectionReason::DecodeFailure
+    );
+
+    // Offer 0 and an unknown flag are accepted and held as sent: only Swift's retired decoder refused them.
+    let unknown_flag = Command::GuiHoverAction(GuiHoverAction::Offer(HoverOffer {
+        offer_id: 3,
+        flags: 0x20,
+        ..HoverOffer::default()
+    }));
+    let zero = stage(&mut model, &reopened, &delta(9, vec![hover_offer(0)]))
+        .unwrap()
+        .chrome;
+    assert_eq!(offer_of(&zero), Some(0));
+    let flagged = stage(&mut model, &zero, &delta(10, vec![unknown_flag]))
+        .unwrap()
+        .chrome;
+    assert_eq!(
+        flagged
+            .hover()
+            .and_then(|h| h.offer.as_ref())
+            .map(|o| o.flags),
+        Some(0x20)
+    );
+
+    // A keyframe that sends no hover clears it.
+    let after = stage(
+        &mut model,
+        &flagged,
+        &keyframe(11, vec![resident_window(1)]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(after.hover().is_none());
+}
+
+#[test]
+fn signature_help_and_float_popup_replace_per_command_and_clear_on_keyframe() {
+    let mut model = Model::new();
+    let help = || {
+        Command::GuiSignatureHelp(GuiSignatureHelp::Visible(SignatureHelp {
+            anchor_row: 1,
+            active_parameter: 1,
+            signatures: vec![Signature {
+                label: b"f(a, b)".to_vec(),
+                ..Signature::default()
+            }],
+            ..SignatureHelp::default()
+        }))
+    };
+    let popup = || {
+        Command::GuiFloatPopup(GuiFloatPopup::Visible(FloatPopup {
+            width: 40,
+            height: 10,
+            title: b"*Help*".to_vec(),
+            lines: vec![b"line".to_vec()],
+        }))
+    };
+    let first = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), help(), popup()]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(first.is_open(SurfaceKind::SignatureHelp) && first.is_open(SurfaceKind::FloatPopup));
+    assert_eq!(
+        first.signature_help().unwrap().signatures[0].label,
+        b"f(a, b)"
+    );
+    assert_eq!(first.float_popup().unwrap().title, b"*Help*");
+
+    let kept = stage(&mut model, &first, &delta(2, vec![])).unwrap().chrome;
+    assert!(kept.same_signature_help_command(&first) && kept.same_float_popup_command(&first));
+
+    let resent = stage(&mut model, &kept, &delta(3, vec![help(), popup()]))
+        .unwrap()
+        .chrome;
+    assert!(!resent.same_signature_help_command(&kept) && !resent.same_float_popup_command(&kept));
+
+    let hidden = stage(
+        &mut model,
+        &resent,
+        &delta(
+            4,
+            vec![
+                Command::GuiSignatureHelp(GuiSignatureHelp::Hidden),
+                Command::GuiFloatPopup(GuiFloatPopup::Hidden),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert!(hidden.signature_help().is_none() && hidden.float_popup().is_none());
+    assert!(
+        !hidden.is_open(SurfaceKind::SignatureHelp) && !hidden.is_open(SurfaceKind::FloatPopup)
+    );
+
+    let cleared = stage(&mut model, &resent, &keyframe(5, vec![resident_window(1)]))
+        .unwrap()
+        .chrome;
+    assert!(cleared.signature_help().is_none() && cleared.float_popup().is_none());
+}
+
+mod sidebar {
+    use minga_wire::generated::enums::{FrameRejectionReason, GitToastAction, GitToastLevel};
+    use minga_wire::generated::messages::{
+        EmptyList, EmptyListAction, GitStatusEntry, GitToast, GuiGitStatus,
+    };
+    use minga_wire::hand::gui_file_tree::{FileTreeRow, GuiFileTree, TreeState};
+    use minga_wire::hand::gui_file_tree_selection::GuiFileTreeSelection;
+    use minga_wire::hand::gui_observatory::{
+        GuiObservatory, ObservatoryHeader, ObservatoryNode, ObservatorySparkline,
+    };
+    use minga_wire::hand::gui_sidebars::{GuiSidebars, Sidebar};
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn tree(generation: u32, state: TreeState, ids: &[&[u8]]) -> GuiFileTree {
+        GuiFileTree {
+            tree_flags: 0x01,
+            tree_state: state,
+            generation,
+            selected_id: ids.first().map_or_else(Vec::new, |id| id.to_vec()),
+            root: b"/project".to_vec(),
+            tree_width: 30,
+            rows: ids
+                .iter()
+                .map(|id| FileTreeRow {
+                    id: id.to_vec(),
+                    name: id.to_vec(),
+                    ..FileTreeRow::default()
+                })
+                .collect(),
+            ..GuiFileTree::default()
+        }
+    }
+
+    fn file_tree(generation: u32, ids: &[&[u8]]) -> Command {
+        Command::GuiFileTree(tree(generation, TreeState::Ready, ids))
+    }
+
+    fn selection(generation: u32, id: &[u8], focused: bool) -> Command {
+        Command::GuiFileTreeSelection(GuiFileTreeSelection {
+            flags: u8::from(focused),
+            generation,
+            selected_id: id.to_vec(),
+        })
+    }
+
+    #[test]
+    fn a_file_tree_selection_lands_only_on_the_tree_of_its_generation() {
+        let mut model = Model::new();
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![resident_window(1), file_tree(5, &[b"a", b"b"])]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(first.is_open(SurfaceKind::FileTree));
+        assert!(!first.same_file_tree_command(&Chrome::default()));
+        assert!(first.same_file_tree_selection_command(&Chrome::default()));
+        let held = first.file_tree().unwrap();
+        assert_eq!(
+            (held.selected_id.as_slice(), held.focused),
+            (&b"a"[..], false)
+        );
+
+        // A selection of the tree's generation for a row it holds moves the selection and focus and keeps the command.
+        let selected = stage(
+            &mut model,
+            &first,
+            &delta(2, vec![selection(5, b"b", true)]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(selected.same_file_tree_command(&first));
+        assert!(!selected.same_file_tree_selection_command(&first));
+        let merged = selected.file_tree().unwrap();
+        assert_eq!(
+            (merged.selected_id.as_slice(), merged.focused),
+            (&b"b"[..], true)
+        );
+        assert!(Arc::ptr_eq(&merged.tree, &held.tree));
+
+        // Another generation leaves the tree as it was; the selection is still held, so the shell discards its local preview.
+        let stale = stage(
+            &mut model,
+            &selected,
+            &delta(3, vec![selection(4, b"a", false)]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(stale.file_tree(), selected.file_tree());
+        assert!(!stale.same_file_tree_selection_command(&selected));
+        assert_eq!(stale.file_tree_selection().unwrap().generation, 4);
+
+        // An id the tree does not hold still moves focus, and keeps the selected row.
+        let unheld = stage(
+            &mut model,
+            &stale,
+            &delta(4, vec![selection(5, b"zz", false)]),
+        )
+        .unwrap()
+        .chrome;
+        let kept = unheld.file_tree().unwrap();
+        assert_eq!(
+            (kept.selected_id.as_slice(), kept.focused),
+            (&b"b"[..], false)
+        );
+        assert!(unheld.same_file_tree_command(&first));
+
+        // A new tree command is a new command and drops the selection, even with the same bytes; a selection after it in the frame lands on it.
+        let resent = stage(
+            &mut model,
+            &unheld,
+            &delta(
+                5,
+                vec![file_tree(6, &[b"a", b"b"]), selection(6, b"b", true)],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!resent.same_file_tree_command(&unheld));
+        assert_eq!(resent.file_tree().unwrap().selected_id, b"b");
+        let plain = stage(
+            &mut model,
+            &resent,
+            &delta(6, vec![file_tree(6, &[b"a", b"b"])]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(plain.file_tree_selection().is_none());
+        assert_eq!(plain.file_tree().unwrap().selected_id, b"a");
+
+        // A hidden tree is held with its root, so the shell keeps the project root; a selection does not land on it.
+        let hidden = stage(
+            &mut model,
+            &plain,
+            &delta(
+                7,
+                vec![
+                    Command::GuiFileTree(tree(0, TreeState::Hidden, &[])),
+                    selection(0, b"", true),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!hidden.is_open(SurfaceKind::FileTree));
+        let hidden_tree = hidden.file_tree().unwrap();
+        assert!(!hidden_tree.visible() && !hidden_tree.focused);
+        assert_eq!(hidden_tree.tree.root, b"/project");
+        assert!(hidden.file_tree_selection().is_some());
+
+        // An empty list on anything but an empty folder refuses the frame.
+        let mut stray = tree(8, TreeState::Ready, &[b"a"]);
+        stray.empty_list = Some(EmptyList::default());
+        assert_eq!(
+            stage(
+                &mut model,
+                &hidden,
+                &delta(8, vec![Command::GuiFileTree(stray)])
+            )
+            .unwrap_err(),
+            FrameRejectionReason::DecodeFailure
+        );
+        let mut empty = tree(8, TreeState::Empty, &[]);
+        empty.empty_list = Some(EmptyList {
+            title: b"notes/ is empty.".to_vec(),
+            ..EmptyList::default()
+        });
+        empty.close_hint = Some(EmptyListAction {
+            id: b"tree_close:8".to_vec(),
+            ..EmptyListAction::default()
+        });
+        let folder = stage(
+            &mut model,
+            &hidden,
+            &delta(8, vec![Command::GuiFileTree(empty)]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(folder.file_tree().unwrap().tree.close_hint.is_some());
+
+        // A keyframe that sends no tree leaves none.
+        let cleared = stage(&mut model, &folder, &keyframe(9, vec![resident_window(1)]))
+            .unwrap()
+            .chrome;
+        assert!(cleared.file_tree().is_none() && cleared.file_tree_selection().is_none());
+    }
+
+    fn git_status(panel_id: u64, sections: &[u8]) -> GuiGitStatus {
+        GuiGitStatus {
+            syncing: 1,
+            branch: b"main".to_vec(),
+            entries: sections
+                .iter()
+                .map(|section| GitStatusEntry {
+                    section: *section,
+                    path: format!("file{section}").into_bytes(),
+                    ..GitStatusEntry::default()
+                })
+                .collect(),
+            toast: GitToast {
+                present: 1,
+                level: GitToastLevel::Error,
+                action: GitToastAction::PullAndRetry,
+                message: b"rejected".to_vec(),
+                id: 9,
+            },
+            panel_id,
+            commit_target_id: panel_id,
+            ..GuiGitStatus::default()
+        }
+    }
+
+    #[test]
+    fn git_status_is_held_shown_or_hidden_by_panel_id_and_warns_for_unknown_sections() {
+        let mut model = Model::new();
+        // A hidden panel still carries its toast and syncing state; it draws no entries, so it warns about none.
+        let hidden = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    Command::GuiGitStatus(git_status(0, &[0, 9])),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        let held = hidden.git_status().unwrap();
+        assert!(!held.visible());
+        assert_eq!((held.status.syncing, held.status.toast.id), (1, 9));
+        assert!(held.warnings.is_empty());
+
+        // A shown panel keeps the entries of sections it draws and warns once for each it drops; a section the frontend does not draw is not refused.
+        let shown = stage(
+            &mut model,
+            &hidden,
+            &delta(
+                2,
+                vec![Command::GuiGitStatus(git_status(4, &[0, 1, 7, 3, 200]))],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        let status = shown.git_status().unwrap();
+        assert!(status.visible() && !shown.same_git_status_command(&hidden));
+        assert_eq!(
+            status
+                .status
+                .entries
+                .iter()
+                .map(|e| e.section)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 3]
+        );
+        assert_eq!(
+            status.warnings,
+            vec![
+                "Invalid git status section: 7".to_string(),
+                "Invalid git status section: 200".to_string()
+            ]
+        );
+        let kept = stage(&mut model, &shown, &delta(3, vec![])).unwrap().chrome;
+        assert!(kept.same_git_status_command(&shown));
+
+        // Display text that is not UTF-8 is held as sent: the branch, the last commit message and the toast message.
+        let mut display = git_status(4, &[1]);
+        display.branch = vec![b'm', 0xFF];
+        display.last_commit_message = b"fix \xc0 it".to_vec();
+        display.toast.present = 1;
+        display.toast.message = vec![0xFE];
+        let shown = stage(
+            &mut model,
+            &kept,
+            &delta(4, vec![Command::GuiGitStatus(display.clone())]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(shown.git_status().unwrap().status, display);
+        let kept = stage(
+            &mut model,
+            &shown,
+            &delta(5, vec![Command::GuiGitStatus(git_status(4, &[]))]),
+        )
+        .unwrap()
+        .chrome;
+
+        // Values only Swift's retired decoder refused are accepted: a syncing byte above 1, a toast present byte above 1 (which carries no toast), and a panel without a commit target or the reverse.
+        let mut syncing = git_status(4, &[]);
+        syncing.syncing = 2;
+        let mut present = git_status(4, &[]);
+        present.toast.present = 2;
+        let mut unpaired = git_status(4, &[]);
+        unpaired.commit_target_id = 0;
+        let mut target_only = git_status(0, &[]);
+        target_only.commit_target_id = 9;
+        let mut held = kept;
+        for (seq, status) in (6..).zip([syncing, present, unpaired, target_only]) {
+            held = stage(
+                &mut model,
+                &held,
+                &delta(seq, vec![Command::GuiGitStatus(status.clone())]),
+            )
+            .unwrap()
+            .chrome;
+            assert_eq!(held.git_status().unwrap().status, status);
+        }
+
+        let cleared = stage(&mut model, &held, &keyframe(10, vec![resident_window(1)]))
+            .unwrap()
+            .chrome;
+        assert!(cleared.git_status().is_none());
+    }
+
+    fn observatory(visible: u8, pids: &[&[u8]], sparklines: &[(&[u8], u16)]) -> GuiObservatory {
+        GuiObservatory {
+            header: Some(ObservatoryHeader {
+                visible,
+                node_count: pids.len() as u16,
+            }),
+            nodes: pids
+                .iter()
+                .map(|pid| ObservatoryNode {
+                    pid: pid.to_vec(),
+                    ..ObservatoryNode::default()
+                })
+                .collect(),
+            sparklines: sparklines
+                .iter()
+                .map(|(pid, sample)| ObservatorySparkline {
+                    pid: pid.to_vec(),
+                    samples: vec![*sample],
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn sidebars_and_the_observatory_are_one_command_until_the_next_and_a_keyframe_clears_them() {
+        let mut model = Model::new();
+        let sidebars = GuiSidebars {
+            active_id: b"git".to_vec(),
+            sidebars: vec![Sidebar {
+                id: b"git".to_vec(),
+                semantic_kind: b"git_status".to_vec(),
+                flags: 0x01,
+                ..Sidebar::default()
+            }],
+        };
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    Command::GuiSidebars(sidebars.clone()),
+                    Command::GuiObservatory(observatory(
+                        1,
+                        &[b"<0.1.0>", b"<0.2.0>"],
+                        &[(b"<0.1.0>", 1), (b"<0.9.0>", 2), (b"<0.1.0>", 3)],
+                    )),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(first.is_open(SurfaceKind::Sidebar));
+        assert_eq!(first.sidebars(), Some(&sidebars));
+        // The last sparkline sent for a pid is its node's; a node with none has no samples.
+        let shown = first.observatory().unwrap();
+        assert_eq!((shown.samples(0), shown.samples(1)), (&[3][..], &[][..]));
+
+        let kept = stage(&mut model, &first, &delta(2, vec![])).unwrap().chrome;
+        assert!(kept.same_sidebars_command(&first) && kept.same_observatory_command(&first));
+        let resent = stage(
+            &mut model,
+            &kept,
+            &delta(3, vec![Command::GuiSidebars(sidebars.clone())]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!resent.same_sidebars_command(&kept) && resent.same_observatory_command(&kept));
+
+        // A hidden Observatory, or one with no header, holds nothing.
+        let mut previous = resent.clone();
+        for (seq, hidden) in [
+            (4, observatory(0, &[], &[])),
+            (5, GuiObservatory::default()),
+        ] {
+            let closed = stage(
+                &mut model,
+                &previous,
+                &delta(seq, vec![Command::GuiObservatory(hidden)]),
+            )
+            .unwrap()
+            .chrome;
+            assert!(closed.observatory().is_none());
+            previous = closed;
+        }
+
+        // A header that counts other than the nodes sent refuses the frame.
+        let mut miscounted = observatory(1, &[b"<0.1.0>"], &[]);
+        miscounted.header.as_mut().unwrap().node_count = 2;
+        assert_eq!(
+            stage(
+                &mut model,
+                &previous,
+                &delta(6, vec![Command::GuiObservatory(miscounted)])
+            )
+            .unwrap_err(),
+            FrameRejectionReason::DecodeFailure
+        );
+
+        let cleared = stage(
+            &mut model,
+            &previous,
+            &keyframe(6, vec![resident_window(1)]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(cleared.sidebars().is_none() && cleared.observatory().is_none());
+        assert!(!cleared.is_open(SurfaceKind::Sidebar));
+    }
+
+    /// Bytes that are not UTF-8.
+    const NOT_UTF8: &[u8] = &[b'a', 0xFF];
+
+    /// Stages a keyframe holding a ready tree of rows `a` and `b` and then `command`, and returns the core's verdict.
+    fn staged_after_a_tree(command: Command) -> Result<Chrome, FrameRejectionReason> {
+        stage(
+            &mut Model::new(),
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![resident_window(1), file_tree(5, &[b"a", b"b"]), command],
+            ),
+        )
+        .map(|staged| staged.chrome)
+    }
+
+    fn refuses(command: Command) {
+        assert_eq!(
+            staged_after_a_tree(command).unwrap_err(),
+            FrameRejectionReason::DecodeFailure
+        );
+    }
+
+    fn tree_with(edit: impl FnOnce(&mut GuiFileTree)) -> Command {
+        let mut tree = tree(6, TreeState::Ready, &[b"a", b"b"]);
+        edit(&mut tree);
+        Command::GuiFileTree(tree)
+    }
+
+    /// Filesystem paths the BEAM sends as the filesystem's bytes, which the core holds as sent so the frame commits.
+    #[test]
+    fn file_tree_paths_that_are_not_utf8_are_held_as_sent() {
+        let tree = tree_with(|tree| {
+            tree.selected_id = NOT_UTF8.to_vec();
+            tree.root = NOT_UTF8.to_vec();
+            tree.rows[1].id = NOT_UTF8.to_vec();
+            tree.rows[1].path = NOT_UTF8.to_vec();
+            tree.rows[1].rel_path = NOT_UTF8.to_vec();
+        });
+        let held = staged_after_a_tree(tree.clone()).unwrap();
+        let Command::GuiFileTree(tree) = tree else {
+            unreachable!()
+        };
+        assert_eq!(*held.file_tree().unwrap().tree, tree);
+        assert_eq!(held.file_tree().unwrap().selected_id, NOT_UTF8);
+    }
+
+    #[test]
+    fn a_file_tree_selection_of_a_row_whose_id_is_not_utf8_lands() {
+        let mut model = Model::new();
+        let shown = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![resident_window(1), file_tree(5, &[b"a", NOT_UTF8])]),
+        )
+        .unwrap()
+        .chrome;
+        let selected = stage(
+            &mut model,
+            &shown,
+            &delta(2, vec![selection(5, NOT_UTF8, true)]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(selected.file_tree().unwrap().selected_id, NOT_UTF8);
+        assert_eq!(
+            selected.file_tree_selection().unwrap().selected_id,
+            NOT_UTF8
+        );
+    }
+
+    #[test]
+    fn git_status_paths_that_are_not_utf8_are_held_as_sent() {
+        let mut status = git_status(4, &[1]);
+        status.entry_base_path = NOT_UTF8.to_vec();
+        status.entries[0].path = NOT_UTF8.to_vec();
+        let held = staged_after_a_tree(Command::GuiGitStatus(status.clone())).unwrap();
+        assert_eq!(held.git_status().unwrap().status, status);
+    }
+
+    #[test]
+    fn a_file_tree_close_hint_id_that_is_not_utf8_refuses_the_frame() {
+        refuses(tree_with(|tree| {
+            tree.close_hint = Some(EmptyListAction {
+                id: NOT_UTF8.to_vec(),
+                key: b"q".to_vec(),
+                label: b"close".to_vec(),
+            });
+        }));
+    }
+
+    fn sidebars_with(edit: impl FnOnce(&mut GuiSidebars)) -> Command {
+        let mut sidebars = GuiSidebars {
+            active_id: b"git".to_vec(),
+            sidebars: vec![Sidebar {
+                id: b"git".to_vec(),
+                semantic_kind: b"git_status".to_vec(),
+                flags: 0x01,
+                ..Sidebar::default()
+            }],
+        };
+        edit(&mut sidebars);
+        Command::GuiSidebars(sidebars)
+    }
+
+    #[test]
+    fn a_sidebar_host_active_id_that_is_not_utf8_refuses_the_frame() {
+        refuses(sidebars_with(|host| host.active_id = NOT_UTF8.to_vec()));
+    }
+
+    #[test]
+    fn a_sidebar_id_that_is_not_utf8_refuses_the_frame() {
+        refuses(sidebars_with(|host| {
+            host.sidebars[0].id = NOT_UTF8.to_vec()
+        }));
+    }
+
+    #[test]
+    fn an_observatory_pid_that_is_not_utf8_refuses_the_frame() {
+        let mut shown = observatory(1, &[b"<0.1.0>"], &[]);
+        shown.nodes[0].pid = NOT_UTF8.to_vec();
+        refuses(Command::GuiObservatory(shown));
+    }
+
+    #[test]
+    fn an_observatory_parent_pid_that_is_not_utf8_refuses_the_frame() {
+        let mut shown = observatory(1, &[b"<0.1.0>"], &[]);
+        shown.nodes[0].parent_pid = NOT_UTF8.to_vec();
+        refuses(Command::GuiObservatory(shown));
+    }
+
+    #[test]
+    fn sidebar_display_text_that_is_not_utf8_is_held_as_sent() {
+        let tree = tree_with(|tree| {
+            tree.rows[1].name = NOT_UTF8.to_vec();
+            tree.rows[1].icon = NOT_UTF8.to_vec();
+            tree.rows[1].editing_text = NOT_UTF8.to_vec();
+            tree.error_reason = NOT_UTF8.to_vec();
+            tree.close_hint = Some(EmptyListAction {
+                id: b"tree_close:6".to_vec(),
+                key: NOT_UTF8.to_vec(),
+                label: NOT_UTF8.to_vec(),
+            });
+        });
+        let host = sidebars_with(|host| {
+            host.sidebars[0].display_name = NOT_UTF8.to_vec();
+            host.sidebars[0].icon = NOT_UTF8.to_vec();
+            host.sidebars[0].semantic_kind = NOT_UTF8.to_vec();
+        });
+        let mut shown = observatory(1, &[b"<0.1.0>"], &[(NOT_UTF8, 4)]);
+        shown.nodes[0].name = NOT_UTF8.to_vec();
+        let held = stage(
+            &mut Model::new(),
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    tree.clone(),
+                    host.clone(),
+                    Command::GuiObservatory(shown.clone()),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        let Command::GuiFileTree(tree) = tree else {
+            unreachable!()
+        };
+        let Command::GuiSidebars(host) = host else {
+            unreachable!()
+        };
+        assert_eq!(*held.file_tree().unwrap().tree, tree);
+        assert_eq!(held.sidebars(), Some(&host));
+        assert_eq!(held.observatory().unwrap().observatory, shown);
+    }
 }

@@ -2336,6 +2336,10 @@ defmodule Minga.Config.LoaderTest do
         :code.delete(busy_module)
       end)
 
+      # Already cloned, so it starts before the first frame instead of installing in the background.
+      assert {:ok, _path} =
+               Minga.Extension.Git.ensure_cloned(busy_name, %{url: repo, branch: nil, ref: nil})
+
       config_dir = start_extensions_for_reload(["#{inspect(busy_name)}, git: #{inspect(repo)}"])
       loader = start_supervised_loader(name: nil, config_home: config_dir.config_home)
       assert Loader.load_error(loader) == nil

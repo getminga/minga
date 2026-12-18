@@ -196,7 +196,7 @@ fn line(l: &TasksDrawerLine) -> MingaTasksDrawerLine {
     }
 }
 
-fn empty_list(e: &EmptyList) -> MingaEmptyList {
+pub(super) fn empty_list(e: &EmptyList) -> MingaEmptyList {
     MingaEmptyList {
         glyph: bytes(&e.glyph),
         title: bytes(&e.title),
@@ -206,7 +206,7 @@ fn empty_list(e: &EmptyList) -> MingaEmptyList {
     }
 }
 
-fn empty_action(e: &EmptyList, index: usize) -> Option<MingaEmptyListAction> {
+pub(super) fn empty_action(e: &EmptyList, index: usize) -> Option<MingaEmptyListAction> {
     let action = e.actions.get(index)?;
     Some(MingaEmptyListAction {
         id: bytes(&action.id),

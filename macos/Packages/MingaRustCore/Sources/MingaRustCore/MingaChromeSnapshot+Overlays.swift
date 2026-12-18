@@ -183,11 +183,23 @@ extension MingaChromeSnapshot {
     }
 }
 
-/// How overlay text reaches Swift: the BEAM's bytes when they are UTF-8, and the empty string when they are not, as Swift's retired overlay decoders read them.
+/// How core text reaches Swift. `string` reads the BEAM's bytes when they are UTF-8 and the empty string when they are not, as Swift's retired overlay decoders read them; ids the core refuses unless they are UTF-8 read the same either way. `display` reads display text lossily.
 enum MingaText {
     static func string(_ bytes: CMingaMacosCore.MingaBytes) -> String {
         guard bytes.len > 0, let pointer = bytes.ptr else { return "" }
         return String(bytes: UnsafeBufferPointer(start: pointer, count: bytes.len), encoding: .utf8) ?? ""
+    }
+
+    /// Display text as the user sees it: the BEAM's bytes, with each invalid UTF-8 sequence shown as U+FFFD. The core keeps display text that is not UTF-8 as sent rather than refusing the frame, so this never drops it.
+    static func display(_ bytes: CMingaMacosCore.MingaBytes) -> String {
+        guard bytes.len > 0, let pointer = bytes.ptr else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: pointer, count: bytes.len), as: UTF8.self)
+    }
+
+    /// Whether `bytes` are not valid UTF-8, so `string` reads them as "" and `display` shows U+FFFD: either way the text does not stand for the BEAM's bytes.
+    static func isLossy(_ bytes: CMingaMacosCore.MingaBytes) -> Bool {
+        guard bytes.len > 0, let pointer = bytes.ptr else { return false }
+        return String(bytes: UnsafeBufferPointer(start: pointer, count: bytes.len), encoding: .utf8) == nil
     }
 
     static func positions(_ pointer: UnsafePointer<UInt16>?, _ count: Int) -> [UInt16] {

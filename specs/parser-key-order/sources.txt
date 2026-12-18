@@ -47,6 +47,7 @@ lib/minga/buffer/process.ex
 lib/minga/buffer/save_state.ex
 lib/minga/buffer/change_log.ex
 lib/minga/buffer/cursor_context.ex
+lib/minga/buffer/render_revision.ex
 lib/minga/buffer/sync_snapshot.ex
 lib/minga/buffer/text_snapshot.ex
 lib/minga/parser/manager.ex
@@ -63,5 +64,5 @@ lib/minga/parser/in_flight.ex
 lib/minga/parser/port_lifecycle.ex
 lib/minga/parser/buffer_lifecycle.ex
 mix/compilers/minga_rust_parser.ex
+rust/minga-parser/src/main.rs
 rust/minga-parser/src/port.rs
-rust/minga-parser-core/src/state.rs

@@ -131,9 +131,10 @@ struct RetiredGUITabBarDecoderTests {
 
 // MARK: - gui_completion (0x73)
 
-@Suite("GUI Completion Decoder")
+// The shared Rust core decodes completion and its selection; Swift steps over them by their framing (SwiftRustDifferentialTests covers what the core reads from them).
+@Suite("GUI Completion Step-Over")
 struct GUICompletionDecoderTests {
-    @Test("Decode gui_completion visible with items")
+    @Test("gui_completion with items is stepped over by its framing")
     func decodeVisible() throws {
         var data = Data()
         data.append(OP_GUI_COMPLETION)
@@ -168,30 +169,14 @@ struct GUICompletionDecoderTests {
         appendU32(&data, 9)
 
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiCompletion(let visible, let anchorRow, let anchorCol, let selectedIndex, _, let items, let documentation, _, _, _, let generation) = cmd else {
-            Issue.record("Expected .guiCompletion"); return
+        #expect(cmd == nil && size == data.count)
+        // One byte short of the generation is truncated, not a shorter command.
+        #expect(throws: ProtocolDecodeError.self) {
+            try decodeCommand(data: Data(data.dropLast()), offset: 0)
         }
-
-        #expect(visible == true)
-        #expect(anchorRow == 5)
-        #expect(anchorCol == 10)
-        #expect(selectedIndex == 0)
-        #expect(items.count == 2)
-        #expect(items[0].kind == .function)
-        #expect(items[0].label == "def")
-        #expect(items[0].detail == "keyword")
-        #expect(items[0].id == "def-id")
-        #expect(items[0].source == "elixir-ls")
-        #expect(items[0].matchRanges == [Wire.CompletionMatchRange(start: 0, length: 3)])
-        #expect(items[1].label == "my_var")
-        #expect(items[1].detail == "String.t()")
-        #expect(documentation.isEmpty)
-        #expect(generation == 9)
     }
 
-    @Test("Decode the selected item's styled documentation")
+    @Test("gui_completion_selection with styled documentation is stepped over by its length")
     func decodeStyledDocumentation() throws {
         var payload = Data()
         appendU32(&payload, 9)
@@ -211,29 +196,17 @@ struct GUICompletionDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
 
-        guard case .guiCompletionSelection(let generation, let selectedItemID, let documentation) = cmd else {
-            Issue.record("Expected .guiCompletionSelection"); return
-        }
-        #expect(generation == 9)
-        #expect(selectedItemID == "def-id")
-        #expect(documentation.map(\.lineType) == [.text])
-        #expect(documentation.first?.segments.map(\.text) == ["Type:"])
-        #expect(documentation.first?.segments.map(\.style) == [.bold])
+        #expect(cmd == nil)
     }
 
-    @Test("Decode gui_completion hidden")
+    @Test("A hidden gui_completion is two bytes")
     func decodeHidden() throws {
         let data = Data([OP_GUI_COMPLETION, 0])
 
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == 2)
 
-        guard case .guiCompletion(let visible, _, _, _, _, let items, let documentation, _, _, _, _) = cmd else {
-            Issue.record("Expected .guiCompletion"); return
-        }
-        #expect(visible == false)
-        #expect(items.isEmpty)
-        #expect(documentation.isEmpty)
+        #expect(cmd == nil)
     }
 }
 
@@ -311,443 +284,43 @@ struct GUICursorlineDecoderTests {
     }
 }
 
-// MARK: - gui_observatory (semantic, length-prefixed)
+// MARK: - gui_observatory (0x9A) and gui_file_tree (0x93, 0x94)
 
-@Suite("GUI Observatory Decoder")
-struct GUIObservatoryDecoderTests {
-    @Test("Decode hidden gui_observatory payload")
-    func decodeHiddenPayload() throws {
-        var header = Data()
-        header.append(0)
-        appendU16(&header, 0)
-
-        let payload = buildSectionData(0x01, header)
-        var data = Data()
-        data.append(OP_GUI_OBSERVATORY)
-        appendU32(&data, UInt32(payload.count))
-        data.append(payload)
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiObservatory(let visible, let nodeCount, let decodedNodes) = cmd else {
-            Issue.record("Expected .guiObservatory"); return
-        }
-        #expect(visible == false)
-        #expect(nodeCount == 0)
-        #expect(decodedNodes.isEmpty)
-    }
-
-    @Test("Reject truncated gui_observatory 32-bit payload")
-    func rejectTruncatedPayload() throws {
-        var data = Data()
-        data.append(OP_GUI_OBSERVATORY)
-        appendU32(&data, 4)
-        data.append(0x01)
-        data.append(0x00)
-
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    @Test("Decode semantic gui_observatory with tree order and sparklines")
-    func decodeWithNodesAndSparklines() throws {
-        var payload = Data()
-
-        var header = Data()
-        header.append(1)
-        appendU16(&header, 2)
-        payload.append(buildSectionData(0x01, header))
-        payload.append(buildSectionData(0x7F, Data([0xAA, 0xBB])))
-
-        var rootNode = Data()
-        appendNode(&rootNode, pid: "<0.1.0>", parentPid: "", name: "Elixir.Minga.Supervisor", processClass: 0, depth: 0, memory: 1024, messageQueueLen: 0, reductions: 10)
-        payload.append(buildSectionData(0x02, rootNode))
-
-        var childNode = Data()
-        appendNode(&childNode, pid: "<0.2.0>", parentPid: "<0.1.0>", name: "Elixir.Minga.Buffer.Process", processClass: 1, depth: 1, memory: 2048, messageQueueLen: 2, reductions: 20)
-        payload.append(buildSectionData(0x02, childNode))
-
-        var emptyRootSparkline = Data()
-        appendString8(&emptyRootSparkline, "<0.1.0>")
-        emptyRootSparkline.append(0)
-        payload.append(buildSectionData(0x03, emptyRootSparkline))
-
-        var childSparkline = Data()
-        appendString8(&childSparkline, "<0.2.0>")
-        childSparkline.append(2)
-        appendU16(&childSparkline, 0)
-        appendU16(&childSparkline, 32768)
-        payload.append(buildSectionData(0x03, childSparkline))
-
-        var data = Data()
-        data.append(OP_GUI_OBSERVATORY)
-        appendU32(&data, UInt32(payload.count))
-        data.append(payload)
-
-        let defaults = FrameResourcePolicy.default
-        let mapConstrained = FrameResourcePolicy(
-            wire: defaults.wire,
-            decode: .init(weight: .init(
-                commands: 1, ownedUTF8Bytes: .max, arrayEntries: 8,
-                rows: .max, spans: .max, overlays: .max,
-                spliceEntries: .max, locatorEntries: .max
-            )),
-            staging: defaults.staging,
-            resident: defaults.resident
-        )
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeFrame(from: data, policy: mapConstrained)
-        }
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiObservatory(let visible, let nodeCount, let decodedNodes) = cmd else {
-            Issue.record("Expected .guiObservatory"); return
-        }
-        #expect(visible == true)
-        #expect(nodeCount == 2)
-        #expect(decodedNodes.map(\.pid) == ["<0.1.0>", "<0.2.0>"])
-        #expect(decodedNodes[1].parentPid == "<0.1.0>")
-        #expect(decodedNodes[1].processClass == 1)
-        #expect(decodedNodes[1].sparkline.count == 2)
-        #expect(decodedNodes[1].sparkline[0] == 0)
-        #expect(decodedNodes[1].sparkline[1] > 0.49)
-    }
-
-    private func appendNode(_ data: inout Data, pid: String, parentPid: String, name: String, processClass: UInt8, depth: UInt8, memory: UInt32, messageQueueLen: UInt16, reductions: UInt32) {
-        appendString8(&data, pid)
-        appendString8(&data, parentPid)
-        appendString16(&data, name)
-        data.append(processClass)
-        data.append(depth)
-        appendU32(&data, memory)
-        appendU16(&data, messageQueueLen)
-        appendU32(&data, reductions)
-    }
-}
-
-// MARK: - gui_file_tree (semantic, length-prefixed)
-
-@Suite("GUI File Tree Decoder")
-struct GUIFileTreeDecoderTests {
-    @Test("Decode semantic gui_file_tree with entries")
-    func decodeWithEntries() throws {
-        var payload = Data()
-        payload.append(2) // version
-        payload.append(0x03) // visible + focused
-        payload.append(3) // ready tree state
-        appendString16(&payload, "/home/user/project/lib") // selectedId
-        appendString16(&payload, "/home/user/project") // rootPath
-        appendU16(&payload, 30) // treeWidth
-        appendU16(&payload, 2) // rowCount
-        appendString16(&payload, "") // errorReason
-
-        appendSemanticRow(
-            &payload,
-            hash: 0xAABBCCDD,
-            flags: 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0080,
-            depth: 0,
-            gitStatus: 0,
-            guides: [],
-            id: "/home/user/project/lib",
-            path: "/home/user/project/lib",
-            relPath: "lib",
-            name: "lib",
-            icon: "󰉋",
-            editingType: 0xFF,
-            editingText: ""
-        )
-
-        appendSemanticRow(
-            &payload,
-            hash: 0x11223344,
-            flags: 0x0010 | 0x0020,
-            depth: 1,
-            gitStatus: 1,
-            diagnosticErrorCount: 1,
-            diagnosticWarningCount: 2,
-            diagnosticInfoCount: 3,
-            diagnosticHintCount: 4,
-            guides: [true],
-            id: "/home/user/project/lib/editor.ex",
-            path: "/home/user/project/lib/editor.ex",
-            relPath: "lib/editor.ex",
-            name: "editor.ex",
-            icon: "",
-            editingType: 0xFF,
-            editingText: "",
-            heatLevel: 4
-        )
-
-        var data = Data()
-        data.append(OP_GUI_FILE_TREE)
-        appendU32(&data, UInt32(payload.count))
-        data.append(payload)
-
-        let defaults = FrameResourcePolicy.default
-        let guideConstrained = FrameResourcePolicy(
-            wire: defaults.wire,
-            decode: .init(weight: .init(
-                commands: 1, ownedUTF8Bytes: .max, arrayEntries: 5,
-                rows: .max, spans: .max, overlays: .max,
-                spliceEntries: .max, locatorEntries: .max
-            )),
-            staging: defaults.staging,
-            resident: defaults.resident
-        )
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeFrame(from: data, policy: guideConstrained)
-        }
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiFileTree(let version, let treeFlags, let treeState, let generation, let selectedId, let treeWidth, let rootPath, let errorReason, let entries, _, _) = cmd else {
-            Issue.record("Expected .guiFileTree"); return
-        }
-
-        #expect(version == 2)
-        #expect(treeFlags & 0x01 != 0)
-        #expect(treeFlags & 0x02 != 0)
-        #expect(treeState == 3)
-        #expect(generation == 0)
-        #expect(selectedId == "/home/user/project/lib")
-        #expect(treeWidth == 30)
-        #expect(rootPath == "/home/user/project")
-        #expect(errorReason == "")
-        #expect(entries.count == 2)
-        #expect(entries[0].pathHash == 0xAABBCCDD)
-        #expect(entries[0].isDir == true)
-        #expect(entries[0].isExpanded == true)
-        #expect(entries[0].isSelected == true)
-        #expect(entries[0].isFocused == true)
-        #expect(entries[0].isLastChild == true)
-        #expect(entries[0].id == "/home/user/project/lib")
-        #expect(entries[0].path == "/home/user/project/lib")
-        #expect(entries[1].depth == 1)
-        #expect(entries[1].gitStatus == 1)
-        #expect(entries[1].diagnosticErrorCount == 1)
-        #expect(entries[1].diagnosticWarningCount == 2)
-        #expect(entries[1].diagnosticInfoCount == 3)
-        #expect(entries[1].diagnosticHintCount == 4)
-        #expect(entries[1].isActive == true)
-        #expect(entries[1].isDirty == true)
-        #expect(entries[1].guides == [true])
-        #expect(entries[1].name == "editor.ex")
-        #expect(entries[1].relPath == "lib/editor.ex")
-        // Per-row icon color (3 bytes after the editing payload) round-trips through the decoder.
-        #expect(entries[0].iconColorR == 0x6D)
-        #expect(entries[0].iconColorG == 0x80)
-        #expect(entries[0].iconColorB == 0x86)
-        #expect(entries[0].heatLevel == 0xFF)
-        #expect(entries[1].heatLevel == 4)
-    }
-
-    @Test("Decode lightweight gui_file_tree_selection")
-    func decodeSelectionUpdate() throws {
-        var payload = Data()
-        payload.append(0x01)
-        appendU32(&payload, 7)
-        appendString16(&payload, "/home/user/project/lib/editor.ex")
-
-        var data = Data()
-        data.append(OP_GUI_FILE_TREE_SELECTION)
-        appendU16(&data, UInt16(payload.count))
-        data.append(payload)
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiFileTreeSelection(let generation, let selectedId, let focused) = cmd else {
-            Issue.record("Expected .guiFileTreeSelection"); return
-        }
-
-        #expect(generation == 7)
-        #expect(selectedId == "/home/user/project/lib/editor.ex")
-        #expect(focused == true)
-    }
-
-    @Test("Decode semantic gui_file_tree hidden")
-    func decodeHidden() throws {
-        var payload = Data()
-        payload.append(2) // version
-        payload.append(0x00) // not visible
-        payload.append(0) // hidden tree state
-        appendString16(&payload, "")
-        appendString16(&payload, "/home/user/project")
-        appendU16(&payload, 0)
-        appendU16(&payload, 0)
-        appendString16(&payload, "")
-
-        var data = Data()
-        data.append(OP_GUI_FILE_TREE)
-        appendU32(&data, UInt32(payload.count))
-        data.append(payload)
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiFileTree(_, let treeFlags, let treeState, _, _, let treeWidth, let rootPath, _, let entries, _, _) = cmd else {
-            Issue.record("Expected .guiFileTree"); return
-        }
-        #expect(treeFlags & 0x01 == 0)
-        #expect(treeFlags & 0x10 == 0)
-        #expect(treeState == 0)
-        #expect(treeWidth == 0)
-        #expect(rootPath == "/home/user/project")
-        #expect(entries.isEmpty)
-    }
-
-    @Test("Decode semantic gui_file_tree loading empty and error states")
-    func decodeExplicitEmptyStates() throws {
-        for (state, flags, reason) in [(UInt8(1), UInt8(0x01), ""), (UInt8(2), UInt8(0x11), ""), (UInt8(4), UInt8(0x01), "permission denied")] {
-            var payload = Data()
-            payload.append(2)
-            payload.append(flags)
-            payload.append(state)
-            appendString16(&payload, "")
-            appendString16(&payload, "/project")
-            appendU16(&payload, 30)
-            appendU16(&payload, 0)
-            appendString16(&payload, reason)
-
-            var data = Data()
-            data.append(OP_GUI_FILE_TREE)
+// The shared Rust core decodes the Observatory and the file tree with its selection; Swift steps over them by their length (SwiftRustDifferentialTests covers what the core reads from them).
+@Suite("GUI Observatory and File Tree Step-Over")
+struct GUIObservatoryFileTreeStepOverTests {
+    @Test("gui_observatory, gui_file_tree and gui_file_tree_selection are stepped over by their length, whatever the payload holds")
+    func steppedOverByLength() throws {
+        for (opcode, payload) in [
+            (OP_GUI_OBSERVATORY, Data([0x01, 0x00, 0x03, 1, 0, 2])),
+            (OP_GUI_FILE_TREE, Data([4, 0x03, 3, 0xAA])),
+        ] {
+            var data = Data([opcode])
             appendU32(&data, UInt32(payload.count))
             data.append(payload)
-
             let (cmd, size) = try decodeCommand(data: data, offset: 0)
-            #expect(size == data.count)
+            #expect(cmd == nil && size == data.count)
+        }
+        var selection = Data([0x01])
+        appendU32(&selection, 7)
+        appendString16(&selection, "/project/lib/editor.ex")
+        var data = Data([OP_GUI_FILE_TREE_SELECTION])
+        appendU16(&data, UInt16(selection.count))
+        data.append(selection)
+        let (cmd, size) = try decodeCommand(data: data, offset: 0)
+        #expect(cmd == nil && size == data.count)
+    }
 
-            guard case .guiFileTree(_, let treeFlags, let treeState, _, _, let treeWidth, let rootPath, let errorReason, let entries, _, _) = cmd else {
-                Issue.record("Expected .guiFileTree"); return
+    @Test("A length past the packet is truncated, not a shorter command")
+    func rejectTruncatedPayload() throws {
+        for opcode in [OP_GUI_OBSERVATORY, OP_GUI_FILE_TREE] {
+            var data = Data([opcode])
+            appendU32(&data, 4)
+            data.append(contentsOf: [0x01, 0x00])
+            #expect(throws: ProtocolDecodeError.self) {
+                _ = try decodeCommand(data: data, offset: 0)
             }
-            #expect(treeFlags == flags)
-            #expect(treeState == state)
-            #expect(treeWidth == 30)
-            #expect(rootPath == "/project")
-            #expect(errorReason == reason)
-            #expect(entries.isEmpty)
         }
-    }
-
-    @Test("Decode semantic gui_file_tree editing row")
-    func decodeEditingRow() throws {
-        var payload = Data()
-        payload.append(3)
-        payload.append(0x03)
-        payload.append(3)
-        appendString16(&payload, "/project/ñ📄.txt")
-        appendString16(&payload, "/project")
-        appendU16(&payload, 30)
-        appendU16(&payload, 1)
-        appendString16(&payload, "")
-        appendSemanticRow(
-            &payload,
-            hash: 1,
-            flags: 0x0004 | 0x0040 | 0x0080,
-            depth: 0,
-            gitStatus: 0,
-            guides: [],
-            id: "/project/ñ📄.txt",
-            path: "/project/ñ📄.txt",
-            relPath: "ñ📄.txt",
-            name: "ñ📄.txt",
-            icon: "📄",
-            editingType: 2,
-            editingText: "renombré📄.txt",
-            editingToken: 0x01020304
-        )
-
-        var data = Data()
-        data.append(OP_GUI_FILE_TREE)
-        appendU32(&data, UInt32(payload.count))
-        data.append(payload)
-
-        let (cmd, _) = try decodeCommand(data: data, offset: 0)
-        guard case .guiFileTree(_, _, _, _, _, _, _, _, let entries, _, _) = cmd else {
-            Issue.record("Expected .guiFileTree"); return
-        }
-        #expect(entries.count == 1)
-        #expect(entries[0].id == "/project/ñ📄.txt")
-        #expect(entries[0].name == "ñ📄.txt")
-        #expect(entries[0].icon == "📄")
-        #expect(entries[0].isEditing == true)
-        #expect(entries[0].editingType == 2)
-        #expect(entries[0].editingText == "renombré📄.txt")
-        #expect(entries[0].editingToken == 0x01020304)
-    }
-
-    @Test("Decode semantic gui_file_tree rejects truncated row")
-    func decodeMalformedRow() throws {
-        var payload = Data()
-        payload.append(1)
-        payload.append(0x03)
-        appendString16(&payload, "")
-        appendString16(&payload, "/project")
-        appendU16(&payload, 30)
-        appendU16(&payload, 1)
-        payload.append(0xAA) // incomplete row
-
-        var data = Data()
-        data.append(OP_GUI_FILE_TREE)
-        appendU32(&data, UInt32(payload.count))
-        data.append(payload)
-
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    private func appendSemanticRow(
-        _ data: inout Data,
-        hash: UInt32,
-        flags: UInt16,
-        depth: UInt8,
-        gitStatus: UInt8,
-        diagnosticErrorCount: UInt16 = 0,
-        diagnosticWarningCount: UInt16 = 0,
-        diagnosticInfoCount: UInt16 = 0,
-        diagnosticHintCount: UInt16 = 0,
-        guides: [Bool],
-        id: String,
-        path: String,
-        relPath: String,
-        name: String,
-        icon: String,
-        iconColorR: UInt8 = 0x6D,
-        iconColorG: UInt8 = 0x80,
-        iconColorB: UInt8 = 0x86,
-        editingType: UInt8,
-        editingText: String,
-        editingToken: UInt32? = nil,
-        heatLevel: UInt8 = 0xFF
-    ) {
-        appendU32(&data, hash)
-        appendU16(&data, flags)
-        data.append(depth)
-        data.append(gitStatus)
-        appendU16(&data, diagnosticErrorCount)
-        appendU16(&data, diagnosticWarningCount)
-        appendU16(&data, diagnosticInfoCount)
-        appendU16(&data, diagnosticHintCount)
-        data.append(UInt8(guides.count))
-        for guide in guides { data.append(guide ? 1 : 0) }
-        appendString16(&data, id)
-        appendString16(&data, path)
-        appendString16(&data, relPath)
-        appendString16(&data, name)
-        appendString8(&data, icon)
-        data.append(editingType)
-        if let editingToken { appendU32(&data, editingToken) }
-        appendString16(&data, editingText)
-        data.append(iconColorR)
-        data.append(iconColorG)
-        data.append(iconColorB)
-        data.append(heatLevel)
     }
 }
 
@@ -1892,9 +1465,10 @@ struct GUIAgentChatDecoderTests {
 
 // MARK: - gui_hover_popup (0x81)
 
-@Suite("GUI Hover Popup Decoder")
+// The shared Rust core decodes the hover popup; Swift steps over it by walking its lines' framing.
+@Suite("GUI Hover Popup Step-Over")
 struct GUIHoverPopupDecoderTests {
-    @Test("Decode syntax highlighted hover segment")
+    @Test("A syntax highlighted hover segment is stepped over with its colour and flags")
     func decodeSyntaxHighlightedSegment() throws {
         var data = Data()
         data.append(OP_GUI_HOVER_POPUP)
@@ -1914,22 +1488,7 @@ struct GUIHoverPopupDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
 
-        guard case .guiHoverPopup(let visible, let anchorRow, let anchorCol, let focused, let scrollOffset, let lines) = cmd else {
-            Issue.record("Expected .guiHoverPopup"); return
-        }
-
-        #expect(visible)
-        #expect(anchorRow == 10)
-        #expect(anchorCol == 5)
-        #expect(!focused)
-        #expect(scrollOffset == 0)
-        #expect(lines.count == 1)
-        #expect(lines[0].lineType == .code)
-        #expect(lines[0].segments.count == 1)
-        #expect(lines[0].segments[0].style == .syntaxHighlighted)
-        #expect(lines[0].segments[0].fgColor == 0xC678DD)
-        #expect(lines[0].segments[0].flags == 0x07)
-        #expect(lines[0].segments[0].text == "def")
+        #expect(cmd == nil)
     }
 
     @Test("Truncated syntax metadata throws malformed")
@@ -1977,10 +1536,11 @@ struct GUIHoverPopupDecoderTests {
 
 // MARK: - gui_git_status (0x85)
 
-@Suite("GUI Git Status Decoder")
+// The shared Rust core decodes git status; Swift steps over it by walking its framing, which has no length prefix (SwiftRustDifferentialTests covers what the core reads from it).
+@Suite("GUI Git Status Step-Over")
 struct GUIGitStatusDecoderTests {
-    @Test("Decode gui_git_status with syncing, entries, and toast")
-    func decodeGitStatusWithToast() throws {
+    @Test("gui_git_status with entries, a toast and a clean-tree list is stepped over by its framing")
+    func steppedOverWithToastAndCleanTree() throws {
         var data = Data()
         data.append(OP_GUI_GIT_STATUS)
         data.append(0) // normal repo
@@ -2001,96 +1561,10 @@ struct GUIGitStatusDecoderTests {
         appendString16(&data, "/repo")
         appendString16(&data, "feat: previous commit")
         appendU16(&data, 3) // stash_count
-        appendU32(&data, 4) // terminal cursor, ignored by macOS
+        appendU32(&data, 4) // terminal cursor
         data.append(2) // terminal collapsed sections
         data.append(contentsOf: [0, 0, 0, 2, 0, 0, 0, 42]) // panel identity
         data.append(contentsOf: [0, 0, 0, 3, 0, 0, 0, 43]) // commit target identity
-        data.append(Data(repeating: 0, count: 7)) // empty_list with an empty title: the tree is not clean
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiGitStatus(let repoState, let syncing, let ahead, let behind, let branchName, let entries, let toast, let entryBasePath, let lastCommitMessage, let stashCount, let toastID, let panelID, let commitTargetID, _) = cmd else {
-            Issue.record("Expected .guiGitStatus"); return
-        }
-
-        #expect(repoState == 0)
-        #expect(syncing == true)
-        #expect(ahead == 2)
-        #expect(behind == 1)
-        #expect(branchName == "feature/git")
-        #expect(entries.count == 1)
-        #expect(entries[0].pathHash == 0x01020304)
-        #expect(entries[0].section == 1)
-        #expect(entries[0].status == 1)
-        #expect(entries[0].path == "lib/editor.ex")
-        #expect(toast?.message == "Push failed: fetch first")
-        #expect(toast?.level == 1)
-        #expect(toast?.action == 1)
-        #expect(toastID == 0x1_0000_002A)
-        #expect(entryBasePath == "/repo")
-        #expect(lastCommitMessage == "feat: previous commit")
-        #expect(stashCount == 3)
-        #expect(panelID == 0x2_0000_002A)
-        #expect(commitTargetID == 0x3_0000_002B)
-        #expect(throws: ProtocolDecodeError.self) {
-            try decodeCommand(data: Data(data.dropLast()), offset: 0)
-        }
-
-        var zeroCommitTarget = Data(data.dropLast(15))
-        zeroCommitTarget.append(Data(repeating: 0, count: 15))
-        #expect(throws: ProtocolDecodeError.self) {
-            try decodeCommand(data: zeroCommitTarget, offset: 0)
-        }
-    }
-
-    @Test("Absent Git status panel carries two zero identities")
-    func decodeAbsentGitStatus() throws {
-        var data = Data([OP_GUI_GIT_STATUS, 1, 0]) // not a repo, not syncing
-        appendU16(&data, 0) // ahead
-        appendU16(&data, 0) // behind
-        appendString16(&data, "")
-        appendU16(&data, 0) // entry_count
-        data.append(0) // toast_present
-        appendString16(&data, "") // entry_base_path
-        appendString16(&data, "") // last_commit_message
-        appendU16(&data, 0) // stash_count
-        appendU32(&data, 0) // terminal cursor
-        data.append(0) // terminal collapsed sections
-        data.append(Data(repeating: 0, count: 16)) // panel and commit target identity
-        let commitTargetEnd = data.count
-        data.append(Data(repeating: 0, count: 7)) // empty_list with an empty title
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-        guard case .guiGitStatus(_, _, _, _, _, _, _, _, _, _, _, let panelID, let commitTargetID, let empty) = cmd else {
-            Issue.record("Expected .guiGitStatus"); return
-        }
-        #expect(panelID == 0)
-        #expect(commitTargetID == 0)
-        #expect(empty == nil)
-
-        data[commitTargetEnd - 1] = 1
-        #expect(throws: ProtocolDecodeError.self) {
-            try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    @Test("A clean tree decodes its empty-state anatomy and next steps")
-    func decodeCleanTree() throws {
-        var data = Data([OP_GUI_GIT_STATUS, 0, 0]) // normal repo, not syncing
-        appendU16(&data, 1) // ahead
-        appendU16(&data, 0) // behind
-        appendString16(&data, "main")
-        appendU16(&data, 0) // entry_count
-        data.append(0) // toast_present
-        appendString16(&data, "/repo")
-        appendString16(&data, "")
-        appendU16(&data, 0) // stash_count
-        appendU32(&data, 0) // terminal cursor
-        data.append(0) // terminal collapsed sections
-        data.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 9]) // panel identity
-        data.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 4]) // commit target identity
         let glyph = Data("●".utf8)
         data.append(UInt8(glyph.count)); data.append(glyph)
         appendString16(&data, "Nothing to commit on main.")
@@ -2103,168 +1577,31 @@ struct GUIGitStatusDecoderTests {
         appendString16(&data, "Push to remote")
 
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-        guard case .guiGitStatus(_, _, _, _, _, let entries, _, _, _, _, _, _, _, let empty) = cmd else {
-            Issue.record("Expected .guiGitStatus"); return
+        #expect(cmd == nil && size == data.count)
+        // One byte short of the last action label is truncated, not a shorter command.
+        #expect(throws: ProtocolDecodeError.self) {
+            try decodeCommand(data: Data(data.dropLast()), offset: 0)
         }
-        #expect(entries.isEmpty)
-        #expect(empty?.title == "Nothing to commit on main.")
-        #expect(empty?.why == "1 commit to push.")
-        #expect(empty?.actions == [Wire.EmptyListAction(id: "git_status_push", key: "P", label: "Push to remote")])
     }
 
-    @Test("Invalid repo state in gui_git_status throws malformed")
-    func invalidGitStatusRepoStateThrows() {
-        var data = Data()
-        data.append(OP_GUI_GIT_STATUS)
-        data.append(99) // invalid repo_state
-        data.append(0) // not syncing
+    @Test("A git status without a toast skips no toast fields")
+    func steppedOverWithoutToast() throws {
+        var data = Data([OP_GUI_GIT_STATUS, 1, 0]) // not a repo, not syncing
         appendU16(&data, 0) // ahead
         appendU16(&data, 0) // behind
-        appendString16(&data, "main")
+        appendString16(&data, "")
         appendU16(&data, 0) // entry_count
         data.append(0) // toast_present
+        appendString16(&data, "") // entry_base_path
+        appendString16(&data, "") // last_commit_message
+        appendU16(&data, 0) // stash_count
+        appendU32(&data, 0) // terminal cursor
+        data.append(0) // terminal collapsed sections
+        data.append(Data(repeating: 0, count: 16)) // panel and commit target identity
+        data.append(Data(repeating: 0, count: 7)) // empty_list with an empty title
 
-        #expect(throws: ProtocolDecodeError.self) {
-            try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    @Test("Invalid syncing byte in gui_git_status throws malformed")
-    func invalidGitStatusSyncingThrows() {
-        var data = Data()
-        data.append(OP_GUI_GIT_STATUS)
-        data.append(0) // normal repo
-        data.append(2) // invalid syncing
-        appendU16(&data, 0) // ahead
-        appendU16(&data, 0) // behind
-        appendString16(&data, "main")
-        appendU16(&data, 0) // entry_count
-        data.append(0) // toast_present
-
-        #expect(throws: ProtocolDecodeError.self) {
-            try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    @Test("Invalid UTF-8 branch in gui_git_status throws malformed")
-    func invalidGitStatusBranchUTF8Throws() {
-        var data = Data()
-        data.append(OP_GUI_GIT_STATUS)
-        data.append(0) // normal repo
-        data.append(0) // not syncing
-        appendU16(&data, 0) // ahead
-        appendU16(&data, 0) // behind
-        appendU16(&data, 1) // branch_len
-        data.append(0xFF) // invalid UTF-8
-        appendU16(&data, 0) // entry_count
-        data.append(0) // toast_present
-
-        #expect(throws: ProtocolDecodeError.self) {
-            try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    @Test("Invalid entry section in gui_git_status throws malformed")
-    func invalidGitStatusEntrySectionThrows() {
-        var data = Data()
-        data.append(OP_GUI_GIT_STATUS)
-        data.append(0) // normal repo
-        data.append(0) // not syncing
-        appendU16(&data, 0) // ahead
-        appendU16(&data, 0) // behind
-        appendString16(&data, "main")
-        appendU16(&data, 1) // entry_count
-        appendU32(&data, 0x01020304)
-        data.append(99) // invalid section
-        data.append(1) // modified status
-        appendString16(&data, "lib/editor.ex")
-        data.append(0) // toast_present
-
-        #expect(throws: ProtocolDecodeError.self) {
-            try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    @Test("Invalid entry status in gui_git_status throws malformed")
-    func invalidGitStatusEntryStatusThrows() {
-        var data = Data()
-        data.append(OP_GUI_GIT_STATUS)
-        data.append(0) // normal repo
-        data.append(0) // not syncing
-        appendU16(&data, 0) // ahead
-        appendU16(&data, 0) // behind
-        appendString16(&data, "main")
-        appendU16(&data, 1) // entry_count
-        appendU32(&data, 0x01020304)
-        data.append(1) // changed section
-        data.append(99) // invalid status
-        appendString16(&data, "lib/editor.ex")
-        data.append(0) // toast_present
-
-        #expect(throws: ProtocolDecodeError.self) {
-            try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    @Test("Invalid UTF-8 path in gui_git_status throws malformed")
-    func invalidGitStatusPathUTF8Throws() {
-        var data = Data()
-        data.append(OP_GUI_GIT_STATUS)
-        data.append(0) // normal repo
-        data.append(0) // not syncing
-        appendU16(&data, 0) // ahead
-        appendU16(&data, 0) // behind
-        appendString16(&data, "main")
-        appendU16(&data, 1) // entry_count
-        appendU32(&data, 0x01020304)
-        data.append(1) // changed section
-        data.append(1) // modified status
-        appendU16(&data, 1) // path_len
-        data.append(0xFF) // invalid UTF-8
-        data.append(0) // toast_present
-
-        #expect(throws: ProtocolDecodeError.self) {
-            try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    @Test("Invalid UTF-8 toast in gui_git_status throws malformed")
-    func invalidGitStatusToastUTF8Throws() {
-        var data = Data()
-        data.append(OP_GUI_GIT_STATUS)
-        data.append(0) // normal repo
-        data.append(0) // not syncing
-        appendU16(&data, 0) // ahead
-        appendU16(&data, 0) // behind
-        appendString16(&data, "main")
-        appendU16(&data, 0) // entry_count
-        data.append(1) // toast_present
-        data.append(1) // error level
-        data.append(1) // pull_and_retry action
-        appendU16(&data, 1) // msg_len
-        data.append(0xFF) // invalid UTF-8
-
-        #expect(throws: ProtocolDecodeError.self) {
-            try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    @Test("Invalid toast presence byte in gui_git_status throws malformed")
-    func invalidGitStatusToastPresenceThrows() {
-        var data = Data()
-        data.append(OP_GUI_GIT_STATUS)
-        data.append(0) // normal repo
-        data.append(0) // not syncing
-        appendU16(&data, 0) // ahead
-        appendU16(&data, 0) // behind
-        appendString16(&data, "main")
-        appendU16(&data, 0) // entry_count
-        data.append(2) // invalid toast_present
-
-        #expect(throws: ProtocolDecodeError.self) {
-            try decodeCommand(data: data, offset: 0)
-        }
+        let (cmd, size) = try decodeCommand(data: data, offset: 0)
+        #expect(cmd == nil && size == data.count)
     }
 }
 

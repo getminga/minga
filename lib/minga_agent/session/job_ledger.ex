@@ -67,6 +67,11 @@ defmodule MingaAgent.Session.JobLedger do
     end
   end
 
+  @doc "Returns whether a JobOwner report names a retained record of the same epoch."
+  @spec current_report?(t(), Record.id(), Record.epoch()) :: boolean()
+  def current_report?(%__MODULE__{} = ledger, id, epoch),
+    do: match?({:ok, _entry}, fetch_report_entry(ledger, id, epoch))
+
   @doc """
   Applies a JobOwner's terminal report.
 
@@ -81,19 +86,8 @@ defmodule MingaAgent.Session.JobLedger do
           Record.output(),
           DateTime.t()
         ) :: t()
-  def settle(%__MODULE__{} = ledger, id, epoch, outcome, exit_code, output, now) do
-    case Map.fetch(ledger.records, id) do
-      {:ok, {seq, %Record{epoch: ^epoch} = record}} ->
-        put(ledger, seq, Record.settle(record, outcome, exit_code, output, now))
-
-      {:ok, {_seq, %Record{}}} ->
-        # A report from an earlier JobOwner epoch is stale; its job was already interrupted.
-        ledger
-
-      :error ->
-        ledger
-    end
-  end
+  def settle(%__MODULE__{} = ledger, id, epoch, outcome, exit_code, output, now),
+    do: update(ledger, id, epoch, &Record.settle(&1, outcome, exit_code, output, now))
 
   @doc "Moves a running foreground job to the background after its JobOwner reported it, so its end becomes a notice."
   @spec background(t(), Record.id(), Record.epoch()) :: t()
@@ -120,9 +114,18 @@ defmodule MingaAgent.Session.JobLedger do
 
   @spec update(t(), Record.id(), Record.epoch(), (Record.t() -> Record.t())) :: t()
   defp update(ledger, id, epoch, fun) do
-    case Map.fetch(ledger.records, id) do
-      {:ok, {seq, %Record{epoch: ^epoch} = record}} -> put(ledger, seq, fun.(record))
-      _unknown_or_stale -> ledger
+    case fetch_report_entry(ledger, id, epoch) do
+      {:ok, {seq, record}} -> put(ledger, seq, fun.(record))
+      :error -> ledger
+    end
+  end
+
+  @spec fetch_report_entry(t(), Record.id(), Record.epoch()) ::
+          {:ok, {pos_integer(), Record.t()}} | :error
+  defp fetch_report_entry(%__MODULE__{records: records}, id, epoch) do
+    case records do
+      %{^id => {_, %Record{epoch: ^epoch}} = entry} -> {:ok, entry}
+      _unknown_or_stale -> :error
     end
   end
 

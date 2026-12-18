@@ -488,6 +488,39 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
     end
   end
 
+  describe "Installing" do
+    test "leads the right cluster while extensions install, opens the list, and keeps Installing N when narrow" do
+      data =
+        Map.put(@base_data, :extensions_installing, [
+          :minga_org,
+          :minga_tools,
+          :minga_knowledge_graph
+        ])
+
+      %{right: [first | _rest]} = Modeline.gui_segments(data, @theme)
+
+      assert %{
+               id: :installing,
+               text: "Installing 3 extensions",
+               compact: "Installing 3",
+               icon: :package,
+               target: :extension_list,
+               key: "SPC h e l",
+               label: "minga_org, minga_tools, minga_knowledge_graph"
+             } = first
+
+      assert first.drop > 0
+
+      one = segment(Map.put(@base_data, :extensions_installing, [:minga_org]), :installing)
+      assert one.text == "Installing 1 extension"
+    end
+
+    test "is absent while nothing installs" do
+      refute :installing in ids(@base_data)
+      refute :installing in ids(Map.put(@base_data, :extensions_installing, []))
+    end
+  end
+
   describe "clicks and keys" do
     test "designed segments do what their leader key does and name that key" do
       expected = [

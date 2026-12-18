@@ -858,10 +858,10 @@ struct AgentPromptPresentationTests {
                 name: "\(index)", relPath: "\(index)", editingType: 0xFF, editingText: ""
             )
         }
-        dispatcher.applyForTesting(.guiFileTree(
-            version: 2, treeFlags: 0x23, treeState: 3, selectedId: "/project/0",
-            treeWidth: 30, rootPath: "/project", errorReason: "", entries: treeEntries
-        ))
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 4, base: 3), to: dispatcher,
+            coreOnly: CoreFrameHarness.fileTree(treeFlags: 0x23, treeState: 3, selectedId: "/project/0", rootPath: "/project", entries: treeEntries)
+        )
         let down = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 3,
             windowNumber: window.windowNumber, context: nil, characters: "",
@@ -893,7 +893,7 @@ struct AgentPromptPresentationTests {
         #expect(attachment.scrollView(in: window) === scroll)
         #expect(attachment.scrollView(in: nil) == nil)
 
-        harness.send(CoreFrameHarness.delta(frameSeq: 4, base: 3), to: dispatcher, coreOnly: CoreFrameHarness.agentHelp(visible: false))
+        harness.send(CoreFrameHarness.delta(frameSeq: 5, base: 4), to: dispatcher, coreOnly: CoreFrameHarness.agentHelp(visible: false))
         try #require(await helpChanges.next() == false)
         hostingView.layoutSubtreeIfNeeded()
         #expect(editor.window === window)
@@ -911,7 +911,7 @@ struct AgentPromptPresentationTests {
         let removalProbe = PromptApertureRemovalProbeNSView(removed: removal.continuation)
         aperture.addSubview(removalProbe)
         try #require(removalProbe.window === window)
-        harness.send(CoreFrameHarness.delta(frameSeq: 5, base: 4), to: dispatcher, coreOnly: CoreFrameHarness.surfaceLayout(conversation: nil))
+        harness.send(CoreFrameHarness.delta(frameSeq: 6, base: 5), to: dispatcher, coreOnly: CoreFrameHarness.surfaceLayout(conversation: nil))
         hostingView.layoutSubtreeIfNeeded()
         let removed = await removals.next()
         try #require(removed != nil, "The actual native aperture must leave its mounted window")

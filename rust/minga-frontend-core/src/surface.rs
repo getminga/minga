@@ -67,11 +67,14 @@ pub enum SurfaceKind {
     WhichKey = 24,
     /// The command line and prompts (`gui_minibuffer`).
     Minibuffer = 25,
+    /// Show output for one extension's install (`gui_install_output_drawer`). It came after the
+    /// bit positions were fixed, so it takes the next free one and stacks last.
+    InstallOutputDrawer = 26,
 }
 
 impl SurfaceKind {
     /// Every surface in stacking order.
-    pub const ALL: [SurfaceKind; 26] = [
+    pub const ALL: [SurfaceKind; 27] = [
         Self::Editor,
         Self::Modeline,
         Self::EmptyState,
@@ -98,6 +101,7 @@ impl SurfaceKind {
         Self::Picker,
         Self::WhichKey,
         Self::Minibuffer,
+        Self::InstallOutputDrawer,
     ];
 
     /// Single-bit flag representing this surface in a `u32` open-surfaces bitmask.
@@ -139,6 +143,7 @@ impl SurfaceKind {
             Command::GuiGitStatus(_) | Command::GuiObservatory(_) => (K::Sidebar, None),
             Command::GuiDiagnosticsDrawer(d) => (K::DiagnosticsDrawer, Some(d.offer != 0)),
             Command::GuiQuickfixDrawer(d) => (K::QuickfixDrawer, Some(d.offer != 0)),
+            Command::GuiInstallOutputDrawer(d) => (K::InstallOutputDrawer, Some(d.offer != 0)),
             Command::GuiOutputDrawer(d) => (K::OutputDrawer, Some(d.offer != 0)),
             Command::GuiTasksDrawer(d) => (K::TasksDrawer, open(d.visible)),
             Command::GuiAgentChat(chat) => (K::AgentChat, Some(!chat.sections.is_empty())),
@@ -226,6 +231,7 @@ impl SurfaceKind {
             K::Picker => "The picker",
             K::WhichKey => "Which-key",
             K::Minibuffer => "The command line",
+            K::InstallOutputDrawer => "The install output drawer",
         }
     }
 }

@@ -436,7 +436,7 @@ struct GUIFrameSwiftUIInvalidationTests {
                     "rejectedPicker"
                 ))
                 + [.guiTheme(slots: []), .commitFrame(frameSeq: 3, seq: 0)],
-            to: dispatcher, coreOnly: Self.pickerBytes(label: "rejectedPicker")
+            to: dispatcher, coreOnly: Self.coreBytes(picker: "rejectedPicker", completion: "rejectedCompletion")
         )
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
@@ -450,7 +450,7 @@ struct GUIFrameSwiftUIInvalidationTests {
                 "resourceRejectedExtension",
                 "resourceRejectedPicker"
             ))),
-            to: dispatcher, coreOnly: Self.pickerBytes(label: "resourceRejectedPicker"),
+            to: dispatcher, coreOnly: Self.coreBytes(picker: "resourceRejectedPicker", completion: "resourceRejectedCompletion"),
             swiftFailure: DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil)
         )
         hostingView.layoutSubtreeIfNeeded()
@@ -540,12 +540,14 @@ struct GUIFrameSwiftUIInvalidationTests {
     )
     func directObservationNarrowsLeafUpdates() async throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         let files = [
             (label: "old.ex", path: "/tmp/old.ex"),
             (label: "new.ex", path: "/tmp/new.ex"),
         ]
         try publishCanonicalFrame(
+            harness,
             dispatcher,
             frameSeq: 1,
             baseFrameSeq: 0,
@@ -790,10 +792,12 @@ struct GUIFrameSwiftUIInvalidationTests {
     )
     func persistentContentViewPublishesCanonicalPresentationCoherently() async throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         let oldFiles = [(label: "old.ex", path: "/tmp/old.ex")]
         let newFiles = [(label: "new.ex", path: "/tmp/new.ex")]
         try publishCanonicalFrame(
+            harness,
             dispatcher,
             frameSeq: 1,
             baseFrameSeq: 0,
@@ -811,14 +815,11 @@ struct GUIFrameSwiftUIInvalidationTests {
         await recorder.waitForValue("old.ex", point: .shell)
         await recorder.waitForValue("old.ex", point: .fileTree)
 
+        // A frame still open at the end of its packet publishes nothing: Swift has staged the menu and the core has read the tree.
         let baselineCounts = updateCounts(recorder)
-        stageCanonicalShellFrame(
-            dispatcher,
-            frameSeq: 2,
-            baseFrameSeq: 1,
-            files: newFiles,
-            selectedFile: "new.ex",
-            generation: 2
+        harness.send(
+            [.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 2), .shellWitness(newFiles.map(\.label))], to: dispatcher,
+            rawTail: Self.canonicalTreeBytes(files: newFiles, selectedFile: "new.ex")
         )
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
@@ -826,29 +827,31 @@ struct GUIFrameSwiftUIInvalidationTests {
         #expect(recorder.installedMenuAndTree()?.tree == "old.ex")
         expectUnchangedCounts(baselineCounts, recorder: recorder)
 
-        dispatcher.finishPacket(swiftFailure: DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil))
+        // Swift fails to decode the packet that commits it, so the frame is refused.
+        harness.send(
+            [.commitFrame(frameSeq: 2, seq: 0)], to: dispatcher,
+            swiftFailure: DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil)
+        )
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
         #expect(recorder.installedMenuAndTree()?.menu == "old.ex")
         #expect(recorder.installedMenuAndTree()?.tree == "old.ex")
 
-        stageCanonicalShellFrame(
+        // An incomplete theme makes Swift refuse the frame, so it never publishes.
+        commitCanonicalShellFrame(
+            harness,
             dispatcher,
             frameSeq: 3,
             baseFrameSeq: 1,
             files: newFiles,
             selectedFile: "new.ex",
-            generation: 2
+            generation: 2,
+            theme: []
         )
-        // An incomplete theme makes Swift refuse the frame, so it never publishes.
-        dispatcher.dispatch(.guiTheme(slots: []))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
         #expect(recorder.installedMenuAndTree()?.menu == "old.ex")
         #expect(recorder.installedMenuAndTree()?.tree == "old.ex")
-
-        // A stale-generation frame is the shared core's to discard (CommandDispatcherStagingTests.onlyKeyframeStartsNewGeneration); this preview dispatcher has no core.
 
         var priorFrameSeq: UInt32 = 1
         var frameSeq: UInt32 = 5
@@ -856,7 +859,8 @@ struct GUIFrameSwiftUIInvalidationTests {
         for iteration in 0..<1_000 {
             let usesNew = iteration.isMultiple(of: 2)
             let expected = usesNew ? "new.ex" : "old.ex"
-            stageCanonicalShellFrame(
+            commitCanonicalShellFrame(
+                harness,
                 dispatcher,
                 frameSeq: frameSeq,
                 baseFrameSeq: priorFrameSeq,
@@ -864,7 +868,6 @@ struct GUIFrameSwiftUIInvalidationTests {
                 selectedFile: expected,
                 generation: 2
             )
-            dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
             await recorder.waitForValue(expected, point: .shell)
             await recorder.waitForValue(expected, point: .fileTree)
 
@@ -1160,36 +1163,39 @@ struct GUIFrameSwiftUIInvalidationTests {
         }
     }
 
-    private func stageCanonicalShellFrame(
+    /// The bytes only the core reads for the canonical shell: the file tree with `files` and `selectedFile`, and the sidebar host when `sidebars` is set.
+    private static func canonicalTreeBytes(files: [(label: String, path: String)], selectedFile: String, sidebars: Bool = false) -> Data {
+        let host = sidebars ? CoreFrameHarness.sidebars(activeId: "file_tree", sidebars: [Wire.SidebarMetadata(
+            id: "file_tree", displayName: "File Tree", semanticKind: "file_tree", icon: "folder", order: 0,
+            visible: true, focused: true, preferredWidth: 30, badgeCount: nil
+        )]) : Data()
+        return host + CoreFrameHarness.fileTree(
+            treeFlags: 0x23, treeState: FileTreeVisibilityState.ready.rawValue, selectedId: selectedFile, rootPath: "/tmp",
+            entries: files.enumerated().map { index, file in
+                Self.fileTreeEntry(index: index, id: file.label, path: file.path, selected: file.label == selectedFile)
+            }
+        )
+    }
+
+    /// Commits one canonical shell frame through the core: Swift decodes the menu witness, and the core reads the file tree, which it owns.
+    private func commitCanonicalShellFrame(
+        _ harness: CoreFrameHarness,
         _ dispatcher: CommandDispatcher,
         frameSeq: UInt32,
         baseFrameSeq: UInt32,
         files: [(label: String, path: String)],
         selectedFile: String,
-        generation: UInt32 = 1
+        generation: UInt32 = 1,
+        theme: [(UInt8, UInt8, UInt8, UInt8)]? = nil
     ) {
-        dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation))
-        dispatcher.dispatch(.shellWitness(files.map(\.label)))
-        dispatcher.dispatch(.guiFileTree(
-            version: UInt8(clamping: frameSeq),
-            treeFlags: 0x23,
-            treeState: FileTreeVisibilityState.ready.rawValue,
-            selectedId: selectedFile,
-            treeWidth: 30,
-            rootPath: "/tmp",
-            errorReason: "",
-            entries: files.enumerated().map { index, file in
-                Self.fileTreeEntry(
-                    index: index,
-                    id: file.label,
-                    path: file.path,
-                    selected: file.label == selectedFile
-                )
-            }
-        ))
+        var commands: [RenderCommand] = [.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation), .shellWitness(files.map(\.label))]
+        if let theme { commands.append(.guiTheme(slots: theme)) }
+        commands.append(.commitFrame(frameSeq: frameSeq, seq: 0))
+        harness.send(commands, to: dispatcher, coreOnly: Self.canonicalTreeBytes(files: files, selectedFile: selectedFile))
     }
 
     private func publishCanonicalFrame(
+        _ harness: CoreFrameHarness,
         _ dispatcher: CommandDispatcher,
         frameSeq: UInt32,
         baseFrameSeq: UInt32,
@@ -1198,48 +1204,17 @@ struct GUIFrameSwiftUIInvalidationTests {
         selectedFile: String,
         generation: UInt32 = 1
     ) throws {
-        dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation))
+        var commands: [RenderCommand] = [.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation)]
         if baseFrameSeq == 0 {
-            dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+            commands.append(.guiTheme(slots: completeThemeSlots()))
         }
-        dispatcher.dispatch(.shellWitness(files.map(\.label)))
-        dispatcher.dispatch(.guiSidebars(
-            version: UInt8(clamping: frameSeq),
-            activeId: "file_tree",
-            sidebars: [Wire.SidebarMetadata(
-                id: "file_tree",
-                displayName: "File Tree",
-                semanticKind: "file_tree",
-                icon: "folder",
-                order: 0,
-                visible: true,
-                focused: true,
-                preferredWidth: 30,
-                badgeCount: nil
-            )]
-        ))
-        dispatcher.dispatch(.guiFileTree(
-            version: UInt8(clamping: frameSeq),
-            treeFlags: 0x23,
-            treeState: FileTreeVisibilityState.ready.rawValue,
-            selectedId: selectedFile,
-            treeWidth: 30,
-            rootPath: "/tmp",
-            errorReason: "",
-            entries: files.enumerated().map { index, file in
-                Self.fileTreeEntry(
-                    index: index,
-                    id: file.label,
-                    path: file.path,
-                    selected: file.label == selectedFile
-                )
-            }
-        ))
-        dispatcher.dispatch(.guiWindowContent(data: try Self.windowContent(
+        commands.append(.shellWitness(files.map(\.label)))
+        commands.append(.guiWindowContent(data: try Self.windowContent(
             text: editorText,
             epoch: frameSeq
         )))
-        dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
+        commands.append(.commitFrame(frameSeq: frameSeq, seq: 0))
+        harness.send(commands, to: dispatcher, coreOnly: Self.canonicalTreeBytes(files: files, selectedFile: selectedFile, sidebars: true))
     }
 
     /// Commits one frame through the core: Swift decodes the domain commands, and the core reads the picker, which it owns.
@@ -1256,10 +1231,10 @@ struct GUIFrameSwiftUIInvalidationTests {
         }
         commands += domainCommands(labels: labels)
         commands.append(.commitFrame(frameSeq: frameSeq, seq: 0))
-        harness.send(commands, to: dispatcher, coreOnly: Self.pickerBytes(label: labels.windowOverlay))
+        harness.send(commands, to: dispatcher, coreOnly: Self.coreBytes(labels))
     }
 
-    /// Stages the Swift-decoded domain commands into the open frame. The picker is not among them: the core owns it, so it reaches Swift only with a committed frame's chrome.
+    /// Stages the Swift-decoded domain commands into the open frame. The picker and completion are not among them: the core owns them, so they reach Swift only with a committed frame's chrome.
     private func stageDomainCommands(_ dispatcher: CommandDispatcher, labels: Labels) {
         for command in domainCommands(labels: labels) {
             dispatcher.dispatch(command)
@@ -1270,14 +1245,6 @@ struct GUIFrameSwiftUIInvalidationTests {
         [
             .shellWitness([labels.shell]),
             Self.emptyStateCommand(label: labels.editor),
-            .guiCompletion(
-                visible: true,
-                anchorRow: 0,
-                anchorCol: 0,
-                selectedIndex: 0,
-                items: [Wire.CompletionItem(kind: 1, label: labels.editorOverlay, detail: "")],
-                documentation: []
-            ),
             .guiExtensionOverlay([
                 Self.extensionOverlay(content: labels.extensionOverlay),
             ]),
@@ -1428,6 +1395,15 @@ struct GUIFrameSwiftUIInvalidationTests {
                 iconColorRGB: 0
             )]
         )
+    }
+
+    /// The core-owned chrome a frame carries for its labels: the picker (window overlay) and completion (editor overlay).
+    private static func coreBytes(_ labels: Labels) -> Data {
+        coreBytes(picker: labels.windowOverlay, completion: labels.editorOverlay)
+    }
+
+    private static func coreBytes(picker: String, completion: String) -> Data {
+        pickerBytes(label: picker) + CoreFrameHarness.completion(items: [Wire.CompletionItem(kind: 1, label: completion, detail: "")])
     }
 
     private static func pickerBytes(label: String) -> Data {

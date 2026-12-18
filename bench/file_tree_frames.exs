@@ -272,7 +272,7 @@ defmodule Minga.Bench.FileTreeFrames do
 
     {:ok, editor} = MingaEditor.GenerationSupervisor.editor_owner(generation)
     ref = HeadlessPort.prepare_await(port)
-    send(editor, {:minga_input, {:ready, width, height}})
+    send(editor, {:minga_input, {:ready, width, height, 0, :new_connection}})
     {:ok, _} = HeadlessPort.collect_frame(ref, 60_000)
     ctx = %{editor: editor, port: port}
 

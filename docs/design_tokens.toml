@@ -182,9 +182,9 @@ accessibility_label = "Minga stopped"
 id = "failed"
 wire = 5
 word = "Failed"
-shape = "diamond"
+shape = "circled_cross"
 role = "failure"
-tui_glyph = "◆"
+tui_glyph = "⊗"
 accessibility_label = "Minga failed"
 
 [[states]]

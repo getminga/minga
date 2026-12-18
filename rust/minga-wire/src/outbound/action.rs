@@ -267,6 +267,14 @@ pub enum QuickfixDrawerCommand {
     Visit { row: u32 },
 }
 
+/// What the Show output drawer was asked to do. `line` is the 1-based line id on the wire.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallOutputDrawerCommand {
+    Close,
+    Retry,
+    Select { line: u32 },
+}
+
 /// What the output drawer was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OutputDrawerCommand {
@@ -1035,6 +1043,10 @@ pub enum GuiAction {
         offer: u64,
         command: QuickfixDrawerCommand,
     },
+    InstallOutputDrawerAction {
+        offer: u64,
+        command: InstallOutputDrawerCommand,
+    },
     HoverFocus {
         offer_id: u64,
     },
@@ -1155,6 +1167,9 @@ impl GuiAction {
             GuiAction::DiagnosticsDrawerAction { .. } => op::GUI_ACTION_DIAGNOSTICS_DRAWER_ACTION,
             GuiAction::OutputDrawerAction { .. } => op::GUI_ACTION_OUTPUT_DRAWER_ACTION,
             GuiAction::QuickfixDrawerAction { .. } => op::GUI_ACTION_QUICKFIX_DRAWER_ACTION,
+            GuiAction::InstallOutputDrawerAction { .. } => {
+                op::GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION
+            }
             GuiAction::HoverFocus { .. } => op::GUI_ACTION_HOVER_FOCUS,
             GuiAction::AgentFolderRecovery { .. } => op::GUI_ACTION_AGENT_FOLDER_RECOVERY,
             GuiAction::TaskReviewAction { .. } => op::GUI_ACTION_TASK_REVIEW_ACTION,
@@ -1670,6 +1685,16 @@ impl GuiAction {
                         write_u32(out, *row);
                     }
                 }
+            }
+            GuiAction::InstallOutputDrawerAction { offer, command } => {
+                write_u64(out, *offer);
+                let (kind, line) = match command {
+                    InstallOutputDrawerCommand::Close => (0, 0),
+                    InstallOutputDrawerCommand::Retry => (1, 0),
+                    InstallOutputDrawerCommand::Select { line } => (2, *line),
+                };
+                out.push(kind);
+                write_u32(out, line);
             }
             GuiAction::HoverFocus { offer_id } => write_u64(out, *offer_id),
             GuiAction::TaskReviewAction {

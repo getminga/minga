@@ -205,7 +205,7 @@ defmodule Minga.Test.GUIWindowDecoder do
            visible_start_line::32, visible_end_line::32, overscan_start_line::32,
            overscan_end_line::32, content_epoch::32, layout_generation::32, scroll_seq::32,
            horizontal_pan_ack::32, horizontal_pan_limit::16, scroll_ack::32,
-           authoritative_scroll_seq::32, fold_generation::32, buffer_sequence::64, rest::binary>>
+           authoritative_scroll_seq::64, fold_generation::32, buffer_sequence::64, rest::binary>>
        ) do
     scroll_presentation = %{
       window_id: window_id,

@@ -59,7 +59,8 @@ defmodule MingaEditor.StatusBar.Data.Common do
           commands_key?: boolean(),
           mcp_mode: :read_only | :sessions | nil,
           mcp_control?: boolean(),
-          mcp_clients: non_neg_integer()
+          mcp_clients: non_neg_integer(),
+          extensions_installing: [atom()]
         }
 
   @enforce_keys [
@@ -107,6 +108,7 @@ defmodule MingaEditor.StatusBar.Data.Common do
               commands_key?: true,
               mcp_mode: nil,
               mcp_control?: false,
-              mcp_clients: 0
+              mcp_clients: 0,
+              extensions_installing: []
             ] ++ @enforce_keys
 end

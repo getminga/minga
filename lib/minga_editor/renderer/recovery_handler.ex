@@ -49,19 +49,30 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
 
   @type request_result :: :recovery_started | :stale
 
-  @spec reset(State.t(), Intent.t(), non_neg_integer(), integer()) :: {:reply, :ok, State.t()}
-  def reset(state, intent, seq, pushed_at) do
+  @spec reset(
+          State.t(),
+          MingaEditor.Frontend.Adapter.ready_origin(),
+          Intent.t(),
+          non_neg_integer(),
+          integer()
+        ) ::
+          {:reply, :ok, State.t()}
+  def reset(state, origin, intent, seq, pushed_at) do
+    case state |> reset_after_ready(origin) |> State.accept_intent(intent) do
+      {:accepted, reset} ->
+        attempt = State.resolve_reset_attempt(state, intent, seq, pushed_at)
+        {:reply, :ok, State.schedule_frame(reset, attempt, schedule_render())}
+
+      {:blocked, reset} ->
+        {:reply, :ok, reset}
+    end
+  end
+
+  @spec reset_after_ready(State.t(), MingaEditor.Frontend.Adapter.ready_origin()) :: State.t()
+  defp reset_after_ready(state, origin) do
     state |> State.awaiting_lease() |> AckLease.cancel_timer()
-    attempt = State.resolve_reset_attempt(state, intent, seq, pushed_at)
     {state, {generation, _floor}} = State.reserve_recovery_context(state)
-
-    state =
-      state
-      |> State.reset_connection(generation, :renderer_restart)
-      |> State.clear_rejection()
-
-    token = schedule_render()
-    {:reply, :ok, State.schedule_frame(state, attempt, token)}
+    State.reset_after_ready(state, generation, origin)
   end
 
   @doc "Forces a same-connection keyframe while retaining acknowledged presentation leases."
@@ -87,13 +98,10 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
           {:reply, {:ok, MingaEditor.Renderer.RenderReceipt.t()} | {:error, Exception.t()},
            State.t()}
   def reset_sync(state, intent, seq, pushed_at) do
-    state |> State.awaiting_lease() |> AckLease.cancel_timer()
     attempt = State.resolve_reset_attempt(state, intent, seq, pushed_at)
-    {state, {generation, _floor}} = State.reserve_recovery_context(state)
 
     state
-    |> State.reset_connection(generation, :renderer_restart)
-    |> State.clear_rejection()
+    |> reset_after_ready(:new_connection)
     |> FrameHandler.render_sync_attempt(attempt)
   end
 

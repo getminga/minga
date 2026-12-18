@@ -149,7 +149,8 @@ struct DecoderTruncatedGUIChromeTests {
         }
     }
 
-    @Test("gui_file_tree truncated entry")
+    // The shared Rust core decodes the tree's rows; Swift only steps over the command, so a length past the packet is what it refuses.
+    @Test("gui_file_tree fails closed on a truncated len32 envelope")
     func truncatedFileTree() {
         var payload = Data()
         payload.append(1) // version
@@ -161,7 +162,7 @@ struct DecoderTruncatedGUIChromeTests {
         payload.append(0xAA) // incomplete row
 
         var data = Data([OP_GUI_FILE_TREE])
-        data.append(contentsOf: [0x00, 0x00, 0x00, UInt8(payload.count)])
+        data.append(contentsOf: [0x00, 0x00, 0x00, UInt8(payload.count + 4)])
         data.append(payload)
 
         #expect(throws: ProtocolDecodeError.self) {
@@ -243,9 +244,9 @@ struct DecoderTruncatedGUIChromeTests {
 private func windowContentData(rowsPayload: Data, scrollSeq: UInt32? = nil,
                                headerFlags: UInt8 = 0x03, scrollFlags: UInt8 = 0,
                                horizontalPanAck: UInt32 = 0, horizontalPanLimit: UInt16 = 0,
-                               scrollAck: UInt32 = 0, authoritativeScrollSeq: UInt32 = 0,
+                               scrollAck: UInt32 = 0, authoritativeScrollSeq: UInt64 = 0,
                                foldGeneration: UInt32 = 0, bufferSequence: UInt64 = 0,
-                               scrollPresentationByteCount: Int = 65) -> Data {
+                               scrollPresentationByteCount: Int = 69) -> Data {
     var headerPayload = Data()
     appendU16(&headerPayload, 1) // window_id
     headerPayload.append(headerFlags)
@@ -279,7 +280,7 @@ private func windowContentData(rowsPayload: Data, scrollSeq: UInt32? = nil,
         appendU32(&scrollPresentationPayload, horizontalPanAck)
         appendU16(&scrollPresentationPayload, horizontalPanLimit)
         appendU32(&scrollPresentationPayload, scrollAck)
-        appendU32(&scrollPresentationPayload, authoritativeScrollSeq)
+        appendU64(&scrollPresentationPayload, authoritativeScrollSeq)
         appendU32(&scrollPresentationPayload, foldGeneration)
         appendU64(&scrollPresentationPayload, bufferSequence)
         if scrollPresentationPayload.count > scrollPresentationByteCount {
@@ -415,7 +416,7 @@ struct DecoderScrollPresentationScrollSeqTests {
         expectMalformedWindowContent(windowContentData(rowsPayload: Self.emptyRowsPayload(), headerFlags: 0x0F))
     }
 
-    @Test("scroll_presentation rejects missing or extra bytes", arguments: [39, 44, 63, 64, 66])
+    @Test("scroll_presentation rejects missing or extra bytes", arguments: [39, 44, 65, 67, 68, 70])
     func requiresExactScrollPresentationSize(byteCount: Int) {
         let data = windowContentData(
             rowsPayload: Self.emptyRowsPayload(), scrollSeq: 99, scrollPresentationByteCount: byteCount
@@ -526,7 +527,6 @@ struct DecoderEdgeCaseTests {
     func hiddenStatesValid() throws {
         // All "hidden" variants are 2-byte payloads that should decode cleanly
         let hiddenPayloads: [(Data, String)] = [
-            (Data([OP_GUI_COMPLETION, 0]), "completion"),
             (Data([OP_GUI_AGENT_CHAT, 0]), "agent_chat"),
         ]
 
@@ -539,7 +539,7 @@ struct DecoderEdgeCaseTests {
 
     @Test("Hidden overlays the shared Rust core owns are stepped over in two bytes")
     func hiddenCoreOwnedOverlaysStepOver() throws {
-        for opcode in [OP_GUI_WHICH_KEY, OP_GUI_PICKER, OP_GUI_PICKER_PREVIEW, OP_GUI_MINIBUFFER] {
+        for opcode in [OP_GUI_WHICH_KEY, OP_GUI_PICKER, OP_GUI_PICKER_PREVIEW, OP_GUI_MINIBUFFER, OP_GUI_COMPLETION, OP_GUI_HOVER_POPUP, OP_GUI_SIGNATURE_HELP, OP_GUI_FLOAT_POPUP] {
             let (cmd, size) = try decodeCommand(data: Data([opcode, 0, OP_GUI_MINIBUFFER, 0]), offset: 0)
             #expect(cmd == nil, "opcode \(opcode) is read from the core's chrome snapshot")
             #expect(size == 2, "opcode \(opcode) consumes 2 bytes")
