@@ -398,7 +398,7 @@ struct HiddenRowRanges: Sendable, Equatable {
     }
 }
 
-/// One `gui_window_content` (0x80) as Swift's decoder reads it, and the value tests and previews author a window with before `WindowWire` sends it to the shared Rust core as bytes.
+/// One `gui_window_content` (0x80) in its wire shape: the value tests and previews author a window with before `WindowWire` sends it to the shared Rust core as bytes.
 ///
 /// Nothing draws from this value. The core holds every committed window, applies each delta to it and keeps its resident semantics; the renderer reads them through `MingaWindowProjection`. Slice 3D of #5800 deletes this decoder.
 final class GUIWindowContent: Sendable {
