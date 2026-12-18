@@ -2,7 +2,7 @@ defmodule Minga.Buffer.CancellationGate do
   @moduledoc """
   Lock-free cancellation gates checked synchronously by buffer mutations and retries.
 
-  Turn stop (`Cmd-.`) and reject-save confirmation (`SPC a d` `y` and `SPC a u` `y`) must stop edits immediately when the user acts, before asynchronous `Session` or `Buffer` mailbox round-trips complete. Each active turn gets a shared `:atomics` flag in ETS that callers flip at press time, and each active reject-save registers a token in a bag table for `{buffer_pid, task_id}` until the save-reject decision finishes.
+  Turn stop (`Cmd-.`) and reject-save confirmation (`SPC a d` `y` and `SPC a u` `y`) must stop edits immediately when the user acts, before asynchronous `Session` or `Buffer` mailbox round-trips complete. Each active turn gets a shared `:atomics` flag in ETS that callers flip at press time. An in-file reject-save registers a token for `{buffer_pid, task_id}`; rejecting the whole task reserves its ID until all its files are decided.
 
   A successful review-buffer reject seals the canonical file for the durable task ID, independently of any buffer or turn lifetime.
   """
@@ -21,6 +21,7 @@ defmodule Minga.Buffer.CancellationGate do
   @review_reject_table :minga_cancellation_review_rejects
   @review_move_table :minga_cancellation_review_moves
   @path_admission Minga.Buffer.PathAdmission
+  @task_registry __MODULE__.Registry
 
   @type turn_target :: {String.t(), String.t()}
   @type reject_token :: {pid(), [Author.id()], reference()}
@@ -33,6 +34,159 @@ defmodule Minga.Buffer.CancellationGate do
   @typep rename_method :: (String.t(), String.t() -> :ok | {:error, term()})
   @typep move_proof :: :same_object | :same_entry | :unverified
   @typep review_path_identity :: FileIdentity.t() | {:missing, FileIdentity.t(), String.t()}
+  @opaque task_halt :: {String.t(), reference()}
+  @opaque file_commit :: {String.t(), reference()}
+  @opaque reject_step :: {:reject_step, pid(), task_halt() | nil, reference()}
+  @type write_participant :: file_commit() | reject_step()
+
+  @doc "Publishes the calling Session under its durable task ID before it can admit work."
+  @spec register_task_session(String.t()) :: :ok
+  @spec register_task_session(String.t(), String.t() | nil) :: :ok
+  def register_task_session(task_id, previous_id \\ nil)
+  def register_task_session(task_id, task_id), do: :ok
+
+  def register_task_session(task_id, previous_id) do
+    {:ok, _} = Registry.register(@task_registry, task_id, :session)
+    if previous_id, do: Registry.unregister_match(@task_registry, previous_id, :session)
+    :ok
+  end
+
+  @doc "Finds Session owners that may have admitted work for the task."
+  @spec task_sessions(String.t()) :: [pid()]
+  def task_sessions(task_id) do
+    for {pid, :session} <- Registry.lookup(@task_registry, task_id), do: pid
+  end
+
+  @doc "Reserves the task until the calling editor finishes rejection or exits."
+  @spec begin_task_halt(String.t() | nil) :: {:ok, task_halt() | nil} | {:error, :busy}
+  def begin_task_halt(nil), do: {:ok, nil}
+
+  def begin_task_halt(task_id) do
+    ref = make_ref()
+    token = {task_id, ref}
+    owner = self()
+    {:ok, _} = Registry.register(@task_registry, task_id, {:halt, ref})
+
+    if Enum.any?(Registry.lookup(@task_registry, task_id), fn
+         {^owner, {:halt, ^ref}} -> false
+         entry -> excludes_task?(entry)
+       end) do
+      end_task_halt(token)
+      {:error, :busy}
+    else
+      {:ok, token}
+    end
+  end
+
+  @doc "Releases only this operation's reservation, owned by the caller."
+  @spec end_task_halt(task_halt() | nil) :: :ok
+  def end_task_halt(nil), do: :ok
+
+  def end_task_halt({task_id, ref}),
+    do: Registry.unregister_match(@task_registry, task_id, {:halt, ref})
+
+  @doc "Checks that an editor still owns this exact halt reservation."
+  @spec task_halt_current?(task_halt() | nil) :: boolean()
+  @spec task_halt_current?(task_halt() | nil, pid()) :: boolean()
+  def task_halt_current?(token, owner \\ self())
+  def task_halt_current?(nil, owner), do: Process.alive?(owner)
+
+  def task_halt_current?({task_id, ref}, owner),
+    do: Process.alive?(owner) and {:halt, ref} in Registry.values(@task_registry, task_id, owner)
+
+  @doc "Checks task-wide admission before a Session starts a request."
+  @spec task_halt_reserved?(String.t() | nil) :: boolean()
+  def task_halt_reserved?(nil), do: false
+
+  def task_halt_reserved?(task_id),
+    do: Enum.any?(Registry.lookup(@task_registry, task_id), &excludes_task?/1)
+
+  # Registry retires dead owners. Checking liveness after a lookup could discard
+  # the old lease from a snapshot taken before its writer registered.
+  @spec excludes_task?({pid(), term()}) :: boolean()
+  defp excludes_task?({_owner, {:halt, _ref}}), do: true
+  defp excludes_task?({_owner, {:reject_writer, _, _}}), do: true
+  defp excludes_task?(_entry), do: false
+
+  @doc "Identifies the durable task covered by this reservation."
+  @spec task_halt_id(task_halt()) :: String.t()
+  def task_halt_id({task_id, _ref}), do: task_id
+
+  @doc "Publishes a named task's disk writer before checking whether it may commit."
+  @spec begin_file_commit(EditSource.undo_source(), Admission.t() | nil) :: file_commit() | nil
+  def begin_file_commit(source, admission) when Author.is_key(source) do
+    ref = if admission, do: admission.ref, else: make_ref()
+    commit = {elem(source, 1), ref}
+    :ok = join_file_commit(commit)
+    commit
+  end
+
+  def begin_file_commit(_source, _admission), do: nil
+
+  @doc "Keeps an authorized write visible independently of the process that sent it."
+  @spec join_file_commit(write_participant() | nil) :: :ok
+  def join_file_commit(nil), do: :ok
+
+  def join_file_commit(participant) do
+    {key, value} = participant_entry(participant)
+    {:ok, _} = Registry.register(@task_registry, key, value)
+    :ok
+  end
+
+  @doc "Retires the calling writer's participation after it can no longer commit."
+  @spec end_file_commit(write_participant() | nil) :: :ok
+  def end_file_commit(nil), do: :ok
+
+  def end_file_commit(participant) do
+    {key, value} = participant_entry(participant)
+    Registry.unregister_match(@task_registry, key, value)
+  end
+
+  @spec participant_entry(write_participant()) :: {term(), term()}
+  defp participant_entry({task_id, ref}), do: {task_id, {:file_commit, ref}}
+
+  defp participant_entry({:reject_step, _, {task_id, halt_ref}, step_ref}),
+    do: {task_id, {:reject_writer, halt_ref, step_ref}}
+
+  defp participant_entry({:reject_step, _, nil, step_ref}),
+    do: {{:untasked_reject, step_ref}, {:reject_writer, nil, step_ref}}
+
+  @doc "Identifies one file decision authorized only by the original editor and its exact halt."
+  @spec reject_step(task_halt() | nil, pid()) :: reject_step()
+  def reject_step(halt, owner), do: {:reject_step, owner, halt, make_ref()}
+
+  @doc "Checks the primary authority, not the writer registrations that only keep the task halted."
+  @spec authorize_reject_step(reject_step()) :: :ok | {:error, :reject_abandoned}
+  def authorize_reject_step({:reject_step, owner, halt, _ref}) do
+    if task_halt_current?(halt, owner), do: :ok, else: {:error, :reject_abandoned}
+  end
+
+  @doc "After losing the Buffer reply, waits for this step's already-authorized workers off the editor."
+  @spec await_reject_writers(reject_step()) :: :ok
+  def await_reject_writers(step) do
+    {key, value} = participant_entry(step)
+
+    for {writer, ^value} <- Registry.lookup(@task_registry, key) do
+      monitor = Process.monitor(writer)
+
+      receive do
+        {:DOWN, ^monitor, :process, ^writer, _reason} -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  @doc "Checks for outstanding writers while the editor holds the task halt."
+  @spec file_commit_pending?(task_halt() | nil) :: boolean()
+  def file_commit_pending?(nil), do: false
+
+  def file_commit_pending?({task_id, _ref}) do
+    Enum.any?(Registry.lookup(@task_registry, task_id), fn
+      {writer, {:file_commit, _ref}} -> Process.alive?(writer)
+      _other -> false
+    end)
+  end
 
   @doc "Ensures the cancellation gate ETS tables exist."
   @spec init() :: :ok
@@ -543,11 +697,7 @@ defmodule Minga.Buffer.CancellationGate do
 
     case next_target do
       {^session_id, _request_id} = target ->
-        gate = ensure_turn_gate(session_pid, session_id, target)
-        :ets.insert(@turn_table, {{:session_pid, session_pid}, {target, gate}})
-        :ets.insert(@turn_table, {{:task_turn, session_id}, {target, gate}})
-        :ets.insert(@turn_table, {{:task_session, session_id}, {session_pid, target, gate}})
-        gate
+        ensure_turn_gate(session_pid, session_id, target)
 
       nil ->
         clear_inactive_turn(session_pid, session_id, prev_target)
@@ -579,7 +729,6 @@ defmodule Minga.Buffer.CancellationGate do
 
     :ets.insert(@turn_table, {{:session_pid, session_pid}, {target, gate}})
     :ets.insert(@turn_table, {{:task_turn, session_id}, {target, gate}})
-    :ets.insert(@turn_table, {{:task_session, session_id}, {session_pid, target, gate}})
     gate
   end
 
@@ -593,11 +742,9 @@ defmodule Minga.Buffer.CancellationGate do
       case :ets.lookup(@turn_table, {:task_turn, session_id}) do
         [{{:task_turn, ^session_id}, {target, _gate}}] ->
           :ets.delete(@turn_table, {:task_turn, session_id})
-          :ets.delete(@turn_table, {:task_session, session_id})
           :ets.delete(@turn_table, {:turn, target})
 
         [] ->
-          :ets.delete(@turn_table, {:task_session, session_id})
           :ok
       end
 
@@ -723,33 +870,21 @@ defmodule Minga.Buffer.CancellationGate do
   def gate_for(_source, %Admission{turn_gate: gate}), do: gate
   def gate_for(source, _admission), do: task_turn_gate(source)
 
-  @doc "Returns the active local `{session_pid, target}` registered for `task_id`, if any."
-  @spec running_task_turn(String.t()) :: {pid(), turn_target()} | nil
-  def running_task_turn(task_id) when is_binary(task_id) do
-    if :ets.whereis(@turn_table) != :undefined do
-      :ets.lookup(@turn_table, {:task_session, task_id}) |> live_local_turn(task_id)
-    end
-  end
-
-  @spec live_local_turn(list(), String.t()) :: {pid(), turn_target()} | nil
-  defp live_local_turn([{{:task_session, task_id}, {session_pid, target, _gate}}], task_id)
-       when is_pid(session_pid) and node(session_pid) == node() do
-    if Process.alive?(session_pid), do: {session_pid, target}, else: nil
-  end
-
-  defp live_local_turn(_other, _task_id), do: nil
-
   @doc "Returns true when an admission's turn stop gate or active reject-save flag is cancelled."
   @spec cancelled_admission?(Admission.t() | nil) :: boolean()
   def cancelled_admission?(nil), do: false
 
-  def cancelled_admission?(%Admission{
-        turn_gate: turn_gate,
-        owner: owner,
-        task_id: task_id,
-        session: session
-      }) do
-    cancelled_ref?(turn_gate) or
+  def cancelled_admission?(
+        %Admission{
+          turn_gate: turn_gate,
+          owner: owner,
+          task_id: task_id,
+          session: session
+        } = admission
+      ) do
+    unclaimed_session_gone?(admission) or
+      cancelled_ref?(turn_gate) or
+      task_halt_reserved?(task_id) or
       reject_save_active?(owner, task_id) or
       session_cancelled_or_rejected?(owner, session, task_id)
   end
@@ -773,11 +908,18 @@ defmodule Minga.Buffer.CancellationGate do
   def check_mutation(buffer, source, admission) when is_pid(buffer) do
     cond do
       admission_sealed?(admission) -> {:error, :stopped}
+      unclaimed_session_gone?(admission) -> {:error, :stopped}
       cancelled_ref?(gate_for(source, admission)) -> {:error, :stopped}
+      task_review_halt?(source) -> {:error, :stopped}
       reject_save_active?(buffer, source) -> {:error, :stopped}
       true -> :ok
     end
   end
+
+  defp task_review_halt?(source) when Author.is_key(source),
+    do: task_halt_reserved?(elem(source, 1))
+
+  defp task_review_halt?(_source), do: false
 
   @doc "Returns true when a parked wait has been cancelled by stop press or reject-save confirmation."
   @spec wait_cancelled?(pid(), map()) :: boolean()
@@ -817,7 +959,6 @@ defmodule Minga.Buffer.CancellationGate do
     case :ets.lookup(@turn_table, {:task_turn, session_id}) do
       [{{:task_turn, ^session_id}, {^target, _gate}}] ->
         :ets.delete(@turn_table, {:task_turn, session_id})
-        :ets.delete(@turn_table, {:task_session, session_id})
 
       _ ->
         :ok
@@ -871,6 +1012,13 @@ defmodule Minga.Buffer.CancellationGate do
   end
 
   defp task_turn_gate(_source), do: nil
+
+  @spec unclaimed_session_gone?(Admission.t() | nil) :: boolean()
+  defp unclaimed_session_gone?(%Admission{session: session, gate: gate})
+       when node(session) == node(),
+       do: not Process.alive?(session) and :atomics.get(gate, 1) == 0
+
+  defp unclaimed_session_gone?(_admission), do: false
 
   @spec admission_sealed?(Admission.t() | nil) :: boolean()
   defp admission_sealed?(%Admission{gate: gate}), do: :atomics.get(gate, 1) == 2

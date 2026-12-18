@@ -703,6 +703,7 @@ package final class CommandDispatcher {
             committedTranscript: guiState.agentChatState.transcriptSnapshot,
             committedPeek: guiState.subagentPeekState.metadata,
             committedPeekTranscript: guiState.subagentPeekState.transcript.transcriptSnapshot,
+            committedInstallOutput: guiState.installOutputDrawerState.cursor,
             stagingLimit: resourcePolicy.staging.weight,
             residentLimit: resourcePolicy.resident.weightPerWindow
         )
@@ -939,6 +940,7 @@ package final class CommandDispatcher {
         if let chrome { applyAgentSurfaces(from: chrome, impact: &finalImpact) }
         if let chrome { applyEditorPopups(from: chrome, impact: &finalImpact) }
         if let chrome { applySidebarSurfaces(from: chrome, impact: &finalImpact, effects: &effects) }
+        if let chrome { applyListDrawers(from: chrome, impact: &finalImpact) }
         if let chrome, !chrome.hasSameSearchState(as: committedChrome), let search = chrome.searchState {
             guiState.searchState.update(
                 active: search.active, matchCount: search.matchCount, currentIndex: search.currentIndex,
@@ -1291,14 +1293,8 @@ package final class CommandDispatcher {
         case .guiEditTimeline(let visible, let viewingIndex, let entries, let files, let generation):
             guiState.editTimelineState.update(visible: visible, viewingIndex: viewingIndex, wireEntries: entries, wireFiles: files, generation: generation)
 
-        case .guiDiagnosticsDrawer(let drawer):
-            guiState.diagnosticsDrawerState.update(drawer)
-
-        case .guiOutputDrawer(let drawer):
-            guiState.outputDrawerState.update(drawer)
-
-        case .guiQuickfixDrawer(let drawer):
-            guiState.quickfixDrawerState.update(drawer)
+        case .guiInstallOutputDrawer(let drawer):
+            guiState.installOutputDrawerState.update(drawer)
 
         case .guiTheme(let slots):
             guiState.replaceTheme(slots: slots)
@@ -2355,6 +2351,121 @@ private extension Wire.ObservatoryNode {
             pid: node.pid, parentPid: node.parentPID, name: node.name, processClass: node.processClass, depth: node.depth,
             memory: node.memory, messageQueueLen: node.messageQueueLength, reductions: node.reductions,
             sparkline: node.samples.map { Float($0) / 65535.0 }
+        )
+    }
+}
+
+// MARK: - List drawers from the chrome snapshot
+
+extension CommandDispatcher {
+    /// Shows the diagnostics, quickfix and output drawers a published snapshot holds, each when a frame sent it, and hides a drawer the snapshot no longer holds. The core already kept or merged each drawer's rows; they are read again only when a frame changed them. Each value comes from a nonisolated projection of the snapshot, so this only assigns it.
+    private func applyListDrawers(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact) {
+        if !chrome.hasSameDiagnosticsDrawer(as: committedChrome) {
+            let state = guiState.diagnosticsDrawerState
+            if let drawer = Wire.DiagnosticsDrawer.projected(from: chrome, previous: committedChrome, heldRows: state.drawer.rows) {
+                state.update(drawer)
+            } else {
+                state.hide()
+            }
+            impact.formUnion(.shell)
+        }
+        if !chrome.hasSameQuickfixDrawer(as: committedChrome) {
+            let state = guiState.quickfixDrawerState
+            if let drawer = Wire.QuickfixDrawer.projected(from: chrome, previous: committedChrome, heldRows: state.drawer.rows) {
+                state.update(drawer)
+            } else {
+                state.hide()
+            }
+            impact.formUnion(.shell)
+        }
+        if !chrome.hasSameOutputDrawer(as: committedChrome) {
+            let state = guiState.outputDrawerState
+            if let drawer = OutputDrawerProjection.projected(from: chrome, previous: committedChrome) {
+                state.update(drawer.presentation, rows: drawer.rows)
+            } else {
+                state.hide()
+            }
+            impact.formUnion([.shell, .windowOverlay])
+        }
+    }
+}
+
+extension Wire.DiagnosticsDrawer {
+    /// The drawer `chrome` holds, or nil while it is hidden. `heldRows` are the committed drawer's rows, kept when `chrome` holds the very rows `previous` does.
+    nonisolated static func projected(
+        from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?, heldRows: [Wire.DiagnosticDrawerRow]
+    ) -> Wire.DiagnosticsDrawer? {
+        guard let drawer = chrome.diagnosticsDrawer else { return nil }
+        let rows = chrome.hasSameDiagnosticsDrawerRows(as: previous)
+            ? heldRows
+            : chrome.diagnosticsDrawerRows.map {
+                Wire.DiagnosticDrawerRow(id: $0.id, severity: $0.severity, message: $0.message, location: $0.location, producer: $0.producer)
+            }
+        return Wire.DiagnosticsDrawer(
+            offer: drawer.offer, focused: drawer.focused != 0, selectedID: drawer.selectedID, title: drawer.title,
+            hints: drawer.hints.map { Wire.TasksDrawer.Hint(key: $0.key, label: $0.label) },
+            empty: drawer.empty.title.isEmpty ? nil : Wire.EmptyList(drawer.empty), rows: rows
+        )
+    }
+}
+
+extension Wire.QuickfixDrawer {
+    /// The drawer `chrome` holds, or nil while it is hidden. `heldRows` are the committed drawer's rows, kept when `chrome` holds the very rows `previous` does.
+    nonisolated static func projected(
+        from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?, heldRows: [Wire.QuickfixDrawerRow]
+    ) -> Wire.QuickfixDrawer? {
+        guard let drawer = chrome.quickfixDrawer else { return nil }
+        // A quickfix row's id is its index plus one.
+        let rows = chrome.hasSameQuickfixDrawerRows(as: previous)
+            ? heldRows
+            : chrome.quickfixDrawerRows.enumerated().map {
+                Wire.QuickfixDrawerRow(id: UInt32($0.offset + 1), location: $0.element.location, text: $0.element.text)
+            }
+        return Wire.QuickfixDrawer(
+            offer: drawer.offer, focused: drawer.focused != 0, selectedID: drawer.selectedID, currentID: drawer.currentID,
+            title: drawer.title, hints: drawer.hints.map { Wire.TasksDrawer.Hint(key: $0.key, label: $0.label) }, rows: rows
+        )
+    }
+}
+
+/// The visible output drawer a chrome snapshot holds, as `OutputDrawerState` takes it.
+struct OutputDrawerProjection: Sendable {
+    let presentation: OutputDrawerState.Presentation
+    /// The rows read from the snapshot, or nil when it holds the very rows `previous` does, so the state keeps its own.
+    let rows: OutputDrawerState.Rows?
+
+    /// The drawer `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?) -> OutputDrawerProjection? {
+        chrome.outputDrawer.map { drawer in
+            OutputDrawerProjection(
+                presentation: OutputDrawerState.Presentation(drawer),
+                rows: chrome.hasSameOutputDrawerRows(as: previous) ? nil : OutputDrawerState.Rows(chrome.outputDrawerRows)
+            )
+        }
+    }
+}
+
+private extension OutputDrawerState.Rows {
+    /// The core's rows, read from the snapshot that holds them as the view asks for each.
+    init(_ rows: MingaOutputDrawerRows) {
+        self.init(count: rows.count, row: { index in
+            let row = rows[index]
+            return Wire.OutputDrawerRow(
+                id: row.id, level: MessageLevel(rawValue: row.level), subsystem: MessageSubsystem(rawValue: row.subsystem),
+                tsSecs: row.tsSecs, hasSource: row.hasSource, text: row.text
+            )
+        }, id: rows.id(at:))
+    }
+}
+
+private extension OutputDrawerState.Presentation {
+    init(_ drawer: MingaOutputDrawer) {
+        self.init(
+            offer: drawer.offer, streamInstance: drawer.streamInstance, focused: drawer.focused, title: drawer.title,
+            levelMask: drawer.levelMask, subsystemMask: drawer.subsystemMask, query: drawer.query, selectedID: drawer.selectedID,
+            follow: drawer.follow, heightPercent: drawer.heightPercent, anchorID: drawer.anchorID,
+            resumeGeneration: drawer.resumeGeneration, scrollSequence: drawer.scrollSequence,
+            levelLabel: drawer.levelLabel, subsystemLabel: drawer.subsystemLabel, filtersChanged: drawer.filtersChanged
         )
     }
 }

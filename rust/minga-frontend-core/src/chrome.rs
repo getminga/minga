@@ -19,8 +19,8 @@ use minga_wire::generated::messages::{
     GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion, GuiFocusOwner, GuiGutter,
     GuiGutterWindow, GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery,
     GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
-    GuiWhichKeyPanel, GutterEntry, KeyHint, PaneFileIcon, PaneFileIdentity, PaneReviewSource,
-    PickerItem, PickerKey, Rect,
+    GuiWhichKeyPanel, GutterEntry, KeyHint, NotificationCard, PaneFileIcon, PaneFileIdentity,
+    PaneReviewSource, PickerItem, PickerKey, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
@@ -51,10 +51,17 @@ use crate::gutter::{GutterLayout, LineNumberStyle};
 use crate::keys::CommitOwner;
 use crate::surface::SurfaceKind;
 
+mod drawers;
+mod install_output_drawer;
 mod output_drawer;
-pub use output_drawer::OutputDrawer;
+pub use install_output_drawer::InstallOutputDrawer;
 mod sidebar;
 
+pub use drawers::{DiagnosticsDrawerChrome, QuickfixDrawerChrome};
+use drawers::{
+    check_diagnostics_drawer, check_output_drawer, stage_diagnostics_drawer, stage_quickfix_drawer,
+};
+pub use output_drawer::OutputDrawer;
 pub use sidebar::{FileTreeChrome, GitStatusChrome, ObservatoryChrome};
 use sidebar::{check_file_tree, check_observatory, check_sidebars};
 
@@ -143,6 +150,7 @@ pub struct Chrome {
     search_state: Option<Arc<GuiSearchState>>,
     /// Which surfaces the BEAM last said are open.
     open: BTreeMap<SurfaceKind, bool>,
+    notifications: Arc<[NotificationCard]>,
     extension_overlay_open: bool,
     extension_panel_open: bool,
     which_key: Option<Arc<WhichKeyPanel>>,
@@ -157,6 +165,7 @@ pub struct Chrome {
     last_input_seq: u32,
     tasks_drawer: Option<Arc<GuiTasksDrawer>>,
     output_drawer: Option<Arc<OutputDrawer>>,
+    install_output_drawer: Option<Arc<InstallOutputDrawer>>,
     surface_layout: Option<Arc<GuiSurfaceLayout>>,
     agent_queue: Option<Arc<GuiAgentQueue>>,
     agent_help: Option<Arc<GuiAgentHelp>>,
@@ -181,6 +190,8 @@ pub struct Chrome {
     git_status: Option<Arc<GitStatusChrome>>,
     sidebars: Option<Arc<GuiSidebars>>,
     observatory: Option<Arc<ObservatoryChrome>>,
+    diagnostics_drawer: Option<Arc<DiagnosticsDrawerChrome>>,
+    quickfix_drawer: Option<Arc<QuickfixDrawerChrome>>,
 }
 
 /// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
@@ -368,6 +379,65 @@ impl Chrome {
         same_arc(self.observatory.as_ref(), other.observatory.as_ref())
     }
 
+    /// Whether `self` and `other` hold the diagnostics drawer of the very command one frame sent.
+    pub fn same_diagnostics_drawer_command(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.diagnostics_drawer.as_ref(),
+            other.diagnostics_drawer.as_ref(),
+        )
+    }
+
+    /// Whether `self` and `other` hold the very diagnostics rows one replacement sent: a metadata update since keeps them.
+    pub fn same_diagnostics_drawer_rows(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.diagnostics_drawer.as_ref().map(|d| &d.rows),
+            other.diagnostics_drawer.as_ref().map(|d| &d.rows),
+        )
+    }
+
+    /// Whether `self` and `other` hold the quickfix drawer of the very command one frame sent.
+    pub fn same_quickfix_drawer_command(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.quickfix_drawer.as_ref(),
+            other.quickfix_drawer.as_ref(),
+        )
+    }
+
+    /// Whether `self` and `other` hold the very quickfix rows one replacement sent: a metadata update since keeps them.
+    pub fn same_quickfix_drawer_rows(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.quickfix_drawer.as_ref().map(|d| &d.rows),
+            other.quickfix_drawer.as_ref().map(|d| &d.rows),
+        )
+    }
+
+    /// Whether `self` and `other` hold the output drawer of the very command one frame sent.
+    pub fn same_output_drawer_command(&self, other: &Chrome) -> bool {
+        same_arc(self.output_drawer.as_ref(), other.output_drawer.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very output rows: a command since that neither replaced, pruned nor appended a row keeps them.
+    pub fn same_output_drawer_rows(&self, other: &Chrome) -> bool {
+        match (
+            self.output_drawer.as_deref(),
+            other.output_drawer.as_deref(),
+        ) {
+            (Some(drawer), Some(other)) => drawer.same_rows(other),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// The last diagnostics drawer command that landed, with the rows of its offer; offer 0 is the hidden drawer.
+    pub fn diagnostics_drawer(&self) -> Option<&DiagnosticsDrawerChrome> {
+        self.diagnostics_drawer.as_deref()
+    }
+
+    /// The last quickfix drawer command that landed, with the rows of its offer; offer 0 is the hidden drawer.
+    pub fn quickfix_drawer(&self) -> Option<&QuickfixDrawerChrome> {
+        self.quickfix_drawer.as_deref()
+    }
+
     /// The last file tree command, hidden or not, with the selections merged into it since.
     pub fn file_tree(&self) -> Option<&FileTreeChrome> {
         self.file_tree.as_deref()
@@ -511,6 +581,11 @@ impl Chrome {
         self.output_drawer.as_ref()
     }
 
+    /// The committed Show output run for one extension install, shared until another drawer command.
+    pub fn install_output_drawer(&self) -> Option<&Arc<InstallOutputDrawer>> {
+        self.install_output_drawer.as_ref()
+    }
+
     pub fn surface_layout(&self) -> Option<&GuiSurfaceLayout> {
         self.surface_layout.as_deref()
     }
@@ -541,6 +616,11 @@ impl Chrome {
 
     pub fn act_menu(&self) -> Option<&GuiActMenu> {
         self.act_menu.as_deref()
+    }
+
+    /// The in-app notifications the BEAM committed, oldest first. Deltas without notifications keep the same snapshot.
+    pub fn notifications(&self) -> &Arc<[NotificationCard]> {
+        &self.notifications
     }
 
     /// Returns `(window_id, displayed_token)` when the subagent peek composer owns keyboard focus (`surface == 2`, `focused && editing`).
@@ -831,17 +911,36 @@ impl Chrome {
                     chrome.tasks_drawer = open.then(|| Arc::new(drawer.clone()));
                 }
                 Command::GuiOutputDrawer(drawer) => {
+                    check_output_drawer(drawer)?;
                     chrome.output_drawer =
                         OutputDrawer::stage(chrome.output_drawer.as_deref(), drawer).map(Arc::new);
                     chrome
                         .open
                         .insert(SurfaceKind::OutputDrawer, chrome.output_drawer.is_some());
                 }
+                Command::GuiInstallOutputDrawer(drawer) => {
+                    chrome.install_output_drawer = InstallOutputDrawer::stage(
+                        chrome.install_output_drawer.as_deref(),
+                        drawer,
+                    )?
+                    .map(Arc::new);
+                    chrome.open.insert(
+                        SurfaceKind::InstallOutputDrawer,
+                        chrome.install_output_drawer.is_some(),
+                    );
+                }
                 Command::GuiActMenu(menu) => {
                     check_act_menu(menu)?;
                     let open = menu.visible != 0;
                     chrome.open.insert(SurfaceKind::ActMenu, open);
                     chrome.act_menu = open.then(|| Arc::new(menu.clone()));
+                }
+                Command::GuiNotifications(notifications) => {
+                    chrome.open.insert(
+                        SurfaceKind::Notifications,
+                        !notifications.notifications.is_empty(),
+                    );
+                    chrome.notifications = Arc::from(notifications.notifications.as_slice());
                 }
                 Command::GuiSurfaceLayout(layout) => {
                     chrome.surface_layout = Some(Arc::new(layout.clone()));
@@ -1054,6 +1153,25 @@ impl Chrome {
                     check_observatory(observatory)?;
                     chrome.observatory = ObservatoryChrome::new(observatory).map(Arc::new);
                 }
+                Command::GuiDiagnosticsDrawer(drawer) => {
+                    check_diagnostics_drawer(drawer)?;
+                    chrome.diagnostics_drawer =
+                        stage_diagnostics_drawer(chrome.diagnostics_drawer.as_ref(), drawer);
+                    let open = chrome
+                        .diagnostics_drawer
+                        .as_deref()
+                        .is_some_and(DiagnosticsDrawerChrome::visible);
+                    chrome.open.insert(SurfaceKind::DiagnosticsDrawer, open);
+                }
+                Command::GuiQuickfixDrawer(drawer) => {
+                    chrome.quickfix_drawer =
+                        stage_quickfix_drawer(chrome.quickfix_drawer.as_ref(), drawer);
+                    let open = chrome
+                        .quickfix_drawer
+                        .as_deref()
+                        .is_some_and(QuickfixDrawerChrome::visible);
+                    chrome.open.insert(SurfaceKind::QuickfixDrawer, open);
+                }
                 Command::GuiExtensionOverlay(overlay) => {
                     chrome.extension_overlay_open = !overlay.entries.is_empty();
                     chrome.open.insert(
@@ -1152,8 +1270,8 @@ fn precheck_frame_limits(
 
 /// The largest `gui_focus_owner` responder: `3`, the inline edit field.
 const MAX_FOCUS_RESPONDER: u8 = 3;
-/// The largest `gui_focus_owner` surface the protocol names (`19`, quickfix).
-const MAX_FOCUS_SURFACE: u8 = 19;
+/// The largest `gui_focus_owner` surface the protocol names (`20`, Show output for an extension install).
+const MAX_FOCUS_SURFACE: u8 = 20;
 /// The first surface (`16`, the act menu) that only the editor view responder may own.
 const FIRST_EDITOR_VIEW_SURFACE: u8 = 16;
 /// The largest `gui_search_state` status: `3`, failed.

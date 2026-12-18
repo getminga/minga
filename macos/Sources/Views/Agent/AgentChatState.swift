@@ -782,9 +782,6 @@ public final class AgentChatState {
     public var visible: Bool = false
     public private(set) var title = ""
 
-    /// True only when the most recent transcript mutation was an incremental append of 1 to 3 items.
-    public private(set) var lastTranscriptWasIncremental: Bool = false
-
     public func setTitle(_ title: String) {
         if self.title != title { self.title = title }
     }
@@ -845,6 +842,55 @@ public final class AgentChatState {
     // Publishing swaps that value only after the complete frame is accepted.
     private var transcriptSnapshotStorage: AgentTranscriptSnapshot
 
+    struct RailChoices {
+        fileprivate(set) var foldOverride: Bool?
+        fileprivate(set) var showAllSteps = false
+        fileprivate var wasWorking = false
+    }
+
+    // Only interacted-with rails have an entry. The first message ID stays
+    // stable as steps arrive and the lazy transcript recreates its views.
+    private var railChoicesByID: [Int: RailChoices] = [:]
+
+    func railChoices(firstMessageID: Int) -> RailChoices {
+        railChoicesByID[firstMessageID] ?? RailChoices()
+    }
+
+    func setRailFolded(_ folded: Bool, firstMessageID: Int, isWorking: Bool) {
+        var choices = railChoices(firstMessageID: firstMessageID)
+        choices.foldOverride = folded
+        choices.wasWorking = isWorking
+        railChoicesByID[firstMessageID] = choices
+    }
+
+    func setRailShowsAllSteps(_ showAllSteps: Bool, firstMessageID: Int, isWorking: Bool) {
+        var choices = railChoices(firstMessageID: firstMessageID)
+        choices.showAllSteps = showAllSteps
+        choices.wasWorking = isWorking
+        railChoicesByID[firstMessageID] = choices
+    }
+
+    /// Reconcile against all segments, not just rows that are mounted. A
+    /// working rail can finish while the user is reading elsewhere.
+    func reconcileRailChoices(in segments: [AgentTranscriptSegment], messages: AgentTranscriptMessages) {
+        guard !railChoicesByID.isEmpty else { return }
+        for segment in segments {
+            guard case .rail(let firstMessageID) = segment.id,
+                  let choices = railChoicesByID[firstMessageID],
+                  case .rail(let range, let isActivePhase, _) = segment.kind else { continue }
+
+            let entries = messages[range]
+            let isWorking = isActivePhase || entries.contains { AgentActivityRailView.spineState(of: $0) == .working }
+            guard choices.wasWorking != isWorking else { continue }
+
+            if !isWorking && !AgentActivityRailView.keepsOpenWhenFinished(entries) {
+                railChoicesByID.removeValue(forKey: firstMessageID)
+            } else {
+                railChoicesByID[firstMessageID]?.wasWorking = isWorking
+            }
+        }
+    }
+
     /// Resident transcript entries in presentation order.
     public var messages: AgentTranscriptMessages { transcriptSnapshotStorage.messages }
 
@@ -852,7 +898,6 @@ public final class AgentChatState {
     /// mutation goes through `applyTranscript`; this bypasses the epoch
     /// bookkeeping on purpose and must not be called on a live transcript.
     public func seed(messages: [ChatMessageEntry]) {
-        lastTranscriptWasIncremental = false
         do {
             transcriptSnapshotStorage = try AgentTranscriptSnapshot.seeded(
                 messages: messages,
@@ -1026,7 +1071,6 @@ public final class AgentChatState {
 
     @discardableResult
     public func applyTranscript(mode: UInt8, epoch: UInt32, truncated: Bool = false, trimFront: Int = 0, baseCount: Int, messages transcriptMessages: [Wire.ChatMessage]) -> TranscriptApplyOutcome {
-        let previousCount = messages.count
         switch Self.prepareTranscript(
             from: transcriptSnapshot,
             mode: mode,
@@ -1037,8 +1081,6 @@ public final class AgentChatState {
             messages: transcriptMessages
         ) {
         case .success(let prepared):
-            let added = prepared.messages.count - previousCount
-            lastTranscriptWasIncremental = (mode == 1 && trimFront == 0 && previousCount > 0 && added >= 1 && added <= 3)
             publishTranscript(prepared)
             return mode == 0 ? .appliedFullReplace : .appliedAppend
         case .failure(.beforeSeed):
@@ -1118,6 +1160,9 @@ public final class AgentChatState {
 
     /// Installs a transcript snapshot that was fully validated before frame publication.
     public func publishTranscript(_ snapshot: AgentTranscriptSnapshot) {
+        if snapshot.epoch != transcriptEpoch {
+            railChoicesByID.removeAll()
+        }
         transcriptSnapshotStorage = snapshot
     }
 
@@ -1153,7 +1198,7 @@ public final class AgentChatState {
 
     public func hide() {
         visible = false
-        lastTranscriptWasIncremental = false
+        railChoicesByID.removeAll()
         setTitle("")
         setContextUsage(nil)
         setPendingModelChange("")

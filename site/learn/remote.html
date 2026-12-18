@@ -71,7 +71,7 @@
       <div class="container">
         <p class="learn-breadcrumb"><a href="/learn/">Learn</a> <span>/</span> Lesson 04 of 04 · Leave an agent unattended</p>
         <h1>Leave an agent working while you are away</h1>
-        <p class="stage-lead">The agent is halfway through a task and you want to close the laptop. By default Minga asks you before each shell command. With nobody there to answer, each request times out after five minutes, the command fails, and the agent carries on without it. Tell Minga to stop asking, and nothing stands between the agent and <code>git push --force</code>. A hook is the rule that stays: a short script Minga runs before every shell command the agent asks for, and when the script says no, the command does not run. Test the one below, then install it before the next task you leave running.</p>
+        <p class="stage-lead">The agent is halfway through a task and you want to close the laptop. By default, shell commands run without approval prompts. The optional approval system is a beta; if you turn it on, unattended requests can time out and the command fails. Approval prompts are not a safety boundary: a hook is the rule that stays, a short script Minga runs before every shell command the agent asks for, and when the script says no, the command does not run. Test the one below, then install it before the next task you leave running.</p>
 
         <div class="veto-lab" data-remote-lab>
           <div class="lab-head">
@@ -251,8 +251,8 @@ exit 0</code></pre>
       <div class="container">
         <div class="section-header">
           <p class="section-index"><span>03</span> Install</p>
-          <h2>Install the hook, then stop being asked.</h2>
-          <p>Three steps, in this order. The hook goes in first, so there is no time when the agent runs shell commands with no rule and no question.</p>
+          <h2>Install the hook before you leave the agent unattended.</h2>
+          <p>Three steps, in this order. Install the hook before running the agent unattended, so every shell command reaches the same explicit rules.</p>
         </div>
 
         <ol class="veto-install">
@@ -286,7 +286,7 @@ chmod +x ~/.config/minga/hooks/check-shell-command.sh</code></pre>
             </div>
           </li>
           <li>
-            <p><strong>Check the real file, then trust the shell tool.</strong> Send the script the same JSON Minga sends. The first line below must end with <code>exit 1</code> and the second with <code>exit 0</code>. After that, the next time Minga asks you about a shell command, trust the shell tool for the rest of the session: use the approval card's button, or leave the composer and press <kbd>a</kbd>. The agent stops waiting for you, and the hook still runs on every call.</p>
+            <p><strong>Check the real file, then keep the hook in place.</strong> Send the script the same JSON Minga sends. The first line below must end with <code>exit 1</code> and the second with <code>exit 0</code>. If you opted into beta approvals, trust the shell tool for the rest of the session with the approval card or <kbd>a</kbd> so the agent does not wait for you. The hook still runs on every call, whether approval prompts are enabled or not.</p>
             <div class="code-card is-frappe">
               <div class="code-header">
                 <span>Terminal</span>
@@ -369,8 +369,8 @@ minga --cookie-file ~/.config/minga/remote-cookie attach ssh://devbox/work/app</
         <div class="section-header">
           <p class="section-index"><span>05</span> Tonight</p>
           <h2>What you can do differently tonight.</h2>
-          <p>Before this lesson, leaving an agent alone meant one of two things: it waited for an answer, or it ran every command it liked. Now there is a third way. Save the script, add the config, check the real file with the two test lines, and trust the shell tool for the session. Then give the agent its task and walk away. The hook is a seat belt. Branch protection on the server is what stops a bad push. When a new worry comes up, write one more <code>block_if</code> line and check it against the real file before you rely on it.</p>
-          <p>If your agent also uses tools from an MCP server, a separate program that gives it extra tools such as access to GitHub, Minga asks before running those too unless you allow them one by one; <a href="/docs/mcp.html">MCP</a> has the setup.</p>
+          <p>By default, the agent can run shell commands without waiting for approval. A hook gives you a rule that runs on every shell call and can refuse dangerous commands. Save the script, add the hook config, check the real file with the two test lines, then give the agent its task and walk away. The hook is a seat belt. Branch protection on the server is what stops a bad push. When a new worry comes up, write one more <code>block_if</code> line and check it against the real file before you rely on it.</p>
+          <p>MCP tools also run without asking by default. The beta approval setting can require approval for them too; see <a href="/docs/mcp.html">MCP</a> for details.</p>
         </div>
 
         <nav class="lesson-pager" aria-label="Lesson navigation">

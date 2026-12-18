@@ -36,6 +36,7 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/EditorChrome/QuickfixDrawerState.swift#QuickfixDrawerState": "protocol presentation owner",
         "Sources/Views/EditorChrome/EmptyStateState.swift#EmptyStateState": "protocol presentation owner",
         "Sources/Views/EditorChrome/FeedbackState.swift#FeedbackState": "protocol presentation owner",
+        "Sources/Views/EditorChrome/InstallOutputDrawerState.swift#InstallOutputDrawerState": "protocol presentation owner",
         "Sources/Views/EditorChrome/OutputDrawerState.swift#OutputDrawerState": "protocol presentation owner",
         "Sources/Views/EditorChrome/SearchState.swift#SearchState": "protocol presentation owner",
         "Sources/Views/EditorChrome/StatusBarState.swift#StatusBarState": "protocol presentation owner",

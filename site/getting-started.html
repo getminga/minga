@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Get Started: Minga</title>
-  <meta name="description" content="Install Minga, open a project, connect a model, then approve and review your first live agent edit.">
+  <meta name="description" content="Install Minga, open a project, connect a model, then make and review your first live agent edit.">
   <link rel="canonical" href="https://mingacode.dev/getting-started">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#303446" media="(prefers-color-scheme: dark)">
@@ -13,17 +13,17 @@
   <meta property="og:type" content="article">
   <meta property="og:url" content="https://mingacode.dev/getting-started">
   <meta property="og:title" content="Get Started: Minga">
-  <meta property="og:description" content="Install Minga, open a project, connect a model, then approve and review your first live agent edit.">
+  <meta property="og:description" content="Install Minga, open a project, connect a model, then make and review your first live agent edit.">
   <meta property="og:image" content="https://mingacode.dev/assets/og-minga.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Minga: Elixir code in a Minga window in Catppuccin Frappé, with marks in the margin that show which lines Minga changed">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Get Started: Minga">
-  <meta name="twitter:description" content="Install Minga, open a project, connect a model, then approve and review your first live agent edit.">
+  <meta name="twitter:description" content="Install Minga, open a project, connect a model, then make and review your first live agent edit.">
   <meta name="twitter:image" content="https://mingacode.dev/assets/og-minga.png">
   <meta name="twitter:image:alt" content="Minga: Elixir code in a Minga window in Catppuccin Frappé, with marks in the margin that show which lines Minga changed">
-  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"TechArticle","headline":"Get Started: Minga","description":"Install Minga, open a project, connect a model, then approve and review your first live agent edit.","url":"https://mingacode.dev/getting-started","image":"https://mingacode.dev/assets/og-minga.png","author":{"@type":"Person","name":"Justin Smestad","url":"https://evalcode.com"},"publisher":{"@type":"Organization","name":"Minga","url":"https://mingacode.dev/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://mingacode.dev/"},{"@type":"ListItem","position":2,"name":"Get Started","item":"https://mingacode.dev/getting-started"}]}]}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"TechArticle","headline":"Get Started: Minga","description":"Install Minga, open a project, connect a model, then make and review your first live agent edit.","url":"https://mingacode.dev/getting-started","image":"https://mingacode.dev/assets/og-minga.png","author":{"@type":"Person","name":"Justin Smestad","url":"https://evalcode.com"},"publisher":{"@type":"Organization","name":"Minga","url":"https://mingacode.dev/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://mingacode.dev/"},{"@type":"ListItem","position":2,"name":"Get Started","item":"https://mingacode.dev/getting-started"}]}]}</script>
   <link rel="icon" type="image/svg+xml" href="/assets/minga_dark-transparent.svg">
   <link rel="preload" href="/fonts/instrument-serif-italic.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
@@ -69,7 +69,7 @@
       <div class="container">
         <p class="learn-breadcrumb">Start here</p>
         <h1>Install Minga and review your first agent edit</h1>
-        <p class="essay-subtitle">Install Minga, open a project, connect a model, then approve one small change and review it in the file.</p>
+        <p class="essay-subtitle">Install Minga, open a project, connect a model, then make one small change and review it in the file.</p>
         <p class="start-prereqs"><strong>You need</strong> an Apple Silicon Mac with Homebrew, or Arch, Omarchy, Ubuntu 24.04+, Debian 13+ or Fedora. You also need an API key from a model provider and a project folder to try it on.</p>
       </div>
     </header>
@@ -147,6 +147,7 @@ bin/minga             # builds and starts the native GUI</code></pre>
             </ul>
           </div>
 
+          <p>If something fails in the desktop app, look for a card at the lower right. The card says what happened and offers the next steps. Click ✕ to dismiss it, or press <kbd>Esc</kbd> in Normal mode. The error stays in <code>*Messages*</code>.</p>
           <p class="start-note">Each package includes its own runtime and updates through your package manager. Linux packages are signed with the key <code>2C5D 2396 B82C 1278 D459 6A09 6571 1C0C 3853 857B</code>. On Fedora, <code>dnf</code> asks you to confirm that key on first install: check that it shows this fingerprint before you accept.</p>
 
           <details class="essay-details">
@@ -216,7 +217,7 @@ minga .</code></pre>
 
         <section class="essay-section" id="first-edit">
           <h2>4. Ask for a small change</h2>
-          <p>Ask for something you can check at a glance. Minga asks you before writing the file.</p>
+          <p>Ask for something you can check at a glance. Agent approvals are off by default, so Minga makes the edit without stopping to ask. To opt into the beta approval system, set <code>:agent_tool_approval</code> to <code>:destructive</code> in your config.</p>
 
           <ol class="step-list">
             <li class="step-item">
@@ -245,8 +246,8 @@ minga .</code></pre>
             <li class="step-item">
               <span class="step-badge">03</span>
               <div>
-                <h3>Approve the edit</h3>
-                <p>Before the agent changes the file, Minga shows an approval card. Use the card's buttons. To use keys, press <kbd>esc</kbd> twice to leave the composer, as the card says while you type, then <kbd>y</kbd> to approve this one call or <kbd>n</kbd> to deny it. <kbd>a</kbd> trusts the tool for the rest of the session, and <kbd>t</kbd> for the rest of the turn. With the agent command sandbox on, shell commands that stay inside it run without a card; one that needs network or a write outside the project asks, names what it needs, and offers <kbd>l</kbd> to trust that kind of command for the session or <kbd>a</kbd> to trust it always in this project.</p>
+                <h3>Approvals are optional</h3>
+                <p>Agent approvals are off by default; the approval system is a beta you can opt into with <code>set :agent_tool_approval, :destructive</code> in your config. When enabled, Minga shows an approval card before the agent changes a file. Use the card's buttons. To use keys, press <kbd>esc</kbd> twice to leave the composer, as the card says while you type, then <kbd>y</kbd> to approve this one call or <kbd>n</kbd> to deny it. <kbd>a</kbd> trusts the tool for the rest of the session, and <kbd>t</kbd> for the rest of the turn. With the agent command sandbox on, shell commands that stay inside it run without a card; one that needs network or a write outside the project asks, names what it needs, and offers <kbd>l</kbd> to trust that kind of command for the session or <kbd>a</kbd> to trust it always in this project.</p>
               </div>
             </li>
           </ol>

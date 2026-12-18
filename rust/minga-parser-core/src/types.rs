@@ -94,11 +94,9 @@ pub const LOG_LEVEL_WARN: u8 = 1;
 pub const LOG_LEVEL_INFO: u8 = 2;
 pub const LOG_LEVEL_DEBUG: u8 = 3;
 
-/// Bounded capacity constants for protocol collections and state slots.
+/// Bounded capacity constants for protocol collections.
 pub const MAX_EDITS_PER_COMMAND: usize = 65_535;
 pub const MAX_HIGHLIGHT_NAMES: usize = 65_535;
-pub const MAX_BUFFERS: usize = 4_096;
-pub const MAX_LANGUAGES: usize = 256;
 
 /// Text-object kind for `request_textobject_target` (`0x42`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

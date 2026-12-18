@@ -1898,7 +1898,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert Manager.terminal_size(name) == {100, 30}
     end
 
-    test "timeout marks pending probe due, cancels probe if late result arrives, and otherwise fences next frame while draining controls" do
+    test "a queued result cancels a due probe, but a lost result writes it after retained controls" do
       name = unique_name()
       parent = self()
       writable = start_supervised!({Agent, fn -> true end}, id: make_ref())
@@ -1917,7 +1917,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
            port_mode: :connected,
            port_opener: fake_port_opener(),
            port_commander: commander,
-           output_retry_ms: 20},
+           frame_ack_timeout_ms: 60_000,
+           output_retry_ms: 60_000},
           id: name
         )
         |> then(fn manager_pid ->
@@ -1936,39 +1937,52 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
 
-      # 1. Spurious timeout resolved by late result before ResetProbe emits
+      # 1. Queue both messages before Manager handles either. The result may settle before the probe.
       assert :accepted = Manager.send_render_commands(name, frame_commands(10, 0, 1))
       assert_receive {:probe_fence_write, true, _}
+      :ok = :sys.suspend(pid)
       Manager.report_frame_timeout(name, 1, 10)
-      assert Call.state(pid).pending_probe == :due
       send_port_data(pid, fake_port, <<0x0A, 1::32, 10::32>>)
+      :ok = :sys.resume(pid)
       assert_receive {:minga_input, {:frame_applied, 1, 10}}
       assert Call.state(pid).pending_probe == :none
       refute_received {:probe_fence_write, _, <<0x63, _::32>>}
 
-      # 2. Lost-write timeout fences next frame with ordered ResetProbe while retaining controls
+      # 2. Let a written frame lose its result with a control already retained behind backpressure.
       assert :accepted = Manager.send_render_commands(name, frame_commands(11, 10, 1))
       assert_receive {:probe_fence_write, true, _}
-      Manager.report_frame_timeout(name, 1, 11)
-      assert Call.state(pid).pending_probe == :due
-
-      # Retain a control under brief backpressure before the probe runs
       Agent.update(writable, fn _ -> false end)
       title = Protocol.encode_set_title("preserved across probe")
       assert :unwritable = Manager.send_commands(name, [title])
       assert_receive {:probe_fence_write, false, ^title}
 
-      # Recovery frame is refused with {:refused, :not_ready} and triggers ResetProbe(new_epoch)
+      :erlang.trace(pid, true, [:receive])
+      Manager.report_frame_timeout(name, 1, 11)
+      assert_receive {:trace, ^pid, :receive, {:write_due_reset_probe, ^initial_epoch, 1, 11}}
+      :erlang.trace(pid, false, [:receive])
+
+      next_state = Call.state(pid)
+      refute next_state.ready
+      assert next_state.pending_probe == :sent
+      probe_epoch = next_state.pending_probe_epoch
+      assert probe_epoch > initial_epoch
+      refute_received {:probe_fence_write, true, ^title}
+
+      # Drain only after the reset has fenced admission and retained both controls.
+      Agent.update(writable, fn _ -> true end)
+      send(pid, {:retry_frontend_output, output_retry_token(pid)})
+      assert_receive {:probe_fence_write, true, first_write}
+      assert first_write == title
+      assert_receive {:probe_fence_write, true, second_write}
+      assert <<0x63, ^probe_epoch::32>> = second_write
+
+      # The ordinary recovery frame is fenced, without queuing a second probe.
       assert {:refused, :not_ready} =
                Manager.send_render_commands(name, frame_commands(12, 0, 2))
 
-      refute Manager.ready?(name)
-      next_state = Call.state(pid)
-      assert next_state.pending_probe == :sent
-      assert next_state.pending_probe_epoch > initial_epoch
-      probe_epoch = next_state.pending_probe_epoch
+      refute_received {:probe_fence_write, true, <<0x63, _::32>>}
 
-      # Stale pre-probe Ready is ignored; controls still drain when Port clears
+      # Stale pre-probe Ready is ignored.
       send_port_data(
         pid,
         fake_port,
@@ -1976,11 +1990,6 @@ defmodule MingaEditor.Frontend.ManagerTest do
       )
 
       refute Manager.ready?(name)
-
-      Agent.update(writable, fn _ -> true end)
-      send(pid, {:retry_frontend_output, output_retry_token(pid)})
-      assert_receive {:probe_fence_write, true, ^title}
-      assert_receive {:probe_fence_write, true, <<0x63, ^probe_epoch::32>>}
 
       # Matching Ready(probe_epoch) clears flight & last_applied and reopens readiness
       send_port_data(
@@ -2001,6 +2010,23 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       assert :accepted = Manager.send_render_commands(name, frame_commands(13, 0, 3))
       assert_receive {:probe_fence_write, true, _}
+
+      # 3. If admission runs before the deferred probe callback, it writes the only probe.
+      :ok = :sys.suspend(pid)
+      Manager.report_frame_timeout(name, 3, 13)
+      request = :gen_server.send_request(pid, {:send_commands, frame_commands(14, 0, 4)})
+      :ok = :sys.resume(pid)
+
+      assert {:reply, {:refused, :not_ready}} =
+               :gen_server.wait_response(
+                 request,
+                 Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+               )
+
+      assert_receive {:probe_fence_write, true, <<0x63, next_epoch::32>>}
+      assert next_epoch > probe_epoch
+      refute Manager.ready?(name)
+      refute_received {:probe_fence_write, true, <<0x63, _::32>>}
     end
 
     test "Manager-owned in_flight_frame_timeout fences a queued successor even without RendererServer timeouts" do
@@ -2065,15 +2091,15 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert_receive {:trace, ^pid, :receive, {:in_flight_frame_timeout, ^timer_token, 1, 10}}
       :erlang.trace(pid, false, [:receive])
 
-      assert Call.state(pid).pending_probe == :due
+      assert_receive {:manager_timeout_write, <<0x63, probe_epoch::32>>}
+      assert probe_epoch > initial_epoch
 
       # Even if a replacement Renderer queues a recovery keyframe without seeing the timeout,
-      # Manager fences it with ResetProbe(new_epoch) and awaits matching Ready(new_epoch)
+      # Manager fences it until matching Ready(new_epoch).
       assert {:refused, :not_ready} =
                Manager.send_render_commands(name, frame_commands(11, 0, 2))
 
-      assert_receive {:manager_timeout_write, <<0x63, probe_epoch::32>>}
-      assert probe_epoch > initial_epoch
+      refute_received {:manager_timeout_write, <<0x63, _::32>>}
       refute Manager.ready?(name)
 
       send_port_data(

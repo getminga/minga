@@ -1830,17 +1830,18 @@ struct AgentChatViewTests {
         #expect(stoppedStrings.contains("Thought for 4 s"))
         #expect(!stoppedStrings.contains("Thinking…"))
 
+        let railState = chatState()
+        railState.setRailFolded(false, firstMessageID: 10, isWorking: false)
+        railState.setRailShowsAllSteps(true, firstMessageID: 10, isWorking: false)
         let rail = AgentActivityRailView(
             entries: [
                 .thinking(id: 10, text: "Checked two edge cases.", collapsed: true, durationMs: 3_100),
                 .toolCall(id: 11, name: "read_file", summary: "a.ex", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 80, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Read a.ex", state: 6))
             ],
+            state: railState,
             isActivePhase: false,
             followedByProse: true,
-            animateIncremental: false,
-            sendAction: nil,
-            initialFoldOverride: false,
-            initialShowAllSteps: true
+            sendAction: nil
         )
         let summaryHeader = AgentActivityRailSummary.compute(
             entries: [.thinking(id: 10, text: "Checked two edge cases.", collapsed: true, durationMs: 3_100)],
@@ -2166,7 +2167,12 @@ struct AgentChatViewTests {
         )
         entries.append(.assistant(id: 300, text: "Updated `file_7.ex`."))
 
-        let doneState = chatState(messages: entries)
+        let completedReads = ChatMessageEntry.toolCall(
+            id: 201, name: "minga_tool_group", summary: "Read 4 files", status: 1, isError: false,
+            collapsed: true, autoApprovedScope: 0, durationMs: 480, result: "Read file_1.ex", previewKind: 0, previewLines: [],
+            step: .init(text: "Read 4 files", state: 6)
+        )
+        let doneState = chatState(messages: [entries[0], completedReads] + Array(entries.suffix(7)))
         doneState.status = .idle
         let doneBody = try AgentChatView(state: doneState, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
@@ -2175,6 +2181,118 @@ struct AgentChatViewTests {
 
         #expect(doneStrings.contains("Read 4 files, edited 1 file, searched 2 times"))
         #expect(!doneStrings.contains("Read file_3.ex"))
+    }
+
+    @Test("Manual fold, open, and Show all are restored independently when transcript rails are rebuilt")
+    @MainActor func rebuiltRailsRestoreChoices() throws {
+        let state = chatState(messages: [
+            .user(id: 1, text: "Edit retry.ex"),
+            .toolCall(
+                id: 2, name: "edit_file", summary: "retry.ex", status: 1, isError: false, collapsed: true,
+                autoApprovedScope: 1, durationMs: 100, result: "changed", previewKind: 0, previewLines: [],
+                step: .init(text: "Edited retry.ex", state: 6, diffCounts: .init(added: 2, removed: 1))
+            ),
+            .assistant(id: 3, text: "Updated."),
+            .user(id: 4, text: "Read notes.md"),
+            .thinking(id: 5, text: "Look for open questions.", collapsed: true, durationMs: 200),
+            .toolCall(
+                id: 6, name: "read_file", summary: "notes.md", status: 1, isError: false, collapsed: true,
+                autoApprovedScope: 1, durationMs: 100, result: "notes", previewKind: 0, previewLines: [],
+                step: .init(text: "Read notes.md", state: 6)
+            ),
+            .assistant(id: 7, text: "Summarized.")
+        ])
+
+        func conversation() throws -> InspectableView<ViewType.ClassifiedView> {
+            try AgentConversationList(state: state, sendAction: nil)
+                .environment(\.themeColors, ThemeColors())
+                .inspect()
+        }
+
+        let original = try conversation()
+        let originalCards = try original.findAll(AgentToolCallCard.self).map { try $0.actualView().messageID }
+        #expect(originalCards == [2])
+        for label in ["Edited 1 file", "Thought for <1 s, read 1 file"] {
+            let header = try original.find(ViewType.Button.self) {
+                (try? $0.accessibilityLabel().string()) == label
+            }
+            try header.tap()
+        }
+
+        let reopened = try conversation()
+        let reopenedCards = try reopened.findAll(AgentToolCallCard.self).map { try $0.actualView().messageID }
+        #expect(reopenedCards == [6])
+        try reopened.find(button: "Show all").tap()
+
+        let rebuilt = try conversation()
+        let rebuiltCards = try rebuilt.findAll(AgentToolCallCard.self).map { try $0.actualView().messageID }
+        #expect(rebuiltCards == [6])
+        let texts = rebuilt.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Pin to 5"))
+        #expect(texts.contains { $0.contains("Look for open questions.") })
+    }
+
+    @Test("An unmounted working rail goes back to its default only on clean completion",
+          arguments: ["clean", "edit", "failure", "stop", "folder"])
+    @MainActor func completionReconcilesUnmountedRail(outcome: String) throws {
+        let entries: [ChatMessageEntry] = [
+            .user(id: 1, text: "Check this"),
+            .thinking(id: 2, text: "Check the edge case.", collapsed: true, durationMs: 100)
+        ]
+        let state = chatState(messages: entries)
+        state.status = .thinking
+        state.setRailFolded(false, firstMessageID: 2, isWorking: true)
+        state.setRailShowsAllSteps(true, firstMessageID: 2, isWorking: true)
+
+        var final = entries
+        let step: Wire.ToolStep? = switch outcome {
+        case "edit": .init(text: "Edited notes.md", state: 6, diffCounts: .init(added: 1, removed: 0))
+        case "failure": .init(text: "Tool failed", state: 5)
+        case "stop": .init(text: "Tool stopped", state: 4)
+        case "folder": .init(text: "No working folder", state: 6, folderRecovery: .init(
+            high: 27, low: 41, label: "New conversation in folder…", keyHint: "SPC a f"
+        ))
+        default: nil
+        }
+        if let step {
+            final.append(.toolCall(
+                id: 3, name: "edit_file", summary: "notes.md", status: 1, isError: false, collapsed: true,
+                autoApprovedScope: 1, durationMs: 100, result: "", previewKind: 0, previewLines: [], step: step
+            ))
+        }
+        final.append(.assistant(id: 4, text: "Checked."))
+        state.seed(messages: final)
+        state.status = .idle
+        let messages = state.messages
+        let segmentation = AgentTranscriptSegmentation.build(messages, peekState: nil, showWorkingTail: false)
+        state.reconcileRailChoices(in: segmentation.segments, messages: messages)
+
+        let finished = try AgentConversationList(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let header = try finished.find(ViewType.Button.self) {
+            (try? $0.accessibilityHint().string())?.hasSuffix("activity steps") == true
+        }
+        if outcome != "clean" {
+            let texts = finished.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+            #expect(texts.contains("Pin to 5"))
+            #expect(texts.contains { $0.contains("Check the edge case.") })
+
+            let untouched = try AgentConversationList(state: chatState(messages: final), sendAction: nil)
+                .environment(\.themeColors, ThemeColors())
+                .inspect()
+            #expect(untouched.findAll(AgentToolCallCard.self).count == 1)
+            return
+        }
+
+        #expect(try header.accessibilityHint().string() == "Expands activity steps")
+        try header.tap()
+        let reopened = try AgentConversationList(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let texts = reopened.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Show all"))
+        #expect(!texts.contains { $0.contains("Check the edge case.") })
     }
 
     @Test("The rolling rail keeps one clock and route-verified Stop hint when the executing row falls outside its window",
@@ -2216,6 +2334,43 @@ struct AgentChatViewTests {
         #expect(clock.startedAtUnixMs == start)
         #expect(texts.filter { $0 == "⌘." }.count == (hasStopKey ? 1 : 0))
         #expect(texts.filter { $0 == "stop" }.count == (hasStopKey ? 1 : 0))
+    }
+
+    @Test("A waiting tool row replaces the Working footer in both rail layouts",
+          arguments: [false, true])
+    @MainActor func waitingRailDoesNotShowWorkingFooter(showAll: Bool) throws {
+        let done = ChatMessageEntry.toolCall(
+            id: 1, name: "read_file", summary: "a.ex", status: 1, isError: false,
+            collapsed: true, autoApprovedScope: 1, durationMs: 120, result: "ok", previewKind: 0, previewLines: [],
+            step: .init(text: "Read a.ex", state: 6)
+        )
+        let waiting = ChatMessageEntry.toolCall(
+            id: 2, name: "read_file", summary: "b.ex", status: 0, isError: false,
+            collapsed: true, autoApprovedScope: 0, durationMs: 0, result: "", previewKind: 0, previewLines: [],
+            step: .init(text: "Waiting to read b.ex", state: 3)
+        )
+
+        func strings(_ entries: [ChatMessageEntry]) throws -> [String] {
+            let state = AgentChatState()
+            state.setRailShowsAllSteps(showAll, firstMessageID: done.id, isWorking: true)
+            return try AgentActivityRailView(
+                entries: entries, state: state, isActivePhase: true, followedByProse: false,
+                sendAction: nil
+            )
+            .environment(\.themeColors, ThemeColors())
+            .inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        }
+
+        let gap = try strings([done])
+        #expect(gap.filter { $0 == "Working…" }.count == 2) // Header and footer.
+
+        let steps = try strings([done, waiting])
+        #expect(steps.filter { $0 == "Working…" }.count == 1) // Header only.
+        #expect(steps.firstIndex(of: "Read a.ex") != nil)
+        #expect(steps.firstIndex(of: "Waiting to read b.ex") != nil)
+        if let first = steps.firstIndex(of: "Read a.ex"), let second = steps.firstIndex(of: "Waiting to read b.ex") {
+            #expect(first < second)
+        }
     }
 
     @Test("Failed rails stay open by default with failure counts, details, and failure marks visible")
@@ -2337,36 +2492,6 @@ struct AgentChatViewTests {
         #expect(AgentToolCallCard.resolvedState(step: Wire.ToolStep(text: "", state: 0), status: 0, isError: true) == .failed)
         #expect(AgentToolCallCard.resolvedState(step: Wire.ToolStep(text: "", state: 0), status: 0, isError: false) == .working)
         #expect(AgentToolCallCard.resolvedState(step: Wire.ToolStep(text: "", state: 4), status: 1, isError: false) == .stopped)
-    }
-
-    @Test("Incremental transcript tracking activates only for 1 to 3 row appends, never full replace")
-    @MainActor func incrementalTranscriptTracking() {
-        let state = AgentChatState()
-        #expect(!state.lastTranscriptWasIncremental)
-
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: 1, content: .user(text: "hi"))
-        ])
-        #expect(!state.lastTranscriptWasIncremental)
-
-        state.applyTranscript(mode: 1, epoch: 1, baseCount: 1, messages: [
-            Wire.ChatMessage(beamId: 2, content: .toolCall(name: "read_file", summary: "a.ex", status: 0, isError: false, collapsed: true, autoApprovedScope: 0, durationMs: 0, result: "", previewKind: 0, previewLines: []))
-        ])
-        #expect(state.lastTranscriptWasIncremental)
-
-        // Bulk append (> 3 rows) does not animate.
-        state.applyTranscript(mode: 1, epoch: 1, baseCount: 2, messages: [
-            Wire.ChatMessage(beamId: 3, content: .assistant(text: "1")),
-            Wire.ChatMessage(beamId: 4, content: .assistant(text: "2")),
-            Wire.ChatMessage(beamId: 5, content: .assistant(text: "3")),
-            Wire.ChatMessage(beamId: 6, content: .assistant(text: "4"))
-        ])
-        #expect(!state.lastTranscriptWasIncremental)
-
-        state.applyTranscript(mode: 0, epoch: 2, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: 7, content: .user(text: "fresh"))
-        ])
-        #expect(!state.lastTranscriptWasIncremental)
     }
 }
 
@@ -3028,5 +3153,68 @@ struct AgentToolOutcomeViewTests {
             if text.contains(".environment(\\.motionPaused") { setters.insert(file.lastPathComponent) }
         }
         #expect(setters == captureHosts)
+    }
+}
+
+// MARK: - Background extension installs
+
+@Suite("Background extension install chrome")
+@MainActor
+struct BackgroundExtensionInstallChromeTests {
+
+    @Test("The Installing chip draws a package")
+    func installingChipIcon() {
+        #expect(ModelineSegmentView.symbol(for: "package") == "shippingbox")
+    }
+
+    @Test("A chip card opens Messages on a click although it shows no Messages button")
+    func chipCardOpensMessages() {
+        let chips = EditorNotification(
+            id: "extension_install:minga_org", level: .error, dismissable: true,
+            createdAt: Date(), updatedAt: Date(), title: "minga_org failed to install",
+            body: "repo.hex.pm did not answer.", source: "Extensions",
+            actions: [
+                EditorNotificationAction(id: "retry", label: "Retry", key: "SPC ! r"),
+                EditorNotificationAction(id: "show_output", label: "Show output", key: "SPC ! o"),
+            ],
+            chipActions: true
+        )
+        let plain = EditorNotification(
+            id: "info", level: .info, dismissable: true, createdAt: Date(), updatedAt: Date(),
+            title: "Saved", body: "", source: "", actions: []
+        )
+
+        #expect(chips.opensMessages)
+        #expect(!plain.opensMessages)
+    }
+
+    @Test("Show output appends a run's lines, drops the ones below first_retained_id, and starts over on a new run")
+    func installOutputDrawerRetainsLines() {
+        func drawer(offer: UInt64, replace: Bool, first: UInt32 = 1, _ lines: [(UInt32, String)]) -> Wire.InstallOutputDrawer {
+            Wire.InstallOutputDrawer(
+                offer: offer, focused: true, name: "minga_org", stage: .compiling, stageLabel: "Compiling",
+                caption: "install output", hints: [], follow: true, selectedID: 0, markedID: 0,
+                replaceLines: replace, firstRetainedID: first,
+                lines: lines.map { Wire.InstallOutputLine(id: $0.0, text: $0.1) }
+            )
+        }
+        let state = InstallOutputDrawerState()
+
+        state.update(drawer(offer: 7, replace: true, [(1, "Resolving"), (2, "==> minga_org")]))
+        state.update(drawer(offer: 7, replace: false, [(3, "Compiling 4 files")]))
+        #expect(state.lines.map(\.text) == ["Resolving", "==> minga_org", "Compiling 4 files"])
+        #expect(state.cursor == InstallOutputCursor(offer: 7, nextLineID: 4))
+
+        state.update(drawer(offer: 7, replace: false, first: 3, [(4, "Generated minga_org app")]))
+        #expect(state.lines.map(\.id) == [3, 4])
+        #expect(state.drawer.lines.isEmpty)
+
+        state.update(drawer(offer: 8, replace: true, []))
+        #expect(state.lines.isEmpty)
+        #expect(state.cursor == InstallOutputCursor(offer: 8, nextLineID: 1))
+
+        state.hide()
+        #expect(state.drawer == .hidden)
+        #expect(state.cursor == InstallOutputCursor(offer: 0, nextLineID: 0))
     }
 }

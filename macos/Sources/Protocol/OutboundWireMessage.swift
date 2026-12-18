@@ -88,7 +88,7 @@ extension OutboundAction {
                 u16s: [windowID, anchorOffset],
                 i32s: [Int32(deltaLines)],
                 u32s: [seq, anchorLine, foldGeneration, contentEpoch],
-                u64s: [bufferSequence, UInt64(authoritativeScrollSeq)]
+                u64s: [bufferSequence, authoritativeScrollSeq]
             )
         case .horizontalPan(let windowID, let deltaColumns, let inputSeq):
             return MingaOutboundMessage(opcode: OP_HORIZONTAL_PAN, u16s: [windowID], i32s: [Int32(deltaColumns)], u32s: [inputSeq])
@@ -125,6 +125,8 @@ extension OutboundAction {
             return .guiAction(GUI_ACTION_DIAGNOSTICS_DRAWER_ACTION, kind: kind, u64s: [offer, row])
         case .quickfixDrawerAction(let offer, let kind, let row):
             return .guiAction(GUI_ACTION_QUICKFIX_DRAWER_ACTION, kind: kind, u32s: [row], u64s: [offer])
+        case .installOutputDrawerAction(let offer, let kind, let line):
+            return .guiAction(GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION, kind: kind, u32s: [line], u64s: [offer])
         case .outputDrawerAction(let offer, let stream, let intent):
             return intent.wireMessage(offer: offer, streamInstance: stream)
         case .agentNotificationOpen(let alert):

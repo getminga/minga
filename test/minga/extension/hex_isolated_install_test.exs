@@ -68,6 +68,21 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
     assert List.to_string(:code.which(module)) =~ install_dir
   end
 
+  test "a completed install is recorded as admitted where the cache looks for it",
+       %{root: root, install_dir: install_dir} do
+    suffix = System.unique_integer([:positive])
+    app = :"hex_iso_recorded_#{suffix}"
+    package = write_package(root, app, "defmodule HexIsoRecorded#{suffix} do\nend\n")
+    deps = [{app, ">= 0.0.0", path: package}]
+
+    assert {:ok, ebins} = HexIsolatedInstall.install(deps, [app], install_dir: install_dir)
+    on_exit(fn -> Enum.each(ebins, &Code.delete_path/1) end)
+
+    project_dir = HexIsolatedInstall.project_dir(install_dir, deps)
+    assert Path.join([project_dir, "_build", "dev", "lib", "#{app}", "ebin"]) in ebins
+    assert HexIsolatedInstall.installed?(deps, [app], install_dir: install_dir)
+  end
+
   test "refuses a dependency that would shadow a host module and adds no code path",
        %{root: root, install_dir: install_dir} do
     app = :"hex_iso_shadow_#{System.unique_integer([:positive])}"

@@ -148,6 +148,20 @@ defmodule Minga.Extension.RegistryTest do
     end
   end
 
+  describe "in_config_order/1" do
+    test "lists extensions in the order the config declared them, and a re-declared name keeps its place",
+         %{registry: r} do
+      :ok = Registry.register_hex(r, :zeta, "zeta", [])
+      :ok = Registry.register(r, :alpha, "/tmp/alpha", [])
+      :ok = Registry.register_git(r, :mid, "https://example.com/mid.git", [])
+      :ok = Registry.register_hex(r, :zeta, "zeta", version: "~> 1.0")
+      :ok = Registry.unregister(r, :alpha)
+      :ok = Registry.register(r, :alpha, "/tmp/alpha", [])
+
+      assert r |> Registry.in_config_order() |> Enum.map(&elem(&1, 0)) == [:zeta, :mid, :alpha]
+    end
+  end
+
   describe "mixed source types" do
     test "all three source types can coexist", %{registry: r} do
       :ok = Registry.register(r, :local_ext, "/tmp/local", [])

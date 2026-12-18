@@ -123,6 +123,13 @@ extension EditorNSView {
             encoder.send(.quickfixDrawerAction(offer: quickfix.offer, kind: 0, row: 0))
             return
         }
+        // A focused Show output drawer closes on a click outside it, like Quickfix.
+        let installOutput = dispatcher.guiState.installOutputDrawerState.drawer
+        if installOutput.focused, installOutput.offer != 0 {
+            consumeLeftGestureTail = true
+            encoder.send(.installOutputDrawerAction(offer: installOutput.offer, kind: 0, line: 0))
+            return
+        }
         if handleReviewRibbonPress(at: point, secondary: false) {
             consumeLeftGestureTail = true
             return

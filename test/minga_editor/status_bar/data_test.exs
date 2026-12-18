@@ -345,12 +345,14 @@ defmodule MingaEditor.StatusBar.DataTest do
         state
         |> with_conversation(session)
         |> focus_conversation()
-        |> MingaEditor.AgentLifecycle.cache_messages([
-          {:user, "first"},
-          {:assistant, "answer"},
-          {:user, "second", []},
-          {:assistant, "more"}
-        ])
+        |> MingaEditor.AgentLifecycle.restore_remote_transcript(
+          Minga.Test.TranscriptFixture.capture([
+            {:user, "first"},
+            {:assistant, "answer"},
+            {:user, "second", []},
+            {:assistant, "more"}
+          ])
+        )
 
       assert %Data{content: %StatusAgent{} = agent} = Data.from_state(state)
       assert agent.message_count == 2

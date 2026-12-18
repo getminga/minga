@@ -714,7 +714,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             statusBar.update(from: Self.statusBarUpdate(message: "Formatting…"))
         }
         await expectOnlyOwnerProbeUpdate(.outputDrawer, value: "40||true", recorder: recorder) {
-            outputDrawer.update(OutputDrawerFixture.update(height: 40))
+            outputDrawer.update(OutputDrawerFixture.update(height: 40).presentation, rows: nil)
         }
         await expectOnlyOwnerProbeUpdate(.sidebar, value: "git_status", recorder: recorder) {
             sidebar.update(activeId: "git_status", sidebars: [Self.sidebarMetadata(id: "git_status", kind: "git_status")])
@@ -769,10 +769,10 @@ struct GUIFrameSwiftUIInvalidationTests {
             )
         }
         await expectOnlyOwnerProbeUpdate(.outputDrawer, value: "40|message-entry|false", recorder: recorder) {
-            outputDrawer.update(OutputDrawerFixture.update(
-                selected: 1, follow: false, height: 40, replace: false,
-                rows: [OutputDrawerFixture.row(1, text: "message-entry")]
-            ))
+            outputDrawer.update(
+                OutputDrawerFixture.update(selected: 1, follow: false, height: 40).presentation,
+                rows: OutputDrawerState.Rows([OutputDrawerFixture.row(1, text: "message-entry")])
+            )
         }
         let feedbackBaseline = recorder.updateCounts()
         feedback.update(message: "Formatting…")

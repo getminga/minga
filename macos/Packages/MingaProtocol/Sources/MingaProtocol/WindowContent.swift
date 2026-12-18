@@ -511,8 +511,8 @@ public struct GUIScrollPresentation: Sendable, Equatable {
     public let horizontalPanLimit: UInt16
     /// Last vertical wheel intent sequence processed for this pane, or zero before any wheel input.
     public let scrollAck: UInt32
-    /// BEAM-owned monotonic counter incremented whenever an authoritative jump or re-anchor runs.
-    public let authoritativeScrollSeq: UInt32
+    /// BEAM-owned opaque ordered token that advances whenever an authoritative jump or re-anchor runs. Frontends compare it and echo it unchanged; they never compute with it.
+    public let authoritativeScrollSeq: UInt64
     /// Fold generation counter at the frame's commit time.
     public let foldGeneration: UInt32
     /// Monotonic buffer change sequence matching the snapshot that produced this frame.
@@ -523,7 +523,7 @@ public struct GUIScrollPresentation: Sendable, Equatable {
                 overscanStartLine: UInt32, overscanEndLine: UInt32, contentEpoch: UInt32,
                 layoutGeneration: UInt32, scrollSeq: UInt32 = 0, isWrapped: Bool = false,
                 canPanHorizontally: Bool = false, horizontalPanAck: UInt32 = 0, horizontalPanLimit: UInt16 = 0,
-                scrollAck: UInt32 = 0, authoritativeScrollSeq: UInt32 = 0,
+                scrollAck: UInt32 = 0, authoritativeScrollSeq: UInt64 = 0,
                 foldGeneration: UInt32 = 0, bufferSequence: UInt64 = 0) {
         self.windowId = windowId
         self.resetRequired = resetRequired

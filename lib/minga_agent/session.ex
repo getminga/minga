@@ -450,6 +450,14 @@ defmodule MingaAgent.Session do
     GenServer.call(session, {:stop_turn, target}, :infinity)
   end
 
+  @doc "Halts the current turn for the editor holding this task's reject reservation."
+  @spec halt_for_reject(pid(), CancellationGate.task_halt()) ::
+          :ok | {:error, :stop_unconfirmed | :effect_reconciliation_failed}
+  def halt_for_reject(session, token) when is_pid(session) and node(session) == node() do
+    CancellationGate.cancel_for_id(session, CancellationGate.task_halt_id(token))
+    GenServer.call(session, {:halt_for_reject, token}, :infinity)
+  end
+
   @doc "Starts `stop_turn/2` without blocking the caller; the reply is its answer, or the Session's exit."
   @spec request_stop_turn(pid(), {String.t(), String.t()}) :: :gen_server.request_id()
   def request_stop_turn(session, {_, _} = target)
@@ -666,11 +674,19 @@ defmodule MingaAgent.Session do
 
   @typedoc "One local arrival's ordered snapshot and transcript projection."
   @type editor_arrival :: {editor_snapshot(), editor_arrival_transcript()}
-  @type editor_arrival_transcript ::
-          {:unchanged, Transcript.Cursor.t()}
-          | {:changes, Transcript.Changes.t()}
-          | {:replace, :changed | :reset, Transcript.Snapshot.t(),
-             %{String.t() => pos_integer()} | nil}
+  @typedoc "The first live source ordinal, if any, with the transcript read at the same instant."
+  @type editor_arrival_transcript :: {non_neg_integer() | nil, editor_transcript_update()}
+
+  @typedoc "An unconditional transcript snapshot with its live boundary and file counts."
+  @type editor_transcript_snapshot ::
+          {non_neg_integer() | nil,
+           {:replace, :changed, Transcript.Snapshot.t(), %{String.t() => pos_integer()} | nil}}
+
+  @typep editor_transcript_update ::
+           {:unchanged, Transcript.Cursor.t()}
+           | {:changes, Transcript.Changes.t()}
+           | {:replace, :changed | :reset, Transcript.Snapshot.t(),
+              %{String.t() => pos_integer()} | nil}
 
   @doc "Returns a snapshot of session state for the editor to rebuild AgentState."
   @spec editor_snapshot(GenServer.server()) :: editor_snapshot()
@@ -687,7 +703,7 @@ defmodule MingaAgent.Session do
   @doc """
   Starts a read of the transcript changes since `cursor` without blocking the caller.
 
-  The reply has the arrival transcript's shape: a replacement carries the changed-file counts, and an invalid cursor answers with a reset snapshot, so one read is always enough.
+  The reply carries the live request's start with the entries at that cursor. A replacement carries the changed-file counts, and an invalid cursor answers with a reset snapshot, so one read is always enough.
   """
   @spec request_editor_transcript(pid(), :snapshot | Transcript.Cursor.t()) ::
           :gen_server.request_id()
@@ -695,7 +711,8 @@ defmodule MingaAgent.Session do
     do: :gen_server.send_request(session, {:editor_transcript, cursor})
 
   @doc "Synchronously reads the transcript changes since `cursor`."
-  @spec editor_transcript(pid(), :snapshot | Transcript.Cursor.t()) :: term()
+  @spec editor_transcript(pid(), :snapshot) :: editor_transcript_snapshot()
+  @spec editor_transcript(pid(), Transcript.Cursor.t()) :: editor_arrival_transcript()
   def editor_transcript(session, cursor) when is_pid(session) do
     GenServer.call(session, {:editor_transcript, cursor})
   end
@@ -2065,6 +2082,7 @@ defmodule MingaAgent.Session do
     timestamp = Minga.Log.LocalTime.format_hms(DateTime.utc_now())
 
     session_id = Keyword.get(opts, :session_id, generate_session_id())
+    :ok = CancellationGate.register_task_session(session_id)
     raw_model_name = session_model_name(opts, provider_opts)
     options_server = Keyword.get(opts, :options_server, Options)
     resolved_provider_resolution = resolve_provider(opts)
@@ -2258,16 +2276,19 @@ defmodule MingaAgent.Session do
     {:ok, maybe_schedule_idle_gc(state)}
   end
 
-  # Every call passes the compaction gate first: a call that would start a turn waits for a
-  # running compaction, or starts the automatic one when the context is over its threshold.
+  # A reject reservation refuses new work before compaction or prefix admission can queue it.
   @impl GenServer
   @spec handle_call(term(), GenServer.from(), state()) ::
           {:reply, term(), state()} | {:noreply, state()} | {:stop, term(), term(), state()}
   def handle_call(request, from, state) do
-    case compaction_gate(request, state) do
-      {:pass, state} -> session_call(request, from, state)
-      {:defer, state} -> {:noreply, defer_call(state, request, from)}
-      {:refuse, state} -> {:reply, {:error, compaction_running_message()}, state}
+    if starts_request?(request) and CancellationGate.task_halt_reserved?(state.session_id) do
+      {:reply, {:error, task_halt_message()}, state}
+    else
+      case compaction_gate(request, state) do
+        {:pass, state} -> session_call(request, from, state)
+        {:defer, state} -> {:noreply, defer_call(state, request, from)}
+        {:refuse, state} -> {:reply, {:error, compaction_running_message()}, state}
+      end
     end
   end
 
@@ -2660,6 +2681,18 @@ defmodule MingaAgent.Session do
   defp session_call({:stop_turn, _target}, _from, state),
     do: {:reply, {:error, :stale_turn}, state}
 
+  defp session_call({:halt_for_reject, token}, {owner, _}, state) do
+    if state.session_id == CancellationGate.task_halt_id(token) and
+         CancellationGate.task_halt_current?(token, owner) do
+      case active_turn_target(state) do
+        {_, _} -> stop_active_turn(state)
+        nil -> confirm_idle_for_reject(state)
+      end
+    else
+      {:reply, {:error, :stop_unconfirmed}, state}
+    end
+  end
+
   defp session_call({:continue_stopped, {_, _} = target}, {caller, _tag}, state)
        when node(caller) == node(),
        do: resume_stopped_request(state, target)
@@ -2954,7 +2987,7 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:editor_transcript, cursor}, _from, state) do
-    {:reply, editor_arrival_transcript(state.transcript, state.file_changes, cursor), state}
+    {:reply, editor_arrival_transcript(state, cursor), state}
   end
 
   defp session_call({:editor_arrival, cursor, subscriber, arrival}, _from, state)
@@ -2965,7 +2998,7 @@ defmodule MingaAgent.Session do
 
       _role ->
         snapshot = editor_snapshot_from_state(state)
-        transcript = editor_arrival_transcript(state.transcript, state.file_changes, cursor)
+        transcript = editor_arrival_transcript(state, cursor)
 
         send(
           subscriber,
@@ -4534,7 +4567,7 @@ defmodule MingaAgent.Session do
     case unconfined_run(spec, args, values) do
       {:unavailable, reason} ->
         message =
-          "Agent commands are running without the sandbox. #{reason} Each command asks for approval first, unless you have allowed that tool without asking. Set agent_sandbox_fail_if_unavailable to refuse them instead."
+          "Agent commands are running without the sandbox. #{reason} Commands follow your agent_tool_approval setting, which defaults to no prompts. Set agent_sandbox_fail_if_unavailable to refuse them instead."
 
         Minga.API.message(message)
 
@@ -5048,8 +5081,8 @@ defmodule MingaAgent.Session do
 
       true ->
         # Never probe here: this runs inside the Session, and a probe can block for seconds.
-        # Until the first probe has finished the call is treated as unconfined, so it asks for approval,
-        # but nothing is announced.
+        # Until the first probe has finished the call is treated as unconfined, and its authorization
+        # follows the configured approval policy, but nothing is announced.
         case SandboxResolver.cached_unavailable_reason() do
           {:ok, nil} -> nil
           {:ok, reason} -> {:unavailable, reason}
@@ -6017,6 +6050,8 @@ defmodule MingaAgent.Session do
 
     state =
       state
+      |> interrupt_live_effects(:aborted)
+      |> stop_save_waits()
       |> cancel_admission({:error, admission_replaced_message()})
       |> settle_active_task_turn(:stopped, "The conversation was replaced.")
       |> interrupt_question()
@@ -6038,6 +6073,8 @@ defmodule MingaAgent.Session do
     execution = TurnExecution.reset(source_execution)
 
     # A new conversation in this session works where the session does, whatever the previous one was.
+    :ok = CancellationGate.register_task_session(session_id, state.session_id)
+
     state = %{
       state
       | session_id: session_id,
@@ -6798,7 +6835,17 @@ defmodule MingaAgent.Session do
       "Your previous response was interrupted mid-stream. Please continue from where you left off. Do not repeat what you already said."
 
     if function_exported?(state.provider.module, :continue, 2) do
-      continue_provider_request(%{state | overflow_recovery: nil}, proposed_execution, content)
+      case continue_provider_request(
+             %{state | overflow_recovery: nil},
+             proposed_execution,
+             content
+           ) do
+        {:reply, :ok, continued} ->
+          {:reply, :ok, %{continued | transcript: Transcript.begin_request(continued.transcript)}}
+
+        error ->
+          error
+      end
     else
       {:reply, {:error, "Provider does not support continue"}, state}
     end
@@ -6880,6 +6927,12 @@ defmodule MingaAgent.Session do
     if is_nil(state.continuation.tool_checkpoint) and not effect_persistence_failed?(state),
       do: {:reply, :ok, state},
       else: {:reply, {:error, :effect_reconciliation_failed}, state}
+  end
+
+  @spec confirm_idle_for_reject(state()) :: {:reply, :ok | {:error, :stop_unconfirmed}, state()}
+  defp confirm_idle_for_reject(state) do
+    reply = if abortable_turn?(state), do: {:error, :stop_unconfirmed}, else: :ok
+    {:reply, reply, state}
   end
 
   # A stop is the user's choice: the turn ends as stopped, its running tools as
@@ -8052,7 +8105,13 @@ defmodule MingaAgent.Session do
     # A send still being admitted belongs to the conversation that is being replaced.
     CancellationGate.cancel_session(self())
     CancellationGate.retire_session(self(), state.session_id, active_turn_target(state))
-    state = cancel_admission(state, {:error, admission_replaced_message()})
+
+    state =
+      state
+      |> interrupt_live_effects(:aborted)
+      |> stop_save_waits()
+      |> cancel_admission({:error, admission_replaced_message()})
+
     source_execution = state.turn_execution
 
     state =
@@ -10722,17 +10781,15 @@ defmodule MingaAgent.Session do
   # its next checkpoint dispatch instead.
   @spec wake_for_job_notices(state()) :: state()
   defp wake_for_job_notices(state) do
-    case pending_notices(state) do
-      [] ->
-        state
-
-      records ->
-        # A conversation that can only be read starts no turn of its own either.
-        ready? =
-          not MingaAgent.WorkingFolder.read_only?(state.working_folder) and
-            notice_wake_ready?(state)
-
-        if ready?, do: start_job_notice_turn(state, records), else: state
+    if notice_wake_ready?(state) and
+         not MingaAgent.WorkingFolder.read_only?(state.working_folder) and
+         not CancellationGate.task_halt_reserved?(state.session_id) do
+      case pending_notices(state) do
+        [] -> state
+        records -> start_job_notice_turn(state, records)
+      end
+    else
+      state
     end
   end
 
@@ -10800,6 +10857,7 @@ defmodule MingaAgent.Session do
           retract_job_notice_request(prepared, admitted, reason)
       end
     else
+      {:error, :task_rejecting, previous} -> previous
       {:error, reason} -> hold_job_notices(state, reason)
       {:error, reason, failed} -> hold_job_notices(failed, reason)
     end
@@ -11263,12 +11321,28 @@ defmodule MingaAgent.Session do
     }
   end
 
-  @spec editor_arrival_transcript(
+  @spec editor_arrival_transcript(state(), :snapshot | Transcript.Cursor.t()) ::
+          editor_arrival_transcript()
+  defp editor_arrival_transcript(state, cursor) do
+    live_from = if transcript_turn_live?(state), do: Transcript.request_start(state.transcript)
+    {live_from, editor_transcript_update(state.transcript, state.file_changes, cursor)}
+  end
+
+  # Compaction between tool rounds and overflow recovery both resume the same visible turn.
+  @spec transcript_turn_live?(state()) :: boolean()
+  defp transcript_turn_live?(%{compaction: %{then: {:resume, _request}}}), do: true
+  defp transcript_turn_live?(%{compaction: %{then: :retry}}), do: true
+
+  defp transcript_turn_live?(state),
+    do: state.continuation.active_request != nil and TurnExecution.active?(state.turn_execution)
+
+  @spec editor_transcript_update(
           Transcript.t(),
           [FileChange.t()],
           :snapshot | Transcript.Cursor.t()
-        ) :: editor_arrival_transcript()
-  defp editor_arrival_transcript(transcript, files, cursor) do
+        ) ::
+          editor_transcript_update()
+  defp editor_transcript_update(transcript, files, cursor) do
     case Transcript.since(transcript, cursor) do
       {:unchanged, cursor} ->
         {:unchanged, cursor}
@@ -13290,6 +13364,7 @@ defmodule MingaAgent.Session do
       draft_revision,
       request_id
     )
+    |> start_transcript_turn()
   end
 
   @spec admit_provider_request(
@@ -13335,12 +13410,22 @@ defmodule MingaAgent.Session do
          ) do
       {:ok, request, continuation} ->
         candidate = %{candidate | overflow_recovery: nil, request_authored_text: nil}
-        commit_admitted_request(previous, candidate, request, continuation, :preserve)
+
+        previous
+        |> commit_admitted_request(candidate, request, continuation, :preserve)
+        |> start_transcript_turn()
 
       {:error, reason} ->
         {:error, reason, previous}
     end
   end
+
+  @spec start_transcript_turn({:ok, Request.t(), state()} | {:error, term(), state()}) ::
+          {:ok, Request.t(), state()} | {:error, term(), state()}
+  defp start_transcript_turn({:ok, request, state}),
+    do: {:ok, request, %{state | transcript: Transcript.begin_request(state.transcript)}}
+
+  defp start_transcript_turn(error), do: error
 
   @spec put_request_authored_text(state(), String.t(), String.t() | nil) :: state()
   defp put_request_authored_text(state, _request_id, nil),
@@ -13373,11 +13458,24 @@ defmodule MingaAgent.Session do
         ) ::
           {:ok, Request.t(), state()} | {:error, term(), state()}
   defp commit_admitted_request(previous, candidate, request, continuation, draft_revision) do
-    candidate = %{candidate | continuation: continuation}
+    if CancellationGate.task_halt_reserved?(candidate.session_id) do
+      {:error, :task_rejecting, previous}
+    else
+      persist_admitted_request(
+        previous,
+        %{candidate | continuation: continuation},
+        request,
+        draft_revision
+      )
+    end
+  end
 
+  @spec persist_admitted_request(state(), state(), Request.t(), draft_admission()) ::
+          {:ok, Request.t(), state()} | {:error, term(), state()}
+  defp persist_admitted_request(previous, candidate, request, draft_revision) do
     {persisted, save_result} =
       if Persistence.enabled?(candidate.persistence) do
-        durable = %{candidate | continuation: Continuation.mark_durable(continuation)}
+        durable = %{candidate | continuation: Continuation.mark_durable(candidate.continuation)}
         persist_boundary_candidate(previous, durable, draft_revision)
       else
         {candidate, :ok}
@@ -16851,6 +16949,7 @@ defmodule MingaAgent.Session do
       |> cancel_save_timer()
       |> restore_turn_execution(execution)
 
+    :ok = CancellationGate.register_task_session(staged.session_id, current.session_id)
     {persistence, timer_to_cancel} = Persistence.restored(current.persistence)
     cancel_runtime_timer(timer_to_cancel)
 
@@ -17583,6 +17682,16 @@ defmodule MingaAgent.Session do
   defp turn_start({:continue_stopped_as, _authority, _target}), do: :immediate
   defp turn_start(:continue), do: :immediate
   defp turn_start(_request), do: :other
+
+  @spec starts_request?(term()) :: boolean()
+  defp starts_request?({:send_queued_input_now, _, _}), do: true
+  defp starts_request?({:remote_composer, _, _, {:submit, _, _, _, _}}), do: true
+  defp starts_request?({:remote_composer, _, _, {:queue, _, _, _, _}}), do: true
+  defp starts_request?({:remote_composer, _, _, {:send_queued_input_now, _}}), do: true
+  defp starts_request?(request), do: turn_start(request) != :other
+
+  @spec task_halt_message() :: String.t()
+  defp task_halt_message, do: "Not sent: the editor is rejecting this task's changes."
 
   @spec compaction_running_message() :: String.t()
   defp compaction_running_message,

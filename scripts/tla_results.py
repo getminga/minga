@@ -6,7 +6,7 @@ A TLC result depends only on a model's own files under specs/<protocol>/, on scr
     scripts/tla_results.py select --models "all" | "<protocol> ..." --results DIR [--github-output FILE]
         Prints each model it reuses with the run that proved it, and writes `run=<protocols to check>` (space-separated, maybe empty) to FILE.
     scripts/tla_results.py record --protocol NAME --log FILE --results DIR
-        Writes NAME's record from a `scripts/tlc --models NAME` log in which every config of the model passed.
+        Writes NAME's record from a `scripts/tlc --quick --models NAME` log in which every config that run checks passed.
 
 The cache only suggests which run proved a model; nothing in a record is believed on its word. A record is reused only when the GitHub API says its run is a ci.yml run of this repository on main (a push or the nightly) for the commit the record names, and that run's "TLA+ models" job succeeded, and the model's fingerprint at that commit, computed from git, equals the fingerprint now. A forged or stale record can therefore only claim something true. Anything that fails a check means the model runs.
 """
@@ -87,14 +87,14 @@ def fingerprint(root, protocol, rev="HEAD"):
 
 
 def expected_configs(root, protocol, rev="HEAD"):
-    """The configs scripts/tlc checks for a model: the main <Name>.cfg and every checks/, bugs/ and findings/ config."""
+    """The configs `scripts/tlc --quick` checks for a model: the main <Name>.cfg and every bugs/ and findings/ config. The checks/ slices run nightly instead."""
     prefix = f"specs/{protocol}/"
     names = [path[len(prefix):] for path in tree(root, rev, [prefix.rstrip("/")])]
     top = set(names)
     mains = sorted(name for name in names if "/" not in name and name.endswith(".cfg") and name[:-4] + ".tla" in top)
     if not mains:
         raise ValueError(f"specs/{protocol} has no <Name>.tla with a matching <Name>.cfg")
-    nested = [name for name in names if re.fullmatch(r"(checks|bugs|findings)/[^/]+\.cfg", name)]
+    nested = [name for name in names if re.fullmatch(r"(bugs|findings)/[^/]+\.cfg", name)]
     return sorted([mains[0], *nested])
 
 

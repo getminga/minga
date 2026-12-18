@@ -136,6 +136,8 @@ defmodule Minga.Test.Storyboard.Session do
   `:diagnostics` publishes diagnostic records as `{relative_path, [diagnostic]}` pairs, for the start file and any other project file. `{:connected_empty, server_name}` attaches an isolated checker to the current file and publishes an explicit empty report. `:hover_source` supplies an isolated language-server hover response for the same file. The scenario still drives the editor's real input and render paths.
   `:lsp_replies` supplies method-keyed language-server replies for the open start file. The isolated client receives the real request (including the synchronized document context for code actions) before returning its reply.
 
+  `:extensions` declares the scenario config's extensions, in config order, as `{name, source}` pairs (`{:module, module}`, `:hex` or `{:git, url}`), in a private registry the editor lists them from. `:extension_installs` (`pending: names, script: reports`) starts a real `Minga.Extension.BackgroundInstall` for the pending ones, whose runner sends the scripted reports (`{:stage, names, stage}`, `{:output, names, text}`, `{:done, name, result}`) and then holds, so the scene keeps its stages.
+
   `:recovery_problem` supplies a config failure, a failed config reload or a language server exit to the private editor before input. The focused live checks exercise the external loader and server separately.
 
   `:modeline_context` opens a companion file, tracks the start file against its real saved content with an isolated Git backend, and sends a checklist event to the attached fixture conversation.
@@ -237,6 +239,7 @@ defmodule Minga.Test.Storyboard.Session do
 
     {option_opts, option_children} = fixture_options(opts)
     {command_opts, command_children} = git_command_registry(Keyword.get(opts, :git_status))
+    {extension_opts, extension_children} = extension_registry(Keyword.get(opts, :extensions))
 
     {project_opts, project_children} =
       if private_edit? or opts[:home_fixture] == true or opts[:project_inventory] == true do
@@ -275,7 +278,7 @@ defmodule Minga.Test.Storyboard.Session do
             :editing_model,
             :keymap_server
           ]) ++
-          option_opts ++ project_opts ++ command_opts
+          option_opts ++ project_opts ++ command_opts ++ extension_opts
       )
 
     relay = start_relay(ctx, parser)
@@ -314,7 +317,9 @@ defmodule Minga.Test.Storyboard.Session do
       peek_parent: peek_parent,
       staged: staged,
       children: [
-        relay | option_children ++ project_children ++ conversation_children ++ command_children
+        relay
+        | option_children ++
+            project_children ++ conversation_children ++ command_children ++ extension_children
       ]
     }
 
@@ -343,6 +348,7 @@ defmodule Minga.Test.Storyboard.Session do
     |> seed_hover_source(Keyword.get(opts, :hover_source))
     |> seed_lsp_replies(Keyword.get(opts, :lsp_replies))
     |> seed_recovery_problem(Keyword.get(opts, :recovery_problem))
+    |> seed_extension_installs(Keyword.get(opts, :extension_installs, []))
     |> seed_file_picker(project_opts[:project_server], inventory)
     |> await_project_inventory(project_opts[:project_server], opts[:project_inventory])
     |> seed_log_messages(Keyword.get(opts, :log_messages, []))
@@ -1979,6 +1985,10 @@ defmodule Minga.Test.Storyboard.Session do
     ^source = EditorCase.editor_state(ctx).last_conversation
     goal = conversation[:prompt]
 
+    # This scenario asserts approval-card behavior, so opt into the beta explicitly.
+    options_server = EditorCase.editor_state(ctx).interaction.options_server
+    {:ok, _} = Minga.Config.Options.set(options_server, :agent_tool_approval, :destructive)
+
     Call.replace_state(ctx.editor, fn state ->
       {next, _row, _conversation} =
         TaskWorkflow.admit(state, goal, model: UIState.model_selection(state.workspace.agent_ui))
@@ -2213,6 +2223,87 @@ defmodule Minga.Test.Storyboard.Session do
     end
 
     {[command_registry: registry], [registry]}
+  end
+
+  # The extensions a scenario's config declares, in config order, in a private registry the editor lists them from.
+  @spec extension_registry([{atom(), term()}] | nil) :: {keyword(), [atom()]}
+  defp extension_registry(nil), do: {[], []}
+
+  defp extension_registry(declarations) do
+    registry = Module.concat(__MODULE__, "Extensions#{System.unique_integer([:positive])}")
+    ExUnit.Callbacks.start_supervised!({Minga.Extension.Registry, name: registry}, id: registry)
+
+    for {name, source} <- declarations do
+      :ok =
+        case source do
+          {:module, module} ->
+            Minga.Extension.Registry.register_module(registry, name, module, [])
+
+          :hex ->
+            Minga.Extension.Registry.register_hex(registry, name, Atom.to_string(name), [])
+
+          {:git, url} ->
+            Minga.Extension.Registry.register_git(registry, name, url, [])
+        end
+    end
+
+    installer = Module.concat(registry, Installer)
+    {[extension_registry: registry, extension_installer: installer], [registry]}
+  end
+
+  # A real background installer for the scenario's extensions, with a runner that reports the scripted steps and then holds, so the scene keeps its stages.
+  @spec seed_extension_installs(t(), keyword()) :: t()
+  defp seed_extension_installs(session, []), do: session
+
+  defp seed_extension_installs(%__MODULE__{ctx: ctx} = session, installs) do
+    state = EditorCase.editor_state(ctx)
+    installer = state.extension_surfaces.extension_installer
+    tasks = Module.concat(installer, Tasks)
+    script = Keyword.get(installs, :script, [])
+
+    ExUnit.Callbacks.start_supervised!({Task.Supervisor, name: tasks}, id: tasks)
+
+    caller = self()
+
+    # Only the first batch follows the script; a retry's batch just holds, so the scene shows it installing.
+    first_batch = :counters.new(1, [])
+
+    runner = fn _batch, report ->
+      :counters.add(first_batch, 1, 1)
+
+      if :counters.get(first_batch, 1) == 1 do
+        Enum.each(script, report)
+        send(caller, {:storyboard_installs_scripted, installer})
+      end
+
+      receive do
+        :storyboard_never -> :ok
+      end
+    end
+
+    ExUnit.Callbacks.start_supervised!(
+      {Minga.Extension.BackgroundInstall,
+       name: installer,
+       pending: Keyword.fetch!(installs, :pending),
+       registry: state.extension_surfaces.extension_registry,
+       tasks: tasks,
+       events_registry: ctx.events_registry,
+       runner: runner,
+       clock: fn -> 0 end},
+      id: installer
+    )
+
+    # The script's reports reach the installer before the runner says it is done, so the installer's answer
+    # follows every resulting event, and the editor's answer follows its handling of them.
+    receive do
+      {:storyboard_installs_scripted, ^installer} -> :ok
+    after
+      5_000 -> raise "the scripted background install did not run"
+    end
+
+    _jobs = Minga.Extension.BackgroundInstall.jobs(installer)
+    _state = EditorCase.editor_state(ctx)
+    %{session | children: [installer, tasks | session.children]}
   end
 
   # Git Status comes from an extension (GitExtended), so a scenario installs the core panel with the repository facts it needs.

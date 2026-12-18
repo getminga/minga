@@ -147,6 +147,56 @@ defmodule Minga.Frontend.Adapter.GUI.OutputDrawerEncoderTest do
     assert command == packet(changed, 1, [%{row | has_source: 0}])
   end
 
+  test "the hidden drawer sends offer and stream 0 with no rows and no scroll position" do
+    {command, _cache} = OutputDrawerEncoder.encode(View.hidden(), Caches.new())
+
+    payload =
+      %{
+        offer: 0,
+        stream_instance: 0,
+        focused: 0,
+        title: "",
+        level_mask: 0,
+        subsystem_mask: 0,
+        query: "",
+        selected_id: 0,
+        follow: 0,
+        height_percent: 40,
+        replace_rows: 1,
+        first_retained_id: 0,
+        anchor_id: 0,
+        resume_generation: 0,
+        scroll_sequence: 0,
+        level_label: "",
+        subsystem_label: "",
+        filters_changed: 0,
+        rows: []
+      }
+      |> Encode.encode_gui_output_drawer()
+      |> IO.iodata_to_binary()
+
+    assert command == <<Opcodes.gui_output_drawer(), byte_size(payload)::32, payload::binary>>
+  end
+
+  test "a source affordance and the scroll position travel without the source path" do
+    store =
+      MessageStore.append(
+        MessageStore.new(),
+        "Save failed",
+        :warning,
+        :editor,
+        "/private/a.ex",
+        ~U[2026-01-01 01:01:01Z]
+      )
+
+    view = 1 |> OutputDrawer.open(:warnings, 30, store) |> OutputDrawer.view(store, true)
+    {command, _cache} = OutputDrawerEncoder.encode(view, Caches.new())
+    [row] = View.rows_since(view, 0)
+    assert row.has_source
+    assert command == packet(view, 1, [%{row | has_source: 1}])
+    refute command =~ "/private/a.ex"
+  end
+
   defp packet(view, replace, rows) do
     payload =
       %{

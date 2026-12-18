@@ -398,6 +398,23 @@ exits = [
 notes = "The same editing facts stay present, but a persistent checker failure replaces the diagnostic counts."
 
 [[scenario]]
+id = "edit.modeline.extensions_installing"
+journey = "edit"
+title = "Editing while extensions install in the background"
+surfaces = ["title_bar", "editor", "modeline"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Batch12_edit_extensions_installing.dc.html" }
+home = true
+reached_by = "the first launch after you add or update an extension that is not installed yet"
+exits = [
+  { key = "SPC h e l", click = "modeline Installing segment", to = "settings.extensions.installing" },
+]
+notes = "The modeline's right cluster leads with Installing N extensions (compact: Installing N), with the extension icon in the muted chrome colour and no animation. It counts installs that are waiting or running, not failed ones, and goes away when the last one finishes. A finished install adds one Info line to *Messages* and nothing else. Launches where everything is installed show no chip and load extensions before the first frame."
+
+[[scenario]]
 id = "edit.plain"
 journey = "edit"
 title = "Editing a file, nothing else happening"
@@ -1548,7 +1565,7 @@ exits = [
   { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
 ]
-notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder or a source filetype and position. The working fixture retains an Insert-mode draft and a queued follow-up beside its source. Beside the file, both panes carry a one-row label of the same height on a soft fill, the focused one tinted, and the conversation's label names Minga and its goal; the modeline names its state, and its Minga segment opens or closes this exact conversation. Each message and reply sits in its own box with a coloured leading edge, with more space between exchanges than within one. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height. Compact terminal captures keep turn labels readable and fit whole key hints in the existing composer frame; Help explains the remaining keys."
+notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder or a source filetype and position. The working fixture retains an Insert-mode draft and a queued follow-up beside its source. Adjacent finished reads and searches stay on their own rows while the next step runs. Beside the file, both panes carry a one-row label of the same height on a soft fill, the focused one tinted, and the conversation's label names Minga and its goal; the modeline names its state, and its Minga segment opens or closes this exact conversation. Each message and reply sits in its own box with a coloured leading edge, with more space between exchanges than within one. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height. Compact terminal captures keep turn labels readable and fit whole key hints in the existing composer frame; Help explains the remaining keys."
 
 [[scenario]]
 id = "minga.composer.image.draft"
@@ -2297,7 +2314,7 @@ exits = [
   { key = "esc SPC a v", click = "close split", to = "edit.plain" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
 ]
-notes = "The stopped fixture stops a local turn with two completed steps and an interrupted find, keeps its queued follow-up and draft in Normal mode, and leaves source review attribution intact. The header and modeline read Stopped and the modeline names the retained queue count; known project review counts are labelled as project counts, not claimed as this turn's edits. Continue resumes the exact turn and no Stop action is advertised. The compact composer names Continue and shows its applicable key when it fits. Earlier notice text and tool steps remain reachable by scrolling the transcript."
+notes = "The stopped fixture stops a local turn with a read, a search, an edit and an interrupted find. The finished read and search share a row after the stop. The fixture keeps its queued follow-up and draft in Normal mode and leaves source review attribution intact. The header and modeline read Stopped and the modeline names the retained queue count; known project review counts are labelled as project counts, not claimed as this turn's edits. Continue resumes the exact turn and no Stop action is advertised. The compact composer names Continue and shows its applicable key when it fits. Earlier notice text and tool steps remain reachable by scrolling the transcript."
 
 [[scenario]]
 id = "minga.conversation.model_change"
@@ -3051,13 +3068,69 @@ journey = "settings"
 title = "SPC h e l: extensions"
 surfaces = ["extension_panel"]
 states = []
-frontends = ["macos", "tui"]
-status = "existing-only"
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Batch12_settings_extensions_installing.dc.html" }
 list = true
 empty_state = "settings.extensions.none"
+transient = true
 exits = [
-  { key = "q", click = "close", to = "edit.plain" },
+  { key = "↩ on an installed row", click = "the row", to = "settings.extensions", note = "shows the extension's version, status and source in the echo line, as today" },
+  { key = "esc", click = "click outside", to = "edit.plain" },
 ]
+notes = "Every configured extension in config order: the name and its version; a healthy one has no mark and no row shows the source. The installing rows are settings.extensions.installing on the same board."
+
+[[scenario]]
+id = "settings.extensions.installing"
+journey = "settings"
+title = "SPC h e l while extensions install: each row shows its live stage"
+surfaces = ["extension_panel", "modeline"]
+states = ["waiting", "done", "failed"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Batch12_settings_extensions_installing.dc.html" }
+transient = true
+exits = [
+  { key = "↩ on an installing, ready or failed row", click = "the row", to = "settings.extensions.install_output" },
+  { key = "⌃. on a failed row, then r", click = "right-click a failed row › Retry install", to = "settings.extensions.installing", note = "re-runs only that extension's install; its row goes back to Resolving" },
+  { key = "esc", click = "click outside", to = "edit.modeline.extensions_installing" },
+]
+notes = "Each row is the name and its stage: Waiting (hollow dot), Resolving, Downloading and Compiling (the orbit in the waiting colour, static under Reduce Motion; a thin progress bar while the installer reports a count), Ready (done dot: commands, keys and panels are loaded) and Failed (failed diamond, the word in the failed colour; the reason is in the card and the output). Rows keep config order and update in place by identity while the list is open, so the selection never moves. The header counts installing and failed extensions in words when non-zero."
+
+[[scenario]]
+id = "settings.extensions.install_output"
+journey = "settings"
+title = "Show output: the installer's output for one extension"
+surfaces = ["buffer:install_output", "modeline"]
+states = ["failed"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Batch12_errors_extension_install_failed.dc.html" }
+exits = [
+  { key = "q", click = "q close in the drawer header", to = "edit.plain" },
+  { key = "r", click = "r retry in the drawer header", to = "settings.extensions.install_output", note = "failed installs only; the drawer clears and follows the new run" },
+]
+notes = "One extension's installer output in a bottom drawer: Mix's own resolve, fetch and compile lines. Live while the install runs; after a failure the failing line is tinted and the cursor starts on it. `y` copies the selected line and there is no search."
+
+[[scenario]]
+id = "settings.extensions.install_output_with_card"
+journey = "settings"
+title = "Show output while another failed install's card is still open"
+surfaces = ["buffer:install_output", "notifications", "modeline"]
+states = ["failed"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Batch12_errors_extension_install_failed.dc.html" }
+reached_by = "two extensions fail to install, and Show output on the newest card"
+exits = [
+  { key = "q", click = "q close in the drawer footer", to = "errors.extension_install_failed" },
+  { key = "SPC ! o", click = "Show output on the card", to = "settings.extensions.install_output", note = "the drawer switches to that extension's output and the card closes" },
+]
+notes = "The error card stands above the open drawer, never over it, so the drawer's footer with r retry and q close stays visible and clickable, and so do the card's own Retry and Show output."
 
 [[scenario]]
 id = "settings.extensions.none"
@@ -3144,7 +3217,7 @@ exits = [
   { key = "SPC b m", click = "the card, or its Messages action", to = "files.messages", note = "opens on that error's row; the card closes" },
   { key = "esc", click = "✕ (x in the TUI)", to = "edit.plain", note = "Normal mode only; esc dismisses the newest card" },
 ]
-notes = "A circled X identifies the error without relying on colour and is separate from the plain X that dismisses the card. Every card names its next action (flow invariant 4) and ends with Messages. It has no timer, never takes focus or bare keys, and retires itself when the problem is fixed. The same failure updates its card (×N, now). macOS shows three cards and the TUI one; the rest fold into +N more. Confirmations and empty answers stay in the echo line."
+notes = "A circled X identifies the error without relying on colour and is separate from the plain X that dismisses the card. Every card names its next action (flow invariant 4) and ends with Messages. It has no timer, never takes focus or bare keys, and retires itself when the problem is fixed. The same failure updates its card (×N, now). macOS and GTK show three cards and the TUI one; the rest fold into +N more. Confirmations and empty answers stay in the echo line."
 
 [[scenario]]
 id = "errors.protocol_error"
@@ -3236,6 +3309,26 @@ exits = [
   { key = "esc", click = "dismiss", to = "edit.plain", note = "Normal mode only" },
 ]
 notes = "Minga opens with defaults. The notice names file:line and the error; the existing Open config action visits the exact line inside Minga, not through an external hyperlink. The modeline segment \"config: defaults\" stays until the config loads and is never dropped."
+
+[[scenario]]
+id = "errors.extension_install_failed"
+journey = "errors"
+title = "An extension failed to install in the background"
+surfaces = ["notifications", "modeline"]
+states = ["failed"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Batch12_errors_extension_install_failed.dc.html" }
+reached_by = "an extension's background install fails"
+transient = true
+exits = [
+  { key = "SPC ! r", click = "Retry", to = "edit.modeline.extensions_installing", note = "re-runs only that extension's install; the card closes and the chip counts it again" },
+  { key = "SPC ! o", click = "Show output", to = "settings.extensions.install_output" },
+  { key = "SPC b m", click = "the card", to = "files.messages", note = "opens on that error's row; the card closes" },
+  { key = "esc", click = "✕ (x in the TUI)", to = "edit.plain", note = "Normal mode only; esc dismisses the newest card" },
+]
+notes = "The error card from errors.notice with the title naming the extension, one line of reason, and Retry and Show output; clicking the card opens *Messages* on its row. SPC ! and the letter on a button act on the newest card; a click acts on its own card. A successful retry retires the card and the echo line says the extension installed; another failure brings the card back with ×2. No persistent modeline segment: the Failed row in SPC h e l and the Error line in *Messages* keep the record."
 
 [[scenario]]
 id = "code.hover.focused"

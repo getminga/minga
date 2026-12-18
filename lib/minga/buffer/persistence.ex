@@ -6,6 +6,7 @@ defmodule Minga.Buffer.Persistence do
   """
 
   alias Minga.Buffer.Persistence.Backing
+  alias Minga.Buffer.Persistence.DestinationCommit
   alias Minga.Buffer.Persistence.LocalWriter
   alias Minga.Buffer.Persistence.SystemFileSystem
   alias Minga.Buffer.SaveState
@@ -193,22 +194,46 @@ defmodule Minga.Buffer.Persistence do
   defp write_modes(:exclusive_create), do: [:exclusive]
 
   @doc "Deletes the file at `file_path` through the buffer's storage backend. A symlink is removed, not its target."
-  @spec delete_content(BufState.t(), String.t()) :: :ok | {:error, term()}
+  @spec delete_content(BufState.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def delete_content(
         %BufState{storage: :local, local_persistence: %LocalPersistence{} = config},
-        file_path
+        file_path,
+        opts
       ) do
     case config do
-      %LocalPersistence{file_system: nil} -> SystemFileSystem.remove(file_path, [])
-      %LocalPersistence{file_system: fs, file_system_options: opts} -> fs.remove(file_path, opts)
+      %LocalPersistence{file_system: nil} ->
+        delete_local(SystemFileSystem, file_path, [], opts)
+
+      %LocalPersistence{file_system: fs, file_system_options: fs_opts} ->
+        delete_local(fs, file_path, fs_opts, opts)
     end
   end
 
-  def delete_content(%BufState{storage: {:remote, node, _base_path}}, file_path) do
+  def delete_content(%BufState{storage: {:remote, node, _base_path}}, file_path, opts) do
+    with :ok <- LocalWriter.check_commit(file_path, opts), do: delete_remote(node, file_path)
+  end
+
+  @spec delete_remote(node(), String.t()) :: :ok | {:error, term()}
+  defp delete_remote(node, file_path) do
     :erpc.call(node, File, :rm, [file_path], 10_000)
   catch
     :exit, reason -> remote_unavailable(reason)
     :error, {:erpc, _reason} = reason -> remote_unavailable(reason)
+  end
+
+  @spec delete_local(module(), String.t(), keyword(), keyword()) :: :ok | {:error, term()}
+  defp delete_local(fs, path, fs_opts, opts) do
+    case Keyword.get(opts, :file_commit) do
+      nil ->
+        with :ok <- LocalWriter.check_commit(path, opts), do: fs.remove(path, fs_opts)
+
+      claim ->
+        DestinationCommit.run(
+          claim,
+          fn -> LocalWriter.check_commit(path, opts) end,
+          fn -> fs.remove(path, fs_opts) end
+        )
+    end
   end
 
   @doc "Returns `{mtime, size}` for a file, or `{nil, nil}` when metadata cannot be read."

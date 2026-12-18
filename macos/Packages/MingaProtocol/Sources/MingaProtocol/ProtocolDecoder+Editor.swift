@@ -1385,7 +1385,7 @@ private func decodeGutterEntries(data: Data, start: Int, end: Int, strict: Bool)
 }
 
 private func decodeScrollPresentation(data: Data, start: Int, end: Int) throws -> GUIScrollPresentation {
-    guard start + 65 == end else { throw ProtocolDecodeError.malformed }
+    guard start + 69 == end else { throw ProtocolDecodeError.malformed }
 
     return GUIScrollPresentation(
         windowId: try readU16(data, start),
@@ -1405,9 +1405,9 @@ private func decodeScrollPresentation(data: Data, start: Int, end: Int) throws -
         horizontalPanAck: try readU32(data, start + 39),
         horizontalPanLimit: try readU16(data, start + 43),
         scrollAck: try readU32(data, start + 45),
-        authoritativeScrollSeq: try readU32(data, start + 49),
-        foldGeneration: try readU32(data, start + 53),
-        bufferSequence: try readU64(data, start + 57)
+        authoritativeScrollSeq: try readU64(data, start + 49),
+        foldGeneration: try readU32(data, start + 57),
+        bufferSequence: try readU64(data, start + 61)
     )
 }
 

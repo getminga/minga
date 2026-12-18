@@ -111,6 +111,14 @@ nonisolated public enum FrontendActionComposition {
         }
     }
 
+    public static func outbound(_ action: InstallOutputDrawerView.Action) -> OutboundAction {
+        switch action {
+        case .close(let offer): .installOutputDrawerAction(offer: offer, kind: 0, line: 0)
+        case .retry(let offer): .installOutputDrawerAction(offer: offer, kind: 1, line: 0)
+        case .select(let offer, let line): .installOutputDrawerAction(offer: offer, kind: 2, line: line)
+        }
+    }
+
     public static func outbound(_ action: QuickfixDrawerView.Action) -> OutboundAction {
         switch action {
         case .close(let offer): .quickfixDrawerAction(offer: offer, kind: 0, row: 0)

@@ -450,7 +450,7 @@ public enum Wire {
         }
     }
 
-    /// One committed Diagnostics update. Metadata-only updates retain rows from the same offer.
+    /// The committed Diagnostics drawer with the rows of its offer, as the shared Rust core holds it.
     public struct DiagnosticsDrawer: Equatable, Sendable {
         public let offer: UInt64
         public let focused: Bool
@@ -458,13 +458,11 @@ public enum Wire {
         public let title: String
         public let hints: [TasksDrawer.Hint]
         public let empty: EmptyList?
-        public let replaceRows: Bool
-        public var rows: [DiagnosticDrawerRow]
+        public let rows: [DiagnosticDrawerRow]
 
-        /// Builds the decoded update without applying it to a frontend's resident rows.
         public init(
             offer: UInt64, focused: Bool, selectedID: UInt64, title: String,
-            hints: [TasksDrawer.Hint], empty: EmptyList?, replaceRows: Bool, rows: [DiagnosticDrawerRow]
+            hints: [TasksDrawer.Hint], empty: EmptyList?, rows: [DiagnosticDrawerRow]
         ) {
             self.offer = offer
             self.focused = focused
@@ -472,14 +470,12 @@ public enum Wire {
             self.title = title
             self.hints = hints
             self.empty = empty
-            self.replaceRows = replaceRows
             self.rows = rows
         }
 
         /// A cleared Diagnostics drawer that retains no rows.
         public static let hidden = DiagnosticsDrawer(
-            offer: 0, focused: false, selectedID: 0, title: "", hints: [], empty: nil,
-            replaceRows: true, rows: []
+            offer: 0, focused: false, selectedID: 0, title: "", hints: [], empty: nil, rows: []
         )
     }
 
@@ -496,7 +492,7 @@ public enum Wire {
         }
     }
 
-    /// One committed quickfix drawer update. Metadata-only updates retain rows from the same offer.
+    /// The committed quickfix drawer with the rows of its offer, as the shared Rust core holds it.
     public struct QuickfixDrawer: Equatable, Sendable {
         public let offer: UInt64
         public let focused: Bool
@@ -504,13 +500,11 @@ public enum Wire {
         public let currentID: UInt32
         public let title: String
         public let hints: [TasksDrawer.Hint]
-        public let replaceRows: Bool
-        public var rows: [QuickfixDrawerRow]
+        public let rows: [QuickfixDrawerRow]
 
-        /// Builds the decoded update without applying it to a frontend's resident rows.
         public init(
             offer: UInt64, focused: Bool, selectedID: UInt32, currentID: UInt32, title: String,
-            hints: [TasksDrawer.Hint], replaceRows: Bool, rows: [QuickfixDrawerRow]
+            hints: [TasksDrawer.Hint], rows: [QuickfixDrawerRow]
         ) {
             self.offer = offer
             self.focused = focused
@@ -518,15 +512,94 @@ public enum Wire {
             self.currentID = currentID
             self.title = title
             self.hints = hints
-            self.replaceRows = replaceRows
             self.rows = rows
         }
 
         /// A hidden quickfix drawer that retains no rows.
         public static let hidden = QuickfixDrawer(
-            offer: 0, focused: false, selectedID: 0, currentID: 0, title: "", hints: [],
-            replaceRows: true, rows: []
+            offer: 0, focused: false, selectedID: 0, currentID: 0, title: "", hints: [], rows: []
         )
+    }
+
+    /// One line of an extension's install output. Its id is its line number in the run, starting at 1.
+    public struct InstallOutputLine: Identifiable, Equatable, Sendable {
+        public let id: UInt32
+        public let text: String
+
+        public init(id: UInt32, text: String) {
+            self.id = id
+            self.text = text
+        }
+    }
+
+    /// One committed Show output drawer update (`gui_install_output_drawer`, docs/GUI_PROTOCOL.md 0xBA). The offer names
+    /// one run of one install, so a retry is a new offer. With `replaceLines` the lines are every line the BEAM retains;
+    /// without it the frontend drops its lines below `firstRetainedID` and appends `lines`.
+    public struct InstallOutputDrawer: Equatable, Sendable {
+        /// The install's stage (`install_stage`).
+        public enum Stage: UInt8, Sendable { case waiting = 0, resolving, downloading, compiling, ready, failed }
+
+        /// A footer hint and the action a click on it sends.
+        public struct Hint: Equatable, Sendable {
+            public enum Action: UInt8, Sendable { case close = 0, retry = 1 }
+
+            public let action: Action
+            public let key: String
+            public let label: String
+
+            public init(action: Action, key: String, label: String) {
+                self.action = action
+                self.key = key
+                self.label = label
+            }
+        }
+
+        public let offer: UInt64
+        public let focused: Bool
+        public let name: String
+        public let stage: Stage
+        public let stageLabel: String
+        public let caption: String
+        public let hints: [Hint]
+        public let follow: Bool
+        public let selectedID: UInt32
+        public let markedID: UInt32
+        public let replaceLines: Bool
+        public let firstRetainedID: UInt32
+        public let lines: [InstallOutputLine]
+
+        public init(
+            offer: UInt64, focused: Bool, name: String, stage: Stage, stageLabel: String,
+            caption: String, hints: [Hint], follow: Bool, selectedID: UInt32, markedID: UInt32, replaceLines: Bool,
+            firstRetainedID: UInt32, lines: [InstallOutputLine]
+        ) {
+            self.offer = offer
+            self.focused = focused
+            self.name = name
+            self.stage = stage
+            self.stageLabel = stageLabel
+            self.caption = caption
+            self.hints = hints
+            self.follow = follow
+            self.selectedID = selectedID
+            self.markedID = markedID
+            self.replaceLines = replaceLines
+            self.firstRetainedID = firstRetainedID
+            self.lines = lines
+        }
+
+        /// The hidden drawer: offer 0, `replaceLines`, every other field empty.
+        public static let hidden = InstallOutputDrawer(
+            offer: 0, focused: false, name: "", stage: .waiting, stageLabel: "", caption: "", hints: [],
+            follow: false, selectedID: 0, markedID: 0, replaceLines: true, firstRetainedID: 0, lines: []
+        )
+
+        /// The id the first line of the next append must carry, given the lines a frontend holds after this update:
+        /// one past the newest, or `firstRetainedID` when it holds none.
+        public func nextLineID(after held: UInt32?) -> UInt32 {
+            guard let held, held >= firstRetainedID else { return firstRetainedID }
+            return held &+ 1
+        }
     }
 
     /// Rendered log text and row identity; source authority never leaves the editor.
@@ -545,60 +618,6 @@ public enum Wire {
             self.tsSecs = tsSecs
             self.hasSource = hasSource
             self.text = text
-        }
-    }
-
-    /// One committed output update. Rows are a replacement or append, never a local filter.
-    public struct OutputDrawer: Equatable, Sendable {
-        public let offer: UInt64
-        public let streamInstance: UInt32
-        public let focused: Bool
-        public let title: String
-        public let levelMask: UInt8
-        public let subsystemMask: UInt8
-        public let query: String
-        public let selectedID: UInt32
-        public let follow: Bool
-        public let heightPercent: UInt8
-        public let replaceRows: Bool
-        public let firstRetainedID: UInt32
-        public let rows: [OutputDrawerRow]
-        public let anchorID: UInt32
-        public let resumeGeneration: UInt32
-        public let scrollSequence: UInt32
-        /// The BEAM's words for the level filter, such as "Info and up".
-        public let levelLabel: String
-        /// The BEAM's words for the source (subsystem) filter, such as "All sources".
-        public let subsystemLabel: String
-        /// True while any filter differs from the preset's defaults, which is when Reset filters is offered.
-        public let filtersChanged: Bool
-
-        public init(
-            offer: UInt64, streamInstance: UInt32, focused: Bool, title: String, levelMask: UInt8,
-            subsystemMask: UInt8, query: String, selectedID: UInt32, follow: Bool, heightPercent: UInt8,
-            replaceRows: Bool, firstRetainedID: UInt32, rows: [OutputDrawerRow],
-            anchorID: UInt32, resumeGeneration: UInt32, scrollSequence: UInt32,
-            levelLabel: String = "", subsystemLabel: String = "", filtersChanged: Bool = false
-        ) {
-            self.offer = offer
-            self.streamInstance = streamInstance
-            self.focused = focused
-            self.title = title
-            self.levelMask = levelMask
-            self.subsystemMask = subsystemMask
-            self.query = query
-            self.selectedID = selectedID
-            self.follow = follow
-            self.heightPercent = heightPercent
-            self.replaceRows = replaceRows
-            self.firstRetainedID = firstRetainedID
-            self.rows = rows
-            self.anchorID = anchorID
-            self.resumeGeneration = resumeGeneration
-            self.scrollSequence = scrollSequence
-            self.levelLabel = levelLabel
-            self.subsystemLabel = subsystemLabel
-            self.filtersChanged = filtersChanged
         }
     }
 
@@ -924,6 +943,8 @@ public enum Wire {
         public let repeatCount: UInt16
 
         public var dismissable: Bool { flags & 0x01 != 0 }
+        /// Flag bit 1: the actions are button chips with short `SPC !` keys, and the card carries no Messages action (docs/GUI_PROTOCOL.md, 0x99).
+        public var chipActions: Bool { flags & 0x02 != 0 }
 
         public init(id: String, level: NotificationLevel, flags: UInt8, createdAt: UInt64, updatedAt: UInt64, autoDismissMs: UInt32?, title: String, body: String, source: String, actions: [NotificationAction], repeatCount: UInt16 = 1) {
             self.id = id

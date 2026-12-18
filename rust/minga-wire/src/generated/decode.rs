@@ -107,6 +107,34 @@ fn read_git_toast_level(cursor: &mut Cursor<'_>) -> Result<GitToastLevel, ErrorK
     }
 }
 
+fn read_install_output_action(cursor: &mut Cursor<'_>) -> Result<InstallOutputAction, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match InstallOutputAction::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_install_stage(cursor: &mut Cursor<'_>) -> Result<InstallStage, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match InstallStage::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_notification_level(cursor: &mut Cursor<'_>) -> Result<NotificationLevel, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -785,6 +813,26 @@ fn read_array_u32_hidden_row_range(cursor: &mut Cursor<'_>) -> Result<Vec<Hidden
     Ok(items)
 }
 
+fn read_array_u32_install_output_line(cursor: &mut Cursor<'_>) -> Result<Vec<InstallOutputLine>, ErrorKind> {
+    let count = match cursor.read_u32() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 6 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_install_output_line(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u32_picker_key(cursor: &mut Cursor<'_>) -> Result<Vec<PickerKey>, ErrorKind> {
     let count = match cursor.read_u32() {
         Ok(v) => v as usize,
@@ -1097,6 +1145,26 @@ fn read_array_u8_hit_region(cursor: &mut Cursor<'_>) -> Result<Vec<HitRegion>, E
     let mut index = 0;
     while index < count {
         match decode_hit_region(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_install_output_hint(cursor: &mut Cursor<'_>) -> Result<Vec<InstallOutputHint>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 4 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_install_output_hint(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -2806,6 +2874,43 @@ pub fn decode_tasks_drawer_row(cursor: &mut Cursor<'_>) -> Result<TasksDrawerRow
     })
 }
 
+/// Decodes one `InstallOutputHint`.
+pub fn decode_install_output_hint(cursor: &mut Cursor<'_>) -> Result<InstallOutputHint, ErrorKind> {
+    let f_action = match read_install_output_action(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(InstallOutputHint {
+        action: f_action,
+        key: f_key,
+        label: f_label,
+    })
+}
+
+/// Decodes one `InstallOutputLine`.
+pub fn decode_install_output_line(cursor: &mut Cursor<'_>) -> Result<InstallOutputLine, ErrorKind> {
+    let f_id = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_text = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(InstallOutputLine {
+        id: f_id,
+        text: f_text,
+    })
+}
+
 /// Decodes one `AgentQueueHint`.
 pub fn decode_agent_queue_hint(cursor: &mut Cursor<'_>) -> Result<AgentQueueHint, ErrorKind> {
     let f_action = match read_agent_queue_action(cursor) {
@@ -3583,7 +3688,7 @@ pub fn decode_gui_window_content_scroll_presentation(cursor: &mut Cursor<'_>) ->
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let f_authoritative_scroll_seq = match cursor.read_u32() {
+    let f_authoritative_scroll_seq = match cursor.read_u64() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
@@ -5445,6 +5550,77 @@ pub fn decode_gui_quickfix_drawer(cursor: &mut Cursor<'_>) -> Result<GuiQuickfix
         hints: f_hints,
         replace_rows: f_replace_rows,
         rows: f_rows,
+    })
+}
+
+/// Decodes one `GuiInstallOutputDrawer`.
+pub fn decode_gui_install_output_drawer(cursor: &mut Cursor<'_>) -> Result<GuiInstallOutputDrawer, ErrorKind> {
+    let f_offer = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_focused = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_name = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_stage = match read_install_stage(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_stage_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_caption = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_hints = match read_array_u8_install_output_hint(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_follow = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_selected_id = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_marked_id = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_replace_lines = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_first_retained_id = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_lines = match read_array_u32_install_output_line(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiInstallOutputDrawer {
+        offer: f_offer,
+        focused: f_focused,
+        name: f_name,
+        stage: f_stage,
+        stage_label: f_stage_label,
+        caption: f_caption,
+        hints: f_hints,
+        follow: f_follow,
+        selected_id: f_selected_id,
+        marked_id: f_marked_id,
+        replace_lines: f_replace_lines,
+        first_retained_id: f_first_retained_id,
+        lines: f_lines,
     })
 }
 

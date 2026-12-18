@@ -11,8 +11,7 @@ defmodule Minga.Application do
 
       Minga.Supervisor (rest_for_one)
       ├── Minga.LoggerHandler.Supervisor (one_for_one)
-      │   ├── Minga.LoggerHandler.StderrRedirect (owns the standard error redirect)
-      │   └── Minga.Extension.StderrTee (tees standard error for one in-VM extension install at a time)
+      │   └── Minga.LoggerHandler.StderrRedirect (owns the standard error redirect)
       ├── Minga.Extension.ContributionCleanup (serialized cleanup-callback registration)
       ├── MingaEditor.Shell.Registry         (serialized shell publication)
       ├── MingaEditor.Input.HandlerRegistry  (serialized input-handler publication)
@@ -30,6 +29,7 @@ defmodule Minga.Application do
       ├── Minga.Buffer.Registry (Registry, :unique)
       ├── Minga.Buffer.FileRegistry (Registry, :duplicate)
       ├── Minga.Buffer.PathAdmission (Registry, :unique)
+      ├── Minga.Buffer.CancellationGate.Registry (Registry, :duplicate)
       ├── Minga.Buffer.SwapRegistry (Registry, :unique)
       ├── Minga.Buffer.Supervisor (DynamicSupervisor, one_for_one)
       ├── Minga.Log.MessagesBuffer           (singleton *Messages* buffer owner)
@@ -148,15 +148,14 @@ defmodule Minga.Application do
 
     base_children =
       [
-        # The owners of the standard error registration have their own supervisor.
-        # They are the log-file redirect and the extension install tee.
+        # The owner of the standard error registration, the log-file redirect, has its own supervisor.
         # This tree is rest_for_one: a holder restarting directly under it would take every later child.
         %{
           id: Minga.LoggerHandler.Supervisor,
           start:
             {Supervisor, :start_link,
              [
-               [Minga.LoggerHandler.StderrRedirect, Minga.Extension.StderrTee],
+               [Minga.LoggerHandler.StderrRedirect],
                [strategy: :one_for_one, name: Minga.LoggerHandler.Supervisor]
              ]},
           type: :supervisor
@@ -170,6 +169,7 @@ defmodule Minga.Application do
         {Registry, keys: :unique, name: Minga.Buffer.Registry},
         {Registry, keys: :duplicate, name: Minga.Buffer.FileRegistry},
         {Registry, keys: :unique, name: Minga.Buffer.PathAdmission},
+        {Registry, keys: :duplicate, name: Minga.Buffer.CancellationGate.Registry},
         {Registry, keys: :unique, name: Minga.Buffer.SwapRegistry},
         {DynamicSupervisor, name: Minga.Buffer.Supervisor, strategy: :one_for_one},
         Minga.Log.MessagesBuffer

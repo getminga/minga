@@ -172,10 +172,10 @@ struct FocusReplayWindowTests {
             context.gui.tasksDrawerState.resizePresentation(to: 0.6)
         case .diagnostics:
             title = "Diagnostics"
-            hidden = DrawerFrame(commands: [.guiDiagnosticsDrawer(.hidden)])
+            hidden = DrawerFrame(chrome: CoreFrameHarness.diagnosticsDrawer(.hidden))
         case .quickfix:
             title = "Quickfix"
-            hidden = DrawerFrame(commands: [.guiQuickfixDrawer(.hidden)])
+            hidden = DrawerFrame(chrome: CoreFrameHarness.quickfixDrawer(.hidden))
         }
         func drawerCommand(selected: Int) -> DrawerFrame {
             switch covered {
@@ -199,20 +199,20 @@ struct FocusReplayWindowTests {
                         location: "\(index):1", producer: "test"
                     )
                 }
-                return DrawerFrame(commands: [.guiDiagnosticsDrawer(.init(
+                return DrawerFrame(chrome: CoreFrameHarness.diagnosticsDrawer(.init(
                     offer: 41, focused: true, selectedID: UInt64(selected), title: title,
-                    hints: [], empty: nil, replaceRows: true,
+                    hints: [], empty: nil,
                     rows: diagRows
-                ))])
+                )))
             case .quickfix:
                 let qfRows: [Wire.QuickfixDrawerRow] = (1...80).map { (index: Int) -> Wire.QuickfixDrawerRow in
                     Wire.QuickfixDrawerRow(id: UInt32(index), location: "file.txt:\(index)", text: "Match \(index)")
                 }
-                return DrawerFrame(commands: [.guiQuickfixDrawer(.init(
+                return DrawerFrame(chrome: CoreFrameHarness.quickfixDrawer(.init(
                     offer: 42, focused: true, selectedID: UInt32(selected), currentID: 1, title: title,
-                    hints: [], replaceRows: true,
+                    hints: [],
                     rows: qfRows
-                ))])
+                )))
             }
         }
         func selectedID() -> Int? {

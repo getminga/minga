@@ -239,7 +239,7 @@ defmodule Minga.Buffer.MingaWriteTest do
       # The pending checkpoint is published first, and the file write stops just before its rename.
       release_prepare(buffer, ctx.path, "", :ok)
       assert_receive {:swap_published, ^buffer, ^buffer, _generation, _path, "", :ok}
-      assert_receive {:local_save_before_commit, ^buffer, _temporary, _target}
+      assert_receive {:local_save_before_commit, committer, _temporary, _target}
       assert File.read!(ctx.path) == "one\ntwo\nthree\n"
 
       assert {:ok,
@@ -247,7 +247,7 @@ defmodule Minga.Buffer.MingaWriteTest do
               ""} = Swap.read(swap_path(ctx))
 
       # Then the file, then the promotion.
-      send(buffer, :continue_local_save_commit)
+      send(committer, :continue_local_save_commit)
       release_prepare(buffer, ctx.path, "", :ok)
       assert {:ok, _receipt} = Task.await(call, wait_timeout())
       assert File.read!(ctx.path) == "one\nTWO\nthree\n"
@@ -424,9 +424,9 @@ defmodule Minga.Buffer.MingaWriteTest do
         end)
 
       # The write stops just before its commit; another program creates the file then.
-      assert_receive {:local_save_before_commit, ^buffer, _temporary, _target}
+      assert_receive {:local_save_before_commit, committer, _temporary, _target}
       File.write!(path, "made outside\n")
-      send(buffer, :continue_local_save_commit)
+      send(committer, :continue_local_save_commit)
 
       assert {:error, :already_exists} = Task.await(call, wait_timeout())
       assert File.read!(path) == "made outside\n"
@@ -718,6 +718,91 @@ defmodule Minga.Buffer.MingaWriteTest do
   end
 
   describe "reject-save TOCTOU cancellation" do
+    for {verb, operation, before, after_commit} <- [
+          {:rename, {:replace, "new\n"}, {:ok, "one\ntwo\nthree\n"}, {:ok, "new\n"}},
+          {:link, {:create, "new\n"}, {:error, :enoent}, {:ok, "new\n"}},
+          {:remove, :delete, {:ok, "one\ntwo\nthree\n"}, {:error, :enoent}}
+        ] do
+      test "a delegated #{verb} remains visible after the buffer dies", ctx do
+        operation = unquote(Macro.escape(operation))
+        before = unquote(Macro.escape(before))
+        after_commit = unquote(Macro.escape(after_commit))
+        verb = unquote(verb)
+        task_id = "delegate-#{System.unique_integer([:positive])}"
+        owner = self()
+
+        server =
+          start_supervised!(
+            {Task, fn -> delegated_file_server(owner) end},
+            id: make_ref(),
+            restart: :temporary
+          )
+
+        {buffer, expected} = start_delegated_buffer(ctx, before, verb, server)
+        source = EditSource.minga(task_id, "delegated-write")
+
+        spawn(fn ->
+          BufferProcess.conditional_mutate(
+            buffer,
+            expected,
+            operation,
+            {:buffer, ctx.path},
+            source
+          )
+        end)
+
+        assert_receive {:delegated_commit, ^server, ^verb, committer}
+        buffer_monitor = Process.monitor(buffer)
+        commit_monitor = Process.monitor(committer)
+
+        halt =
+          try do
+            Process.exit(buffer, :kill)
+            assert_receive {:DOWN, ^buffer_monitor, :process, ^buffer, :killed}
+            assert {:ok, halt} = CancellationGate.begin_task_halt(task_id)
+            assert CancellationGate.file_commit_pending?(halt)
+            assert File.read(ctx.path) == before
+            halt
+          after
+            send(server, :release_commit)
+          end
+
+        assert_receive {:DOWN, ^commit_monitor, :process, ^committer, :normal}
+        refute CancellationGate.file_commit_pending?(halt)
+        assert File.read(ctx.path) == after_commit
+        :ok = CancellationGate.end_task_halt(halt)
+      end
+    end
+
+    test "a write cannot claim its old Session token after the task halt has been released",
+         ctx do
+      buffer = start_buffer(ctx)
+      task = "dead-admission-#{System.unique_integer([:positive])}"
+      owner = spawn(fn -> receive do: (:finish -> :ok) end)
+      admission = EffectAdmission.new(owner, "call", buffer, {:file, ctx.path})
+      monitor = Process.monitor(owner)
+      assert {:ok, halt} = CancellationGate.begin_task_halt(task)
+      send(owner, :finish)
+      assert_receive {:DOWN, ^monitor, :process, ^owner, :normal}
+      :ok = CancellationGate.end_task_halt(halt)
+
+      original = File.read!(ctx.path)
+      identity = {:buffer, ctx.path}
+      expected = FileMutation.revision(original, BufferProcess.version(buffer), identity)
+
+      assert {:error, :stopped} =
+               BufferProcess.conditional_mutate(
+                 buffer,
+                 expected,
+                 {:replace, "must not land\n"},
+                 identity,
+                 EditSource.minga(task, "late-write"),
+                 admission: fn ^buffer -> {:ok, admission} end
+               )
+
+      assert File.read!(ctx.path) == original
+    end
+
     test "EffectAdmission.claim/1 rejects an active reject-save flag and seals the admission",
          ctx do
       task_id = "claim-reject-#{System.unique_integer([:positive])}"
@@ -911,6 +996,38 @@ defmodule Minga.Buffer.MingaWriteTest do
       after
         CancellationGate.end_reject_save(reject_token)
       end
+    end
+  end
+
+  defp start_delegated_buffer(ctx, before, verb, server) do
+    if before == {:error, :enoent}, do: File.rm!(ctx.path)
+
+    buffer =
+      start_buffer(ctx,
+        persistence_file_system: ControllableFileSystem,
+        persistence_file_system_options: [delegated_commit: {verb, server}]
+      )
+
+    expected = if before == {:error, :enoent}, do: :absent, else: revision(buffer, ctx.path)
+    {buffer, expected}
+  end
+
+  defp delegated_file_server(owner) do
+    receive do
+      {:"$gen_call", {committer, _tag} = from, {:commit, operation, paths}} ->
+        send(owner, {:delegated_commit, self(), operation, committer})
+
+        receive do
+          :release_commit ->
+            result =
+              apply(
+                Minga.Buffer.Persistence.SystemFileSystem,
+                operation,
+                Enum.concat(paths, [[]])
+              )
+
+            GenServer.reply(from, result)
+        end
     end
   end
 

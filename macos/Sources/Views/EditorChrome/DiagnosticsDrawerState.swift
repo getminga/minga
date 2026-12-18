@@ -1,7 +1,7 @@
 import MingaProtocol
 import Observation
 
-/// The BEAM's committed Diagnostics offer. Rows survive metadata-only frames for that offer.
+/// The BEAM's committed Diagnostics offer, with the rows the shared Rust core keeps for it across metadata-only frames.
 @Observable
 public final class DiagnosticsDrawerState {
     public private(set) var drawer: Wire.DiagnosticsDrawer = .hidden
@@ -9,13 +9,8 @@ public final class DiagnosticsDrawerState {
 
     public init() {}
 
-    /// Installs an offer or carries its resident rows into the next presentation update.
-    public func update(_ update: Wire.DiagnosticsDrawer) {
-        var next = update
-        if !next.replaceRows {
-            guard next.offer == drawer.offer else { return }
-            next.rows = drawer.rows
-        }
+    /// Shows the committed drawer, leaving observers alone when nothing they draw changed.
+    public func update(_ next: Wire.DiagnosticsDrawer) {
         guard next != drawer else { return }
         drawer = next
     }

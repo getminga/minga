@@ -103,6 +103,10 @@ defmodule Minga.Keymap.Defaults do
     {~k(h e l), :extension_list, "List extensions"},
     {~k(h e u), :extension_update_all, "Update all extensions"},
     {~k(h e U), :extension_update, "Update extension"},
+
+    # ── Error card (SPC ! and the letter on the newest card's button) ─────────
+    {~k(! r), :error_card_action_r, "Error card action r"},
+    {~k(! o), :error_card_action_o, "Error card action o"},
     {~k(h T), :tutor, "Interactive tutorial"},
 
     # ── Code ────────────────────────────────────────────────────────────────────
@@ -211,6 +215,7 @@ defmodule Minga.Keymap.Defaults do
     {~k(q), "Quit"},
     {~k(h), "Help"},
     {~k(h e), "Extensions"},
+    {~k(!), "Error card"},
     {~k(o), "Open"},
     {~k(a), "Agent"},
     {~k(a q), "Queue"},
@@ -229,7 +234,7 @@ defmodule Minga.Keymap.Defaults do
     "" => [
       {"Core", ~w(a s c g f p)},
       {"Workspace", ~w(b w o t m)},
-      {"Often", ["SPC", ",", "/", ":", ";"]},
+      {"Often", ["SPC", ",", "/", ":", ";", "!"]},
       {"Pinned & App", ~w(1 2 3 4 h q)}
     ],
     "a" => [
@@ -316,6 +321,8 @@ defmodule Minga.Keymap.Defaults do
     reload_config: "toggles",
     theme_picker: "spark",
     extension_list: "list",
+    error_card_action_r: "check",
+    error_card_action_o: "list",
     extension_update_all: "open",
     extension_update: "open",
     tutor: "help",

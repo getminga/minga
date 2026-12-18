@@ -182,7 +182,7 @@ pub struct MingaTaskReviewField {
     pub text: MingaBytes,
 }
 
-fn hint(h: &TasksDrawerHint) -> MingaTasksDrawerHint {
+pub(super) fn hint(h: &TasksDrawerHint) -> MingaTasksDrawerHint {
     MingaTasksDrawerHint {
         key: bytes(&h.key),
         label: bytes(&h.label),

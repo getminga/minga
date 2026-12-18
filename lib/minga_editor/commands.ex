@@ -211,6 +211,12 @@ defmodule MingaEditor.Commands do
   def execute(state, {:lsp_recover, {name, root} = key}) when is_atom(name) and is_binary(root),
     do: LspCommands.recover(state, key)
 
+  def execute(state, {:extension_install_retry, name}) when is_atom(name),
+    do: MingaEditor.Commands.Extensions.retry_install(state, name)
+
+  def execute(state, {:extension_install_output, name}) when is_atom(name),
+    do: MingaEditor.Commands.Extensions.show_install_output(state, name)
+
   # ── Leader / which-key (return action tuples) ─────────────────────────────
 
   def execute(state, {:leader_start, node}) do

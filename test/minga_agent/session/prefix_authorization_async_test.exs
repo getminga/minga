@@ -1,6 +1,11 @@
 defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
   use MingaAgent.Test.PrefixSessionCase, async: true
 
+  import MingaEditor.CommandStateHelpers, only: [command_state: 1, settle_effects: 2]
+
+  alias Minga.Buffer.ControllableFileSystem
+  alias Minga.Buffer.EditSource
+  alias Minga.Buffer.FileMutation
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Config.Options
   alias Minga.Test.Call
@@ -16,6 +21,11 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
   alias MingaAgent.ToolCall
+  alias MingaEditor.Commands.Editing
+  alias MingaEditor.Effect.Outcome, as: EffectOutcome
+  alias MingaEditor.EffectScheduler
+  alias MingaEditor.PromptUI
+  alias MingaEditor.Shell.Traditional.{NoticeWorkflow, RejectWorkflow, TaskRejectWrite}
   alias ReqLLM.StreamChunk
 
   @source {:extension, :prefix_authority_fixture}
@@ -1208,13 +1218,12 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     File.write!(file, "before\n")
     owner = self()
 
-    buffer =
-      start_supervised!(
-        {BufferProcess,
-         file_path: file,
-         persistence_file_system: Minga.Buffer.ControllableFileSystem,
-         persistence_file_system_options: [controller: owner]}
-      )
+    start_supervised!(
+      {BufferProcess,
+       file_path: file,
+       persistence_file_system: Minga.Buffer.ControllableFileSystem,
+       persistence_file_system_options: [controller: owner]}
+    )
 
     revision = Minga.Buffer.FileMutation.revision("before\n", nil, {:project_view, file})
 
@@ -1227,7 +1236,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
     session = start_session(context, tool_calls: [{"write_file", args, "file-in-flight"}])
     assert :ok = Session.send_prompt(session, "Write the file")
-    assert_receive {:local_save_before_commit, ^buffer, _temporary, _destination}
+    assert_receive {:local_save_before_commit, committer, _temporary, _destination}
     assert File.read!(file) == "before\n"
 
     trace = {MingaAgent.Session.LiveEffects, :settle_claimed, 1}
@@ -1242,7 +1251,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
                       {MingaAgent.Session.LiveEffects, :settle_claimed, [_]}}
 
       assert :timeout = :gen_server.wait_response(stop, 0)
-      send(buffer, :continue_local_save_commit)
+      send(committer, :continue_local_save_commit)
       assert {:reply, :ok} = :gen_server.wait_response(stop, wait_timeout())
       assert File.read!(file) == "after\n"
       result = saved_tool_result(context, session, "file-in-flight")
@@ -1250,8 +1259,96 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
       assert Enum.map_join(result.content, "", & &1.text) =~ "Written: effect.txt"
     after
       :erlang.trace_pattern(trace, false, [])
-      send(buffer, :continue_local_save_commit)
+      send(committer, :continue_local_save_commit)
     end
+  end
+
+  test "reject refuses while a killed Session's write still owns another file's commit",
+       context do
+    file = target(context)
+    File.write!(file, "before\n")
+
+    writer =
+      start_supervised!(
+        {BufferProcess,
+         file_path: file,
+         persistence_file_system: ControllableFileSystem,
+         persistence_file_system_options: [controller: self()]},
+        id: :committing_file
+      )
+
+    args = %{
+      "path" => "effect.txt",
+      "mode" => "replace",
+      "content" => "after\n",
+      "expected_revision" => FileMutation.revision("before\n", nil, {:project_view, file})
+    }
+
+    opts = native_session_options(context, tool_calls: [{"write_file", args, "orphaned-write"}])
+    session = start_supervised!({Session, opts}, restart: :temporary)
+    task_id = Session.session_id(session)
+
+    origin = Path.join(context.project, "offered.txt")
+    File.write!(origin, "original\n")
+    buffer = start_supervised!({BufferProcess, file_path: origin}, id: :offered_file)
+    identity = {:buffer, origin}
+    revision = FileMutation.revision("original\n", BufferProcess.version(buffer), identity)
+
+    assert {:ok, _receipt} =
+             BufferProcess.conditional_mutate(
+               buffer,
+               revision,
+               {:replace, "agent edit\n"},
+               identity,
+               EditSource.minga(task_id, "earlier-write")
+             )
+
+    effects = start_supervised!({Task.Supervisor, []})
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: effects})
+    :ok = EffectScheduler.attach(scheduler, self())
+    prompt = open_task_reject(%{command_state(buffer) | effect_scheduler: scheduler})
+
+    assert :ok = Session.send_prompt(session, "Write the other file")
+    assert_receive {:local_save_before_commit, committer, _temporary, ^file}
+
+    refused =
+      try do
+        monitor = Process.monitor(session)
+        Process.exit(session, :kill)
+        assert_receive {:DOWN, ^monitor, :process, ^session, :killed}
+        refused = confirm_task_reject(prompt)
+        assert NoticeWorkflow.message(refused) =~ "Nothing rejected: couldn't confirm"
+        assert File.read!(origin) == "agent edit\n"
+        assert File.read!(file) == "before\n"
+        refused
+      after
+        send(committer, :continue_local_save_commit)
+      end
+
+    assert BufferProcess.content(writer) == "after\n"
+    assert File.read!(file) == "after\n"
+    rejected = refused |> open_task_reject() |> confirm_task_reject()
+    assert NoticeWorkflow.message(rejected) == "Rejected 1 change"
+    assert File.read!(origin) == "original\n"
+  end
+
+  defp open_task_reject(state) do
+    scheduler = state.effect_scheduler
+    state = Editing.execute(state, :undo_agent_session)
+
+    assert_receive {:effect_result, ^scheduler,
+                    %EffectOutcome{request: %{handler: RejectWorkflow}, value: {:completed, _}} =
+                      outcome}
+
+    assert :ok = EffectScheduler.claim(scheduler, outcome)
+    {prompt, applied} = RejectWorkflow.apply(state, outcome)
+    :ok = EffectScheduler.finalize(scheduler, applied)
+    prompt
+  end
+
+  defp confirm_task_reject(state) do
+    %{shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: ui}}}}} = state
+    state |> PromptUI.activate(ui.generation, "Yes") |> settle_effects(TaskRejectWrite)
   end
 
   test "a lost write owner is unconfirmed, not reported as unwritten", context do
@@ -1276,7 +1373,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
     session = start_session(context, tool_calls: [{"write_file", args, "lost-owner"}])
     assert :ok = Session.send_prompt(session, "Write the file")
-    assert_receive {:local_save_before_commit, ^buffer, _, _}
+    assert_receive {:local_save_before_commit, committer, _, _}
+    commit_monitor = Process.monitor(committer)
     assert %{stop_target: target} = Session.editor_snapshot(session)
     trace = {MingaAgent.Session.LiveEffects, :settle_claimed, 1}
     :erlang.trace(session, true, [:call])
@@ -1298,6 +1396,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     after
       :erlang.trace_pattern(trace, false, [])
       Process.exit(buffer, :kill)
+      send(committer, :continue_local_save_commit)
+      assert_receive {:DOWN, ^commit_monitor, :process, ^committer, :normal}
     end
   end
 
@@ -1324,7 +1424,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
     session = start_session(context, tool_calls: [{"write_file", args, "lost-receipt"}])
     assert :ok = Session.send_prompt(session, "Write the file")
-    assert_receive {:local_save_before_commit, ^buffer, _, _}
+    assert_receive {:local_save_before_commit, committer, _, _}
     assert %{stop_target: target} = Session.editor_snapshot(session)
     trace = {MingaAgent.Session.LiveEffects, :settle_claimed, 1}
     :erlang.trace(session, true, [:call])
@@ -1336,7 +1436,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
       assert_receive {:trace, ^session, :call,
                       {MingaAgent.Session.LiveEffects, :settle_claimed, [_]}}
 
-      send(buffer, :continue_local_save_commit)
+      send(committer, :continue_local_save_commit)
       assert {:reply, :ok} = :gen_server.wait_response(stop, wait_timeout())
       assert File.read!(file) == "after\n"
       assert Process.alive?(buffer)
@@ -1347,7 +1447,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
       assert report =~ "Written: none\n  Not written: none\n  Unconfirmed files: effect.txt"
     after
       :erlang.trace_pattern(trace, false, [])
-      send(buffer, :continue_local_save_commit)
+      send(committer, :continue_local_save_commit)
     end
   end
 
@@ -1373,15 +1473,22 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
     session = start_session(context, tool_calls: [{"write_file", args, "vanished-owner"}])
     assert :ok = Session.send_prompt(session, "Write the file")
-    assert_receive {:local_save_before_commit, ^buffer, _, _}
-    Process.exit(buffer, :kill)
-    await_idle(session)
+    assert_receive {:local_save_before_commit, committer, _, _}
+    commit_monitor = Process.monitor(committer)
 
-    result = saved_tool_result(context, session, "vanished-owner")
-    assert result.metadata.minga_effect_status == :indeterminate
-    report = Enum.map_join(result.content, "", & &1.text)
-    assert report =~ "Could not confirm whether the write"
-    assert report =~ "Written: none\n  Not written: none\n  Unconfirmed files: effect.txt"
+    try do
+      Process.exit(buffer, :kill)
+      await_idle(session)
+
+      result = saved_tool_result(context, session, "vanished-owner")
+      assert result.metadata.minga_effect_status == :indeterminate
+      report = Enum.map_join(result.content, "", & &1.text)
+      assert report =~ "Could not confirm whether the write"
+      assert report =~ "Written: none\n  Not written: none\n  Unconfirmed files: effect.txt"
+    after
+      send(committer, :continue_local_save_commit)
+      assert_receive {:DOWN, ^commit_monitor, :process, ^committer, :normal}
+    end
   end
 
   test "a tool worker exiting after its write cannot erase the owner's receipt", context do

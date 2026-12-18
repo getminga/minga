@@ -1338,7 +1338,7 @@ jobs:
         id: record-attempt
         run: *record-ci-attempt
 
-  # Model-checks the TLA+ protocol models under specs/ that this change affects, and all of them nightly.
+  # Model-checks the TLA+ protocol models under specs/ that this change affects, and all of them nightly: each model's main config and its bug and finding configs. The exhaustive checks/ slices run in the nightly tla-simulate.yml, which files an issue for each violation, because checking them for every model takes far longer than this job may run (docs/agents/protocol-models.md).
   tla-models:
     name: TLA+ models
     needs: changes
@@ -1422,7 +1422,7 @@ jobs:
           mkdir -p "$logs" "$results"
           failed=0
           for model in $TLA_MODELS; do
-            if scripts/tlc --models "$model" 2>&1 | tee "$logs/$model.log"; then
+            if scripts/tlc --quick --models "$model" 2>&1 | tee "$logs/$model.log"; then
               scripts/tla_results.py record --protocol "$model" --log "$logs/$model.log" --results "$results" || failed=1
             else
               failed=1

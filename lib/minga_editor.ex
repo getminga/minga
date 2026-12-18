@@ -425,6 +425,9 @@ defmodule MingaEditor do
     EventBus.subscribe(:load_user_themes, events_registry)
     EventBus.subscribe(:option_changed, events_registry)
     EventBus.subscribe(:extension_updates_available, events_registry)
+    EventBus.subscribe(:extension_install_changed, events_registry)
+    EventBus.subscribe(:extension_install_output, events_registry)
+    state = MingaEditor.ExtensionInstallWorkflow.load(state)
     EventBus.subscribe(:inference_route_status_changed, events_registry)
     EventBus.subscribe(:agent_provider_status_changed, events_registry)
     EventBus.subscribe(:agent_model_discovery_changed, events_registry)
@@ -577,7 +580,7 @@ defmodule MingaEditor do
   def handle_call({:open_file, file_path}, _from, state) do
     case BufferRegistry.open_file_by_path_result(state, file_path) do
       {:ok, new_state} ->
-        new_state = new_state |> Renderer.render_or_async() |> observe_input_focus()
+        new_state = new_state |> observe_input_focus() |> Renderer.render_or_async()
         {:reply, :ok, new_state}
 
       {:error, reason} ->
@@ -585,21 +588,15 @@ defmodule MingaEditor do
     end
   end
 
-  def handle_call({:open_native, path, editor_mode?}, _from, state) do
-    {:reply, result, state} = handle_open_native(state, path, editor_mode?)
-    {:reply, result, observe_input_focus(state)}
-  end
+  def handle_call({:open_native, path, editor_mode?}, _from, state),
+    do: handle_open_native(state, path, editor_mode?)
 
   def handle_call(
         {:open_native_receipt, path, editor_mode?, receipt, receipt_server},
         _from,
         state
-      ) do
-    {:reply, result, state} =
-      handle_open_native_receipt(state, path, editor_mode?, receipt, receipt_server)
-
-    {:reply, result, observe_input_focus(state)}
-  end
+      ),
+      do: handle_open_native_receipt(state, path, editor_mode?, receipt, receipt_server)
 
   def handle_call({:native_inspect, identity, continuation, choice_limit}, _from, state) do
     {:reply, NativeIPCNavigation.inspect(state, identity, continuation, choice_limit), state}
@@ -706,18 +703,15 @@ defmodule MingaEditor do
          not Capabilities.supports_presented_wait?(state.frontend.capabilities) do
       {:reply, {:error, :unsupported_capability}, state}
     else
-      {:reply, result, state} =
-        handle_mcp_open_location(
-          state,
-          caller_pid,
-          scope_id,
-          canonical_path,
-          line,
-          column,
-          wait_for
-        )
-
-      {:reply, result, observe_input_focus(state)}
+      handle_mcp_open_location(
+        state,
+        caller_pid,
+        scope_id,
+        canonical_path,
+        line,
+        column,
+        wait_for
+      )
     end
   end
 
@@ -725,12 +719,8 @@ defmodule MingaEditor do
         {:open_wait, path, editor_mode?, request_id, waiter, wait_tracker},
         _from,
         state
-      ) do
-    {:reply, result, state} =
-      handle_open_wait(state, path, editor_mode?, request_id, waiter, wait_tracker)
-
-    {:reply, result, observe_input_focus(state)}
-  end
+      ),
+      do: handle_open_wait(state, path, editor_mode?, request_id, waiter, wait_tracker)
 
   def handle_call({:ensure_buffer_for_path, path}, _from, state) do
     case Buffer.ensure_for_path(path, state.extension_surfaces.events_registry,
@@ -798,8 +788,8 @@ defmodule MingaEditor do
         |> MingaEditor.LspActions.reconcile_selection()
         |> MingaEditor.Shell.Traditional.NoticeWorkflow.reconcile_source()
         |> MingaEditor.Commands.Extensions.resume_update_confirmation()
-        |> Renderer.render_or_async()
         |> observe_input_focus()
+        |> Renderer.render_or_async()
 
       {:reply, :ok, state}
     end
@@ -837,12 +827,12 @@ defmodule MingaEditor do
   defp handle_open_native(state, path, editor_mode?) do
     if File.dir?(path) do
       new_state = GuiActionHandler.dispatch(state, {:open_file, path})
-      new_state = apply_native_editor_mode(new_state, editor_mode?)
+      new_state = new_state |> apply_native_editor_mode(editor_mode?) |> observe_input_focus()
       {:reply, :ok, Renderer.render_or_async(new_state)}
     else
       case BufferRegistry.open_file_by_path_result(state, path, allow_missing: true) do
         {:ok, new_state} ->
-          new_state = apply_native_editor_mode(new_state, editor_mode?)
+          new_state = new_state |> apply_native_editor_mode(editor_mode?) |> observe_input_focus()
           {:reply, :ok, Renderer.render_or_async(new_state)}
 
         {:error, reason} ->
@@ -861,7 +851,9 @@ defmodule MingaEditor do
   defp handle_open_native_receipt(state, path, editor_mode?, receipt, receipt_server) do
     case BufferRegistry.open_file_by_path_result(state, path, allow_missing: true) do
       {:ok, opened_state} ->
-        opened_state = apply_native_editor_mode(opened_state, editor_mode?)
+        opened_state =
+          opened_state |> apply_native_editor_mode(editor_mode?) |> observe_input_focus()
+
         apply_open_receipt(opened_state, receipt, receipt_server)
 
       {:error, reason} ->
@@ -1059,7 +1051,7 @@ defmodule MingaEditor do
          {:ok, navigated_state, _apply_result} <-
            ControlNavigate.apply(opened_state, scope_id, command) do
       finish_mcp_open_location(
-        navigated_state,
+        observe_input_focus(navigated_state),
         caller_pid,
         canonical_path,
         buffer_pid,
@@ -1238,8 +1230,12 @@ defmodule MingaEditor do
         ) :: {:reply, :ok | {:error, term()}, state()}
   defp register_open_wait(state, new_state, buffer, path, request_id, waiter, wait_tracker) do
     case Minga.Frontend.WaitRequests.register(buffer, path, request_id, waiter, wait_tracker) do
-      :ok -> {:reply, :ok, Renderer.render_or_async(new_state)}
-      {:error, reason} -> {:reply, {:error, reason}, state}
+      :ok ->
+        new_state = new_state |> observe_input_focus() |> Renderer.render_or_async()
+        {:reply, :ok, new_state}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
 
@@ -2551,7 +2547,7 @@ defmodule MingaEditor do
     case classify_down(state, ref, pid, reason) do
       :buffer ->
         state = MingaEditor.Handlers.BufferRegistry.retire_dead_buffer(state, pid)
-        {:noreply, state |> Renderer.render_or_async() |> observe_input_focus()}
+        {:noreply, state |> observe_input_focus() |> Renderer.render_or_async()}
 
       :unknown ->
         language_client_down(state, ref, pid)

@@ -9,6 +9,7 @@ defmodule Minga.Buffer.TaskReject do
 
   alias Minga.Buffer
   alias Minga.Buffer.Author
+  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.Process, as: BufferProcess
 
   @typedoc "A file to reject in: a running buffer, or the path of a file from the review index."
@@ -113,15 +114,11 @@ defmodule Minga.Buffer.TaskReject do
     end
   end
 
-  @doc "Decides only the observed offers, holding the origin if another file could not be decided."
-  @spec decide([entry()], offer() | nil, [option()]) :: [result()]
-  def decide(entries, last, opts) do
-    Task.async(fn -> decide_holding(entries, last, opts) end)
-    |> Task.await(:infinity)
-  end
+  @type authority :: {pid(), CancellationGate.task_halt() | nil}
 
-  @spec decide_holding([entry()], offer() | nil, [option()]) :: [result()]
-  defp decide_holding(entries, last, opts) do
+  @doc "Decides offers serially in a worker, holding the origin if another file could not be decided."
+  @spec decide_confirmed([entry()], offer() | nil, [option()], authority()) :: [result()]
+  def decide_confirmed(entries, last, opts, authority) do
     skipped = MapSet.new(Keyword.get(opts, :skip, []))
 
     reversed =
@@ -132,18 +129,18 @@ defmodule Minga.Buffer.TaskReject do
         offer, acc ->
           if MapSet.member?(skipped, offer.buffer),
             do: acc,
-            else: [decide_offer(offer, opts) | acc]
+            else: [decide_offer(offer, opts, authority) | acc]
       end)
 
-    Enum.reverse(reversed, decide_last(last, reversed, opts))
+    Enum.reverse(reversed, decide_last(last, reversed, opts, authority))
   end
 
-  @spec decide_last(offer() | nil, [result()], [option()]) :: [result()]
-  defp decide_last(nil, _results, _opts), do: []
+  @spec decide_last(offer() | nil, [result()], [option()], authority()) :: [result()]
+  defp decide_last(nil, _results, _opts, _authority), do: []
 
-  defp decide_last(offer, results, opts) do
+  defp decide_last(offer, results, opts, authority) do
     if Enum.all?(results, &match?({_, {:rejected, _}}, &1)),
-      do: [decide_offer(offer, opts)],
+      do: [decide_offer(offer, opts, authority)],
       else: [{offer.path, :held}]
   end
 
@@ -173,11 +170,11 @@ defmodule Minga.Buffer.TaskReject do
   defp visit_target({:error, _, _} = unavailable, candidate, seen, visit),
     do: {visit.(unavailable, candidate), seen}
 
-  @spec decide_offer(offer(), [option()]) :: result()
-  defp decide_offer(offer, opts) do
+  @spec decide_offer(offer(), [option()], authority()) :: result()
+  defp decide_offer(offer, opts, authority) do
     result =
       case offered_buffer(offer, opts) do
-        {:ok, buffer} -> reject_in(buffer, offer)
+        {:ok, buffer} -> reject_in(buffer, offer, authority)
         {:error, _path, reason} -> {:error, reason}
       end
 
@@ -186,9 +183,11 @@ defmodule Minga.Buffer.TaskReject do
     :exit, reason -> {offer.path, {:error, {:buffer_unavailable, reason}}}
   end
 
-  @spec reject_in(pid(), offer()) :: outcome()
-  defp reject_in(buffer, offer) do
-    case BufferProcess.reject_task_offer(buffer, offer) do
+  @spec reject_in(pid(), offer(), authority()) :: outcome()
+  defp reject_in(buffer, offer, {owner, halt}) do
+    step = CancellationGate.reject_step(halt, owner)
+
+    case BufferProcess.reject_task_offer(buffer, offer, step) do
       {:ok, receipts} -> {:rejected, length(receipts)}
       {:blocked, {:overlaps, :you}} -> {:blocked, :you}
       {:blocked, other} -> {:error, {:blocked, other}}

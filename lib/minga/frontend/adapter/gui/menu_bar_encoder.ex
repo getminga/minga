@@ -15,8 +15,8 @@ defmodule Minga.Frontend.Adapter.GUI.MenuBarEncoder do
   @spec encode(ConfigState.t() | nil, Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(nil, %Caches{} = caches), do: {nil, caches}
 
-  def encode(%ConfigState{leader_menu: items}, %Caches{} = caches) do
-    fp = :erlang.phash2(items)
+  def encode(%ConfigState{leader_menu: items} = state, %Caches{} = caches) do
+    fp = ConfigState.menu_fingerprint(state)
 
     if fp != caches.last_menu_bar_fp do
       {encode_command(items), %{caches | last_menu_bar_fp: fp}}

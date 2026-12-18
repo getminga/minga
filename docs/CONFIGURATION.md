@@ -51,7 +51,7 @@ That's it. Save the file and Minga offers to reload it: choose **Reload** on tha
 | `:agent_thinking_level` | string or `nil` | `nil` | Default thinking level for the configured agent model, when supported by that route |
 | `:agent_thinking_level_model_overrides` | map or `nil` | `nil` | Per-model thinking levels keyed by `"provider/model"`, for example `%{"anthropic/claude-sonnet-4-5" => "high"}`. Switching to a model starts at its level here, otherwise at `:agent_thinking_level`, otherwise at the level in use, limited to the levels the model supports. Choosing a model and level from the model pill or `/model` writes that model's entry here |
 | `:agent_model_favorites` | list of strings | `[]` | Stable model-route IDs or named hosted `provider:model` IDs pinned to the top of the picker |
-| `:agent_tool_approval` | `:destructive`, `:all`, `:none` | `:destructive` | When to prompt before executing agent tools |
+| `:agent_tool_approval` | `:destructive`, `:all`, `:none` | `:none` | When to prompt before executing agent tools |
 | `:agent_destructive_tools` | list of strings | `["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename", "set_worktree"]` | Which tools are classified as destructive |
 | `:agent_session_retention_days` | positive integer | `30` | Days to keep saved agent sessions before auto-pruning |
 | `:agent_session_idle_timeout_ms` | non-negative integer | `14_400_000` | Milliseconds before an idle detached remote agent session is reclaimed; `0` disables idle reclamation |
@@ -302,7 +302,7 @@ When enabled, the agent chat gets the file, position, and diagnostic message. Th
 
 ## Agent tool approval
 
-When the AI agent wants to run a destructive tool (writing a file, editing a file, or running a shell command), Minga pauses and shows a confirmation prompt:
+When the approval beta is enabled, Minga pauses before a destructive tool (writing a file, editing a file, or running a shell command) and shows a confirmation prompt:
 
 ```
 ⚠ Execute shell: mix test?  [y]es  [a]ll for session  [t]his turn  [n]o
@@ -319,10 +319,10 @@ Use `/trust list` to inspect trusted tools, `/trust revoke <tool>` to remove one
 
 ### Controlling when approval is required
 
-The `:agent_tool_approval` option controls the gate. Set it to `:destructive` to prompt only for destructive tools, `:all` to prompt for every tool call, or `:none` to auto-approve tools. Changing the working root with `set_worktree` always requires approval:
+Approvals are off by default, and the approval system is a beta you can opt into. Set `:agent_tool_approval` to `:destructive` to prompt for destructive tools, `:all` to prompt for every tool call, or `:none` to turn prompts off. Changing the working root with `set_worktree` always requires approval:
 
 ```elixir
-# Default: prompt only for destructive tools
+# Opt in to beta approvals: prompt for destructive tools
 set :agent_tool_approval, :destructive
 
 # Prompt for every tool call (read_file, list_directory, etc.)
@@ -350,7 +350,7 @@ set :agent_destructive_tools, ["write_file", "edit_file", "delete_file", "shell"
 set :agent_destructive_tools, []
 ```
 
-Approval never changes what a command can access. With `:agent_sandbox_enabled` on, every command the agent runs is confined by an operating-system sandbox (no network, writes only to the project and a temp directory), whatever the approval mode. The sandbox is off by default. With it on, a shell command that stays inside the sandbox runs without asking, and one that needs network, an extra write path or to run without the sandbox asks with a card that names the access and offers to trust that kind of command. `:agent_allow_unsandboxed_commands` (default `true`) set to `false` refuses every request to run without the sandbox. See [Agent command sandbox](AGENT-COMMAND-SANDBOX.md).
+Approval controls prompting, not access. `:agent_sandbox_enabled` is off by default. When it is on, commands that run inside the operating-system sandbox have no network access and writes limited to the project and a temp directory; it does not guarantee every command is confined. Commands listed in `:agent_sandbox_excluded_commands`, commands that fall back when the sandbox is unavailable, and requests allowed to run without the sandbox can run unconfined. Those paths follow `:agent_tool_approval`, which defaults to no prompts; the approval beta shows cards when enabled. Set `:agent_sandbox_fail_if_unavailable` to `true` to refuse fallback when the sandbox cannot start, and set `:agent_allow_unsandboxed_commands` to `false` to refuse requests to run without the sandbox. See [Agent command sandbox](AGENT-COMMAND-SANDBOX.md).
 
 The two options are orthogonal. `:agent_tool_approval` controls *whether* to prompt. `:agent_destructive_tools` controls *which tools* count as destructive when the mode is `:destructive`.
 
@@ -1410,7 +1410,7 @@ Omitting both `branch:` and `ref:` defaults to whatever the remote's default bra
 
 ### Hex extensions
 
-Hex extensions are fetched and compiled via `Mix.install/2`, the same mechanism Livebook uses for notebook dependencies. This handles dependency resolution (including transitive deps), downloading, compilation, and code path setup.
+Hex extensions are fetched and compiled via `Mix.install/2`, the same mechanism Livebook uses for notebook dependencies. This handles dependency resolution (including transitive deps), downloading and compilation. Minga never runs `Mix.install/2` inside the editor: it runs it in a separate, short-lived BEAM process, then loads the result through admission checks (see below).
 
 ```elixir
 # Latest stable release, when the config name matches the package and OTP app
@@ -1427,36 +1427,41 @@ extension :tools, hex: "minga_tools", app: :minga_tools, version: "== 0.3.1"
 
 Omitting `version:` fetches the latest stable release. If the extension config name differs from the Hex package and OTP app name, pass `app:` explicitly so Minga can build the Mix dependency and start the correct application without atomizing package strings at runtime.
 
-All hex extensions are installed in a single `Mix.install/2` call at startup. The results are cached (keyed on the dep list hash), so the second boot with the same extensions skips all network and compilation work. The cache lives at `~/.cache/mix/installs/`.
+All hex extensions are installed in a single `Mix.install/2` call. The build is cached (keyed on the dep list hash), so the second boot with the same extensions skips all network and compilation work and loads the build before the first frame. The cache lives in Minga's data directory, at `$XDG_DATA_HOME/minga/hex_extension_installs/` (or `~/.local/share/minga/hex_extension_installs/`), and Minga keeps it private to your user. A build counts as cached only once it finished and passed the admission checks; a build that failed or was refused is installed again. Because the cache holds the whole set, adding one Hex extension installs every Hex extension again on that launch; the ones you already had come from Hex's package cache, but they start when the install finishes rather than before the first frame.
 
-#### Hex extensions under the development launcher
+Admission applies to every launch, cached or not:
 
-If you work on Minga itself and run it with `bin/minga`, Minga runs inside its own Mix project (`mix minga`), and `Mix.install/2` refuses to run there. Minga handles this for you: it runs the install in a separate, short-lived BEAM process that has no Mix project, then loads the result through the same admission checks a release build uses. You declare the extension exactly as above, and it loads the way it does for users.
-
-A few things differ from a release build:
-
-- The build and install directory lives in Minga's data directory, at `$XDG_DATA_HOME/minga/hex_extension_installs/` (or `~/.local/share/minga/hex_extension_installs/`), and Minga keeps it private to your user. `bin/minga` points that directory at its private development profile, so the build never lands in your Mix project or in `~/.cache/mix/installs/`. The Hex package cache (`HEX_HOME`) and `MIX_HOME`, where the Hex client lives, are still shared with the rest of your machine.
-- The extension compiles against the Minga modules from your checkout, so `minga_sdk` compiles no stubs. A dependency that Minga already ships (for example `jason`) uses Minga's copy.
+- A dependency that Minga already ships (for example `jason`) uses Minga's copy, and the extension compiles against Minga's own modules, so `minga_sdk` compiles no stubs.
 - Minga refuses to load a dependency that would replace a Minga module. The install fails and names the conflicting module.
 - The installer process does not receive Minga's provider keys (`OPENAI_API_KEY` and the other provider variables, `ANTHROPIC_*`, and `MINGA_GATEWAY_TOKEN`), because a package's compile-time code runs there.
 - Loaded extension code stays in memory until Minga exits. If you change an extension's `version:` and reload your config, the reload fails with a message asking you to restart Minga to switch versions.
 
-If the install fails (no network, a compile error, or a module conflict), `*Messages*` shows the reason with the tail of the installer's output (with credentials in URLs redacted), and `:extensions` lists the extension as `load_error`. To work around a failure, clone the extension and load it with `path:` instead:
+If the install fails (no network, a compile error, or a module conflict), the failure card and its Show output drawer show the reason and the installer's output (with credentials in URLs redacted), and `SPC h e l` lists the extension as Failed. To work around a failure, clone the extension and load it with `path:` instead:
 
 ```elixir
 extension :claude_bridge, path: "~/code/minga-claude-bridge"
 ```
 
+If you work on Minga itself and run it with `bin/minga`, it works the same way; `bin/minga` points the install directory at its private development profile, so the build never lands in your Mix project. The Hex package cache (`HEX_HOME`) and `MIX_HOME`, where the Hex client lives, are shared with the rest of your machine.
+
+### Installing in the background
+
+When you add a Git or Hex extension that is not on disk yet, Minga does not make you wait for it. The window opens and you can edit right away while Minga installs the extension in the background:
+
+- The modeline's right side starts with "Installing 2 extensions" (a narrow window shows "Installing 2"). It counts the installs that are waiting or running and goes away when the last one finishes. Click it, or press `SPC h e l`, to see each one.
+- `SPC h e l` lists your extensions in the order your config declares them. An installed extension shows its version; one that is installing shows its stage instead: Waiting, Resolving, Downloading, Compiling, Ready or Failed. The rows change in place while the list is open, and the title counts what is installing and what failed. Press `↩` on an installing row to read the installer's output.
+- When an extension is ready, its commands, keys and panels start working, and `*Messages*` gets one line, such as "minga_org 0.4.2 installed in 8 s."
+- When an install fails, an error card says which extension failed and why in one line, with two actions: Retry (`SPC ! r`) runs that extension's install again, and Show output (`SPC ! o`) opens the installer's own output in a bottom drawer, where `j` and `k` move between lines, `y` copies the selected line, `r` retries and `q` closes. Clicking the card opens `*Messages*` on its error. A retry that succeeds says "<name> installed" in the echo line; another failure brings the card back with ×2. The failure stays in the list as a Failed row and in `*Messages*` as an Error line after you dismiss the card.
+
+`SPC !` and a letter always act on the newest error card, using the letters its buttons show.
+
+Launches where every extension is already installed load them before the first frame, as before. An extension that installs in the background starts as soon as it is ready, even if it would otherwise wait for its first command, key or deferred start.
+
+A background install never runs inside the editor's own process: each one runs in a short-lived process of its own, so Retry works as often as you need it. A Hex retry installs your whole Hex list again (packages that already downloaded come from the cache), so the next launch finds every Hex extension built and loads them before the first frame.
+
 ### Listing extensions
 
-`SPC h e l` or `:extensions` (`:ext`) in command mode lists all loaded extensions with their source type:
-
-```
-Extensions:
-  minga_todo v0.1.0 [running] (path: ~/code/minga_todo)
-  snippets v0.2.0 [running] (git: https://github.com/user/minga-snippets)
-  tools v0.3.1 [running] (hex: minga_tools)
-```
+`SPC h e l` or `:extensions` (`:ext`) in command mode lists your extensions in config order, each with its version, or with its install stage while it installs in the background. Press `↩` on an installed row to see its version, status and source in the echo line.
 
 ### Updating extensions
 
@@ -1483,7 +1488,7 @@ After you confirm, Minga stages accepted updates in the background by fast-forwa
 
 **Update a single extension:** Press `SPC h e U` (or run `:ExtUpdate`). A picker opens listing all extensions. Select one to check and update just that extension.
 
-**Hex extensions:** Hex packages are cached by `Mix.install/2`. Dependency or version-constraint changes require a fresh Minga process; config reload does not reinstall or replace Hex code in the running VM.
+**Hex extensions:** Hex builds are cached in Minga's data directory (see Hex extensions above). Dependency or version-constraint changes require a fresh Minga process; config reload does not reinstall or replace Hex code in the running VM.
 
 ### Staging failures
 

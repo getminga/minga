@@ -254,7 +254,9 @@ defmodule Minga.Test.EditorCase do
         :agent_session_manager,
         :file_tree_duplicate_backend,
         :keymap_server,
-        :command_registry
+        :command_registry,
+        :extension_registry,
+        :extension_installer
       ]) ++ editor_opts
 
     child_id = Keyword.get_lazy(opts, :child_id, &make_ref/0)

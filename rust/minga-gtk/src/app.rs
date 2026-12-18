@@ -25,8 +25,8 @@ use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
     Placement, Presented, Surface, SurfacePlacement, act_menu, agent, drawers, file_tree,
-    minibuffer, modeline, output_drawer, panels, picker, popups, task_review, tasks_drawer,
-    which_key,
+    install_output_drawer, minibuffer, modeline, notifications, output_drawer, panels, picker,
+    popups, task_review, tasks_drawer, which_key,
 };
 use minga_model::Model;
 use minga_model::connection::{Connection, Delivery, Handled, Step, TransportEnd};
@@ -238,6 +238,10 @@ impl Shell {
         surfaces.push(Box::new(Rc::clone(&tasks_drawer)));
         let output_drawer = Rc::new(output_drawer::OutputDrawer::new(sink.clone()));
         surfaces.push(Box::new(Rc::clone(&output_drawer)));
+        let install_output_drawer = Rc::new(install_output_drawer::InstallOutputDrawer::new(
+            sink.clone(),
+        ));
+        surfaces.push(Box::new(Rc::clone(&install_output_drawer)));
         let mut agent_chat = None;
         let mut agent_peek = None;
         for kind in agent::KINDS {
@@ -263,6 +267,9 @@ impl Shell {
         for kind in popups::KINDS {
             surfaces.push(Box::new(popups::Popup::new(kind, sink.clone())));
         }
+        surfaces.push(Box::new(notifications::NotificationStack::new(
+            sink.clone(),
+        )));
         let act_menu = act_menu::ActMenu::new(sink.clone());
         surfaces.push(Box::new(Rc::clone(&act_menu)));
         let picker = picker::Picker::new(sink.clone());
@@ -288,6 +295,7 @@ impl Shell {
             &surfaces,
             &tasks_drawer,
             &output_drawer,
+            &install_output_drawer,
             &resync,
             &error,
             &notice,
@@ -618,6 +626,17 @@ impl Shell {
         };
         self.storyboard_stats.borrow_mut().frames_committed += 1;
         *self.chrome.borrow_mut() = staged.chrome;
+        #[cfg(feature = "visible-response")]
+        if let Delivery::Frame(frame) = &item {
+            minga_gtk::response::commit(
+                frame.begin.generation,
+                frame.begin.frame_seq,
+                frame.commit.input_seq,
+                self.chrome
+                    .borrow()
+                    .is_open(minga_gtk::surface::SurfaceKind::WhichKey),
+            );
+        }
         let effects = staged.effects;
         let shell = Rc::clone(self);
         Handled::with_effects(
@@ -1075,8 +1094,11 @@ impl Shell {
             {
                 return glib::Propagation::Stop;
             }
-            let unshifted = controller
-                .widget()
+            let widget = controller.widget();
+            // A benchmark signal has no underlying GdkEvent or keyboard group.
+            #[cfg(feature = "visible-response")]
+            let widget = widget.filter(|_| controller.current_event().is_some());
+            let unshifted = widget
                 .and_then(|w| {
                     w.display().translate_key(
                         keycode,
@@ -1122,6 +1144,21 @@ impl Shell {
                 shell.ime().key_released(&event);
             }
         });
+        #[cfg(feature = "visible-response")]
+        if !self.storyboard_mode {
+            let drawer = self
+                .surfaces
+                .iter()
+                .find(|s| s.kind() == minga_gtk::surface::SurfaceKind::WhichKey)
+                .unwrap();
+            minga_gtk::response::start(
+                self.window.widget().clone(),
+                self.editor.clone(),
+                self.sink.clone(),
+                keys.clone(),
+                drawer.widget(),
+            );
+        }
         self.window.widget().add_controller(keys);
     }
 
@@ -1519,6 +1556,7 @@ fn layout(
     surfaces: &[Box<dyn Surface>],
     tasks_drawer: &Rc<tasks_drawer::TasksDrawer>,
     output_drawer: &Rc<output_drawer::OutputDrawer>,
+    install_output_drawer: &Rc<install_output_drawer::InstallOutputDrawer>,
     resync: &ResyncOverlay,
     error: &ErrorOverlay,
     notice: &Notice,
@@ -1537,9 +1575,12 @@ fn layout(
     let mut drawers = Vec::new();
     let mut bottom = Vec::new();
     let mut window_overlays = Vec::new();
+    let mut overlaid_drawers = Vec::new();
+    use minga_gtk::surface::SurfaceKind as K;
     for surface in surfaces {
+        let kind = surface.kind();
         let widget = surface.widget();
-        match surface.kind().placement() {
+        match kind.placement() {
             Placement::Editor => panes.set_child(Some(&widget)),
             Placement::Drawer => drawers.push(widget),
             Placement::Bottom => bottom.push(widget),
@@ -1547,6 +1588,19 @@ fn layout(
                 widget.set_halign(halign);
                 widget.set_valign(valign);
                 panes.add_overlay(&widget);
+                match kind {
+                    K::DiagnosticsDrawer | K::QuickfixDrawer => {
+                        overlaid_drawers.push(widget);
+                    }
+                    K::Notifications => {
+                        notifications::anchor_stack(
+                            &panes,
+                            &widget,
+                            std::mem::take(&mut overlaid_drawers),
+                        );
+                    }
+                    _ => {}
+                }
             }
             Placement::Window => window_overlays.push(widget),
         }
@@ -1571,11 +1625,15 @@ fn layout(
         .build();
     let tasks = Rc::downgrade(tasks_drawer);
     let output = Rc::downgrade(output_drawer);
+    let install_output = Rc::downgrade(install_output_drawer);
     split_sizer.connect_resize(move |_, _w, h| {
         if let Some(drawer) = tasks.upgrade() {
             drawer.set_available_height(h);
         }
         if let Some(drawer) = output.upgrade() {
+            drawer.set_available_height(h);
+        }
+        if let Some(drawer) = install_output.upgrade() {
             drawer.set_available_height(h);
         }
     });

@@ -28,7 +28,7 @@ defmodule MingaAgent.RemoteAPI do
   alias MingaAgent.ArtifactStore.Fetched
   alias MingaAgent.Tool.Output.{Range, Reference}
 
-  @remote_api_version 1
+  @remote_api_version 2
 
   @typedoc "Remote attachment role."
   @type role :: :driver | :viewer
@@ -515,7 +515,7 @@ defmodule MingaAgent.RemoteAPI do
 
   @doc "Reads incremental editor transcript changes since `cursor` for an authorized exact session."
   @spec editor_transcript(String.t(), String.t(), pid(), :snapshot | Transcript.Cursor.t()) ::
-          {:ok, term()} | {:error, term()}
+          {:ok, Session.editor_arrival_transcript()} | {:error, term()}
   def editor_transcript(session_id, token, expected_pid, cursor)
       when is_binary(session_id) and is_binary(token) and is_pid(expected_pid) do
     with_authorized_exact_session(session_id, token, expected_pid, fn pid ->
@@ -615,8 +615,10 @@ defmodule MingaAgent.RemoteAPI do
         info = session_info(session_id, pid, token)
         role = Session.subscriber_role(pid, subscriber_pid) || :viewer
 
+        transcript = Session.editor_transcript(pid, :snapshot)
+
         {:ok,
-         AttachResult.new(info, role, Session.messages(pid), Session.editor_snapshot(pid),
+         AttachResult.new(info, role, transcript, Session.editor_snapshot(pid),
            events: events,
            latest_event_id: latest_event_id
          )}

@@ -315,6 +315,9 @@ public extension Wire.FocusOwner {
     /// The quickfix drawer routes its keys through the editor view, like Diagnostics.
     static let quickfixSurface: UInt8 = 19
 
+    /// The Show output drawer routes its keys through the editor view, like Quickfix.
+    static let installOutputSurface: UInt8 = 20
+
     /// An unfocused hover leaves keyboard ownership in the editor. A focused hover still routes through the editor view.
     var retainsNativeHoverSelection: Bool { responderKind == .editorView && (surface == 0 || surface == 12) }
 }

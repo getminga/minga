@@ -175,6 +175,7 @@ struct ModelineSegmentView: View {
         case "indent": return "increase.indent"
         case "merge_conflict": return "arrow.triangle.merge"
         case "results": return "list.bullet"
+        case "package": return "shippingbox"
         default: return nil
         }
     }
@@ -310,6 +311,8 @@ struct ModelineSegmentView: View {
 /// Draws a state in its token shape and colour (docs/design/marks.md). The orbit turns only while Reduce Motion is off.
 public struct StateMark: View {
     public let state: SpineState
+    /// Draws the state's shape in another colour, such as the install drawer's orbit in the waiting colour.
+    public let color: Color?
     @Environment(\.themeColors) private var theme
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.motionPaused) private var motionPaused
@@ -317,12 +320,13 @@ public struct StateMark: View {
     /// The orbit stands still under Reduce Motion and while the host captures frames.
     private var reduceMotion: Bool { systemReduceMotion || motionPaused }
 
-    public init(state: SpineState) {
+    public init(state: SpineState, color: Color? = nil) {
         self.state = state
+        self.color = color
     }
 
     public var body: some View {
-        let color = theme.stateColor(state)
+        let color = color ?? theme.stateColor(state)
         Group {
             switch state.shape {
             case .orbit:

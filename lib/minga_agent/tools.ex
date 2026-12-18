@@ -139,7 +139,7 @@ defmodule MingaAgent.Tools do
   @doc """
   Like `destructive?/3`, knowing whether the sandbox confines this call.
 
-  With `sandboxed: true` (the sandbox is on and a backend confines the command), a `shell` call that asks for nothing beyond the sandbox's defaults is not destructive, so it runs without asking under `:destructive` approval. This is Claude Code's sandboxed auto-allow and Codex's `workspace-write` sandbox with `on-request` approval: the sandbox decides what is safe. A call that asks for network, extra write paths or to run unconfined is destructive whatever `:agent_destructive_tools` says, sandboxed or not, so it asks first (#5234 AC 3). Trust rules are not consulted here; the Session applies them to the approval that follows.
+  With `sandboxed: true` (the sandbox is on and a backend confines the command), a `shell` call that asks for nothing beyond the sandbox's defaults is not destructive, so it runs without asking under `:destructive` approval. This is Claude Code's sandboxed auto-allow and Codex's `workspace-write` sandbox with `on-request` approval: the sandbox decides what is safe. A call that asks for network, extra write paths or to run unconfined is classified as destructive whatever `:agent_destructive_tools` says, sandboxed or not (#5234 AC 3). The Session applies the configured approval mode and per-tool permissions to decide whether it needs an approval. Trust rules are not consulted here; the Session applies them to that authorization decision.
   """
   @spec destructive?(String.t(), map(), [String.t()], keyword()) :: boolean()
   def destructive?("shell", args, destructive_list, opts) when is_map(args) and is_list(opts) do
