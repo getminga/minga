@@ -31,7 +31,7 @@ struct MouseInputTests {
     private func makeView(spy: SpyEncoder, factories: NativeRenderFactories = .production) -> EditorNSView? {
         let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
         let guiState = GUIState()
-        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let disp = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: guiState)
         guard let ctRenderer = makeOffscreenRenderer(factories: factories, fontManager: fm) else { return nil }
         let view = EditorNSView(encoder: spy, dispatcher: disp,
                                 coreTextRenderer: ctRenderer, fontManager: fm)
@@ -174,28 +174,28 @@ struct MouseInputTests {
         localTransform: EditorLocalPresentationTransform? = nil
     ) throws -> CommittedEditorSnapshot {
         let dispatcher = view.dispatcher
-        dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: frameSeq, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: committedThemeSlots())
         if let cursorShape {
-            dispatcher.dispatch(.setCursorShape(cursorShape))
+            dispatcher.deliver(.setCursorShape(cursorShape))
         }
         for content in contents {
-            dispatcher.dispatch(.guiWindowContent(data: content))
+            dispatcher.deliver(.guiWindowContent(data: content))
         }
         for gutter in gutters {
-            dispatcher.dispatch(.guiGutter(data: gutter))
+            dispatcher.deliver(.guiGutter(data: gutter))
         }
         for guides in indentGuides {
-            dispatcher.dispatch(.guiIndentGuides(data: guides))
+            dispatcher.deliver(.guiIndentGuides(data: guides))
         }
         if let splitSeparators {
-            dispatcher.dispatch(.guiSplitSeparators(
+            dispatcher.deliver(.guiSplitSeparators(
                 borderColor: splitSeparators.borderColor,
                 verticals: splitSeparators.verticals,
                 horizontals: splitSeparators.horizontals
             ))
         }
-        dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: frameSeq, seq: 0))
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
         if promote {
             dispatcher.promoteVisibleEditorPresentation(snapshot: snapshot, localTransform: localTransform)
@@ -745,7 +745,7 @@ struct MouseInputTests {
                 scrollPresentation: GUIScrollPresentation(
                     windowId: 7, resetRequired: false, anchorTop: 0, anchorLeft: 0, anchorVisualRowOffset: 0,
                     visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 1,
-                    contentEpoch: 1, layoutGeneration: 1
+                    contentEpoch: 0, layoutGeneration: 1
                 ),
                 accessibilityGeneration: 9
             )
@@ -1209,12 +1209,12 @@ struct MouseInputTests {
         let visual = GUIVisualRow(kind: .normal, rowId: 88, bufLine: 0, contentHash: 1, text: text, spans: [])
         let content = try windowContent(for: gutter, rows: [visual])
         let dispatcher = view.dispatcher
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: committedThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: content))
-        dispatcher.dispatch(.guiGutter(data: gutter))
-        dispatcher.dispatch(.guiTextPresentation(windowID: 7, presentationID: 44))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: content))
+        dispatcher.deliver(.guiGutter(data: gutter))
+        dispatcher.deliver(.guiTextPresentation(windowID: 7, presentationID: 44))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
 
         let textStart = CoreTextMetalRenderer.gutterPixelPaddingPt + 7 * view.cellWidth

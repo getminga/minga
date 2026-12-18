@@ -970,7 +970,7 @@ struct CoreTextMetalRendererCursorTests {
     @Test("hidden semantic cursor suppresses cursor resolution after dispatcher sync")
     @MainActor func hiddenSemanticCursorSuppressesFallback() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
 
         let geometry = GUIPaneGeometry(
             windowId: 1,
@@ -997,11 +997,11 @@ struct CoreTextMetalRendererCursorTests {
         )
 
         // Editor authority lives on the committed snapshot; resolve from it.
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) })
-        dispatcher.dispatch(.guiWindowContent(data: content))
-        dispatcher.dispatch(.guiGutter(data: gutter))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: content))
+        dispatcher.deliver(.guiGutter(data: gutter))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
 
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
         let cursor = CoreTextMetalRenderer.resolveCursor(

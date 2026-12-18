@@ -441,6 +441,8 @@ targets:
         type: file
       - path: Tests/SharedTestSupport/TranscriptWire.swift
         type: file
+      - path: Tests/SharedTestSupport/WindowWire.swift
+        type: file
       - path: Sources/Renderer/CoreTextShaders.metal
         type: file
     settings:
@@ -480,6 +482,11 @@ targets:
       - path: Sources/PreviewRegistry+StoryboardPixels.swift
         type: file
       - path: Sources/PreviewSnapshotPolicy.swift
+        type: file
+      # Preview editor frames reach the shared Rust core as wire bytes, framed as tests frame theirs.
+      - path: Tests/SharedTestSupport/CoreFrameTestSupport.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWire.swift
         type: file
       - path: Sources/Renderer/CoreTextShaders.metal
         type: file

@@ -114,13 +114,13 @@ struct StoryboardScrollTests {
 
     /// Commits the BEAM's frame for the window: the full store, or only the committed viewport.
     private func commit(_ dispatcher: CommandDispatcher, frame: UInt32, anchorTop: UInt32, scrollSeq: UInt32) throws -> CommittedEditorSnapshot {
-        dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
         if frame == 1 {
             dispatcher.guiState.replaceTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) })
-            dispatcher.dispatch(.guiWindowContent(data: try content(anchorTop: anchorTop, scrollSeq: scrollSeq)))
+            dispatcher.deliver(.guiWindowContent(data: try content(anchorTop: anchorTop, scrollSeq: scrollSeq)))
         } else {
             let echoed = try content(anchorTop: anchorTop, scrollSeq: scrollSeq, fullRefresh: false)
-            dispatcher.dispatch(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+            dispatcher.deliver(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
                 windowId: 1, contentEpoch: 1, cursorVisible: true,
                 cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
                 baseRowCount: UInt32(Self.lines.count), resultRowCount: UInt32(Self.lines.count), rowSplices: [],
@@ -130,7 +130,7 @@ struct StoryboardScrollTests {
                 scrollPresentation: echoed.scrollPresentation
             )))
         }
-        dispatcher.dispatch(.commitFrame(frameSeq: frame, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: frame, seq: 0))
         return try #require(dispatcher.committedEditorSnapshot)
     }
 
@@ -164,7 +164,7 @@ struct StoryboardScrollTests {
     private func setUp() throws -> (CommandDispatcher, EditorNSView, SpyEncoder, CommittedEditorSnapshot) {
         let gui = GUIState()
         var resetHandler: ((UInt16) -> Void)?
-        let dispatcher = CommandDispatcher(
+        let dispatcher = CoreFrameHarness().makeDispatcher(
             cols: Self.cols, rows: Self.rows, guiState: gui,
             applicationEffectSink: { effect in
                 guard case .scrollPresentationReset(let windowID) = effect else { return }

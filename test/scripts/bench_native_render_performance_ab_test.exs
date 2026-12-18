@@ -25,6 +25,7 @@ defmodule Minga.BenchNativeRenderPerformanceAbTest do
     "macos/Tests/NativePerformance/NativeRenderPerformanceMain.swift",
     "macos/Tests/NativePerformance/FrameStagingReplay.swift",
     "macos/Tests/SharedTestSupport/TranscriptWire.swift",
+    "macos/Tests/SharedTestSupport/WindowWire.swift",
     "macos/Tests/Performance/NativeCompare/main.swift"
   ]
 

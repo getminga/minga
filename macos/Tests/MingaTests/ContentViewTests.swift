@@ -283,15 +283,15 @@ struct ContentViewTests {
     @Test("precise horizontal samples conserve signed motion and retain the original split through momentum")
     func horizontalMomentumKeepsPaneAndAxis() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy, reduceMotionEnabled: true)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(paneCols: 40, anchorLeft: 5)))
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(windowID: 2, paneCol: 40, paneCols: 40)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(paneCols: 40, anchorLeft: 5)))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(windowID: 2, paneCol: 40, paneCols: 40)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorSnapshot(snapshot)
         let width = editor.cellWidth
@@ -346,20 +346,20 @@ struct ContentViewTests {
     @Test("returning to another split still clamps against its unacknowledged horizontal endpoint")
     func horizontalPanSurvivesSplitSwitch() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy, reduceMotionEnabled: true)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         func commit(_ frame: UInt32, leftA: UInt16, ackA: UInt32, leftB: UInt16, ackB: UInt32) throws -> CommittedEditorSnapshot {
-            dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
+            dispatcher.deliver(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
             if frame == 1 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
-            dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(
+            dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(
                 paneCols: 40, anchorLeft: leftA, horizontalPanAck: ackA
             )))
-            dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(
+            dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(
                 windowID: 2, paneCol: 40, paneCols: 40, anchorLeft: leftB, horizontalPanAck: ackB
             )))
-            dispatcher.dispatch(.commitFrame(frameSeq: frame, seq: 0))
+            dispatcher.deliver(.commitFrame(frameSeq: frame, seq: 0))
             let snapshot = try #require(dispatcher.committedEditorSnapshot)
             #expect(snapshot.frameSeq == frame)
             return snapshot
@@ -401,7 +401,7 @@ struct ContentViewTests {
     func horizontalCommitReconciliation(coalesced: Bool) throws {
         let gui = GUIState()
         var resetHandler: ((UInt16) -> Void)?
-        let dispatcher = CommandDispatcher(
+        let dispatcher = CoreFrameHarness().makeDispatcher(
             cols: 80, rows: 24, guiState: gui,
             applicationEffectSink: { effect in
                 if case .scrollPresentationReset(let windowID) = effect { resetHandler?(windowID) }
@@ -412,14 +412,14 @@ struct ContentViewTests {
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         resetHandler = { [weak editor] in editor?.resetScrollPresentation(windowId: $0) }
         func commit(_ seq: UInt32, left: UInt16, ack: UInt32, scrollSeq: UInt32 = 0, layoutGeneration: UInt32 = 1, authoritativeScrollSeq: UInt64 = 1) throws -> CommittedEditorSnapshot {
-            dispatcher.dispatch(.beginFrame(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1))
+            dispatcher.deliver(.beginFrame(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1))
             if seq == 1 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
-            dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(
+            dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(
                 anchorTop: seq == 1 ? 10 : 11, scrollSeq: scrollSeq, anchorLeft: left,
                 layoutGeneration: layoutGeneration, horizontalPanAck: ack,
                 authoritativeScrollSeq: authoritativeScrollSeq
             )))
-            dispatcher.dispatch(.commitFrame(frameSeq: seq, seq: 0))
+            dispatcher.deliver(.commitFrame(frameSeq: seq, seq: 0))
             let snapshot = try #require(dispatcher.committedEditorSnapshot)
             #expect(snapshot.frameSeq == seq)
             #expect(snapshot.content(for: 1)?.scrollLeft == left)
@@ -477,18 +477,18 @@ struct ContentViewTests {
     @Test("precise horizontal clamp drops outward motion before an immediate reversal in a paged pane", arguments: [false, true])
     func horizontalEdgeDoesNotLeaveClampDebt(alreadyBeyondLimit: Bool) throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         let limit: UInt16 = 12
         let left = alreadyBeyondLimit ? limit + 4 : limit - 1
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(
             resident: false, anchorLeft: left, horizontalPanLimit: limit
         )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
         #expect(snapshot.content(for: 1)?.rowStore.mode.isResident == false)
         dispatcher.promoteVisibleEditorSnapshot(snapshot)
@@ -516,14 +516,14 @@ struct ContentViewTests {
     @Test("rightward wheel input sends and predicts nothing when the pane's text fits", arguments: [true, false])
     func horizontalRightWhenTextFits(precise: Bool) throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(horizontalPanLimit: 0)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(horizontalPanLimit: 0)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorSnapshot(snapshot)
         #expect(snapshot.content(for: 1)?.scrollPresentation?.canPanHorizontally == true)
@@ -543,16 +543,16 @@ struct ContentViewTests {
     @Test("wrapped panes ignore horizontal wheel motion while untargeted chrome retains mouse routing", arguments: [true, false])
     func wrappedAndUntargetedHorizontalRouting(precise: Bool) throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 3, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 3, guiState: gui)
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 300)
         let fixture = WrappedScrollFixture()
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 1, continuation: 0)))
-        dispatcher.dispatch(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try fixture.content(top: 1, continuation: 0)))
+        dispatcher.deliver(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
         func wheel(row: CGFloat) {
             let point = editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * row), to: nil)
@@ -576,14 +576,14 @@ struct ContentViewTests {
     @Test("Review's unwrapped viewport does not opt in to horizontal wheel input", arguments: [true, false])
     func reviewHorizontalRouting(precise: Bool) throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(canPanHorizontally: false)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(canPanHorizontally: false)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorSnapshot(snapshot)
         #expect(snapshot.content(for: 1)?.scrollPresentation?.isWrapped == false)
@@ -602,15 +602,15 @@ struct ContentViewTests {
     @Test("a selection drag sends and retains horizontal wheel intent without painting the prediction", arguments: [true, false])
     func horizontalWheelDuringSelectionDrag(precise: Bool) throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy, reduceMotionEnabled: true)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         func commit(_ frame: UInt32, left: UInt16, ack: UInt32) throws -> CommittedEditorSnapshot {
-            dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
+            dispatcher.deliver(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
             if frame == 1 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
-            dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(anchorLeft: left, horizontalPanAck: ack)))
-            dispatcher.dispatch(.commitFrame(frameSeq: frame, seq: 0))
+            dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(anchorLeft: left, horizontalPanAck: ack)))
+            dispatcher.deliver(.commitFrame(frameSeq: frame, seq: 0))
             let snapshot = try #require(dispatcher.committedEditorSnapshot)
             #expect(snapshot.frameSeq == frame)
             return snapshot
@@ -654,7 +654,7 @@ struct ContentViewTests {
     func scrollEchoPreservesPresentation(precise: Bool) throws {
         let gui = GUIState()
         var resetHandler: ((UInt16) -> Void)?
-        let dispatcher = CommandDispatcher(
+        let dispatcher = CoreFrameHarness().makeDispatcher(
             cols: 80, rows: 24, guiState: gui,
             applicationEffectSink: { effect in
                 guard case .scrollPresentationReset(let windowID) = effect else { return }
@@ -664,10 +664,10 @@ struct ContentViewTests {
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent()))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent()))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let initial = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorPresentation(snapshot: initial, localTransform: nil)
 
@@ -690,9 +690,9 @@ struct ContentViewTests {
         #expect(precise || isDiscreteDown1)
         try #require(before.scrollWindowId == 1)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         let echoedContent = try nativeInteractionContent(anchorTop: 11, fullRefresh: false)
-        dispatcher.dispatch(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+        dispatcher.deliver(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
             windowId: 1, contentEpoch: 1, cursorVisible: true,
             cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
             baseRowCount: 100, resultRowCount: 100, rowSplices: [],
@@ -701,7 +701,7 @@ struct ContentViewTests {
             paneGeometry: echoedContent.paneGeometry, cursorline: nil,
             scrollPresentation: echoedContent.scrollPresentation
         )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         let committed = try #require(dispatcher.committedEditorSnapshot)
         let previousScroll = try #require(initial.content(for: 1)?.scrollPresentation)
         let nextScroll = try #require(committed.content(for: 1)?.scrollPresentation)
@@ -722,9 +722,9 @@ struct ContentViewTests {
 
         editor.resetScrollPresentation(windowId: 2)
         #expect(editor.interactionSnapshot.scrollWindowId == 1)
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(anchorTop: 40, scrollSeq: 1)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        dispatcher.deliver(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(anchorTop: 40, scrollSeq: 1)))
+        dispatcher.deliver(.commitFrame(frameSeq: 3, seq: 0))
         #expect(resetRequests == 1)
         #expect(editor.interactionSnapshot.scrollWindowId == nil)
         #expect(editor.interactionSnapshot.scrollOffset == .zero)
@@ -732,9 +732,9 @@ struct ContentViewTests {
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
         editor.scrollWheel(with: event)
         #expect(editor.interactionSnapshot.scrollWindowId == 1)
-        dispatcher.dispatch(.beginFrame(frameSeq: 4, baseFrameSeq: 3, generation: 1))
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(anchorTop: 30, scrollSeq: 0)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 4, seq: 0))
+        dispatcher.deliver(.beginFrame(frameSeq: 4, baseFrameSeq: 3, generation: 1))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(anchorTop: 30, scrollSeq: 0)))
+        dispatcher.deliver(.commitFrame(frameSeq: 4, seq: 0))
         #expect(resetRequests == 2)
         #expect(editor.interactionSnapshot.scrollWindowId == nil)
         #expect(editor.interactionSnapshot.scrollOffset == .zero)
@@ -744,7 +744,7 @@ struct ContentViewTests {
     func wrappedWheelReversesAtEOF(precise: Bool, returnsToCommittedRank: Bool) throws {
         let gui = GUIState()
         var resetHandler: ((UInt16) -> Void)?
-        let dispatcher = CommandDispatcher(
+        let dispatcher = CoreFrameHarness().makeDispatcher(
             cols: 80, rows: 3, guiState: gui,
             applicationEffectSink: { effect in
                 if case .scrollPresentationReset(let windowId) = effect { resetHandler?(windowId) }
@@ -759,13 +759,13 @@ struct ContentViewTests {
             resets += 1
             editor?.resetScrollPresentation(windowId: windowId)
         }
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         // Line 2, the last line of text, has four rows, more than the pane shows, so the last top is rank 5, where its last
         // row is on the bottom row (`Viewport.last_scroll_top/3`). The view starts two or one rows above it.
-        dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: returnsToCommittedRank ? 2 : 1, continuation: 0)))
-        dispatcher.dispatch(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try fixture.content(top: returnsToCommittedRank ? 2 : 1, continuation: 0)))
+        dispatcher.deliver(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let start = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorSnapshot(start)
 
@@ -793,11 +793,11 @@ struct ContentViewTests {
         }
 
         func echo(_ frameSeq: UInt32, continuation: UInt16, scrollSeq: UInt32 = 0) throws -> CommittedEditorSnapshot {
-            dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
-            dispatcher.dispatch(.guiWindowRowsDelta(data: fixture.delta(
+            dispatcher.deliver(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
+            dispatcher.deliver(.guiWindowRowsDelta(data: fixture.delta(
                 top: 2, continuation: continuation, scrollSeq: scrollSeq
             )))
-            dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
+            dispatcher.deliver(.commitFrame(frameSeq: frameSeq, seq: 0))
             return try #require(dispatcher.committedEditorSnapshot)
         }
         // The first echo can reach the clamp before the reversal arrives. Keep
@@ -828,15 +828,15 @@ struct ContentViewTests {
         let grown = WrappedScrollFixture(groups: [4, 1, 4])
         var rows = fixture.rows
         rows.insert(insert, at: 3)
-        dispatcher.dispatch(.beginFrame(frameSeq: 5, baseFrameSeq: 4, generation: 1))
-        dispatcher.dispatch(.guiWindowRowsDelta(data: grown.delta(
+        dispatcher.deliver(.beginFrame(frameSeq: 5, baseFrameSeq: 4, generation: 1))
+        dispatcher.deliver(.guiWindowRowsDelta(data: grown.delta(
             top: 2, continuation: 0, scrollSeq: 1, baseRowCount: 8,
             rowSplices: [GUIWindowRowSplice(startIndex: 3, deleteCount: 0, insertEntries: [.full(insert)])]
         )))
-        dispatcher.dispatch(.guiResidentSemantics(data: grown.semantics(
+        dispatcher.deliver(.guiResidentSemantics(data: grown.semantics(
             rows: rows, splices: [GUIResidentRowSplice(start: 3, deleteCount: 0, insertCount: 1)]
         )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 5, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: 5, seq: 0))
         let edited = try #require(dispatcher.committedEditorSnapshot)
         #expect(edited.content(for: 1)?.wrappedResidentAnchor == 5)
         // Non-authoritative wrapped row splices (unchanged scrollSeq and authoritativeScrollSeq)
@@ -856,7 +856,7 @@ struct ContentViewTests {
     func wrappedTrackpadScrollsPastTheEnd() throws {
         let gui = GUIState()
         var resetHandler: ((UInt16) -> Void)?
-        let dispatcher = CommandDispatcher(
+        let dispatcher = CoreFrameHarness().makeDispatcher(
             cols: 80, rows: 3, guiState: gui,
             applicationEffectSink: { effect in
                 if case .scrollPresentationReset(let windowId) = effect { resetHandler?(windowId) }
@@ -872,11 +872,11 @@ struct ContentViewTests {
             resets += 1
             editor?.resetScrollPresentation(windowId: windowId)
         }
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 0, continuation: 0)))
-        dispatcher.dispatch(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try fixture.content(top: 0, continuation: 0)))
+        dispatcher.deliver(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let start = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorSnapshot(start)
         #expect(start.content(for: 1)?.residentMaxTop == 6)
@@ -902,9 +902,9 @@ struct ContentViewTests {
         #expect(spy.actions.contains { if case .scrollBatch = $0 { true } else { false } })
 
         // The BEAM stops at the same row, so its echo leaves nothing pending and does not move the view.
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiWindowRowsDelta(data: fixture.delta(top: 3, continuation: 0)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.deliver(.guiWindowRowsDelta(data: fixture.delta(top: 3, continuation: 0)))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         let echo = try #require(dispatcher.committedEditorSnapshot)
         #expect(echo.frameSeq == 2)
         #expect(echo.content(for: 1)?.wrappedResidentAnchor == 6)
@@ -941,7 +941,7 @@ struct ContentViewTests {
     func consecutiveWrappedTrackpadGesturesKeepPendingMotion() throws {
         let gui = GUIState()
         var resetHandler: ((UInt16) -> Void)?
-        let dispatcher = CommandDispatcher(
+        let dispatcher = CoreFrameHarness().makeDispatcher(
             cols: 80, rows: 3, guiState: gui,
             applicationEffectSink: { effect in
                 if case .scrollPresentationReset(let windowId) = effect { resetHandler?(windowId) }
@@ -957,11 +957,11 @@ struct ContentViewTests {
         resetHandler = { [weak editor] windowId in editor?.resetScrollPresentation(windowId: windowId) }
 
         let fixture = WrappedScrollFixture()
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 0, continuation: 0)))
-        dispatcher.dispatch(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try fixture.content(top: 0, continuation: 0)))
+        dispatcher.deliver(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let initial = try #require(dispatcher.committedEditorSnapshot)
         #expect(initial.content(for: 1)?.wrappedResidentAnchor == 0)
         dispatcher.promoteVisibleEditorSnapshot(initial)
@@ -986,9 +986,9 @@ struct ContentViewTests {
         }.count
         #expect(matchingBatchCount == 2)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiWindowRowsDelta(data: fixture.delta(top: 0, continuation: 2)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.deliver(.guiWindowRowsDelta(data: fixture.delta(top: 0, continuation: 2)))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         let echo = try #require(dispatcher.committedEditorSnapshot)
         #expect(echo.frameSeq == 2)
         #expect(echo.content(for: 1)?.wrappedResidentAnchor == 2)
@@ -1001,7 +1001,7 @@ struct ContentViewTests {
     @Test("mounted wrapped thumb draws and drags between continuations", .timeLimit(.minutes(1)))
     func mountedWrappedThumbTracksVisualRank() async throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 3, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 3, guiState: gui)
         let spy = SpyEncoder()
         let completions = QueuedCompletionCoordinator()
         var factories = NativeRenderFactories.production
@@ -1032,18 +1032,18 @@ struct ContentViewTests {
 
         let fixture = WrappedScrollFixture() // Three logical lines fit, but their eight visual rows do not.
         func commit(_ sequence: UInt32, continuation: UInt16, lease: UInt64) throws -> CommittedEditorSnapshot {
-            dispatcher.dispatch(.beginFrame(frameSeq: sequence, baseFrameSeq: sequence - 1, generation: 1))
+            dispatcher.deliver(.beginFrame(frameSeq: sequence, baseFrameSeq: sequence - 1, generation: 1))
             if sequence == 1 {
                 dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-                dispatcher.dispatch(.setWindowBg(r: 0x10, g: 0x10, b: 0x10))
-                dispatcher.dispatch(.guiGutterSeparator(col: 0, r: 0xEE, g: 0xEE, b: 0xEE))
-                dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 0, continuation: continuation)))
-                dispatcher.dispatch(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
+                dispatcher.deliver(.setWindowBg(r: 0x10, g: 0x10, b: 0x10))
+                dispatcher.deliver(.guiGutterSeparator(col: 0, r: 0xEE, g: 0xEE, b: 0xEE))
+                dispatcher.deliver(.guiWindowContent(data: try fixture.content(top: 0, continuation: continuation)))
+                dispatcher.deliver(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
             } else {
-                dispatcher.dispatch(.guiWindowRowsDelta(data: fixture.delta(top: 0, continuation: continuation)))
+                dispatcher.deliver(.guiWindowRowsDelta(data: fixture.delta(top: 0, continuation: continuation)))
             }
-            dispatcher.dispatch(.guiTextPresentation(windowID: 1, presentationID: lease))
-            dispatcher.dispatch(.commitFrame(frameSeq: sequence, seq: 0))
+            dispatcher.deliver(.guiTextPresentation(windowID: 1, presentationID: lease))
+            dispatcher.deliver(.commitFrame(frameSeq: sequence, seq: 0))
             let snapshot = try #require(dispatcher.committedEditorSnapshot)
             try #require(snapshot.frameSeq == sequence)
             return snapshot
@@ -1105,7 +1105,7 @@ struct ContentViewTests {
     @Test("wrapped fold clicks resolve visible resident rows at either gutter edge", arguments: [-1, 1])
     func wrappedGutterHitUsesDisplayedResidentRank(direction: Int) throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 2, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 2, guiState: gui)
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 300)
@@ -1139,12 +1139,12 @@ struct ContentViewTests {
             windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 2, isActive: true, contentWidth: 80,
             cursorLine: 2, lineNumberStyle: .hybrid, lineNumberWidth: 4, signColWidth: 3, entries: entries
         )
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: content))
-        dispatcher.dispatch(.guiResidentSemantics(data: fixture.semantics(rows: rows)))
-        dispatcher.dispatch(.guiGutter(data: gutter))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: content))
+        dispatcher.deliver(.guiResidentSemantics(data: fixture.semantics(rows: rows)))
+        dispatcher.deliver(.guiGutter(data: gutter))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
         #expect(snapshot.surface(for: 1)?.visibleRanks == 3..<5)
         dispatcher.promoteVisibleEditorPresentation(
@@ -1176,15 +1176,15 @@ struct ContentViewTests {
     @Test("windowed wrapped wheel sends intent and waits for committed visual motion", arguments: [false, true])
     func windowedWrappedWheelIsCommitted(precise: Bool) throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 3, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 3, guiState: gui)
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 300)
         let fixture = WrappedScrollFixture()
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 2, continuation: 0, resident: false)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try fixture.content(top: 2, continuation: 0, resident: false)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let start = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorSnapshot(start)
         let event = MountedPreciseScrollEvent(
@@ -1199,9 +1199,9 @@ struct ContentViewTests {
         let isLastWrappedDown1: Bool = if case .scrollBatch(windowID: 1, _, deltaLines: 1, direction: 0, _, _, _, _, _, _, _) = spy.actions.last { true } else { false }
         #expect(isLastWrappedDown1)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 2, continuation: 1, resident: false)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.deliver(.guiWindowContent(data: try fixture.content(top: 2, continuation: 1, resident: false)))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         let eof = try #require(dispatcher.committedEditorSnapshot)
         let surface = try #require(eof.surface(for: 1))
         #expect(surface.visibleRanks == 0..<3)
@@ -1213,7 +1213,7 @@ struct ContentViewTests {
     func wheelReconciliationUsesRenderedAnchor(direction: Int) throws {
         let gui = GUIState()
         var resetHandler: ((UInt16) -> Void)?
-        let dispatcher = CommandDispatcher(
+        let dispatcher = CoreFrameHarness().makeDispatcher(
             cols: 80, rows: 24, guiState: gui,
             applicationEffectSink: { effect in
                 guard case .scrollPresentationReset(let windowID) = effect else { return }
@@ -1223,10 +1223,10 @@ struct ContentViewTests {
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent()))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent()))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let initial = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorPresentation(snapshot: initial, localTransform: nil)
         let event = MountedPreciseScrollEvent(
@@ -1240,9 +1240,9 @@ struct ContentViewTests {
             guard let editor else { return }
             editor.resetScrollPresentation(windowId: windowId)
         }
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         let echoedContent = try nativeInteractionContent(anchorTop: UInt32(10 + direction), fullRefresh: false)
-        dispatcher.dispatch(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+        dispatcher.deliver(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
             windowId: 1, contentEpoch: 1, cursorVisible: true,
             cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
             baseRowCount: 100, resultRowCount: 100, rowSplices: [],
@@ -1251,7 +1251,7 @@ struct ContentViewTests {
             paneGeometry: echoedContent.paneGeometry, cursorline: nil,
             scrollPresentation: echoedContent.scrollPresentation
         )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         let next = try #require(dispatcher.committedEditorSnapshot)
         #expect(dispatcher.visibleEditorSnapshot?.frameSeq == 1)
 
@@ -1274,14 +1274,14 @@ struct ContentViewTests {
     @Test("Reduce Motion snaps discrete wheel presentation immediately on the grid without easing")
     func reduceMotionSnapsDiscreteWheelPresentationOnGrid() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy, reduceMotionEnabled: true)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent()))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent()))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let initial = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorPresentation(snapshot: initial, localTransform: nil)
         let event = MountedPreciseScrollEvent(
@@ -1303,9 +1303,9 @@ struct ContentViewTests {
         #expect(abs(editor.interactionSnapshot.scrollOffset.y - editor.cellHeight) < 0.01)
 
         // Settling echo from BEAM with matching scrollAck clears presentation cleanly.
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(anchorTop: 11, scrollAck: seq)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(anchorTop: 11, scrollAck: seq)))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         editor.draw(editor.bounds)
         #expect(editor.interactionSnapshot.scrollWindowId == nil)
         #expect(editor.interactionSnapshot.scrollOffset == .zero)
@@ -1314,13 +1314,13 @@ struct ContentViewTests {
     @Test("windowed scrolling keeps unavailable rows hidden during live and settling frames", arguments: [false, true], [0, 2])
     func windowedScrollRespectsPayload(precise: Bool, extraRows: Int) throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: SpyEncoder())
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(resident: false, extraRows: extraRows)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(resident: false, extraRows: extraRows)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
         let point = editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * 6), to: nil)
         let event = MountedPreciseScrollEvent(locationInWindow: point, windowNumber: 0, deltaY: -editor.cellHeight * (precise ? 10 : 1), phase: precise ? .began : [])
@@ -1515,12 +1515,12 @@ struct ContentViewTests {
         inputSeq: UInt32 = 0,
         cursorCol: UInt16 = 0
     ) throws -> CommittedEditorSnapshot {
-        dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
         if frameSeq == 1 {
             dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         }
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(anchorTop: anchorTop, cursorCol: cursorCol)))
-        dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: inputSeq))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(anchorTop: anchorTop, cursorCol: cursorCol)))
+        dispatcher.deliver(.commitFrame(frameSeq: frameSeq, seq: inputSeq))
         return try #require(dispatcher.committedEditorSnapshot)
     }
 
@@ -1552,7 +1552,7 @@ struct ContentViewTests {
         configure(&factories)
 
         let gui = GUIState()
-        let dispatcher = harness?.makeDispatcher(guiState: gui) ?? CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = (harness ?? CoreFrameHarness()).makeDispatcher(guiState: gui)
         let view = try makeEditorNSView(
             gui: gui,
             dispatcher: dispatcher,
@@ -1674,7 +1674,7 @@ struct ContentViewTests {
         factories.present = { $0.present() }
 
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let view = try makeEditorNSView(
             gui: gui,
             dispatcher: dispatcher,
@@ -1750,7 +1750,7 @@ struct ContentViewTests {
         factories.present = { $0.present() }
 
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         dispatcher.replaceConnection(with: 1)
         let view = try makeEditorNSView(
             gui: gui,
@@ -1987,25 +1987,25 @@ struct ContentViewTests {
             plan: Array(repeating: .line, count: 10) + [.fold(7)] + Array(repeating: .line, count: 13), viewportRows: 20
         )
         let previous = try closed.content(anchorTop: 0)
-        fixture.dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        fixture.dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         fixture.dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        fixture.dispatcher.dispatch(.guiWindowContent(data: previous))
-        fixture.dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        fixture.dispatcher.deliver(.guiWindowContent(data: previous))
+        fixture.dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         fixture.view.draw(fixture.view.bounds)
         #expect(fixture.view.foldTransition == nil)
 
         // The A2 the BEAM sends for `zo` on line 10: the header row replaced and no hidden rows.
         let header = GUIVisualRow(kind: .normal, rowId: 900_000, bufLine: 10, contentHash: 9000, text: "line 10", spans: [])
         let count = UInt32(previous.rowStore.count)
-        fixture.dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        fixture.dispatcher.dispatch(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+        fixture.dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        fixture.dispatcher.deliver(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
             windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0, baseRowCount: count, resultRowCount: count,
             rowSplices: [GUIWindowRowSplice(startIndex: 10, deleteCount: 1, insertEntries: [.full(header)])],
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [],
             paneGeometry: nil, cursorline: nil, scrollPresentation: previous.scrollPresentation
         )))
-        fixture.dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        fixture.dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         fixture.view.draw(fixture.view.bounds)
         return try #require(fixture.view.foldTransition)
     }
@@ -2018,11 +2018,11 @@ struct ContentViewTests {
         #expect(transition.bodyRows == 6)
 
         // A cursor move in the same window ends the motion: the next draw shows the committed frame.
-        fixture.dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
-        fixture.dispatcher.dispatch(.guiWindowOverlayDelta(data: GUIWindowOverlayDelta(
+        fixture.dispatcher.deliver(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
+        fixture.dispatcher.deliver(.guiWindowOverlayDelta(data: GUIWindowOverlayDelta(
             windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 1, cursorCol: 0, cursorShape: .block, cursorline: nil
         )))
-        fixture.dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        fixture.dispatcher.deliver(.commitFrame(frameSeq: 3, seq: 0))
         fixture.view.draw(fixture.view.bounds)
         #expect(fixture.view.foldTransition == nil)
     }
@@ -2078,19 +2078,19 @@ struct ContentViewTests {
     /// Commits `folds` with gutter and text presentation, then the A2 the BEAM sends for `zo` on the fold whose header is store row 10, leaving `stillHidden` hidden, and puts the slide's first frame on screen, so a press is hit-tested against it.
     private func putFoldSlideOnScreen(_ fixture: NativeSaturationFixture, folds: FoldedResidentFixture, stillHidden: HiddenRowRanges) throws {
         let previous = try folds.content(anchorTop: 0)
-        fixture.dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        fixture.dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         fixture.dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        fixture.dispatcher.dispatch(.guiWindowContent(data: previous))
-        fixture.dispatcher.dispatch(.guiGutter(data: try folds.gutter()))
+        fixture.dispatcher.deliver(.guiWindowContent(data: previous))
+        fixture.dispatcher.deliver(.guiGutter(data: try folds.gutter()))
         // Each frame names the text presentation it draws, so the draw publishes the rows a press is hit-tested against.
-        fixture.dispatcher.dispatch(.guiTextPresentation(windowID: 1, presentationID: 1))
-        fixture.dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        fixture.dispatcher.deliver(.guiTextPresentation(windowID: 1, presentationID: 1))
+        fixture.dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         fixture.view.draw(fixture.view.bounds)
 
         let header = GUIVisualRow(kind: .normal, rowId: 900_000, bufLine: 10, contentHash: 9000, text: "line 10", spans: [])
         let count = UInt32(previous.rowStore.count)
-        fixture.dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        fixture.dispatcher.dispatch(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+        fixture.dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        fixture.dispatcher.deliver(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
             windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0, baseRowCount: count, resultRowCount: count,
             rowSplices: [GUIWindowRowSplice(startIndex: 10, deleteCount: 1, insertEntries: [.full(header)])],
@@ -2098,9 +2098,9 @@ struct ContentViewTests {
             paneGeometry: nil, cursorline: nil, scrollPresentation: previous.scrollPresentation,
             hiddenRows: stillHidden
         )))
-        fixture.dispatcher.dispatch(.guiGutter(data: try folds.gutter(openHeaders: [10])))
-        fixture.dispatcher.dispatch(.guiTextPresentation(windowID: 1, presentationID: 1))
-        fixture.dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        fixture.dispatcher.deliver(.guiGutter(data: try folds.gutter(openHeaders: [10])))
+        fixture.dispatcher.deliver(.guiTextPresentation(windowID: 1, presentationID: 1))
+        fixture.dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         fixture.view.draw(fixture.view.bounds)
         try #require(fixture.view.foldTransition != nil)
         // Finish the slide's first render, then its copy to the drawable.
@@ -2347,7 +2347,7 @@ struct ContentViewTests {
     @Test("draw reconciles a live trackpad prediction against its captured committed snapshot exactly once")
     @MainActor func liveTrackpadDrawUsesCapturedCommit() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: ClosureOutboundActionEncoder { _ in .accepted })
         let visible = try commitScrollFrame(dispatcher, frameSeq: 1, anchorTop: 10)
         dispatcher.promoteVisibleEditorSnapshot(visible)
@@ -2373,7 +2373,7 @@ struct ContentViewTests {
     @Test("draw reconciles gesture settle against the captured commit before deriving its offset")
     @MainActor func settleDrawUsesCapturedCommit() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: ClosureOutboundActionEncoder { _ in .accepted })
         let visible = try commitScrollFrame(dispatcher, frameSeq: 1, anchorTop: 10)
         dispatcher.promoteVisibleEditorSnapshot(visible)
@@ -2390,7 +2390,7 @@ struct ContentViewTests {
     @MainActor func unwrappedResidentOffsetRebasesAcrossFolds() throws {
         let gui = GUIState()
         var resets = 0
-        let dispatcher = CommandDispatcher(
+        let dispatcher = CoreFrameHarness().makeDispatcher(
             cols: 80, rows: 10, guiState: gui,
             applicationEffectSink: { effect in
                 if case .scrollPresentationReset = effect { resets += 1 }
@@ -2400,10 +2400,10 @@ struct ContentViewTests {
         let plain = FoldedResidentFixture.plain
         let folded = FoldedResidentFixture(plan: Array(repeating: .line, count: 5) + [.fold(10)] + Array(repeating: .line, count: 35))
         func begin(_ frameSeq: UInt32) {
-            dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
+            dispatcher.deliver(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
         }
         func commit(_ frameSeq: UInt32) throws -> CommittedEditorSnapshot {
-            dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
+            dispatcher.deliver(.commitFrame(frameSeq: frameSeq, seq: 0))
             let snapshot = try #require(dispatcher.committedEditorSnapshot)
             #expect(snapshot.frameSeq == frameSeq)
             return snapshot
@@ -2413,7 +2413,7 @@ struct ContentViewTests {
                     _ splices: [GUIWindowRowSplice]) throws -> CommittedEditorSnapshot {
             let shape = try target.content(anchorTop: anchorTop)
             begin(frameSeq)
-            dispatcher.dispatch(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+            dispatcher.deliver(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
                 windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
                 scrollLeft: 0, baseRowCount: UInt32(base.rows.count), resultRowCount: UInt32(target.rows.count),
                 rowSplices: splices, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
@@ -2432,7 +2432,7 @@ struct ContentViewTests {
 
         begin(1)
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try plain.content(anchorTop: 30)))
+        dispatcher.deliver(.guiWindowContent(data: try plain.content(anchorTop: 30)))
         let start = try commit(1)
         dispatcher.promoteVisibleEditorSnapshot(start)
         editorView.seedTrackpadReconciliationForTesting(windowId: 1, unconfirmedLines: 3, confirmedAnchorTop: 30, settling: false)
@@ -2469,7 +2469,7 @@ struct ContentViewTests {
     @MainActor func unwrappedResidentEchoAcrossFoldRetiresRows() throws {
         let gui = GUIState()
         var resets = 0
-        let dispatcher = CommandDispatcher(
+        let dispatcher = CoreFrameHarness().makeDispatcher(
             cols: 80, rows: 10, guiState: gui,
             applicationEffectSink: { effect in
                 if case .scrollPresentationReset = effect { resets += 1 }
@@ -2477,10 +2477,10 @@ struct ContentViewTests {
         )
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: ClosureOutboundActionEncoder { _ in .accepted })
         func commit(_ frameSeq: UInt32, anchorTop: UInt32) throws -> CommittedEditorSnapshot {
-            dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
+            dispatcher.deliver(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
             if frameSeq == 1 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
-            dispatcher.dispatch(.guiWindowContent(data: try FoldedResidentFixture.middle.content(anchorTop: anchorTop)))
-            dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
+            dispatcher.deliver(.guiWindowContent(data: try FoldedResidentFixture.middle.content(anchorTop: anchorTop)))
+            dispatcher.deliver(.commitFrame(frameSeq: frameSeq, seq: 0))
             return try #require(dispatcher.committedEditorSnapshot)
         }
         let start = try commit(1, anchorTop: 8)
@@ -2505,14 +2505,14 @@ struct ContentViewTests {
     @Test("a pending wheel offset is discarded when a fold closing in the same commit hides its anchor")
     @MainActor func unwrappedResidentEchoHiddenByFoldDiscardsPrediction() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 10, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 10, guiState: gui)
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: ClosureOutboundActionEncoder { _ in .accepted })
         let plain = FoldedResidentFixture.plain
         let folded = FoldedResidentFixture(plan: Array(repeating: .line, count: 18) + [.fold(13)] + Array(repeating: .line, count: 19))
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try plain.content(anchorTop: 20)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try plain.content(anchorTop: 20)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let start = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorSnapshot(start)
         editorView.seedTrackpadReconciliationForTesting(windowId: 1, unconfirmedLines: 3, confirmedAnchorTop: 20, settling: false)
@@ -2521,8 +2521,8 @@ struct ContentViewTests {
         // Line 23 is hidden then, so the committed anchor is the fold header's line.
         let shape = try folded.content(anchorTop: 18)
         let foldRow = GUIVisualRow(kind: .foldStart(sourceLines: 1), rowId: 1_001, bufLine: 18, contentHash: 1_001, text: "fold 18", spans: [])
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.deliver(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
             windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0, baseRowCount: 50, resultRowCount: 50,
             rowSplices: [GUIWindowRowSplice(startIndex: 18, deleteCount: 1, insertEntries: [.full(foldRow)])],
@@ -2530,7 +2530,7 @@ struct ContentViewTests {
             lineAnnotations: [], paneGeometry: shape.paneGeometry, cursorline: nil, scrollPresentation: shape.scrollPresentation,
             hiddenRows: folded.hiddenRows
         )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         let closed = try #require(dispatcher.committedEditorSnapshot)
         #expect(closed.frameSeq == 2)
         #expect(closed.content(for: 1)?.residentAnchorRank == 18)
@@ -2543,13 +2543,13 @@ struct ContentViewTests {
     @Test("a plain resident echo still retires the rows it scrolled")
     @MainActor func plainResidentEchoRetiresRows() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 10, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 10, guiState: gui)
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: ClosureOutboundActionEncoder { _ in .accepted })
         func commit(_ frameSeq: UInt32, anchorTop: UInt32) throws -> CommittedEditorSnapshot {
-            dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
+            dispatcher.deliver(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
             if frameSeq == 1 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
-            dispatcher.dispatch(.guiWindowContent(data: try FoldedResidentFixture.plain.content(anchorTop: anchorTop)))
-            dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
+            dispatcher.deliver(.guiWindowContent(data: try FoldedResidentFixture.plain.content(anchorTop: anchorTop)))
+            dispatcher.deliver(.commitFrame(frameSeq: frameSeq, seq: 0))
             return try #require(dispatcher.committedEditorSnapshot)
         }
         let start = try commit(1, anchorTop: 20)
@@ -2567,7 +2567,7 @@ struct ContentViewTests {
     @Test("conformance geometry uses spaced rows in the production IME and hit-test path", arguments: [Float(1), Float(1.2), Float(2)])
     func conformanceSpacedInputGeometry(spacing: Float) throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher,
                                           encoder: ClosureOutboundActionEncoder { _ in .accepted })
         let base = try nativeInteractionContent(anchorTop: 0)
@@ -2576,11 +2576,11 @@ struct ContentViewTests {
             cursorRow: 4, cursorCol: 3, cursorShape: .block,
             rows: base.rows, selection: nil, searchMatches: [],
             diagnosticUnderlines: [], documentHighlights: [], paneGeometry: base.paneGeometry)
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiLineSpacing(spacing: spacing))
-        dispatcher.dispatch(.guiWindowContent(data: content))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiLineSpacing(spacing: spacing))
+        dispatcher.deliver(.guiWindowContent(data: content))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
 
         // No window is needed for the production NSTextInputClient cursor rect.
@@ -2609,7 +2609,7 @@ struct ContentViewTests {
     )
     func reconnectReportsNormalResizeGrid(spacing: Float, height: CGFloat) throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         dispatcher.replaceConnection(with: 1)
         let firstConnection = SpyEncoder()
         let view = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: firstConnection)
@@ -2660,7 +2660,7 @@ struct ContentViewTests {
     @Test("respondToResetProbe sends epoch-tagged ready even when readySent was already true")
     func respondToResetProbeReannouncesReadyWithEpoch() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         dispatcher.replaceConnection(with: 1)
         let encoder = SpyEncoder()
         let view = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: encoder)
@@ -2682,15 +2682,15 @@ struct ContentViewTests {
     @Test("The text inset follows whether the committed frame draws gutter margins")
     func textInsetFollowsGutterMargins() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         dispatcher.replaceConnection(with: 1)
         let encoder = SpyEncoder()
         let view = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: encoder)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent()))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent()))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         #expect(!dispatcher.drawsGutterMargins)
 
         view.setFrameSize(NSSize(width: 843.5, height: 640))
@@ -2711,18 +2711,18 @@ struct ContentViewTests {
     }
 
     private func commitSpacedGutterFrame(_ dispatcher: CommandDispatcher, spacing: Float, frameSeq: UInt32 = 1) throws {
-        dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiLineSpacing(spacing: spacing))
-        dispatcher.dispatch(.guiGutterSeparator(col: 5, r: 0x33, g: 0x33, b: 0x33))
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent()))
-        dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
+        dispatcher.deliver(.guiLineSpacing(spacing: spacing))
+        dispatcher.deliver(.guiGutterSeparator(col: 5, r: 0x33, g: 0x33, b: 0x33))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent()))
+        dispatcher.deliver(.commitFrame(frameSeq: frameSeq, seq: 0))
     }
 
     @Test("conformance scroll publication consumes only the newly drawn echo")
     func conformanceScrollPublicationUsesCapturedCommit() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher,
                                           encoder: ClosureOutboundActionEncoder { _ in .accepted })
         let initial = try commitScrollFrame(dispatcher, frameSeq: 1, anchorTop: 10)
@@ -2746,7 +2746,7 @@ struct ContentViewTests {
     @Test("draw reconciles upward batched commits against the latest captured snapshot exactly once")
     @MainActor func upwardBatchedCommitsUseLatestCapturedCommit() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: ClosureOutboundActionEncoder { _ in .accepted })
         let visible = try commitScrollFrame(dispatcher, frameSeq: 1, anchorTop: 10)
         dispatcher.promoteVisibleEditorSnapshot(visible)
@@ -2768,7 +2768,7 @@ struct ContentViewTests {
     @Test("draw advances thumb-drag reconciliation from its captured commit")
     @MainActor func thumbDragDrawUsesCapturedCommit() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: ClosureOutboundActionEncoder { _ in .accepted })
         let visible = try commitScrollFrame(dispatcher, frameSeq: 1, anchorTop: 10)
         dispatcher.promoteVisibleEditorSnapshot(visible)
@@ -2813,15 +2813,15 @@ struct ContentViewTests {
     )
     func mountedEditorInteractionsUseVisibleSnapshotWhileNewerCommitIsUnpresented() async throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "visible", foldLine: 101, contentEpoch: 1, totalLines: 100)))
-        dispatcher.dispatch(.guiGutter(data: nativeFoldGutter(foldLine: 101)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "visible", foldLine: 101, contentEpoch: 1, totalLines: 100)))
+        dispatcher.deliver(.guiGutter(data: nativeFoldGutter(foldLine: 101)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
 
         let root = ContentView(
             gui: gui,
@@ -2856,10 +2856,10 @@ struct ContentViewTests {
             localTransform: EditorLocalPresentationTransform(windowId: 1, offset: CGPoint(x: 0, y: editorView.cellHeight))
         )
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "committed", foldLine: 201, contentEpoch: 2, totalLines: 300)))
-        dispatcher.dispatch(.guiGutter(data: nativeFoldGutter(foldLine: 201)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.deliver(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "committed", foldLine: 201, contentEpoch: 2, totalLines: 300)))
+        dispatcher.deliver(.guiGutter(data: nativeFoldGutter(foldLine: 201)))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         #expect(dispatcher.committedEditorSnapshot?.frameSeq == 2)
         #expect(dispatcher.visibleEditorSnapshot?.frameSeq == 1)
 
@@ -2922,15 +2922,15 @@ struct ContentViewTests {
     )
     func activePaneGeometryMovesAtomicallyAtVisiblePromotion() async throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "pane A", foldLine: 10, contentEpoch: 1, windowId: 1, paneCol: 0, paneWidth: 40, cursorRow: 0)))
-        dispatcher.dispatch(.guiGutter(data: nativeFoldGutter(foldLine: 10, windowId: 1, paneCol: 0, paneWidth: 40)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "pane A", foldLine: 10, contentEpoch: 1, windowId: 1, paneCol: 0, paneWidth: 40, cursorRow: 0)))
+        dispatcher.deliver(.guiGutter(data: nativeFoldGutter(foldLine: 10, windowId: 1, paneCol: 0, paneWidth: 40)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
 
         let root = ContentView(gui: gui, encoder: { spy }, editorGeometry: { .preview }, chrome: .preview, onAgentChatVisibleChange: { _ in }) {
             EditorView(editorNSView: editorView)
@@ -2959,11 +2959,11 @@ struct ContentViewTests {
         #expect((paneA.accessibilityValue() as? String)?.contains("pane A row 0") == true)
         #expect(paneA.accessibilityInsertionPointLineNumber() == 0)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "pane B successor", foldLine: 20, contentEpoch: 2, windowId: 2, paneCol: 40, paneWidth: 40, cursorRow: 2, cursorCol: 4)))
-        dispatcher.dispatch(.guiGutter(data: nativeFoldGutter(foldLine: 20, windowId: 2, paneCol: 40, paneWidth: 40)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "pane B successor", foldLine: 20, contentEpoch: 2, windowId: 2, paneCol: 40, paneWidth: 40, cursorRow: 2, cursorCol: 4)))
+        dispatcher.deliver(.guiGutter(data: nativeFoldGutter(foldLine: 20, windowId: 2, paneCol: 40, paneWidth: 40)))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         #expect(dispatcher.visibleEditorSnapshot?.frameSeq == 1)
         #expect(editorView.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: nil) == imeA)
         #expect(editorView.characterIndex(for: screenPoint) == characterA)
@@ -2995,30 +2995,30 @@ struct ContentViewTests {
     @Test("composition commit is rejected after the active editor target changes")
     func compositionCommitCannotCrossEditorTargets() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(
+        dispatcher.deliver(.guiWindowContent(data: try nativeFoldInteractionContent(
             prefix: "original", foldLine: 10, contentEpoch: 1, windowId: 1
         )))
-        dispatcher.dispatch(.guiGutter(data: nativeFoldGutter(foldLine: 10, windowId: 1)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiGutter(data: nativeFoldGutter(foldLine: 10, windowId: 1)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         editorView.setMarkedText(
             "かな",
             selectedRange: NSRange(location: 2, length: 0),
             replacementRange: NSRange(location: NSNotFound, length: 0)
         )
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(
+        dispatcher.deliver(.guiWindowContent(data: try nativeFoldInteractionContent(
             prefix: "replacement", foldLine: 20, contentEpoch: 2, windowId: 2
         )))
-        dispatcher.dispatch(.guiGutter(data: nativeFoldGutter(foldLine: 20, windowId: 2)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.guiGutter(data: nativeFoldGutter(foldLine: 20, windowId: 2)))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
 
         editorView.insertText(
             "仮名",
@@ -3033,7 +3033,7 @@ struct ContentViewTests {
     @MainActor
     func editorPaneAccessibilityElements() async throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
 
@@ -3042,13 +3042,13 @@ struct ContentViewTests {
         let rightContent: GUIWindowContent = try nativeFoldInteractionContent(prefix: "right", foldLine: 20, contentEpoch: 2, windowId: 2, paneCol: 40, paneWidth: 40)
         let rightGutter: Wire.WindowGutter = nativeFoldGutter(foldLine: 20, windowId: 2, paneCol: 40, paneWidth: 40, isActive: false)
         let slots: [(UInt8, UInt8, UInt8, UInt8)] = completeThemeSlots()
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: slots)
-        dispatcher.dispatch(.guiWindowContent(data: leftContent))
-        dispatcher.dispatch(.guiGutter(data: leftGutter))
-        dispatcher.dispatch(.guiWindowContent(data: rightContent))
-        dispatcher.dispatch(.guiGutter(data: rightGutter))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: leftContent))
+        dispatcher.deliver(.guiGutter(data: leftGutter))
+        dispatcher.deliver(.guiWindowContent(data: rightContent))
+        dispatcher.deliver(.guiGutter(data: rightGutter))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
 
         let frame = NSRect(x: 0, y: 0, width: 800, height: 600)
@@ -3119,13 +3119,13 @@ struct ContentViewTests {
         #expect(sameFrameChildren[0] === initialChildren[0])
         #expect(sameFrameChildren[1] === initialChildren[1])
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "left", foldLine: 10, contentEpoch: 1, windowId: 1, paneCol: 0, paneWidth: 40)))
-        dispatcher.dispatch(.guiGutter(data: nativeFoldGutter(foldLine: 10, windowId: 1, paneCol: 0, paneWidth: 40, isActive: false)))
-        dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "right", foldLine: 20, contentEpoch: 2, windowId: 2, paneCol: 40, paneWidth: 40)))
-        dispatcher.dispatch(.guiGutter(data: nativeFoldGutter(foldLine: 20, windowId: 2, paneCol: 40, paneWidth: 40, isActive: true)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "left", foldLine: 10, contentEpoch: 1, windowId: 1, paneCol: 0, paneWidth: 40)))
+        dispatcher.deliver(.guiGutter(data: nativeFoldGutter(foldLine: 10, windowId: 1, paneCol: 0, paneWidth: 40, isActive: false)))
+        dispatcher.deliver(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "right", foldLine: 20, contentEpoch: 2, windowId: 2, paneCol: 40, paneWidth: 40)))
+        dispatcher.deliver(.guiGutter(data: nativeFoldGutter(foldLine: 20, windowId: 2, paneCol: 40, paneWidth: 40, isActive: true)))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
 
         let switchedChildren = try #require(editorView.accessibilityChildren() as? [EditorPaneAccessibilityElement])
@@ -3137,11 +3137,11 @@ struct ContentViewTests {
             #expect(editorView.accessibilityFocusedUIElement == nil)
         }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "replacement", foldLine: 30, contentEpoch: 3, windowId: 2, paneCol: 0, paneWidth: 80)))
-        dispatcher.dispatch(.guiGutter(data: nativeFoldGutter(foldLine: 30, windowId: 2, paneCol: 0, paneWidth: 80, isActive: true)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "replacement", foldLine: 30, contentEpoch: 3, windowId: 2, paneCol: 0, paneWidth: 80)))
+        dispatcher.deliver(.guiGutter(data: nativeFoldGutter(foldLine: 30, windowId: 2, paneCol: 0, paneWidth: 80, isActive: true)))
+        dispatcher.deliver(.commitFrame(frameSeq: 3, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
 
         let replacement = try #require(editorView.accessibilityChildren()?.first as? EditorPaneAccessibilityElement)
@@ -3328,7 +3328,7 @@ struct ContentViewTests {
     @Test("connection replacement consumes old mouse gesture tails and admits fresh gestures")
     func connectionReplacementGatesMouseGestureTails() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let oldEncoder = SpyEncoder()
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: oldEncoder)
         editorView.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
@@ -3384,11 +3384,11 @@ struct ContentViewTests {
     @Test("replacement protocol connection accepts a lower keyframe from controlled pipes", .timeLimit(.minutes(1)))
     func productionReconnectAcceptsControlledPipeKeyframe() async throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         dispatcher.replaceConnection(with: 1)
-        dispatcher.dispatch(.beginFrame(frameSeq: 90, baseFrameSeq: 0, generation: 40))
+        dispatcher.deliver(.beginFrame(frameSeq: 90, baseFrameSeq: 0, generation: 40))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.commitFrame(frameSeq: 90, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: 90, seq: 0))
         #expect(dispatcher.lastCommittedFrameSeq == 90)
 
         let oldOutput = Pipe()
@@ -3455,11 +3455,11 @@ struct ContentViewTests {
     @Test("failed replacement construction leaves retired delivery and application input disabled", .timeLimit(.minutes(1)))
     func failedReplacementConstructionStaysRetired() async throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         dispatcher.replaceConnection(with: 1)
-        dispatcher.dispatch(.beginFrame(frameSeq: 90, baseFrameSeq: 0, generation: 40))
+        dispatcher.deliver(.beginFrame(frameSeq: 90, baseFrameSeq: 0, generation: 40))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.commitFrame(frameSeq: 90, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: 90, seq: 0))
         let oldSnapshot = try #require(dispatcher.committedEditorSnapshot)
 
         let oldInput = Pipe()
@@ -3534,7 +3534,7 @@ struct ContentViewTests {
     @Test("SwiftUI editor updates preserve sidebar field-editor selection and IME composition")
     func swiftUIUpdatePreservesNativeSidebarEditing() async throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: SpyEncoder())
         let root = VStack {
             Text(gui.menuBarState.shellWitnessLabels.first ?? "no path")
@@ -3585,7 +3585,7 @@ struct ContentViewTests {
         let gui = GUIState()
         var resets: [UInt16] = []
         weak var editorRef: EditorNSView?
-        let dispatcher = CommandDispatcher(
+        let dispatcher = CoreFrameHarness().makeDispatcher(
             cols: 80, rows: 24, guiState: gui,
             applicationEffectSink: { effect in
                 if case .scrollPresentationReset(let windowId) = effect {
@@ -3651,10 +3651,10 @@ struct ContentViewTests {
         }
 
         let baseRows = makeRows(count: 100)
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try makeContent(frameRows: baseRows, anchorTop: 20)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try makeContent(frameRows: baseRows, anchorTop: 20)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let start = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorSnapshot(start)
 
@@ -3674,11 +3674,11 @@ struct ContentViewTests {
         #expect(seq1 > 0)
 
         // Non-authoritative layoutGeneration and contentEpoch bumps preserve local offset and never fire reset.
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiWindowContent(data: try makeContent(
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.deliver(.guiWindowContent(data: try makeContent(
             frameRows: baseRows, anchorTop: 20, contentEpoch: 2, layoutGen: 2, scrollAck: 0, authSeq: 1, bufSeq: 10
         )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         #expect(resets.isEmpty)
         let afterMetaBump = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: try #require(dispatcher.committedEditorSnapshot))
         #expect(afterMetaBump.unconfirmedLines == 2)
@@ -3709,8 +3709,8 @@ struct ContentViewTests {
         let editedMeta = try makeContent(
             frameRows: editedRows, anchorTop: 23, contentEpoch: 2, layoutGen: 2, scrollAck: 0, authSeq: 1, bufSeq: 11
         )
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
-        dispatcher.dispatch(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+        dispatcher.deliver(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
+        dispatcher.deliver(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
             windowId: 1, contentEpoch: 2, cursorVisible: true,
             cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
             baseRowCount: 100, resultRowCount: 103,
@@ -3719,17 +3719,17 @@ struct ContentViewTests {
             lineAnnotations: [], paneGeometry: editedMeta.paneGeometry, cursorline: nil,
             scrollPresentation: editedMeta.scrollPresentation
         )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: 3, seq: 0))
         let afterSplice = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: try #require(dispatcher.committedEditorSnapshot))
         #expect(resets.isEmpty)
         #expect(afterSplice.unconfirmedLines == 2)
 
         // Explicit BEAM ack retires pending prediction cleanly.
-        dispatcher.dispatch(.beginFrame(frameSeq: 4, baseFrameSeq: 3, generation: 1))
-        dispatcher.dispatch(.guiWindowContent(data: try makeContent(
+        dispatcher.deliver(.beginFrame(frameSeq: 4, baseFrameSeq: 3, generation: 1))
+        dispatcher.deliver(.guiWindowContent(data: try makeContent(
             frameRows: editedRows, anchorTop: 25, contentEpoch: 2, layoutGen: 2, scrollAck: seq1, authSeq: 1, bufSeq: 11
         )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 4, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: 4, seq: 0))
         let afterAck = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: try #require(dispatcher.committedEditorSnapshot))
         #expect(afterAck.unconfirmedLines == 0)
         #expect((afterAck.presentation?.offset.y ?? 0) == 0)
@@ -3739,11 +3739,11 @@ struct ContentViewTests {
         cont1.preciseDeltas = true
         editor.scrollWheel(with: cont1)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 5, baseFrameSeq: 4, generation: 1))
-        dispatcher.dispatch(.guiWindowContent(data: try makeContent(
+        dispatcher.deliver(.beginFrame(frameSeq: 5, baseFrameSeq: 4, generation: 1))
+        dispatcher.deliver(.guiWindowContent(data: try makeContent(
             frameRows: editedRows, anchorTop: 70, contentEpoch: 2, layoutGen: 2, scrollAck: seq1, authSeq: 2, bufSeq: 11
         )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 5, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: 5, seq: 0))
         #expect(resets == [1])
 
         // Subsequent trackpad event in the SAME gesture still sends an anchored batch stamped with authSeq=2.
@@ -3764,7 +3764,7 @@ struct ContentViewTests {
     @Test("same-line edits and keyframe snapshot gaps with 0 < scrollAck < pending.seq never double-count earlier acked wheels")
     func noDoubleCountOnSameLineEditOrSnapshotGap() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
@@ -3795,10 +3795,10 @@ struct ContentViewTests {
             )
         }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try makeContent(rows: baseRows, anchorTop: 20, scrollAck: 0, bufSeq: 10)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try makeContent(rows: baseRows, anchorTop: 20, scrollAck: 0, bufSeq: 10)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
 
         let point = editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * 6), to: nil)
@@ -3822,8 +3822,8 @@ struct ContentViewTests {
         // Frame 2 acks tick 1 (moving anchorTop 20 -> 21) alongside a same-line `0xA2` splice (`sourceLineShifts == []`).
         let sameLineEdit = GUIVisualRow(kind: .normal, rowId: 9001, bufLine: 2, contentHash: 9001, text: "edited", spans: [])
         let spliceMeta = try makeContent(rows: baseRows, anchorTop: 21, scrollAck: seq1, bufSeq: 11)
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.deliver(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
             windowId: 1, contentEpoch: 1, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
             baseRowCount: 60, resultRowCount: 60,
             rowSplices: [GUIWindowRowSplice(startIndex: 2, deleteCount: 1, insertEntries: [.full(sameLineEdit)])],
@@ -3831,7 +3831,7 @@ struct ContentViewTests {
             lineAnnotations: [], paneGeometry: spliceMeta.paneGeometry, cursorline: nil,
             scrollPresentation: spliceMeta.scrollPresentation
         )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
 
         let afterSameLine = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: try #require(dispatcher.committedEditorSnapshot))
         #expect(afterSameLine.unconfirmedLines == 1)
@@ -3840,9 +3840,9 @@ struct ContentViewTests {
         // pending target stays at 22 (1 unconfirmed line), never double-counting earlier scroll movement.
         var editedRows = baseRows
         editedRows[2] = sameLineEdit
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
-        dispatcher.dispatch(.guiWindowContent(data: try makeContent(rows: editedRows, anchorTop: 21, scrollAck: seq1, bufSeq: 12)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        dispatcher.deliver(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
+        dispatcher.deliver(.guiWindowContent(data: try makeContent(rows: editedRows, anchorTop: 21, scrollAck: seq1, bufSeq: 12)))
+        dispatcher.deliver(.commitFrame(frameSeq: 3, seq: 0))
         let afterKeyframe = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: try #require(dispatcher.committedEditorSnapshot))
         #expect(afterKeyframe.unconfirmedLines == 1)
     }
@@ -3850,7 +3850,7 @@ struct ContentViewTests {
     @Test("0xA1 viewport snapshot with canceling edits marks shifts unknown so later splices never rebase pre-snapshot lines")
     func snapshotFrameWithCancelingEditsMarksShiftsUnknown() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
@@ -3881,10 +3881,10 @@ struct ContentViewTests {
             )
         }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try makeContent(rows: baseRows, anchorTop: 20, scrollAck: 0, bufSeq: 10)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try makeContent(rows: baseRows, anchorTop: 20, scrollAck: 0, bufSeq: 10)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
 
         let point = editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * 6), to: nil)
@@ -3914,21 +3914,21 @@ struct ContentViewTests {
         }
         let snapMeta = try makeContent(rows: edited, anchorTop: 21, scrollAck: 0, bufSeq: 11)
         let deltaEntries: [GUIWindowRowDeltaEntry] = edited.map { .full($0) }
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiWindowViewportDelta(data: GUIWindowRowsDelta(
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.deliver(.guiWindowViewportDelta(data: GUIWindowRowsDelta(
             windowId: 1, contentEpoch: 1, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
             rows: deltaEntries, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             lineAnnotations: [], paneGeometry: snapMeta.paneGeometry, cursorline: nil,
             scrollPresentation: snapMeta.scrollPresentation
         )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
 
         // Frame 3: 0xA2 splice inserting 1 line at line 0 (`bufSeq: 12`). Because frame 2 was `.snapshot`,
         // `rebaseScrollLine` from 10 to 12 MUST stop at the unknown snapshot gap instead of chaining onto line 22.
         let ins0 = GUIVisualRow(kind: .normal, rowId: 7002, bufLine: 0, contentHash: 7002, text: "top", spans: [])
         let frame3Meta = try makeContent(rows: [ins0] + edited, anchorTop: 22, scrollAck: 0, bufSeq: 12)
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
-        dispatcher.dispatch(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+        dispatcher.deliver(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
+        dispatcher.deliver(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
             windowId: 1, contentEpoch: 1, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
             baseRowCount: 60, resultRowCount: 61,
             rowSplices: [GUIWindowRowSplice(startIndex: 0, deleteCount: 0, insertEntries: [.full(ins0)])],
@@ -3936,7 +3936,7 @@ struct ContentViewTests {
             lineAnnotations: [], paneGeometry: frame3Meta.paneGeometry, cursorline: nil,
             scrollPresentation: frame3Meta.scrollPresentation
         )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        dispatcher.deliver(.commitFrame(frameSeq: 3, seq: 0))
 
         #expect(dispatcher.rebaseScrollLine(22, windowId: 1, fromBufferSequence: 10, toBufferSequence: 12, maxTextLine: 60) == 22)
     }
@@ -3944,7 +3944,7 @@ struct ContentViewTests {
     @Test("windowed fallback batches consume strictly by scrollAck without subtracting anchorTop edit shifts")
     func windowedFallbackConsumesByAckAcrossAnchorTopEdit() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
@@ -3975,10 +3975,10 @@ struct ContentViewTests {
             )
         }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try makeWindowedContent(anchorTop: 10, scrollAck: 0, bufSeq: 1)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try makeWindowedContent(anchorTop: 10, scrollAck: 0, bufSeq: 1)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
 
         let point = editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * 6), to: nil)
@@ -4000,16 +4000,16 @@ struct ContentViewTests {
 
         // Frame 2 acks batch 1 while an edit shifts `anchorTop` from 10 -> 18 (+8).
         // Batch 2's +3 unacked lines must stay +3 (never subtracted by the anchorTop shift).
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiWindowContent(data: try makeWindowedContent(anchorTop: 18, scrollAck: seq1, bufSeq: 2)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.deliver(.guiWindowContent(data: try makeWindowedContent(anchorTop: 18, scrollAck: seq1, bufSeq: 2)))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         let afterPartial = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: try #require(dispatcher.committedEditorSnapshot))
         #expect(afterPartial.unconfirmedLines == 3)
 
         // Frame 3 acks batch 2 -> pending lines retire completely to 0.
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
-        dispatcher.dispatch(.guiWindowContent(data: try makeWindowedContent(anchorTop: 21, scrollAck: seq2, bufSeq: 2)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        dispatcher.deliver(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
+        dispatcher.deliver(.guiWindowContent(data: try makeWindowedContent(anchorTop: 21, scrollAck: seq2, bufSeq: 2)))
+        dispatcher.deliver(.commitFrame(frameSeq: 3, seq: 0))
         let afterFull = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: try #require(dispatcher.committedEditorSnapshot))
         #expect(afterFull.unconfirmedLines == 0)
     }
@@ -4017,7 +4017,7 @@ struct ContentViewTests {
     @Test("buffer switch advances contentEpoch stamped onto subsequent scrollBatch intents")
     func bufferSwitchUpdatesScrollBatchContentEpoch() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
@@ -4095,10 +4095,10 @@ struct ContentViewTests {
             )
         }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try makeBufferContent(5, 10, 1, false, 1)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.guiWindowContent(data: try makeBufferContent(5, 10, 1, false, 1)))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
 
         let point = editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * 6), to: nil)
@@ -4115,9 +4115,9 @@ struct ContentViewTests {
             return
         }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiWindowContent(data: try makeBufferContent(0, 27, 2, true, 2)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.deliver(.guiWindowContent(data: try makeBufferContent(0, 27, 2, true, 2)))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
 
         let tick2 = MountedPreciseScrollEvent(locationInWindow: point, windowNumber: 0, deltaY: -1, phase: [])
