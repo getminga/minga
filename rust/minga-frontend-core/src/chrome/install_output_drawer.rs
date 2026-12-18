@@ -15,6 +15,8 @@ pub struct InstallOutputDrawer {
     /// The latest drawer command's header, with `lines` always empty.
     pub presentation: GuiInstallOutputDrawer,
     pub lines: Vector<Arc<InstallOutputLine>>,
+    /// Renewed whenever a command replaces, prunes or appends a line, so a reader can tell the very lines it read from changed ones.
+    lines_identity: Arc<()>,
 }
 
 impl InstallOutputDrawer {
@@ -30,8 +32,11 @@ impl InstallOutputDrawer {
         if update.offer == 0 {
             return Ok(None);
         }
-        let lines = if update.replace_lines != 0 {
-            update.lines.iter().cloned().map(Arc::new).collect()
+        let (lines, lines_identity) = if update.replace_lines != 0 {
+            (
+                update.lines.iter().cloned().map(Arc::new).collect(),
+                Arc::new(()),
+            )
         } else {
             let previous = previous
                 .filter(|drawer| drawer.presentation.offer == update.offer)
@@ -44,18 +49,23 @@ impl InstallOutputDrawer {
                 ..update.clone()
             },
             lines,
+            lines_identity,
         }))
     }
 
+    /// The lines `update` leaves and their identity, which is this drawer's own when it neither pruned nor appended a line.
     fn append(
         &self,
         update: &GuiInstallOutputDrawer,
-    ) -> Result<Vector<Arc<InstallOutputLine>>, FrameRejectionReason> {
+    ) -> Result<(Vector<Arc<InstallOutputLine>>, Arc<()>), FrameRejectionReason> {
         let dropped = self
             .lines
             .iter()
             .take_while(|line| line.id < update.first_retained_id)
             .count();
+        if dropped == 0 && update.lines.is_empty() {
+            return Ok((self.lines.clone(), self.lines_identity.clone()));
+        }
         let mut lines = self.lines.skip(dropped);
         let expected = lines
             .last()
@@ -66,7 +76,12 @@ impl InstallOutputDrawer {
             return Err(FrameRejectionReason::DecodeFailure);
         }
         lines.extend(update.lines.iter().cloned().map(Arc::new));
-        Ok(lines)
+        Ok((lines, Arc::new(())))
+    }
+
+    /// Whether `self` and `other` hold the very lines: no command between them replaced, pruned or appended a line.
+    pub fn same_lines(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.lines_identity, &other.lines_identity)
     }
 
     /// The index of the line with this id, if the drawer holds it.

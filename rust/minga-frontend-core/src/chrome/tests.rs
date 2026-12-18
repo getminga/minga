@@ -1528,6 +1528,130 @@ fn install_output_drawer_appends_prunes_and_starts_over_on_a_new_run() {
 }
 
 #[test]
+fn install_output_drawer_keeps_the_very_lines_until_a_command_replaces_prunes_or_appends() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let line = |id: u32, text: &[u8]| InstallOutputLine {
+        id,
+        text: text.to_vec(),
+    };
+    let run = GuiInstallOutputDrawer {
+        offer: 7,
+        name: b"minga_org".to_vec(),
+        stage: InstallStage::Compiling,
+        follow: 1,
+        replace_lines: 1,
+        first_retained_id: 1,
+        // Installer output is held as sent, even when it is not UTF-8.
+        lines: vec![line(1, b"Resolving"), line(2, b"caf\xC3(")],
+        ..GuiInstallOutputDrawer::default()
+    };
+    let header = |selected_id, first_retained_id, lines| GuiInstallOutputDrawer {
+        selected_id,
+        follow: 0,
+        replace_lines: 0,
+        first_retained_id,
+        lines,
+        ..run.clone()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiInstallOutputDrawer(run.clone()),
+            ],
+        ),
+    )
+    .unwrap();
+    let first = chrome.clone();
+    assert_eq!(
+        first.install_output_drawer().unwrap().lines[1].text,
+        b"caf\xC3(".to_vec()
+    );
+
+    // A frame that does not send the drawer keeps the very command and lines.
+    publish(&mut model, &mut chrome, &delta(2, vec![])).unwrap();
+    assert!(chrome.same_install_output_drawer_command(&first));
+    assert!(chrome.same_install_output_drawer_lines(&first));
+
+    // A header update that neither prunes nor appends is a new command with the very lines.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            3,
+            vec![Command::GuiInstallOutputDrawer(header(2, 1, vec![]))],
+        ),
+    )
+    .unwrap();
+    let selected = chrome.clone();
+    assert!(!selected.same_install_output_drawer_command(&first));
+    assert!(selected.same_install_output_drawer_lines(&first));
+    assert_eq!(
+        selected
+            .install_output_drawer()
+            .unwrap()
+            .presentation
+            .selected_id,
+        2
+    );
+
+    // An append, and a prune with nothing appended, each renew the lines.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            4,
+            vec![Command::GuiInstallOutputDrawer(header(
+                2,
+                1,
+                vec![line(3, b"ok")],
+            ))],
+        ),
+    )
+    .unwrap();
+    let appended = chrome.clone();
+    assert!(!appended.same_install_output_drawer_lines(&selected));
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            5,
+            vec![Command::GuiInstallOutputDrawer(header(3, 3, vec![]))],
+        ),
+    )
+    .unwrap();
+    assert!(!chrome.same_install_output_drawer_lines(&appended));
+    assert_eq!(chrome.install_output_drawer().unwrap().lines.len(), 1);
+
+    // A replacement renews them, and the hidden drawer holds none.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(6, vec![Command::GuiInstallOutputDrawer(run.clone())]),
+    )
+    .unwrap();
+    let replaced = chrome.clone();
+    assert!(!replaced.same_install_output_drawer_lines(&first));
+    let hidden = GuiInstallOutputDrawer {
+        replace_lines: 1,
+        ..GuiInstallOutputDrawer::default()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(7, vec![Command::GuiInstallOutputDrawer(hidden)]),
+    )
+    .unwrap();
+    assert!(!chrome.same_install_output_drawer_command(&replaced));
+    assert!(!chrome.same_install_output_drawer_lines(&replaced));
+    assert!(chrome.same_install_output_drawer_lines(&Chrome::default()));
+}
+
+#[test]
 fn install_output_drawer_refuses_malformed_headers() {
     let mut model = Model::new();
     let mut chrome = Chrome::default();

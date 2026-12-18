@@ -455,6 +455,26 @@ impl Chrome {
         }
     }
 
+    /// Whether `self` and `other` hold the install output drawer of the very command one frame sent.
+    pub fn same_install_output_drawer_command(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.install_output_drawer.as_ref(),
+            other.install_output_drawer.as_ref(),
+        )
+    }
+
+    /// Whether `self` and `other` hold the very install output lines: a command since that neither replaced, pruned nor appended a line keeps them.
+    pub fn same_install_output_drawer_lines(&self, other: &Chrome) -> bool {
+        match (
+            self.install_output_drawer.as_deref(),
+            other.install_output_drawer.as_deref(),
+        ) {
+            (Some(drawer), Some(other)) => drawer.same_lines(other),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     /// The last diagnostics drawer command that landed, with the rows of its offer; offer 0 is the hidden drawer.
     pub fn diagnostics_drawer(&self) -> Option<&DiagnosticsDrawerChrome> {
         self.diagnostics_drawer.as_deref()
