@@ -103,7 +103,7 @@ pub struct Cursorline {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowAnnotation {
     pub row: u16,
-    /// The wire byte, as sent. A surface must draw a kind it does not know as an inline pill, as the Swift decoder macOS used before #5959 did.
+    /// The wire byte, as sent. The BEAM sends only kinds 0 to 2; a surface decides how to show any other kind (GTK draws it as an inline pill, macOS skips it).
     pub kind: u8,
     pub fg: u32,
     pub bg: u32,
