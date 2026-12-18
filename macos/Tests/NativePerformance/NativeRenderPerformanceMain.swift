@@ -255,7 +255,7 @@ private func residentContent(geometry: GUIPaneGeometry, rowCount: Int = resident
 }
 
 private func legalPayloadLongLineContent(geometry: GUIPaneGeometry) throws -> GUIWindowContent {
-    let text = String(repeating: "x", count: FrameResourcePolicy.default.wire.payloadBytes - 4_096)
+    let text = String(repeating: "x", count: Int(RESOURCE_MAX_FRAME_BYTES) - 4_096)
     return try GUIWindowContent(
         windowId: 1,
         fullRefresh: true,
@@ -285,7 +285,7 @@ private func committedSurface(_ content: GUIWindowContent) -> PresentedWindowSur
     for value: UInt32 in [1, 0, 1] { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
     payload.append(contentsOf: [OP_GUI_THEME, UInt8(CommandDispatcher.requiredThemeSlots.count)])
     for (slot, r, g, b) in completeThemeSlots() { payload.append(contentsOf: [slot, r, g, b]) }
-    payload.append(WindowWire.content(content).bytes)
+    payload.append(WindowWire.content(content))
     payload.append(OP_COMMIT_FRAME)
     for value: UInt32 in [1, 0] { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
     dispatcher.dispatch(RecordedPacketFramer().packet(payload))
@@ -363,7 +363,7 @@ private func accessibilityMeasurement() throws -> AccessibilityPerformanceMeasur
                 content: longLine,
                 geometry: geometry,
                 paneCount: 1,
-                sourceUTF8Bytes: FrameResourcePolicy.default.wire.payloadBytes - 4_096
+                sourceUTF8Bytes: Int(RESOURCE_MAX_FRAME_BYTES) - 4_096
             ),
         ]
     )
@@ -390,7 +390,7 @@ private func gutter(geometry: GUIPaneGeometry) -> Wire.WindowGutter {
     )
 }
 
-/// Commits the benchmark window and its gutter through the shared Rust core as the BEAM sends them: the core and Swift's decoder both read the frame, its theme, the window and the gutter from wire bytes.
+/// Commits the benchmark window and its gutter through the shared Rust core as the BEAM sends them: the core reads the frame, its theme, the window and the gutter from wire bytes.
 @MainActor
 private func commitKeyframe(
     framer: RecordedPacketFramer,
@@ -402,17 +402,15 @@ private func commitKeyframe(
     for value: UInt32 in [1, 0, 1] { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
     payload.append(contentsOf: [OP_GUI_THEME, UInt8(CommandDispatcher.requiredThemeSlots.count)])
     for (slot, r, g, b) in completeThemeSlots() { payload.append(contentsOf: [slot, r, g, b]) }
-    payload.append(WindowWire.content(content).bytes)
+    payload.append(WindowWire.content(content))
     payload.append(WindowWire.gutter(Wire.WindowGutterUpdate(replacing: gutter)))
     payload.append(OP_COMMIT_FRAME)
     for value: UInt32 in [1, 0] { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
-    let packet = framer.packet(payload)
-    guard case .frame = packet.decoded else { preconditionFailure("the benchmark keyframe must decode") }
-    dispatcher.dispatch(packet)
+    dispatcher.dispatch(framer.packet(payload))
     precondition(dispatcher.committedEditorSnapshot?.frameSeq == 1, "the benchmark keyframe must commit")
 }
 
-/// Times each cursor-shape frame from the dispatch of its packet, which the core settles, through publication. The packet is framed and decoded before timing, as the reader thread does in the app.
+/// Times each cursor-shape frame from the dispatch of its packet, which the core settles, through publication. The core's framer reads the packet before timing, as the reader thread does in the app.
 @MainActor
 private func measureFreezePublication(framer: RecordedPacketFramer, dispatcher: CommandDispatcher) -> [Double] {
     var samples: [Double] = []
@@ -470,7 +468,7 @@ private func transcriptMessages(for fixture: TranscriptFixture) -> [ChatMessageE
     }
 }
 
-/// Measures cursor-only and unrelated frames against a resident transcript held by the shared Rust core, as the app holds it: each frame is a whole BEAM packet, framed and decoded before timing as the reader thread does, then settled by the core and published by the dispatcher on the timed main thread. A frame that leaves the transcript alone must publish no transcript and build no message entry in Swift, whatever the transcript's size.
+/// Measures cursor-only and unrelated frames against a resident transcript held by the shared Rust core, as the app holds it: each frame is a whole BEAM packet, framed by the core before timing as the reader thread does, then settled by the core and published by the dispatcher on the timed main thread. A frame that leaves the transcript alone must publish no transcript and build no message entry in Swift, whatever the transcript's size.
 @MainActor
 private func measureTranscriptAccounting(
     fixture: TranscriptFixture
@@ -750,28 +748,6 @@ private struct NativeRenderPerformanceMain {
             )
             return
         }
-        if CommandLine.arguments.count == 6,
-           CommandLine.arguments[1] == "--protocol-decode-replay",
-           let keyframeRepeats = Int(CommandLine.arguments[5]) {
-            try runProtocolDecodeReplay(
-                capturePath: CommandLine.arguments[2],
-                manifestPath: CommandLine.arguments[3],
-                outputURL: URL(fileURLWithPath: CommandLine.arguments[4]),
-                keyframeRepeats: keyframeRepeats
-            )
-            return
-        }
-        if CommandLine.arguments.count == 6,
-           CommandLine.arguments[1] == "--protocol-decode-loop",
-           let seconds = Int(CommandLine.arguments[5]) {
-            try runProtocolDecodeLoop(
-                capturePath: CommandLine.arguments[2],
-                manifestPath: CommandLine.arguments[3],
-                category: CommandLine.arguments[4],
-                seconds: seconds
-            )
-            return
-        }
         if CommandLine.arguments.count == 8,
            CommandLine.arguments[1] == "--agent-transcript-view-replay",
            let residentMessages = Int(CommandLine.arguments[3]),
@@ -799,7 +775,7 @@ private struct NativeRenderPerformanceMain {
         }
         guard CommandLine.arguments.count == 3,
               CommandLine.arguments[1] == "--measurement-output" else {
-            FileHandle.standardError.write(Data("usage: minga-native-render-performance (--measurement-output | --accessibility-measurement-output | --resource-investigation-output) OUTPUT.json | --frame-staging-replay CAPTURE.packets MANIFEST.json OUTPUT.json | --protocol-decode-replay CAPTURE.packets MANIFEST.json OUTPUT.json KEYFRAME_REPEATS | --protocol-decode-loop CAPTURE.packets MANIFEST.json CATEGORY SECONDS | --agent-transcript-view-replay OUTPUT.json MESSAGES (default|narrow) (file_change|stream) FRAMES WARMUP\n".utf8))
+            FileHandle.standardError.write(Data("usage: minga-native-render-performance (--measurement-output | --accessibility-measurement-output | --resource-investigation-output) OUTPUT.json | --frame-staging-replay CAPTURE.packets MANIFEST.json OUTPUT.json | --agent-transcript-view-replay OUTPUT.json MESSAGES (default|narrow) (file_change|stream) FRAMES WARMUP\n".utf8))
             exit(2)
         }
         guard MTLCreateSystemDefaultDevice() != nil else {

@@ -1,79 +1,28 @@
 import Foundation
 import MingaProtocol
 
-/// Encodes an editor window and every update to it as the BEAM sends them (`docs/GUI_PROTOCOL.md`: `gui_window_content` 0x80, the overlay, viewport and rows deltas 0xA0 to 0xA2, and the `gui_resident_semantics` 0xA9 a resident window carries), so tests and previews deliver every window they show to the shared Rust core as wire bytes instead of handing Swift a value the core never saw.
+/// Encodes an editor window and every update to it as the BEAM sends them (`docs/GUI_PROTOCOL.md`: `gui_window_content` 0x80, the overlay, viewport and rows deltas 0xA0 to 0xA2, and the `gui_resident_semantics` 0xA9 a resident window carries), so tests and previews deliver every window they show to the shared Rust core as wire bytes.
 ///
-/// `content(_:)`, `semantics(_:)`, `rowsDelta(_:viewport:)`, `overlayDelta(_:)` and `gutter(_:)` are the ways in. A whole window's bytes are checked against the core (`CoreWindowCheck`), the editor's only implementation; an update's bytes are checked to decode, through the Swift decoder, to the update that was built, until that decoder goes.
+/// `content(_:)`, `semantics(_:)`, `rowsDelta(_:viewport:)`, `overlayDelta(_:)` and `gutter(_:)` are the ways in. Only the core reads the bytes: a whole window is checked against it (`CoreWindowCheck`), and an update is judged by the frame that carries it.
 enum WindowWire {
-    /// A value the wire cannot carry as built: its bytes decode to another value, or not at all.
-    struct Mismatch: Error, CustomStringConvertible {
-        let windowId: UInt16
-        let differences: [String]
-
-        var description: String {
-            "window \(windowId) does not survive the wire: " + differences.joined(separator: "; ")
-        }
+    /// The bytes of `content` as `gui_window_content`. Whether they carry the window is the core's to say: `CoreWindowCheck` reads them through a core of its own.
+    static func content(_ content: GUIWindowContent) -> Data {
+        encode(content)
     }
 
-    /// The bytes of `content` and the window the Swift decoder reads from them. Whether the bytes carry the window is the core's to say: `CoreWindowCheck` reads them through a core of its own.
-    static func content(_ content: GUIWindowContent) -> (bytes: Data, decoded: GUIWindowContent) {
-        let bytes = encode(content)
-        guard case .guiWindowContent(let decoded) = decodeOne(bytes, windowId: content.windowId) else {
-            preconditionFailure("\(Mismatch(windowId: content.windowId, differences: ["the bytes decode to another command"]))")
-        }
-        return (bytes, decoded)
+    /// The bytes of `update` as `gui_resident_semantics`.
+    static func semantics(_ update: GUIResidentSemanticsUpdate) -> Data {
+        encode(update)
     }
 
-    /// The bytes of `update` and the semantics the Swift decoder reads from them, which are checked to equal `update`.
-    static func semantics(_ update: GUIResidentSemanticsUpdate) -> (bytes: Data, decoded: GUIResidentSemanticsUpdate) {
-        let bytes = encode(update)
-        do {
-            let frame = try decodeFrame(from: bytes)
-            guard frame.commands.count == 1, case .guiResidentSemantics(let decoded) = frame.commands[0].command else {
-                preconditionFailure("\(Mismatch(windowId: update.windowId, differences: ["the semantics bytes decode to \(frame.commands.count) commands"]))")
-            }
-            precondition(decoded == update, "\(Mismatch(windowId: update.windowId, differences: ["semantics: \(update) != \(decoded)"]))")
-            return (bytes, decoded)
-        } catch {
-            preconditionFailure("\(Mismatch(windowId: update.windowId, differences: ["the semantics bytes do not decode: \(error)"]))")
-        }
+    /// The bytes of a row or viewport delta (`gui_window_rows_delta` 0xA2 or `gui_window_viewport_delta` 0xA1).
+    static func rowsDelta(_ delta: GUIWindowRowsDelta, viewport: Bool) -> Data {
+        encode(delta, viewport: viewport)
     }
 
-    /// The bytes of a row or viewport delta (`gui_window_rows_delta` 0xA2 or `gui_window_viewport_delta` 0xA1) and the delta the Swift decoder reads from them, which is checked to equal `delta`.
-    static func rowsDelta(_ delta: GUIWindowRowsDelta, viewport: Bool) -> (bytes: Data, decoded: GUIWindowRowsDelta) {
-        let bytes = encode(delta, viewport: viewport)
-        let command = decodeOne(bytes, windowId: delta.windowId)
-        let decoded: GUIWindowRowsDelta
-        switch command {
-        case .guiWindowRowsDelta(let value) where !viewport: decoded = value
-        case .guiWindowViewportDelta(let value) where viewport: decoded = value
-        default: preconditionFailure("\(Mismatch(windowId: delta.windowId, differences: ["the delta bytes decode to \(command)"]))")
-        }
-        precondition(decoded == delta, "\(Mismatch(windowId: delta.windowId, differences: ["delta: \(delta) != \(decoded)"]))")
-        return (bytes, decoded)
-    }
-
-    /// The bytes of an overlay delta (`gui_window_overlay_delta` 0xA0) and the delta the Swift decoder reads from them, which is checked to equal `delta`.
-    static func overlayDelta(_ delta: GUIWindowOverlayDelta) -> (bytes: Data, decoded: GUIWindowOverlayDelta) {
-        let bytes = encode(delta)
-        guard case .guiWindowOverlayDelta(let decoded) = decodeOne(bytes, windowId: delta.windowId) else {
-            preconditionFailure("\(Mismatch(windowId: delta.windowId, differences: ["the overlay delta bytes decode to another command"]))")
-        }
-        precondition(decoded == delta, "\(Mismatch(windowId: delta.windowId, differences: ["overlay delta: \(delta) != \(decoded)"]))")
-        return (bytes, decoded)
-    }
-
-    /// The one command `bytes` decode to, stopping when they do not decode to exactly one.
-    private static func decodeOne(_ bytes: Data, windowId: UInt16) -> RenderCommand {
-        do {
-            let frame = try decodeFrame(from: bytes)
-            guard frame.commands.count == 1 else {
-                preconditionFailure("\(Mismatch(windowId: windowId, differences: ["the bytes decode to \(frame.commands.count) commands"]))")
-            }
-            return frame.commands[0].command
-        } catch {
-            preconditionFailure("\(Mismatch(windowId: windowId, differences: ["the bytes do not decode: \(error)"]))")
-        }
+    /// The bytes of an overlay delta (`gui_window_overlay_delta` 0xA0).
+    static func overlayDelta(_ delta: GUIWindowOverlayDelta) -> Data {
+        encode(delta)
     }
 
     /// `gui_gutter` as the BEAM encodes `update`: dense entries, or a resident identity with its overrides or a retain, and the overview and review marks it carries.

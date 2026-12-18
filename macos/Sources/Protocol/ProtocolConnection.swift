@@ -13,7 +13,6 @@ let protocolLogger = Logger(subsystem: PortLogger.subsystem, category: "Protocol
 package final class ProtocolConnection {
     package typealias CurrentConnection = @MainActor (UInt64) -> Bool
     package typealias Consumer = @MainActor (InboundPacket, UInt64) -> Void
-    package typealias Decoder = @Sendable (Data) throws -> DecodedFrame
     package typealias EncoderFactory = @MainActor (FileHandle) throws -> ProtocolEncoder
 
     package let connectionID: UInt64
@@ -33,14 +32,14 @@ package final class ProtocolConnection {
         connectionID: UInt64,
         readHandle: FileHandle,
         writeHandle: FileHandle,
-        resourcePolicy: FrameResourcePolicy,
+        maxPayloadLength: Int = ProtocolReader.defaultMaxPayloadLength,
         isCurrent: @escaping CurrentConnection,
         consume: @escaping Consumer,
         onTransportFailure: @escaping @MainActor @Sendable (OutboundTransportFailureReport) -> Void,
         onInputRejection: @escaping @MainActor @Sendable (OutboundInputRejection) -> Void,
         onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolEncoder, UInt64, ProtocolReaderDisconnect) -> Void,
-        decoder: Decoder? = nil,
-        encoderFactory: EncoderFactory? = nil
+        encoderFactory: EncoderFactory? = nil,
+        onFramed: @escaping @Sendable (InboundPacket) -> Void = { _ in }
     ) throws {
         self.connectionID = connectionID
         self.writeHandle = writeHandle
@@ -63,13 +62,10 @@ package final class ProtocolConnection {
             consume(event, connectionID)
         }
         self.handoff = handoff
-        let decode: Decoder = decoder ?? { [resourcePolicy] data in
-            try decodeFrame(from: data, policy: resourcePolicy)
-        }
         reader = ProtocolReader(
             input: readHandle,
-            maxPayloadLength: resourcePolicy.wire.payloadBytes,
-            decoder: decode,
+            maxPayloadLength: maxPayloadLength,
+            onFramed: onFramed,
             handler: { packet in
                 handoff.deliver(packet)
             },
@@ -90,7 +86,7 @@ package final class ProtocolConnection {
         connectionID: UInt64,
         readHandle: FileHandle,
         writeHandle: FileHandle,
-        resourcePolicy: FrameResourcePolicy,
+        maxPayloadLength: Int = ProtocolReader.defaultMaxPayloadLength,
         invalidate: @MainActor () -> Void,
         isCurrent: @escaping CurrentConnection,
         consume: @escaping Consumer,
@@ -98,7 +94,6 @@ package final class ProtocolConnection {
         onInputRejection: @escaping @MainActor @Sendable (OutboundInputRejection) -> Void,
         onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolEncoder, UInt64, ProtocolReaderDisconnect) -> Void,
         onInitializationFailure: @MainActor (OutboundTransportInitializationError) -> Void,
-        decoder: Decoder? = nil,
         encoderFactory: EncoderFactory? = nil
     ) -> ProtocolConnection? {
         current?.stop()
@@ -109,13 +104,12 @@ package final class ProtocolConnection {
                 connectionID: connectionID,
                 readHandle: readHandle,
                 writeHandle: writeHandle,
-                resourcePolicy: resourcePolicy,
+                maxPayloadLength: maxPayloadLength,
                 isCurrent: isCurrent,
                 consume: consume,
                 onTransportFailure: onTransportFailure,
                 onInputRejection: onInputRejection,
                 onReaderDisconnect: onReaderDisconnect,
-                decoder: decoder,
                 encoderFactory: encoderFactory
             )
         } catch let error as OutboundTransportInitializationError {

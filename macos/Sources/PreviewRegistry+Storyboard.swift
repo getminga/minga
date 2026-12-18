@@ -1,7 +1,7 @@
 /// The macOS half of the storyboard renderer (#4036).
 ///
 /// The storyboard factory records every packet the BEAM sends while it drives a scenario (test/support/storyboard/render.ex).
-/// This mode replays each transcript through the production decoder and CommandDispatcher, hosts the production ContentView in a window of the transcript's size, and writes:
+/// This mode replays each transcript through the shared Rust core and CommandDispatcher, hosts the production ContentView in a window of the transcript's size, and writes:
 ///   - `<output>.png`: the window as the compositor draws it, Metal editor included (ScreenCaptureKit);
 ///   - `<output>.json`: every anatomy part the chrome tagged (`View.anatomyPart`) and the AppKit accessibility tree
 ///     (the Metal editor's text area), with frames in window points.
@@ -167,7 +167,7 @@ enum StoryboardCapture {
         var editor: EditorNSView?
         // The recorded packets replay through the same core the app uses, so the core commits, and produces the effects of, every frame.
         let framer = RecordedPacketFramer()
-        let core = EditorCoreSession()
+        let core = SettlementRecordingAuthority(EditorCoreSession())
         let dispatcher = CommandDispatcher(
             cols: UInt16(transcript.cols), rows: UInt16(transcript.rows), guiState: appState.gui,
             frameAuthority: core,
@@ -193,36 +193,24 @@ enum StoryboardCapture {
             appState.editorNSView = nil
         }
 
-        // A recorded transcript is a run the BEAM drove to completion, so every frame in it must settle as applied. A frame the
-        // core refused would otherwise leave an earlier snapshot on screen to be captured as this scenario.
-        var refusals: [FrameTransactionResult] = []
-        dispatcher.onTransactionResult = { result in
-            if case .applied = result { return }
-            refusals.append(result)
-        }
-        var finalFrame: (generation: UInt32, frameSeq: UInt32)?
+        // A recorded transcript is a run the BEAM drove to completion, so every frame in it must settle as applied, the last one included. A frame the
+        // core refused, dropped or never finished would otherwise leave an earlier snapshot on screen to be captured as this scenario.
         for (index, encoded) in transcript.packets.enumerated() {
             guard let packet = Data(base64Encoded: encoded) else {
                 throw Failure.malformed("\(transcript.scenario): packet \(index) is not base64")
             }
-            let inbound = framer.packet(packet)
-            switch inbound.decoded {
-            case .failure(let failure):
-                throw Failure.rejected("\(transcript.scenario): packet \(index) failed to decode: \(failure.error)")
-            case .frame(let frame):
-                for case .beginFrame(let frameSeq, _, let generation) in frame.commands.map(\.command) {
-                    finalFrame = (generation, frameSeq)
-                }
-            }
-            dispatcher.dispatch(inbound)
-            if let refusal = refusals.first {
-                throw Failure.rejected("\(transcript.scenario): packet \(index) was not applied: \(refusal)")
+            let settledBefore = core.settlements.count
+            dispatcher.dispatch(framer.packet(packet))
+            // Every settlement the core made, whatever its status (a failed transaction and a dropped frame included), not only the statuses the dispatcher reports.
+            if let refusal = core.settlements.dropFirst(settledBefore).first(where: { $0.status != .applied }) {
+                throw Failure.rejected("\(transcript.scenario): packet \(index) was not applied: \(refusal.status) for frame \(refusal.generation)/\(refusal.frameSeq)")
             }
         }
-        if let disagreement = core.disagreements.first {
-            throw Failure.rejected("\(transcript.scenario): \(EditorCoreSession.disagreementMessage(disagreement))")
+        // A frame that began but never reached its commit_frame never settled, so the last frame that began is the last one the core settled only when none is left open.
+        if let open = framer.openTransaction {
+            throw Failure.rejected("\(transcript.scenario): the last frame (\(open.generation)/\(open.frameSeq)) never reached its commit_frame")
         }
-        guard let finalFrame else {
+        guard let finalFrame = core.settlements.last else {
             throw Failure.rejected("\(transcript.scenario): the transcript holds no frame")
         }
         guard dispatcher.lastCommittedGeneration == finalFrame.generation,
@@ -787,4 +775,30 @@ enum StoryboardCapture {
     }
 
     private static func half(_ value: CGFloat) -> Double { AnatomyExport.half(value) }
+}
+
+/// Passes every call to the Storyboard replay's core and records each frame it settles, whatever its status, so the replay can require that every frame of a recorded run was applied: `CommandDispatcher.onTransactionResult` reports neither a dropped frame nor anything it did not publish or reject.
+@MainActor
+private final class SettlementRecordingAuthority: FrameCommitAuthority {
+    private let core: EditorCoreSession
+    /// Every frame and failed transaction the core settled, in wire order.
+    private(set) var settlements: [MingaFrameSettlement] = []
+
+    init(_ core: EditorCoreSession) {
+        self.core = core
+    }
+
+    var committedFrame: MingaFrameIdentity? { core.committedFrame }
+    func receive(_ deliveries: MingaInboundDeliveries) { core.receive(deliveries) }
+    func step() -> MingaSettleStep {
+        let step = core.step()
+        if case .settled(let settlement) = step { settlements.append(settlement) }
+        return step
+    }
+    func acknowledge() { core.acknowledge() }
+    func takeEffects() -> [MingaCoreEffect] { core.takeEffects() }
+    func chromeSnapshot() -> MingaChromeSnapshot? { core.chromeSnapshot() }
+    func conversationSnapshot() -> MingaConversationSnapshot? { core.conversationSnapshot() }
+    func editorSnapshot() -> MingaEditorSnapshot? { core.editorSnapshot() }
+    func replaceConnection() { core.replaceConnection() }
 }

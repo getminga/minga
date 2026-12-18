@@ -1885,7 +1885,6 @@ struct SwiftRustDifferentialTests {
         #expect(resolved.reviewMarks == [3: .added, 4: .added])
 
         // Overview marks before their header: the core reads sections into fields whatever their order, and so does Swift.
-        // Production staging of both frames, review rows included, is in MingaTests' VerdictParityTests.
         let marksFirst = Self.gutterBytes([
             (0x01, window(row: 0)), (0x02, config(cursorLine: 0)), (0x04, resident(epoch: 9, lineCount: 12, retain: 1)),
             (0x06, authorship(kind: 1, base: 12, revision: 12)), (0x0B, marks(line: 3)), (0x0A, overview(revision: 43, retain: 0)),

@@ -162,7 +162,7 @@ struct CoreWindowProjectionParityTests {
         return document
     }
 
-    private func send(_ commands: [RenderCommand], keyframe: Bool, frameSeq: UInt32, harness: CoreFrameHarness, dispatcher: CommandDispatcher) {
+    private func send(_ commands: [FrameCommand], keyframe: Bool, frameSeq: UInt32, harness: CoreFrameHarness, dispatcher: CommandDispatcher) {
         harness.send(
             keyframe ? CoreFrameHarness.keyframe(frameSeq: frameSeq, commands) : CoreFrameHarness.delta(frameSeq: frameSeq, base: frameSeq - 1, commands),
             to: dispatcher

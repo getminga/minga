@@ -102,7 +102,7 @@ public struct NativeRenderDemand: Sendable, Equatable {
         textureWidth: Int, slotHeight: Int, atlasSlots: Int,
         lineInstances: Int, lineStride: Int,
         quadInstances: Int, quadStride: Int, quadBufferCount: Int,
-        policy: FrameResourcePolicy.NativeRendererLimits,
+        policy: NativeRendererLimits,
         deviceTextureWidth: Int, deviceTextureHeight: Int,
         deviceMaxBufferLength: Int,
         frameSequence: UInt32 = 0
@@ -155,7 +155,7 @@ public struct NativeRenderDemand: Sendable, Equatable {
 
     /// Maximum complete slots under both the atlas byte ceiling and texture-height ceiling.
     public static func maximumAtlasSlots(textureWidth: Int, slotHeight: Int,
-                                         policy: FrameResourcePolicy.NativeRendererLimits,
+                                         policy: NativeRendererLimits,
                                          deviceTextureHeight: Int,
                                          frameSequence: UInt32 = 0) throws -> Int {
         guard textureWidth > 0, slotHeight > 0 else { return 0 }
@@ -192,7 +192,7 @@ package struct NativeRenderTargetDemand: Sendable, Equatable {
     package let byteCount: Int
 
     package static func checked(width: Int, height: Int,
-                        policy: FrameResourcePolicy.NativeRendererLimits,
+                        policy: NativeRendererLimits,
                         deviceTextureDimension: Int,
                         frameSequence: UInt32) throws -> Self {
         guard width > 0, height > 0 else {

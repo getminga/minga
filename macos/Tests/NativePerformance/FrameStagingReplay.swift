@@ -7,7 +7,7 @@ import os
 
 /// One replayed workload's main-thread dispatch cost per committed frame (#3652).
 ///
-/// The replay feeds packets captured from a real Editor (`bench/frame_staging_capture.exs`) through the production `CommandDispatcher` and the shared Rust core that decides each commit and holds the agent transcript. Packets are framed and decoded before timing, as the protocol reader does off the main thread, so each sample covers only the main-thread work: the core's settlement, Swift's staging, freeze, publish (the transcript read from the core included), and the post-commit callbacks. The `FrameStage`, `FrameFreeze`, and `FramePublish` signposts split that work when Instruments records the run.
+/// The replay feeds packets captured from a real Editor (`bench/frame_staging_capture.exs`) through the production `CommandDispatcher` and the shared Rust core that decides each commit and holds the agent transcript. Packets are framed by the core before timing, as the protocol reader does off the main thread, so each sample covers only the main-thread work: the core's settlement, the publication of what it committed (the transcript read from the core included), and the post-commit callbacks. The `FrameStage`, `FrameFreeze`, and `FramePublish` signposts split that work when Instruments records the run.
 struct FrameStagingReplayMeasurement: Codable {
     let workload: String
     let measuredPackets: Int
@@ -130,9 +130,9 @@ func runFrameStagingReplay(capturePath: String, manifestPath: String, outputURL:
     inbound.reserveCapacity(packets.count)
     frames.reserveCapacity(packets.count)
     for packet in packets {
-        let delivered = framer.packet(packet)
-        guard case .frame(let frame) = delivered.decoded else { preconditionFailure("a captured packet did not decode") }
-        inbound.append(delivered)
+        // The core's framer reads each packet for delivery, as the reader thread does. Swift's reference decoder only describes the capture (its commits and command counts); nothing it decodes reaches the dispatcher.
+        inbound.append(framer.packet(packet))
+        guard let frame = try? decodeFrame(from: packet) else { preconditionFailure("a captured packet did not decode") }
         frames.append(frame)
     }
 

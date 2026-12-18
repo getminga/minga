@@ -1,6 +1,6 @@
 /// Tests for CommandDispatcher routing logic.
 ///
-/// Verifies that each RenderCommand type updates the correct GUIState
+/// Verifies that each FrameCommand type updates the correct GUIState
 /// sub-state when dispatched. Catches wiring bugs where a command is
 /// routed to the wrong state or not routed at all.
 
@@ -77,15 +77,8 @@ fileprivate final class StatusBarFeed {
 
 @MainActor
 extension CommandDispatcher {
-    convenience init(
-        cols: UInt16, rows: UInt16, guiState: GUIState,
-        resourcePolicy: FrameResourcePolicy = .default
-    ) {
-        self.init(
-            cols: cols, rows: rows, guiState: guiState,
-            resourcePolicy: resourcePolicy,
-            applicationEffectSink: { _ in }
-        )
+    convenience init(cols: UInt16, rows: UInt16, guiState: GUIState) {
+        self.init(cols: cols, rows: rows, guiState: guiState, applicationEffectSink: { _ in })
     }
 }
 
@@ -157,7 +150,7 @@ struct CommandDispatcherRoutingTests {
     /// Sends `update` to the committed windows as the one command of a delta frame the core settles, as the BEAM sends a window update, and reports whether the frame applied.
     @MainActor
     @discardableResult
-    private func commitDelta(_ dispatcher: CommandDispatcher, _ update: RenderCommand) -> Bool {
+    private func commitDelta(_ dispatcher: CommandDispatcher, _ update: FrameCommand) -> Bool {
         let base = dispatcher.lastCommittedFrameSeq
         let frameSeq = base + 1
         dispatcher.deliver(.beginFrame(frameSeq: frameSeq, baseFrameSeq: base, generation: 1))
@@ -2519,7 +2512,7 @@ struct CommandDispatcherRoutingTests {
         let dispatcher = harness.makeDispatcher(guiState: GUIState())
         let expected: UInt32 = (0x28 << 16) | (0x2C << 8) | 0x34
         let geometry = editorGeometry(windowId: 1, lineNumberWidth: 4, signColWidth: 3)
-        let window: [RenderCommand] = [
+        let window: [FrameCommand] = [
             .guiWindowContent(data: try editorContent(windowId: 1, geometry: geometry)),
             .guiGutter(data: editorGutter(windowId: 1, geometry: geometry)),
         ]
@@ -2538,7 +2531,7 @@ struct CommandDispatcherRoutingTests {
         let harness = CoreFrameHarness()
         let dispatcher = harness.makeDispatcher(guiState: GUIState())
         let geometry = editorGeometry(windowId: 1, lineNumberWidth: 4, signColWidth: 3)
-        let window: [RenderCommand] = [
+        let window: [FrameCommand] = [
             .guiWindowContent(data: try editorContent(windowId: 1, geometry: geometry)),
             .guiGutter(data: editorGutter(windowId: 1, geometry: geometry)),
         ]
@@ -2859,14 +2852,13 @@ struct CommandDispatcherStagingTests {
             [.beginFrame(frameSeq: 92, baseFrameSeq: 0, generation: 40)],
             to: dispatcher, rawTail: CoreFrameHarness.shellWitnessMenu(["staged-old.ex"]), connectionID: 1
         )
-        #expect(dispatcher.openFrameSeq == 92)
+        #expect(harness.openTransaction?.frameSeq == 92)
 
         dispatcher.replaceConnection(with: 2)
 
         #expect(dispatcher.connectionID == 2)
         #expect(dispatcher.frameState.cols == 80)
         #expect(dispatcher.frameState.rows == 24)
-        #expect(dispatcher.openFrameSeq == nil)
         #expect(dispatcher.lastCommittedGeneration == 0)
         #expect(dispatcher.lastCommittedFrameSeq == 0)
         #expect(dispatcher.committedEditorSnapshot == nil)
@@ -3357,13 +3349,13 @@ struct CommandDispatcherStagingTests {
                 entryUpdate: entryUpdate, reviewMarks: marks
             )
         }
-        // One gutter per frame, as the BEAM sends it: the core reads its authorship and Swift decodes the same bytes.
+        // One gutter per frame, as the BEAM sends it: the core reads it and its authorship.
         func send(_ payload: Data) {
             dispatcher.dispatch(harness.recorded(payload))
         }
         send(CoreFrameHarness.wire(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
             + CoreFrameHarness.theme(CoreFrameHarness.completeTheme())
-            + WindowWire.content(content).bytes
+            + WindowWire.content(content)
             + CoreFrameHarness.authoredGutter(
                 update(.replace(entries), marks: [2: .removed, 3: .added]), authorship: (kind: 0, base: 0, revision: 4),
                 added: [.init(role: 2, firstLine: 1, lastLine: 1)]
@@ -3685,7 +3677,7 @@ struct CommandDispatcherStagingTests {
         }
         dispatcher.replaceConnection(with: 1)
 
-        let old: [RenderCommand] = [.setTitle("old"), .setWindowBg(r: 255, g: 0, b: 0)]
+        let old: [FrameCommand] = [.setTitle("old"), .setWindowBg(r: 255, g: 0, b: 0)]
         harness.send(old, to: dispatcher, connectionID: 1)
         #expect(title == "old")
         #expect(background.red == 255)
@@ -3719,14 +3711,8 @@ struct CommandDispatcherStagingTests {
 
         // The old connection's reader has its own framer, so its late packet never touches the replacement's stream.
         let oldReader = CoreFrameHarness()
-        dispatcher.dispatch(oldReader.packet(
-            [], rawTail: Data([0xFF]),
-            swiftFailure: DecodedFrameFailure(
-                error: .unknownOpcode(0xFF),
-                envelope: FrameEnvelope(generation: 30, frameSeq: 81, baseFrameSeq: 80)
-            )
-        ), connectionID: 1)
-        #expect(dispatcher.openFrameSeq == 1)
+        dispatcher.dispatch(oldReader.packet([], rawTail: Data([0xFF])), connectionID: 1)
+        #expect(harness.openTransaction?.frameSeq == 1)
         harness.send([.commitFrame(frameSeq: 1, seq: 0)], to: dispatcher, connectionID: 2)
         let newSnapshot = try #require(dispatcher.committedEditorSnapshot)
         let pending = try #require(dispatcher.pendingPresentationFrame())
@@ -3749,14 +3735,6 @@ struct CommandDispatcherStagingTests {
         GUIWindowOverlayDelta(
             windowId: windowId, contentEpoch: epoch, cursorVisible: true,
             cursorRow: 0, cursorCol: 1, cursorShape: .beam, cursorline: nil
-        )
-    }
-
-    private func policy(stagingWeight: FrameResourceWeight) -> FrameResourcePolicy {
-        let defaults = FrameResourcePolicy.default
-        return FrameResourcePolicy(
-            wire: defaults.wire, decode: defaults.decode,
-            staging: .init(weight: stagingWeight), resident: defaults.resident
         )
     }
 
@@ -3876,7 +3854,7 @@ struct CommandDispatcherStagingTests {
             diagnostics: .replace([]), annotations: .replace([])
         )
         for (seq, command) in [
-            (UInt32(2), RenderCommand.guiGutter(data: gutter)),
+            (UInt32(2), FrameCommand.guiGutter(data: gutter)),
             (3, .guiTextPresentation(windowID: 7, presentationID: 1)),
             (4, .guiResidentSemantics(data: cursor)),
         ] {
@@ -4294,13 +4272,12 @@ struct CommandDispatcherStagingTests {
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
 
-        let mismatched: [RenderCommand] = [
+        let mismatched: [FrameCommand] = [
             .beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1),
             .commitFrame(frameSeq: 6, seq: 0),
         ]
         harness.send(mismatched + CoreFrameHarness.keyframe(frameSeq: 7), to: dispatcher)
 
-        #expect(harness.core.disagreements.isEmpty)
         #expect(harness.statusOpcodes == [OP_FRAME_REJECTED, OP_FRAME_APPLIED])
         #expect(results.count == 2)
         guard results.count == 2 else { return }
@@ -4314,21 +4291,20 @@ struct CommandDispatcherStagingTests {
         #expect(dispatcher.lastCommittedFrameSeq == 7)
     }
 
-    @Test("a frame only the core failed to decode retires Swift's builder, and the next frame in a later packet still applies")
+    @Test("a frame the core failed to decode is rejected, and the next frame in a later packet still applies")
     @MainActor func coreOnlyDecodeFailureDoesNotTakeTheNextFrame() throws {
         let harness = CoreFrameHarness()
         let dispatcher = harness.makeDispatcher(guiState: GUIState())
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
 
-        // Swift decodes frame 5's start; the core fails on a byte only it reads.
+        // The core fails frame 5 on an unknown opcode.
         harness.send([
             .beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1),
         ], to: dispatcher, rawTail: Data([0xFF]))
         // Frame 5's commit (which the core skips) and then frame 6, in a later packet.
         harness.send([.commitFrame(frameSeq: 5, seq: 0)] + CoreFrameHarness.keyframe(frameSeq: 6), to: dispatcher)
 
-        #expect(harness.core.disagreements.isEmpty)
         #expect(harness.statusOpcodes == [OP_FRAME_REJECTED, OP_FRAME_APPLIED])
         guard results.count == 2 else { Issue.record("results: \(results)"); return }
         if case .rejected(_, let frameSeq, _, _, _) = results[0] { #expect(frameSeq == 5) } else { Issue.record("frame 5: \(results[0])") }
@@ -4369,7 +4345,6 @@ struct CommandDispatcherStagingTests {
             .commitFrame(frameSeq: 5, seq: 0),
         ] + CoreFrameHarness.keyframe(frameSeq: 1, generation: 1), to: dispatcher)
 
-        #expect(harness.core.disagreements.isEmpty)
         #expect(harness.statusOpcodes == [OP_FRAME_APPLIED])
         #expect(results.count == 1)
         #expect(dispatcher.lastCommittedFrameSeq == 1)
@@ -4462,14 +4437,10 @@ struct CommandDispatcherStagingTests {
         let baseline = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorPresentation(snapshot: baseline, localTransform: nil, connectionID: 1)
 
-        // Both decoders fail on the unknown opcode inside frame 2.
+        // The core fails on the unknown opcode inside frame 2.
         harness.send(
             [.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 4)],
-            to: dispatcher, rawTail: CoreFrameHarness.shellWitnessMenu(["partial.ex"]) + Data([0xFF]),
-            swiftFailure: DecodedFrameFailure(
-                error: .unknownOpcode(0xFF),
-                envelope: FrameEnvelope(generation: 4, frameSeq: 2, baseFrameSeq: 1)
-            )
+            to: dispatcher, rawTail: CoreFrameHarness.shellWitnessMenu(["partial.ex"]) + Data([0xFF])
         )
         #expect(results.last == .rejected(
             generation: 4, frameSeq: 2, lastAppliedFrameSeq: 1,
@@ -4485,7 +4456,7 @@ struct CommandDispatcherStagingTests {
         #expect(gui.resyncState.pending)
 
         // A decode failure outside a transaction gets no answer.
-        harness.send([], to: dispatcher, rawTail: Data([0xFF]), swiftFailure: DecodedFrameFailure(error: .unknownOpcode(0xFF), envelope: nil))
+        harness.send([], to: dispatcher, rawTail: Data([0xFF]))
         #expect(results.count == 2)
         #expect(requested == [1])
 
@@ -4501,9 +4472,9 @@ struct CommandDispatcherStagingTests {
         #expect(harness.statusOpcodes == [OP_FRAME_APPLIED, OP_FRAME_REJECTED, OP_FRAME_APPLIED, OP_FRAME_APPLIED])
     }
 
-    @Test("a frame only Swift's decoder breaks is rejected with Swift's verdict when its commit arrives")
-    @MainActor func swiftOnlyDecodeFailureSpansPackets() throws {
-        let harness = CoreFrameHarness()
+    @Test("a frame that grows past the core's limits across packets is rejected terminally once, and its commit settles nothing")
+    @MainActor func overLimitFrameSpansPackets() throws {
+        let harness = CoreFrameHarness(limits: CoreFrameHarness.limits(commands: 3))
         let gui = GUIState()
         let dispatcher = harness.makeDispatcher(guiState: gui)
         var results: [FrameTransactionResult] = []
@@ -4511,13 +4482,15 @@ struct CommandDispatcherStagingTests {
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["last-good.ex"]))
         harness.send([.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1)], to: dispatcher)
-        // Swift fails the middle packet on a resource limit; the core reads it fine.
-        harness.send(
-            [], to: dispatcher, rawTail: CoreFrameHarness.shellWitnessMenu(["over-limit.ex"]),
-            swiftFailure: DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil)
-        )
         #expect(results.count == 1)
+        // The middle packet grows frame 2 past three commands; the core's framer abandons it there.
+        harness.send(
+            [], to: dispatcher,
+            rawTail: (1...4).reduce(into: Data()) { $0.append(CoreFrameHarness.shellWitnessMenu(["over-limit-\($1).ex"])) }
+        )
+        #expect(results.count == 2)
         harness.send([.commitFrame(frameSeq: 2, seq: 0)], to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["after.ex"]))
+        #expect(results.count == 2)
 
         #expect(results.last == .rejected(
             generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
@@ -4546,16 +4519,16 @@ struct CommandDispatcherStagingTests {
 
     @Test("repeated terminal rejections are each answered, with no suppression")
     @MainActor func repeatedTerminalRejectionsAreEachAnswered() throws {
-        let harness = CoreFrameHarness()
+        let harness = CoreFrameHarness(limits: CoreFrameHarness.limits(commands: 3))
         let gui = GUIState()
         let dispatcher = harness.makeDispatcher(guiState: gui)
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
-        let failure = DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil)
+        let overLimit = (1...4).reduce(into: Data()) { $0.append(CoreFrameHarness.shellWitnessMenu(["over-limit-\($1).ex"])) }
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher)
-        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, swiftFailure: failure)
-        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 1), to: dispatcher, swiftFailure: failure)
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: overLimit)
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 1), to: dispatcher, coreOnly: overLimit)
 
         #expect(results.dropFirst().allSatisfy { $0.isTerminalRejection })
         #expect(results.count == 3)
@@ -4570,7 +4543,7 @@ struct CommandDispatcherStagingTests {
         let directGUI = GUIState()
         let (prepared, preparedGUI) = makeDispatcher()
         let content = try windowContent()
-        let commands: [RenderCommand] = [
+        let commands: [FrameCommand] = [
             .guiWindowContent(data: content),
             .setCursorShape(.beam),
         ]
@@ -4889,7 +4862,7 @@ struct CommandDispatcherStagingTests {
 
     @Test("terminal resource-policy rejection preserves committed state and is answered once per frame")
     @MainActor func terminalResourcePolicyRejectionPreservesLastGood() throws {
-        let harness = CoreFrameHarness()
+        let harness = CoreFrameHarness(limits: CoreFrameHarness.limits(commands: 3))
         let gui = GUIState()
         let dispatcher = harness.makeDispatcher(guiState: gui)
         var results: [FrameTransactionResult] = []
@@ -4900,7 +4873,7 @@ struct CommandDispatcherStagingTests {
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["committed.ex"]))
         harness.send(
             CoreFrameHarness.delta(frameSeq: 2, base: 1),
-            to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["rejected.ex"]), swiftFailure: DecodedFrameFailure(error: .resource(.limitExceeded(dimension: .ownedUTF8Bytes, used: 4, requested: 8, limit: 5)), envelope: nil)
+            to: dispatcher, coreOnly: (1...4).reduce(into: Data()) { $0.append(CoreFrameHarness.shellWitnessMenu(["rejected-\($1).ex"])) }
         )
 
         #expect(dispatcher.lastCommittedFrameSeq == 1)
@@ -4919,30 +4892,6 @@ struct CommandDispatcherStagingTests {
         #expect(results.count == 3)
         #expect(results.last == .applied(generation: 1, frameSeq: 3))
         #expect(harness.statusOpcodes == [OP_FRAME_APPLIED, OP_FRAME_REJECTED, OP_FRAME_APPLIED])
-    }
-
-    @Test("semantic staging subtracts coalesced command replacements")
-    @MainActor func stagingSubtractsCoalescedReplacements() throws {
-        let staging = FrameResourceWeight(
-            commands: 2, ownedUTF8Bytes: .max, arrayEntries: .max,
-            rows: .max, spans: .max, overlays: .max,
-            spliceEntries: .max, locatorEntries: .max
-        )
-        let gui = GUIState()
-        let dispatcher = CoreFrameHarness().makeDispatcher(
-            cols: 80, rows: 24, guiState: gui,
-            resourcePolicy: policy(stagingWeight: staging)
-        )
-        var results: [FrameTransactionResult] = []
-        dispatcher.onTransactionResult = { results.append($0) }
-
-        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.deliver(.setCursorShape(.block))
-        dispatcher.deliver(.setCursorShape(.beam))
-        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
-
-        #expect(results == [.applied(generation: 1, frameSeq: 1)])
     }
 
     @Test("a frame the core rejects publishes neither its transcript nor its chat")
@@ -4979,7 +4928,7 @@ struct CommandDispatcherStagingTests {
 
     @Test("resource failure in a later packet terminally rejects the open frame")
     @MainActor func crossPacketResourceFailureIsTerminal() throws {
-        let harness = CoreFrameHarness()
+        let harness = CoreFrameHarness(limits: CoreFrameHarness.limits(commands: 3))
         let gui = GUIState()
         let dispatcher = harness.makeDispatcher(guiState: gui)
         var results: [FrameTransactionResult] = []
@@ -4989,7 +4938,10 @@ struct CommandDispatcherStagingTests {
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["last-good.ex"]))
         harness.send([.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1)], to: dispatcher)
-        harness.send([.commitFrame(frameSeq: 2, seq: 0)], to: dispatcher, swiftFailure: DecodedFrameFailure(error: .resource(.limitExceeded(dimension: .ownedUTF8Bytes, used: 4, requested: 8, limit: 5)), envelope: nil))
+        harness.send(
+            [.commitFrame(frameSeq: 2, seq: 0)], to: dispatcher,
+            coreOnly: (1...4).reduce(into: Data()) { $0.append(CoreFrameHarness.shellWitnessMenu(["over-limit-\($1).ex"])) }
+        )
 
         #expect(requested.isEmpty)
         #expect(results.last == .rejected(
@@ -5048,7 +5000,7 @@ struct CommandDispatcherStagingTests {
         ], to: dispatcher)
 
         #expect(probedEpochs == [77])
-        #expect(dispatcher.openFrameSeq == nil)
+        #expect(harness.openTransaction == nil)
         #expect(dispatcher.lastCommittedFrameSeq == 0)
         #expect(dispatcher.lastCommittedGeneration == 0)
         #expect(dispatcher.committedEditorSnapshot != nil)
@@ -5100,7 +5052,7 @@ struct CommandDispatcherStagingTests {
                 break
             }
         }
-        let font = RenderCommand.setFont(family: "Menlo", size: 14, ligatures: true, weight: 1)
+        let font = FrameCommand.setFont(family: "Menlo", size: 14, ligatures: true, weight: 1)
 
         let incompleteHarness = CoreFrameHarness()
         let incomplete = incompleteHarness.makeDispatcher(guiState: GUIState(), applicationEffectSink: countRelevantEffects)
@@ -5109,12 +5061,10 @@ struct CommandDispatcherStagingTests {
             .commitFrame(frameSeq: 1, seq: 0),
         ], to: incomplete, theme: CoreFrameHarness.theme([]))
 
-        let resourceHarness = CoreFrameHarness()
+        // The theme fills the one command the framer allows, so the title takes the frame past the core's limit.
+        let resourceHarness = CoreFrameHarness(limits: CoreFrameHarness.limits(commands: 1))
         let resourceRejected = resourceHarness.makeDispatcher(guiState: GUIState(), applicationEffectSink: countRelevantEffects)
-        resourceHarness.send(
-            CoreFrameHarness.keyframe(frameSeq: 1, [.setTitle("resource rejected")]),
-            to: resourceRejected, swiftFailure: DecodedFrameFailure(error: .resource(.limitExceeded(dimension: .ownedUTF8Bytes, used: 4, requested: 8, limit: 5)), envelope: nil)
-        )
+        resourceHarness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.setTitle("resource rejected")]), to: resourceRejected)
 
         let supersededHarness = CoreFrameHarness()
         let superseded = supersededHarness.makeDispatcher(guiState: GUIState(), applicationEffectSink: countRelevantEffects)
@@ -5222,7 +5172,7 @@ struct CommandDispatcherStagingTests {
 
     @Test("settings remain last-good when another staged command exceeds the resource limit")
     @MainActor func resourceRejectedConfigStatePreservesLastGoodSettings() throws {
-        let harness = CoreFrameHarness()
+        let harness = CoreFrameHarness(limits: CoreFrameHarness.limits(commands: 3))
         let gui = GUIState()
         let dispatcher = harness.makeDispatcher(guiState: gui)
         var cursorBlinkChanges: [Bool] = []
@@ -5231,11 +5181,11 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: config(cursorBlink: false, fontSize: 14))
-        // The core accepts the settings, but Swift's reader refused another command in the frame for its size, so the frame is rejected whole.
+        // The settings fit, but the commands after them take the frame past the core's limit, so the frame is rejected whole.
         harness.send(
             CoreFrameHarness.delta(frameSeq: 2, base: 1, [.setCursorShape(.beam)]),
-            to: dispatcher, coreOnly: config(cursorBlink: true, fontSize: 18),
-            swiftFailure: DecodedFrameFailure(error: .resource(.limitExceeded(dimension: .commands, used: 2, requested: 1, limit: 2)), envelope: nil)
+            to: dispatcher,
+            coreOnly: config(cursorBlink: true, fontSize: 18) + CoreFrameHarness.shellWitnessMenu(["a.ex"]) + CoreFrameHarness.shellWitnessMenu(["b.ex"])
         )
 
         #expect(gui.settingsState.cursorBlink == false)
@@ -5569,7 +5519,7 @@ struct CommandDispatcherStagingTests {
 
     @MainActor
     private func outOfBand(
-        _ commands: [RenderCommand],
+        _ commands: [FrameCommand],
         applicationEffectSink: @escaping CommandDispatcher.ApplicationEffectSink = { _ in }
     ) -> (CommandDispatcher, GUIState, CoreFrameHarness, () -> [UInt32]) {
         let harness = CoreFrameHarness()

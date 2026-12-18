@@ -83,7 +83,7 @@ package final class LineTextureAtlas {
     package private(set) var texture: MTLTexture?
 
     private let device: MTLDevice
-    private let policy: FrameResourcePolicy.NativeRendererLimits
+    private let policy: NativeRendererLimits
     private let makeTexture: (MTLDevice, MTLTextureDescriptor) -> MTLTexture?
     private let allocateStaging: (Int) -> UnsafeMutableRawPointer?
     private let deallocateStaging: (UnsafeMutableRawPointer) -> Void
@@ -124,7 +124,7 @@ package final class LineTextureAtlas {
     package private(set) var nativePresentationFailure: NativePresentationFailure?
 
     package convenience init(device: MTLDevice, slotHeight: Int,
-                     policy: FrameResourcePolicy.NativeRendererLimits = .default,
+                     policy: NativeRendererLimits = .default,
                      makeTexture: @escaping (MTLDevice, MTLTextureDescriptor) -> MTLTexture? = {
                          $0.makeTexture(descriptor: $1)
                      },
@@ -141,7 +141,7 @@ package final class LineTextureAtlas {
     }
 
     private init(device: MTLDevice, slotHeight: Int,
-                 policy: FrameResourcePolicy.NativeRendererLimits,
+                 policy: NativeRendererLimits,
                  makeTexture: @escaping (MTLDevice, MTLTextureDescriptor) -> MTLTexture?,
                  allocateStaging: @escaping (Int) -> UnsafeMutableRawPointer?,
                  deallocateStaging: @escaping (UnsafeMutableRawPointer) -> Void,

@@ -351,8 +351,6 @@ typedef struct MingaDeliveries MingaDeliveries;
 typedef struct MingaSettlement {
     /** 0 dropped (no status sent), 1 frame_applied, 2 frame_rejected, 3 window_ref_miss. */
     uint8_t status;
-    /** True when this settles the frame Swift named in `minga_core_settle_step`. */
-    bool paired;
     uint32_t generation;
     uint32_t frame_seq;
     uint32_t base_frame_seq;
@@ -363,15 +361,8 @@ typedef struct MingaSettlement {
     uint8_t disposition;
     /** The missed window for status 3. */
     uint16_t window_id;
-    /** Both validators reached a content verdict and disagreed; the frame was rejected. */
-    bool disagreement;
-    /** The core reached a content verdict (false when the frame's identity decided it). */
-    bool has_core_verdict;
-    /** 0 accepted, otherwise a FrameRejectionReason wire byte. */
-    uint8_t core_verdict;
-    bool has_swift_verdict;
-    /** 0 accepted, otherwise a FrameRejectionReason wire byte. */
-    uint8_t swift_verdict;
+    /** The input_seq the frame's commit_frame echoed; 0 for a failed transaction. */
+    uint32_t input_seq;
     /** The presentation_target the settled frame sent, whether or not it committed; false for a failed transaction. */
     bool has_presentation_target;
     uint64_t presentation_target_token;
@@ -396,23 +387,14 @@ typedef struct MingaTransactionLimits {
     uint64_t locator_entries;
 } MingaTransactionLimits;
 
-/** The structural dimensions Swift's decoder charges. */
-typedef struct MingaStructuralWeight {
-    uint64_t rows;
-    uint64_t spans;
-    uint64_t overlays;
-    uint64_t splice_entries;
-    uint64_t locator_entries;
-} MingaStructuralWeight;
-
 /** Writes the production transaction limits to `out`. Safe with NULL. */
 void minga_transaction_limits_default(MingaTransactionLimits *out);
 
-/** Creates a framer whose open transactions may grow only to `*limits` (NULL: the production limits). Tests use it to hold the framer and Swift's staging to the same limits. */
+/** Creates a framer whose open transactions may grow only to `*limits` (NULL: the production limits). Tests use it to reach the limits with small frames. */
 MingaInboundFramer *minga_framer_new_with_limits(size_t max_packet_bytes, const MingaTransactionLimits *limits);
 
-/** Test seam: sums the structural weight of every command in one packet payload. Returns false when the payload does not decode. */
-bool minga_structural_weight(const uint8_t *bytes, size_t len, MingaStructuralWeight *out);
+/** Writes the identity of the transaction the framer holds open, waiting for its commit_frame, and returns true; false between frames or for NULL arguments. */
+bool minga_framer_open_transaction(const MingaInboundFramer *framer, uint32_t *out_generation, uint32_t *out_frame_seq);
 
 /** Frees a framer. Safe with NULL. */
 void minga_framer_free(MingaInboundFramer *framer);
@@ -445,33 +427,19 @@ void minga_core_receive(MingaCoreHandle *handle, MingaDeliveries *deliveries);
 
 /**
  * Settles the next waiting delivery: the core alone decides whether a frame
- * commits and queues its status and effects.
- *
- * `swift_mode` 0: Swift staged frame (`swift_generation`, `swift_frame_seq`)
- * with `swift_verdict` (0 accepted, otherwise a FrameRejectionReason wire
- * byte). 1: Swift staged nothing for the rest of the packet, for reason
- * `swift_verdict`. 2: no Swift check.
+ * commits and queues its status and effects. Swift passes no verdict.
  *
  * Returns 0 when nothing is waiting, 1 when out-of-band commands queued their
- * effects, 2 when a frame was settled into `out`, 3 when the next waiting frame
- * is newer than the one Swift staged (nothing consumed; the core has no frame
- * for Swift's), 255 on invalid arguments.
+ * effects, 2 when a frame was settled into `out`, 255 on invalid arguments.
  */
-uint8_t minga_core_settle_step(
-    MingaCoreHandle *handle,
-    uint8_t swift_mode,
-    uint32_t swift_generation,
-    uint32_t swift_frame_seq,
-    uint8_t swift_verdict,
-    MingaSettlement *out
-);
+uint8_t minga_core_settle_step(MingaCoreHandle *handle, MingaSettlement *out);
 
 /** Drops the replaced connection's committed frames, chrome, deliveries, statuses and effects; keeps the quit handshake. */
 void minga_core_replace_connection(MingaCoreHandle *handle);
 
 /**
  * Test seam: feeds raw bytes from BEAM stdout (`{:packet, 4}` stream) into the
- * core and settles every frame with no Swift check. The app frames on its
+ * core and settles every frame. The app frames on its
  * reader thread and settles with `minga_core_settle_step`.
  *
  * Buffers partial packets across calls, decodes complete packets, applies frame

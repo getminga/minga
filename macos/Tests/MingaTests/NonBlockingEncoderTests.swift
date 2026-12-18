@@ -740,7 +740,7 @@ struct ProtocolReaderTests {
         #expect(long == String(repeating: "x", count: 64) + "…")
     }
 
-    @Test("rejects an oversized packet before reading or decoding its payload")
+    @Test("rejects an oversized packet before reading or framing its payload")
     func rejectsOversizedPacketBeforeDecode() throws {
         let stream = Data([0, 0, 0, 9])
         let url = FileManager.default.temporaryDirectory
@@ -754,19 +754,7 @@ struct ProtocolReaderTests {
         let reader = ProtocolReader(
             input: handle,
             maxPayloadLength: 8,
-            decoder: { data in
-                capture.append(data)
-                return DecodedFrame(
-                    commands: [],
-                    metrics: FrameDecodeMetrics(
-                        packetBytes: data.count,
-                        bytesCopied: 0,
-                        allocations: 0,
-                        decodeDuration: .zero,
-                        actorHopCount: 0
-                    )
-                )
-            },
+            onFramed: { packet in capture.append(Data(count: packet.packetBytes)) },
             handler: { _ in },
             onDisconnect: { _ in disconnected.signal() }
         )
@@ -796,23 +784,7 @@ struct ProtocolReaderTests {
         let reader = ProtocolReader(
             input: handle,
             maxPayloadLength: 2_000_000,
-            decoder: { data in
-                DecodedFrame(
-                    commands: [],
-                    metrics: FrameDecodeMetrics(
-                        packetBytes: data.count,
-                        bytesCopied: 0,
-                        allocations: 0,
-                        decodeDuration: .zero,
-                        actorHopCount: 0
-                    )
-                )
-            },
-            handler: { packet in
-                if case .frame(let frame) = packet.decoded {
-                    capture.append(Data(count: frame.metrics.packetBytes))
-                }
-            },
+            handler: { packet in capture.append(Data(count: packet.packetBytes)) },
             onDisconnect: { _ in
                 disconnected.signal()
             }

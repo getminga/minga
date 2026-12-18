@@ -637,7 +637,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var coreLifecycle: EditorCoreLifecycle?
     fileprivate private(set) var pendingFileURLs: [URL] = []
     private var acceptsOpenRequests = false
-    private let frameResourcePolicy = FrameResourcePolicy.default
 
     override init() {
         // Holding a key repeats it, as a modal editor needs for `j`/`k`, instead of opening macOS's accent popup. Registering the default (rather than setting it) leaves a user's own `defaults write com.minga.editor ApplePressAndHoldEnabled -bool true` in charge. It must happen before any view takes text input.
@@ -788,7 +787,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // CoreText renderer.
         guard let ctRenderer = CoreTextMetalRenderer(
-            resourcePolicy: frameResourcePolicy.nativeRenderer
+            resourcePolicy: .default
         ) else {
             beamManager?.abortStartup()
             presentStartupFailure("Minga could not initialize Metal. Check that this Mac supports Metal and reinstall Minga if its shader resources are missing.", canRetry: false)
@@ -815,7 +814,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Command dispatcher.
         let disp = CommandDispatcher(
             cols: cols, rows: rows, guiState: appState.gui,
-            resourcePolicy: frameResourcePolicy,
             frameAuthority: core,
             applicationEffectSink: { [weak self] effect in
                 self?.handleApplicationCommitEffect(effect)
@@ -1571,7 +1569,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             connectionID: connectionID,
             readHandle: readHandle,
             writeHandle: writeHandle,
-            resourcePolicy: frameResourcePolicy,
             invalidate: {
                 self.dismissInputRejection()
                 self.protocolConnection = nil
@@ -1616,16 +1613,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleInboundPacket(_ packet: InboundPacket, connectionID: UInt64) {
-        if case .frame(let frame) = packet.decoded {
-            os_signpost(
-                .event,
-                log: protocolLog,
-                name: "ProtocolPayloadDelivered",
-                "bytes=%{public}d hops=%{public}d",
-                frame.metrics.packetBytes,
-                frame.metrics.actorHopCount
-            )
-        }
+        // The framer measured the packet on the reader thread, and the handoff counted its actor hops.
+        os_signpost(
+            .event,
+            log: protocolLog,
+            name: "ProtocolPayloadDelivered",
+            "bytes=%{public}d hops=%{public}d",
+            packet.packetBytes,
+            packet.actorHopCount
+        )
         guard let dispatcher else { return }
         dispatcher.dispatch(packet, connectionID: connectionID)
         if !appState.hasReceivedFirstFrame, let message = appState.gui.protocolErrorState.message {

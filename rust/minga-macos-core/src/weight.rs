@@ -1,6 +1,6 @@
 //! The resource ceilings an open transaction may grow to while the macOS framer retains it.
 //!
-//! Before the core assembled frames, Swift's staging was the only place a frame accumulated across packets, and it refused one that grew past `FrameResourcePolicy.default.staging`. The framer now holds the transaction first, so it enforces the same structural ceilings, counted the way Swift's decoder counts them (`ProtocolDecoder+Editor.swift`), plus the frame byte limit the frontend advertises and the BEAM checks before it sends a frame.
+//! The framer is the only place a frame accumulates across packets, so it is where the core refuses a transaction too large to hold: these structural ceilings (the ones Swift's retired staging used), plus the frame byte limit the frontend advertises and the BEAM checks before it sends a frame. A refusal here is the core's only resource refusal.
 
 use minga_wire::Command;
 use minga_wire::hand::window_rows::{RowEntry, RowRef, WindowSections};
@@ -8,7 +8,7 @@ use minga_wire::hand::window_rows::{RowEntry, RowRef, WindowSections};
 /// The frame byte limit macOS advertises in its capabilities (`RESOURCE_MAX_FRAME_BYTES`). The BEAM refuses to send a frame whose encoded commands, from `begin_frame` through `commit_frame`, exceed it.
 pub const MAX_FRAME_BYTES: u32 = 64 * 1024 * 1024;
 
-/// The structural dimensions of `FrameResourceWeight` that Swift's decoder charges for window rows and overlays.
+/// The structural dimensions a transaction is charged for window rows and overlays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StructuralWeight {
     pub rows: usize,
@@ -19,7 +19,7 @@ pub struct StructuralWeight {
 }
 
 impl StructuralWeight {
-    /// Swift's `FrameResourcePolicy.default.staging` for these dimensions.
+    /// The production ceilings for these dimensions.
     pub const STAGING: StructuralWeight = StructuralWeight {
         rows: 1_048_576,
         spans: 4_194_304,
@@ -28,7 +28,7 @@ impl StructuralWeight {
         locator_entries: 1_048_576,
     };
 
-    /// What Swift's decoder charges these dimensions for `command`.
+    /// What `command` charges these dimensions.
     pub fn of(command: &Command) -> StructuralWeight {
         let mut weight = StructuralWeight::default();
         match command {

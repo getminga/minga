@@ -278,7 +278,7 @@ private struct InvestigationFixture {
     }
 }
 
-/// Commits investigation frames through the production path: wire bytes framed and decoded as the reader thread does, then settled by the shared Rust core in `CommandDispatcher`.
+/// Commits investigation frames through the production path: wire bytes framed by the core as the reader thread does, then settled by the shared Rust core in `CommandDispatcher`.
 @MainActor
 private final class InvestigationSession {
     private let fixture: InvestigationFixture
@@ -300,7 +300,7 @@ private final class InvestigationSession {
         for slot in CommandDispatcher.requiredThemeSlots { body.append(contentsOf: [slot, 0x1E, 0x1E, 0x1E]) }
         for windowID in contents.keys.sorted() {
             guard let content = contents[windowID] else { continue }
-            body.append(WindowWire.content(content).bytes)
+            body.append(WindowWire.content(content))
             if let gutter = fixture.gutters[windowID] {
                 body.append(WindowWire.gutter(Wire.WindowGutterUpdate(replacing: gutter)))
             }
@@ -311,7 +311,7 @@ private final class InvestigationSession {
     /// A delta frame applying `deltas`, each an A2 row splice to its window.
     func delta(_ deltas: [GUIWindowRowsDelta]) throws -> CommittedEditorSnapshot {
         var body = Data()
-        for delta in deltas { body.append(WindowWire.rowsDelta(delta, viewport: false).bytes) }
+        for delta in deltas { body.append(WindowWire.rowsDelta(delta, viewport: false)) }
         return try commit(base: frameSeq, body: body)
     }
 

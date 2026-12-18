@@ -161,7 +161,7 @@ package final class CoreTextMetalRenderer {
 
     package let device: MTLDevice
     package let commandQueue: MTLCommandQueue
-    private let resourcePolicy: FrameResourcePolicy.NativeRendererLimits
+    private let resourcePolicy: NativeRendererLimits
     private let factories: NativeRenderFactories
     private var presentationGeneration = NativePresentationGeneration()
     /// Advances whenever font/scale-dependent renderer resources are rebuilt.
@@ -262,7 +262,7 @@ package final class CoreTextMetalRenderer {
     var currentThemeColors: ThemeColors?
 
     package init?(device: MTLDevice? = MTLCreateSystemDefaultDevice(),
-                  resourcePolicy: FrameResourcePolicy.NativeRendererLimits = .default,
+                  resourcePolicy: NativeRendererLimits = .default,
                   factories: NativeRenderFactories = .production) {
         guard let device else { return nil }
         self.device = device

@@ -25,7 +25,7 @@ package final class WindowContentRenderer {
     /// Metal device for texture creation.
     private let device: MTLDevice
     private let makeTexture: (MTLDevice, MTLTextureDescriptor) -> MTLTexture?
-    private let resourcePolicy: FrameResourcePolicy.NativeRendererLimits
+    private let resourcePolicy: NativeRendererLimits
 
     /// Font manager for resolving font faces.
     private let fontManager: FontManager
@@ -105,7 +105,7 @@ package final class WindowContentRenderer {
     let annotationSpacing: CGFloat = 4.0
 
     package init(device: MTLDevice, fontManager: FontManager, rasterizer: BitmapRasterizer,
-         resourcePolicy: FrameResourcePolicy.NativeRendererLimits = .default,
+         resourcePolicy: NativeRendererLimits = .default,
          makeTexture: @escaping (MTLDevice, MTLTextureDescriptor) -> MTLTexture? = {
              $0.makeTexture(descriptor: $1)
          }) {
