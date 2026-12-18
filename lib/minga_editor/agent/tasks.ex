@@ -255,12 +255,12 @@ defmodule MingaEditor.Agent.Tasks do
     for {pid, %Entry{stop_target: {_, _} = target}} <- entries, do: {pid, target}
   end
 
-  @doc "The running turn of the task `task_id`, with its session, or nil when the task is not running."
-  @spec stoppable_task(t(), String.t()) :: {pid(), Entry.stop_target()} | nil
-  def stoppable_task(%__MODULE__{entries: entries}, task_id) when is_binary(task_id) do
-    Enum.find_value(entries, fn
-      {pid, %Entry{task_id: ^task_id, stop_target: {_, _} = target}} -> {pid, target}
-      _other -> nil
+  @doc "Whether a known execution node for this task is remote, even when it has no stop target."
+  @spec remote_task?(t(), String.t()) :: boolean()
+  def remote_task?(%__MODULE__{entries: entries}, task_id) when is_binary(task_id) do
+    Enum.any?(entries, fn
+      {pid, %Entry{task_id: ^task_id}} -> node(pid) != node()
+      _other -> false
     end)
   end
 

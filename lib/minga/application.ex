@@ -29,6 +29,7 @@ defmodule Minga.Application do
       ├── Minga.Buffer.Registry (Registry, :unique)
       ├── Minga.Buffer.FileRegistry (Registry, :duplicate)
       ├── Minga.Buffer.PathAdmission (Registry, :unique)
+      ├── Minga.Buffer.CancellationGate.Registry (Registry, :duplicate)
       ├── Minga.Buffer.SwapRegistry (Registry, :unique)
       ├── Minga.Buffer.Supervisor (DynamicSupervisor, one_for_one)
       ├── Minga.Log.MessagesBuffer           (singleton *Messages* buffer owner)
@@ -168,6 +169,7 @@ defmodule Minga.Application do
         {Registry, keys: :unique, name: Minga.Buffer.Registry},
         {Registry, keys: :duplicate, name: Minga.Buffer.FileRegistry},
         {Registry, keys: :unique, name: Minga.Buffer.PathAdmission},
+        {Registry, keys: :duplicate, name: Minga.Buffer.CancellationGate.Registry},
         {Registry, keys: :unique, name: Minga.Buffer.SwapRegistry},
         {DynamicSupervisor, name: Minga.Buffer.Supervisor, strategy: :one_for_one},
         Minga.Log.MessagesBuffer
