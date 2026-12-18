@@ -1,6 +1,10 @@
 //! Test-only readers for the shared fixtures: a small JSON parser and a base64 decoder, so the crate keeps no dependencies, not even dev-dependencies.
+//!
+//! It also holds the one reading of `test/fixtures/protocol_golden/`: how a fixture file loads (`load_fixtures`), where a fixture keeps its name, opcode and payload (`name_of`, `opcode_of`, `payload_of`), and what counts as a match between a decoded value and a fixture's expected JSON (`matches`, built on `Json::matches_int` and `Json::as_bytes`). Any test that reads those fixtures, in this crate or another, uses these rather than its own reading.
 
 use std::path::PathBuf;
+
+use crate::generated::golden::GoldenValue;
 
 /// A parsed JSON value. Numbers keep their source text, because the fixtures only hold integers and the comparison wants them exact.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,11 +45,100 @@ impl Json {
             _ => None,
         }
     }
+
+    /// Whether this expected number matches an integer field held as a `u64`, the way the golden fixtures write one. An unsigned number matches its value. A number with a fraction or exponent matches a float field held as its IEEE 754 bits (`f64::to_bits`, or `f32::to_bits` widened). Any other negative number matches a signed field converted with `i64::from(v) as u64`.
+    pub fn matches_int(&self, got: u64) -> bool {
+        match self {
+            Json::Number(text) => match self.as_u64() {
+                Some(expected) => expected == got,
+                None if text.contains(['.', 'e', 'E']) => text
+                    .parse::<f64>()
+                    .is_ok_and(|v| v.to_bits() == got || u64::from((v as f32).to_bits()) == got),
+                None => text.parse::<i64>().is_ok_and(|v| v as u64 == got),
+            },
+            _ => false,
+        }
+    }
+
+    /// The bytes an expected string or byte array holds: a JSON string's UTF-8 bytes, or the decoded `{"base64": ...}` the fixtures write for bytes that are not UTF-8 text and for fixed byte arrays.
+    pub fn as_bytes(&self) -> Option<Vec<u8>> {
+        match self {
+            Json::String(text) => Some(text.as_bytes().to_vec()),
+            Json::Object(_) => self
+                .get("base64")
+                .and_then(Json::as_str)
+                .and_then(|encoded| base64_decode(encoded).ok()),
+            _ => None,
+        }
+    }
 }
 
 /// The repository root, two levels above this crate.
 pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Compares a decoded value with a fixture's expected JSON. A JSON null and an empty list are the same, as in the Go test: an absent counted array is written either way. Integers compare by `Json::matches_int`, and bytes by `Json::as_bytes`.
+pub fn matches(got: &GoldenValue, want: &Json) -> bool {
+    match (got, want) {
+        (GoldenValue::Int(n), Json::Number(_)) => want.matches_int(*n),
+        (GoldenValue::Bytes(bytes), Json::String(_) | Json::Object(_)) => {
+            want.as_bytes().as_deref() == Some(bytes.as_slice())
+        }
+        (GoldenValue::List(items), Json::Null) => items.is_empty(),
+        (GoldenValue::List(items), Json::Array(wants)) => {
+            items.len() == wants.len() && items.iter().zip(wants).all(|(g, w)| matches(g, w))
+        }
+        (GoldenValue::Map(fields), Json::Object(wants)) => {
+            fields.len() == wants.len()
+                && fields
+                    .iter()
+                    .all(|(key, value)| want.get(key).is_some_and(|w| matches(value, w)))
+        }
+        _ => false,
+    }
+}
+
+/// The fixtures in one file under `test/fixtures/protocol_golden/`, such as `beam_to_frontend.json`. Panics when the file is missing, is not a list, or is empty.
+pub fn load_fixtures(file: &str) -> Vec<Json> {
+    let path = repo_root().join("test/fixtures/protocol_golden").join(file);
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let fixtures = parse_json(&text)
+        .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
+        .as_array()
+        .unwrap_or_else(|| panic!("{} is not a list of fixtures", path.display()))
+        .to_vec();
+    assert!(!fixtures.is_empty(), "{} is empty", path.display());
+    fixtures
+}
+
+/// A fixture's name, or `?` when it has none.
+pub fn name_of(fixture: &Json) -> String {
+    fixture
+        .get("name")
+        .and_then(Json::as_str)
+        .unwrap_or("?")
+        .to_string()
+}
+
+/// A fixture's payload bytes, decoded from its base64 `payload`.
+pub fn payload_of(fixture: &Json) -> Result<Vec<u8>, String> {
+    base64_decode(
+        fixture
+            .get("payload")
+            .and_then(Json::as_str)
+            .ok_or("fixture has no payload")?,
+    )
+}
+
+/// A fixture's opcode.
+pub fn opcode_of(fixture: &Json) -> Result<u8, String> {
+    fixture
+        .get("opcode")
+        .and_then(Json::as_u64)
+        .and_then(|op| u8::try_from(op).ok())
+        .ok_or_else(|| "fixture has no opcode".to_string())
 }
 
 pub fn parse_json(text: &str) -> Result<Json, String> {
