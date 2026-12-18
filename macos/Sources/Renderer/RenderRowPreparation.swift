@@ -37,6 +37,35 @@ package struct RenderPreparationResult: Sendable {
     }
 }
 
+/// The rows one window drew last, each read from the core and clipped once, so a draw that shows the same committed rows at the same clip reads nothing from the core and decodes nothing.
+///
+/// It is keyed by the window's `rowsIdentity`, which a commit that leaves the rows alone (a cursor, overlay or viewport change) keeps, and by the clip; a row is kept by its store index, so a fold that is opening or closing, which presents the same rows with other hidden rows, keeps it too. Each draw keeps only the rows it drew, so it holds one viewport's rows and the snapshots they borrow from, however far a local scroll travels.
+package struct PreparedRowCache {
+    fileprivate struct Key: Equatable {
+        let rowsIdentity: UUID
+        let clipStart: Int
+        let clipWidth: Int
+    }
+
+    fileprivate struct Entry {
+        let row: RenderRow
+        let slice: RenderRow
+        let startUTF16: Int
+        let utf16Count: Int
+        let startColumn: Int
+    }
+
+    fileprivate var key: Key?
+    fileprivate var entries: [Int: Entry] = [:]
+    /// Rows the last draw read from the core because it did not hold them.
+    package fileprivate(set) var lastMisses = 0
+
+    package init() {}
+
+    /// Rows held for the next draw.
+    package var count: Int { entries.count }
+}
+
 /// Selects and clips the rows a window draws. A row that fits the viewport whole is drawn from the core's bytes without decoding them; only a row that must be cut, or whose columns its bytes do not give, is decoded here.
 package enum RenderRowPreparation {
     package static func decorationCount(window: CommittedWindow) -> Int {
@@ -53,6 +82,21 @@ package enum RenderRowPreparation {
         scrollLeft: Int = 0,
         viewportCols: Int = Int(UInt16.max)
     ) -> RenderPreparationResult {
+        var cache = PreparedRowCache()
+        return prepare(window: window, fallbackVisibleRows: fallbackVisibleRows, overscanRows: overscanRows,
+                       localOffsetRows: localOffsetRows, scrollLeft: scrollLeft, viewportCols: viewportCols, cache: &cache)
+    }
+
+    /// The rows `window` draws, reusing the ones `cache` holds from the last draw of the same committed rows at the same clip, and leaving in `cache` the ones this draw drew.
+    package static func prepare(
+        window: CommittedWindow,
+        fallbackVisibleRows: Int,
+        overscanRows: Int,
+        localOffsetRows: Double = 0,
+        scrollLeft: Int = 0,
+        viewportCols: Int = Int(UInt16.max),
+        cache: inout PreparedRowCache
+    ) -> RenderPreparationResult {
         let origin = window.presentationRowOrigin
         let overscan = max(overscanRows, 0)
         // Select the local viewport in visible ranks, but keep row coordinates relative to the committed origin.
@@ -60,31 +104,54 @@ package enum RenderRowPreparation {
         let localStart = Double(origin) + localOffsetRows
         let lower = Int(floor(localStart)) - overscan
         let upper = max(Int(ceil(localStart + Double(fallbackVisibleRows))) + overscan, lower)
-        let selected = window.presentedRows(visibleRanks: lower..<upper)
-        let first = selected.visibleRanks.lowerBound
+        let count = window.presentationRowCount
+        let first = min(max(lower, 0), count)
+        let last = min(max(upper, first), count)
         let clipStart = max(scrollLeft, 0)
         let clipWidth = max(viewportCols, 0)
+        let key = PreparedRowCache.Key(rowsIdentity: window.rowsIdentity, clipStart: clipStart, clipWidth: clipWidth)
+        let held = cache.key == key ? cache.entries : [:]
+        var kept: [Int: PreparedRowCache.Entry] = [:]
+        kept.reserveCapacity(last - first)
+        var misses = 0
         var rows: [RenderRow] = []
         var commands: [PreparedRowCommand] = []
-        rows.reserveCapacity(selected.rows.count)
-        commands.reserveCapacity(selected.rows.count)
-        for (index, coreRow) in selected.rows.enumerated() {
-            let row = RenderRow(coreRow)
-            let slice = clipped(row: row, scrollLeft: clipStart, viewportCols: clipWidth, alignToGlyphStart: true)
-            rows.append(row)
-            commands.append(PreparedRowCommand(
-                rowIndex: UInt32(coreRow.storeIndex),
-                composedUTF16Start: slice.startUTF16,
-                composedUTF16End: slice.startUTF16 + slice.utf16Count,
-                composedStartColumn: slice.startColumn,
-                displayRow: UInt16(clamping: index),
-                presentationRow: first + index - origin,
-                gutterBufferLine: row.bufLine,
-                row: slice.row
-            ))
+        rows.reserveCapacity(last - first)
+        commands.reserveCapacity(last - first)
+        // The ranks map to store rows through the committed hidden rows alone; only a row the last draw did not draw is read from the core.
+        selection: for run in window.hiddenRows.storeRuns(showingVisibleRanks: first..<last) {
+            for storeIndex in run {
+                let entry: PreparedRowCache.Entry
+                if let hit = held[storeIndex] {
+                    entry = hit
+                } else {
+                    guard let coreRow = window.row(at: storeIndex) else { break selection }
+                    let row = RenderRow(coreRow)
+                    let slice = clipped(row: row, scrollLeft: clipStart, viewportCols: clipWidth, alignToGlyphStart: true)
+                    entry = PreparedRowCache.Entry(row: row, slice: slice.row, startUTF16: slice.startUTF16,
+                                                   utf16Count: slice.utf16Count, startColumn: slice.startColumn)
+                    misses += 1
+                }
+                kept[storeIndex] = entry
+                let index = rows.count
+                rows.append(entry.row)
+                commands.append(PreparedRowCommand(
+                    rowIndex: UInt32(storeIndex),
+                    composedUTF16Start: entry.startUTF16,
+                    composedUTF16End: entry.startUTF16 + entry.utf16Count,
+                    composedStartColumn: entry.startColumn,
+                    displayRow: UInt16(clamping: index),
+                    presentationRow: first + index - origin,
+                    gutterBufferLine: entry.row.bufLine,
+                    row: entry.slice
+                ))
+            }
         }
+        cache.key = key
+        cache.entries = kept
+        cache.lastMisses = misses
         return RenderPreparationResult(
-            visibleRanks: selected.visibleRanks,
+            visibleRanks: first..<last,
             rows: rows,
             commands: commands,
             originRank: origin,

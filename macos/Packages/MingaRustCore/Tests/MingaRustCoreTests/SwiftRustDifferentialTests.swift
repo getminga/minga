@@ -1100,10 +1100,10 @@ struct SwiftRustDifferentialTests {
                 #expect(gutter.cursorDiagnostic == swiftGutter.cursorDiagnostic, "\(label) gutter cursor diagnostic")
             }
             #expect(gutter.overviewRevision == swiftGutter.diagnosticOverview?.revision, "\(label) gutter overview revision")
-            #expect(gutter.overviewMarks.map { "\($0.line) \($0.severity)" }
+            #expect(snapshot.overviewMarks(windowID: id).map { "\($0.line) \($0.severity)" }
                 == (swiftGutter.diagnosticOverview?.marks ?? []).map { "\($0.line) \($0.severity.rawValue)" }, "\(label) gutter overview marks")
             // Swift keys review marks by row id; the core keeps them in the order sent (documented), so they are compared as the same map.
-            let reviewMarks = Dictionary(gutter.reviewMarks.map { ($0.rowID, $0.kind) }, uniquingKeysWith: { _, last in last })
+            let reviewMarks = Dictionary(snapshot.reviewMarks(windowID: id).map { ($0.rowID, $0.kind) }, uniquingKeysWith: { _, last in last })
             #expect(reviewMarks == swiftGutter.reviewMarks.mapValues(\.rawValue), "\(label) gutter review marks")
         }
         #expect((snapshot.indentGuides(windowID: id) != nil) == swiftChrome.hasIndentGuides, "\(label) indent guides")
@@ -6176,7 +6176,8 @@ extension SwiftRustDifferentialTests {
 
         let gutter = try #require(first.gutter(windowID: 1))
         #expect(gutter.isActive && gutter.cursorLine == 1 && gutter.lineNumberStyle == 1 && gutter.resident == nil)
-        #expect(gutter.overviewMarks.isEmpty && gutter.reviewMarks.isEmpty && gutter.cursorDiagnostic == nil)
+        #expect(gutter.overviewMarkCount == 0 && gutter.reviewMarkCount == 0 && gutter.cursorDiagnostic == nil)
+        #expect(first.overviewMarks(windowID: 1).isEmpty && first.reviewMarks(windowID: 1).isEmpty)
         let guides = try #require(first.indentGuides(windowID: 1))
         #expect(guides.tabWidth == 2 && guides.activeGuideCol == 2 && guides.guideCols == [2] && guides.indentLevels == nil)
         #expect(first.paneChrome(windowID: 1)?.presentationID == 42)
@@ -6328,7 +6329,8 @@ extension SwiftRustDifferentialTests {
                 #expect(pane.accessibleCursor?.utf16 == 2 && pane.taskCursors.map(\.title) == ["first", "second"])
                 let gutter = try #require(snapshot.gutter(windowID: 1))
                 #expect(gutter.cursorDiagnostic == "unused variable" && gutter.overviewRevision == 7)
-                #expect(gutter.overviewMarks.count == 2 && gutter.reviewMarks.map(\.rowID) == [3, 1])
+                #expect(gutter.overviewMarkCount == 2 && snapshot.overviewMarks(windowID: 1).count == 2)
+                #expect(gutter.reviewMarkCount == 2 && snapshot.reviewMarks(windowID: 1).map(\.rowID) == [3, 1])
                 let editor = snapshot.editorChrome
                 #expect(editor.cursorShape == 1 && editor.gutterSeparator?.col == 6 && editor.presentationTarget?.token == 5)
             }

@@ -283,9 +283,7 @@ extension CoreTextMetalRenderer {
     package nonisolated static func resolvedSemanticCursorCol(_ content: CommittedWindow) -> UInt16 {
         guard content.cursorShape == .block else { return content.cursorCol }
         // The cursor row counts visible rows from the presentation origin; the lookup converts it to a store index.
-        guard let row = content.row(atPresentationRow: Int(content.cursorRow)) else { return content.cursorCol }
-
-        let width = displayWidth(row.text)
+        guard let width = content.cursorRowDisplayWidth(displayWidth) else { return content.cursorCol }
         guard width > 0, Int(content.cursorCol) >= width else { return content.cursorCol }
         return UInt16(width - 1)
     }

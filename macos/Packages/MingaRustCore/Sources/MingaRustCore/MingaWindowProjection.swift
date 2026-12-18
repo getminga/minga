@@ -154,7 +154,7 @@ public struct MingaWindowRow: Sendable {
     public var text: String { withText { String(decoding: $0, as: UTF8.self) } }
 
     /// The row's highlight spans.
-    public var spans: [RowSpan] { spanCount == 0 ? [] : snapshot.rowSpans(windowID: windowID, index: storeIndex) }
+    public var spans: [RowSpan] { snapshot.rowSpans(windowID: windowID, index: storeIndex, count: spanCount) }
 
     /// The row's inline objects.
     public var inlineObjects: [MingaInlineObject] {

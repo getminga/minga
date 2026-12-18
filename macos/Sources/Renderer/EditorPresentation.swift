@@ -532,7 +532,7 @@ package struct PresentedWindowSurface: Sendable {
     }
 
     /// The surface of `window` with the gutter and indent guides `chrome` (the window in the frame's core snapshot) holds, or nil when the core holds no pane geometry for the window, so it has no place to draw. A window with no gutter draws as no gutter.
-    package init?(window: CommittedWindow, chrome projection: MingaWindowProjection, previous: PresentedWindowSurface?) {
+    nonisolated package init?(window: CommittedWindow, chrome projection: MingaWindowProjection, previous: PresentedWindowSurface?) {
         guard let paneGeometry = window.paneGeometry else { return nil }
         let gutter = CommittedGutter(projection: projection, previous: previous?.gutter.gutter)
         self.init(
@@ -703,7 +703,7 @@ package struct CommittedEditorSnapshot {
     /// The editor the core committed in `editor`, read through `MingaWindowProjection`.
     ///
     /// A window whose content the frame did not change (`contentChangedWindowIds`, nil for every window) keeps its committed window from `prior`, so its identity, and the overlays already converted for it, carry over; when only its gutter, indent guides or text presentation changed (`chromeChangedWindowIds`), those are read again from `editor`. Every other window is read from `editor`. A window the core holds no pane geometry for has no place to draw and is left out. The active window is the one whose gutter is active; the gutter column is that gutter's width, or else the gutter separator's column.
-    package static func make(
+    nonisolated package static func make(
         generation: UInt32,
         frameSeq: UInt32,
         frameState: FrameState,

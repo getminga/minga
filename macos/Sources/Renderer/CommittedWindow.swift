@@ -2,6 +2,7 @@ import Foundation
 import MingaProtocol
 import MingaRustCore
 import MingaUI
+import Synchronization
 
 /// One editor window as the shared Rust core committed it, read through `MingaWindowProjection`.
 ///
@@ -43,9 +44,11 @@ package final class CommittedWindow: Sendable {
     package let sourceLineShifts: [GUISourceLineShift]
     /// The window's resident semantics, or nil when it has none.
     package let semantics: CommittedSemantics?
+    /// The display width of the row the cursor is on, once a draw has measured it; `.some(nil)` when the store holds no such row.
+    private let cursorRowWidth = Mutex<Int??>(nil)
 
     /// `rowsIdentity` is the prior state's, for a frame that changed the window but not its rows; `renderIdentity` is the prior state's, for a frame that changed only its resident semantics.
-    package init(projection: MingaWindowProjection, fullRefresh: Bool = false, rowsIdentity: UUID? = nil, renderIdentity: UUID? = nil) {
+    nonisolated package init(projection: MingaWindowProjection, fullRefresh: Bool = false, rowsIdentity: UUID? = nil, renderIdentity: UUID? = nil) {
         self.renderIdentity = renderIdentity ?? UUID()
         self.rowsIdentity = rowsIdentity ?? UUID()
         self.projection = projection
@@ -211,6 +214,14 @@ package final class CommittedWindow: Sendable {
     package var windowedLastTextLineIndex: Int? { projection.windowedLastTextLineIndex }
     package var lastTextSourceLine: UInt32 { projection.lastTextSourceLine }
 
+    /// The display width of the row the cursor is on, measured with `measure` the first time a draw asks for it and kept with this committed state, or nil when the store holds no such row.
+    package func cursorRowDisplayWidth(_ measure: (String) -> Int) -> Int? {
+        if let held = cursorRowWidth.withLock({ $0 }) { return held }
+        let width = row(atPresentationRow: Int(cursorRow)).map { measure($0.text) }
+        cursorRowWidth.withLock { $0 = .some(width) }
+        return width
+    }
+
     /// The row at store index `storeIndex`, on its current source line.
     package func row(at storeIndex: Int) -> MingaWindowRow? { projection.row(at: storeIndex) }
 
@@ -248,6 +259,7 @@ package final class CommittedWindow: Sendable {
 package struct CommittedSemantics: Sendable {
     fileprivate let projection: MingaWindowProjection
     fileprivate let values: MingaResidentSemantics
+    private let rows = RowMemo<SemanticRow>()
 
     package init(projection: MingaWindowProjection, semantics: MingaResidentSemantics) {
         self.projection = projection
@@ -286,22 +298,47 @@ package struct CommittedSemantics: Sendable {
         )
     }
 
-    package func guideLevel(at row: Int) -> UInt16? { projection.semanticGuideLevel(row: row) }
+    package func guideLevel(at row: Int) -> UInt16? { semanticRow(at: row).guideLevel }
 
-    package func diagnostics(at row: Int) -> [GUIResidentDiagnostic] {
-        projection.semanticDiagnostics(row: row).compactMap { diagnostic in
-            GUIDiagnosticSeverity(rawValue: diagnostic.severity).map {
-                GUIResidentDiagnostic(startRow: diagnostic.startRow, startCol: diagnostic.startCol, endRow: diagnostic.endRow, endCol: diagnostic.endCol, severity: $0)
-            }
+    package func diagnostics(at row: Int) -> [GUIResidentDiagnostic] { semanticRow(at: row).diagnostics }
+
+    package func annotations(at row: Int) -> [GUIResidentAnnotation] { semanticRow(at: row).annotations }
+
+    /// What store row `row` draws with, read from the core the first time a draw asks for it.
+    private func semanticRow(at row: Int) -> SemanticRow {
+        rows.value(at: row) {
+            SemanticRow(
+                guideLevel: projection.semanticGuideLevel(row: row),
+                diagnostics: projection.semanticDiagnostics(row: row).compactMap { diagnostic in
+                    GUIDiagnosticSeverity(rawValue: diagnostic.severity).map {
+                        GUIResidentDiagnostic(startRow: diagnostic.startRow, startCol: diagnostic.startCol, endRow: diagnostic.endRow, endCol: diagnostic.endCol, severity: $0)
+                    }
+                },
+                annotations: projection.semanticAnnotations(row: row).compactMap { annotation in
+                    GUILineAnnotationKind(rawValue: annotation.kind).map {
+                        GUIResidentAnnotation(row: annotation.row, kind: $0, fg: annotation.fg, bg: annotation.bg, text: annotation.text)
+                    }
+                }
+            )
         }
     }
 
-    package func annotations(at row: Int) -> [GUIResidentAnnotation] {
-        projection.semanticAnnotations(row: row).compactMap { annotation in
-            GUILineAnnotationKind(rawValue: annotation.kind).map {
-                GUIResidentAnnotation(row: annotation.row, kind: $0, fg: annotation.fg, bg: annotation.bg, text: annotation.text)
-            }
-        }
+    private struct SemanticRow: Sendable {
+        let guideLevel: UInt16?
+        let diagnostics: [GUIResidentDiagnostic]
+        let annotations: [GUIResidentAnnotation]
+    }
+}
+
+/// Values of one immutable committed state, keyed by store row and computed the first time a draw asks for them, so a later draw of the same state reads nothing from the core. Any thread may read it.
+final class RowMemo<Value: Sendable>: Sendable {
+    private let values = Mutex<[Int: Value]>([:])
+
+    func value(at row: Int, _ make: () -> Value) -> Value {
+        if let held = values.withLock({ $0[row] }) { return held }
+        let made = make()
+        values.withLock { $0[row] = made }
+        return made
     }
 }
 
@@ -329,14 +366,20 @@ package struct CommittedGutter: Sendable {
     /// The document's diagnostics for the scrollbar overview, or nil when it has none.
     package let diagnosticOverview: Wire.DiagnosticOverview?
     package let reviewMarks: [UInt64: Wire.GutterReviewMark]
+    /// The core's identities of the marks `diagnosticOverview` and `reviewMarks` hold, so the next commit reads only marks it does not already have.
+    private let overviewMarksID: UInt
+    private let reviewMarksID: UInt
     /// A resident gutter's epoch and line count; nil for a dense gutter.
     package let residentIdentity: Wire.ResidentGutterIdentity?
     /// Whether the gutter holds any entry: a dense gutter's rows, or a resident gutter's lines.
     package let hasEntries: Bool
     private let projection: MingaWindowProjection?
+    private let entries = RowMemo<Wire.GutterEntry?>()
 
-    /// The gutter the core committed for `projection`'s window, reusing `previous`'s overview when its revision is the same.
-    package init?(projection: MingaWindowProjection, previous: CommittedGutter?) {
+    /// The gutter the core committed for `projection`'s window. The marks are read from the core only when they are not the ones `previous` holds: a frame that sends no gutter, or retains the overview, keeps them, so a keystroke reads none however many diagnostics the document has.
+    ///
+    /// `previous` must still hold its projection, which keeps its snapshot, and with it the identities of its marks, alive.
+    nonisolated package init?(projection: MingaWindowProjection, previous: CommittedGutter?) {
         guard let gutter = projection.gutter else { return nil }
         self.projection = projection
         windowId = projection.windowID
@@ -350,23 +393,33 @@ package struct CommittedGutter: Sendable {
         lineNumberStyle = Wire.LineNumberStyle(rawValue: gutter.lineNumberStyle) ?? .hybrid
         lineNumberWidth = UInt8(clamping: gutter.lineNumberWidth)
         signColWidth = UInt8(clamping: gutter.signColWidth)
+        overviewMarksID = gutter.overviewMarksID
+        reviewMarksID = gutter.reviewMarksID
+        let keeps = previous.map { $0.projection != nil } == true
         if let revision = gutter.overviewRevision {
-            if let reused = previous?.diagnosticOverview, reused.revision == revision {
+            if keeps, let previous, let reused = previous.diagnosticOverview, reused.revision == revision, previous.overviewMarksID == gutter.overviewMarksID {
                 diagnosticOverview = reused
             } else {
-                diagnosticOverview = Wire.DiagnosticOverview(revision: revision, marks: gutter.overviewMarks.compactMap { mark in
+                diagnosticOverview = Wire.DiagnosticOverview(revision: revision, marks: projection.snapshot.overviewMarks(windowID: projection.windowID).compactMap { mark in
                     GUIDiagnosticSeverity(rawValue: mark.severity).map { Wire.DiagnosticOverviewMark(line: mark.line, severity: $0) }
                 })
             }
         } else {
             diagnosticOverview = nil
         }
-        var marks: [UInt64: Wire.GutterReviewMark] = [:]
-        marks.reserveCapacity(gutter.reviewMarks.count)
-        for mark in gutter.reviewMarks {
-            if let kind = Wire.GutterReviewMark(rawValue: mark.kind) { marks[mark.rowID] = kind }
+        if gutter.reviewMarkCount == 0 {
+            reviewMarks = [:]
+        } else if keeps, let previous, previous.reviewMarksID == gutter.reviewMarksID {
+            reviewMarks = previous.reviewMarks
+        } else {
+            var marks: [UInt64: Wire.GutterReviewMark] = [:]
+            let read = projection.snapshot.reviewMarks(windowID: projection.windowID)
+            marks.reserveCapacity(read.count)
+            for mark in read {
+                if let kind = Wire.GutterReviewMark(rawValue: mark.kind) { marks[mark.rowID] = kind }
+            }
+            reviewMarks = marks
         }
-        reviewMarks = marks
         residentIdentity = gutter.resident.map { Wire.ResidentGutterIdentity(contentEpoch: $0.contentEpoch, lineCount: $0.lineCount) }
         hasEntries = gutter.resident.map { $0.lineCount > 0 } ?? (gutter.denseEntryCount > 0)
     }
@@ -387,13 +440,16 @@ package struct CommittedGutter: Sendable {
         signColWidth = 0
         diagnosticOverview = nil
         reviewMarks = [:]
+        overviewMarksID = 0
+        reviewMarksID = 0
         residentIdentity = nil
         hasEntries = false
     }
 
     /// The entry the gutter draws on store row `storeIndex`: a dense gutter's entry for that row, or for a resident gutter the entry of the source line the row carries the count of. Continuations, virtual rows and block rows have none.
     package func entry(atStoreIndex storeIndex: Int) -> Wire.GutterEntry? {
-        projection?.gutterEntry(atStoreIndex: storeIndex).map(Self.entry)
+        guard let projection else { return nil }
+        return entries.value(at: storeIndex) { projection.gutterEntry(atStoreIndex: storeIndex).map(Self.entry) }
     }
 
     private static func entry(_ entry: MingaGutterEntry) -> Wire.GutterEntry {
@@ -421,8 +477,13 @@ package struct RenderRow: Sendable {
     private let storage: Storage
 
     private enum Storage: Sendable {
-        case core(MingaWindowRow)
+        case core(MingaWindowRow, DecodedText)
         case text(String)
+    }
+
+    /// A core row's text, decoded the first time it is read and kept with the row.
+    private final class DecodedText: Sendable {
+        let value = Mutex<String?>(nil)
     }
 
     /// A core row whole, with its spans and inline objects read once.
@@ -440,7 +501,7 @@ package struct RenderRow: Sendable {
                                 label: object.label, accessibilityLabel: object.accessibilityLabel)
             }
         }
-        storage = .core(row)
+        storage = .core(row, DecodedText())
     }
 
     /// A row the renderer holds as decoded text: a fixture, a preview or a clipped slice.
@@ -460,18 +521,23 @@ package struct RenderRow: Sendable {
         storage = .text(text)
     }
 
-    /// The row's text, decoded from the core's bytes when it is a core row.
+    /// The row's text. A core row decodes its bytes the first time, and every later read, by this draw or a later one that holds the same prepared row, reads the decoded text.
     package var text: String {
         switch storage {
-        case .core(let row): row.text
-        case .text(let text): text
+        case .core(let row, let decoded):
+            if let text = decoded.value.withLock({ $0 }) { return text }
+            let text = row.text
+            decoded.value.withLock { $0 = text }
+            return text
+        case .text(let text):
+            return text
         }
     }
 
     /// UTF-8 bytes of the row's text, without decoding it.
     package var textByteCount: Int {
         switch storage {
-        case .core(let row): row.textByteCount
+        case .core(let row, _): row.textByteCount
         case .text(let text): text.utf8.count
         }
     }
@@ -481,7 +547,7 @@ package struct RenderRow: Sendable {
     /// Whether every byte of the text is printable ASCII, so each byte is one display column. Reads a core row's bytes in place.
     package var isPrintableASCII: Bool {
         switch storage {
-        case .core(let row): row.withText { bytes in bytes.allSatisfy { $0 >= 0x20 && $0 < 0x7F } }
+        case .core(let row, _): row.withText { bytes in bytes.allSatisfy { $0 >= 0x20 && $0 < 0x7F } }
         case .text(let text): text.utf8.allSatisfy { $0 >= 0x20 && $0 < 0x7F }
         }
     }

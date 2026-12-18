@@ -186,6 +186,8 @@ package final class CoreTextMetalRenderer {
     /// Generation of the last GPU-completed presentation whose candidate resources were promoted.
     package private(set) var lastCompletedPresentationGeneration: UInt64 = 0
     private var lastDisplayedInteractionGeneration: UInt64 = 0
+    /// The rows each window drew last, so a draw that shows the same committed rows reads nothing from the core. It only memoizes what preparation computes from a committed window, so a draw that fails after preparing leaves nothing stale in it.
+    private var preparedRowCaches: [UInt16: PreparedRowCache] = [:]
     let bgPipeline: MTLRenderPipelineState
     let linePipeline: MTLRenderPipelineState
 
@@ -581,13 +583,19 @@ package final class CoreTextMetalRenderer {
                 overscanRows: RendererSignposts.configuredOverscanRows,
                 localOffsetRows: Double(localOffset.y / (displayCellH * scale)),
                 scrollLeft: clipLeft,
-                viewportCols: contentCols + 2 + Self.foldTailReachCols
+                viewportCols: contentCols + 2 + Self.foldTailReachCols,
+                cache: &preparedRowCaches[content.windowId, default: PreparedRowCache()]
             )
             let preparedSurface = PreparedPresentedSurface(surface: surface, prepared: prepared)
             preparedSurfaces.append(preparedSurface)
             // This is the sole production resident traversal counter update.
             RendererSignposts.recordVisibleSlice(preparedSurface.slice, in: &frameMetrics)
             frameMetrics.decorationsVisited += prepared.decorationsVisited
+        }
+        // A window this draw did not show lets go of its rows and the snapshots they borrow from.
+        if preparedRowCaches.count > preparedSurfaces.count {
+            let drawn = Set(preparedSurfaces.map(\.windowId))
+            preparedRowCaches = preparedRowCaches.filter { drawn.contains($0.key) }
         }
 
         // Every attempt receives a private logical generation, including reuse-only

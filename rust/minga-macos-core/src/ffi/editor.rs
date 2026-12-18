@@ -845,31 +845,42 @@ pub unsafe extern "C" fn minga_editor_snapshot_row_by_id(
     }
 }
 
-/// Writes highlight span `span` of store row `index` of window `window_id`.
+/// Writes up to `capacity` of the highlight spans of store row `index` of window `window_id` into `out`, in the order sent, and returns how many it wrote. Size `out` by the row's `span_count`.
 ///
 /// # Safety
-/// `snapshot` must be NULL or live; `out` must be writable or NULL.
+/// `snapshot` must be NULL or live; `out` must have room for `capacity` values, or be NULL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_editor_snapshot_row_span(
+pub unsafe extern "C" fn minga_editor_snapshot_row_spans(
     snapshot: *const MingaEditorSnapshot,
     window_id: u16,
     index: usize,
-    span: usize,
     out: *mut MingaRowSpan,
-) -> bool {
+    capacity: usize,
+) -> usize {
+    if out.is_null() || capacity == 0 {
+        return 0;
+    }
     // SAFETY: forwarded from the caller.
     unsafe {
-        read_into(snapshot, out, |s| {
-            let span = s.row(window_id, index)?.spans().get(span)?;
-            Some(MingaRowSpan {
-                start_col: span.start_col,
-                end_col: span.end_col,
-                fg: span.fg,
-                bg: span.bg,
-                attrs: span.attrs,
-                font_weight: span.font_weight,
-                font_id: span.font_id,
-            })
+        with(snapshot, 0, |s| {
+            let Some(row) = s.row(window_id, index) else {
+                return 0;
+            };
+            let mut written = 0;
+            for span in row.spans().iter().take(capacity) {
+                // SAFETY: `written < capacity`, and the caller guarantees `out` has room for `capacity` values.
+                out.add(written).write(MingaRowSpan {
+                    start_col: span.start_col,
+                    end_col: span.end_col,
+                    fg: span.fg,
+                    bg: span.bg,
+                    attrs: span.attrs,
+                    font_weight: span.font_weight,
+                    font_id: span.font_id,
+                });
+                written += 1;
+            }
+            written
         })
     }
 }
@@ -1453,7 +1464,7 @@ pub unsafe extern "C" fn minga_editor_snapshot_task_cursor(
 
 // --- Gutter ---
 
-/// Window `window_id`'s committed gutter. `line_number_style` is the wire byte. A resident gutter's entries are the exceptions to its defaults, keyed by source line; a dense gutter's are keyed by the line each entry names, the first entry for a line winning. The overview and review marks are read by index.
+/// Window `window_id`'s committed gutter. `line_number_style` is the wire byte. A resident gutter's entries are the exceptions to its defaults, keyed by source line; a dense gutter's are keyed by the line each entry names, the first entry for a line winning. The overview and review marks are read in bulk, each with one call; their ids let a reader keep the marks it already read.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MingaEditorGutter {
@@ -1477,7 +1488,11 @@ pub struct MingaEditorGutter {
     pub has_overview: bool,
     pub overview_revision: u64,
     pub overview_mark_count: usize,
+    /// The identity of the committed overview marks. Two snapshots alive at the same time report the same id exactly when they share the marks, as a retain or a frame that sent no gutter keeps them.
+    pub overview_marks_id: usize,
     pub review_mark_count: usize,
+    /// The identity of the committed review marks, compared as `overview_marks_id` is.
+    pub review_marks_id: usize,
     pub has_authorship: bool,
 }
 
@@ -1550,7 +1565,9 @@ pub unsafe extern "C" fn minga_editor_snapshot_gutter(
                 has_overview: g.overview_revision.is_some(),
                 overview_revision: g.overview_revision.unwrap_or(0),
                 overview_mark_count: g.overview_marks.len(),
+                overview_marks_id: Arc::as_ptr(&g.overview_marks).cast::<u8>() as usize,
                 review_mark_count: g.review_marks.len(),
+                review_marks_id: Arc::as_ptr(&g.review_marks).cast::<u8>() as usize,
                 has_authorship: g.authorship.is_some(),
             })
         })
@@ -1609,48 +1626,88 @@ pub unsafe extern "C" fn minga_editor_snapshot_gutter_dense_entry(
     }
 }
 
-/// Writes diagnostic overview mark `index` of window `window_id`'s gutter, ascending by line.
+/// Writes up to `capacity` of window `window_id`'s diagnostic overview marks into `out`, ascending by line, and returns how many it wrote. Size `out` by the gutter's `overview_mark_count`.
 ///
 /// # Safety
-/// `snapshot` must be NULL or live; `out` must be writable or NULL.
+/// `snapshot` must be NULL or live; `out` must have room for `capacity` values, or be NULL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_editor_snapshot_overview_mark(
+pub unsafe extern "C" fn minga_editor_snapshot_overview_marks(
     snapshot: *const MingaEditorSnapshot,
     window_id: u16,
-    index: usize,
     out: *mut MingaOverviewMark,
-) -> bool {
+    capacity: usize,
+) -> usize {
     // SAFETY: forwarded from the caller.
     unsafe {
-        read_into(snapshot, out, |s| {
-            let m = s.gutter(window_id)?.overview_marks.get(index)?;
-            Some(MingaOverviewMark {
+        write_marks(
+            snapshot,
+            window_id,
+            out,
+            capacity,
+            |g| &g.overview_marks,
+            |m| MingaOverviewMark {
                 line: m.line,
                 severity: m.severity,
-            })
-        })
+            },
+        )
     }
 }
 
-/// Writes review mark `index` of window `window_id`'s gutter, in the order sent.
+/// Writes up to `capacity` of window `window_id`'s review marks into `out`, in the order sent, and returns how many it wrote. Size `out` by the gutter's `review_mark_count`.
 ///
 /// # Safety
-/// `snapshot` must be NULL or live; `out` must be writable or NULL.
+/// `snapshot` must be NULL or live; `out` must have room for `capacity` values, or be NULL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_editor_snapshot_review_mark(
+pub unsafe extern "C" fn minga_editor_snapshot_review_marks(
     snapshot: *const MingaEditorSnapshot,
     window_id: u16,
-    index: usize,
     out: *mut MingaReviewMark,
-) -> bool {
+    capacity: usize,
+) -> usize {
     // SAFETY: forwarded from the caller.
     unsafe {
-        read_into(snapshot, out, |s| {
-            let m = s.gutter(window_id)?.review_marks.get(index)?;
-            Some(MingaReviewMark {
+        write_marks(
+            snapshot,
+            window_id,
+            out,
+            capacity,
+            |g| &g.review_marks,
+            |m| MingaReviewMark {
                 row_id: m.row_id,
                 kind: m.kind,
-            })
+            },
+        )
+    }
+}
+
+/// Writes up to `capacity` of the marks `marks` picks from window `window_id`'s gutter into `out`, and returns how many it wrote.
+///
+/// # Safety
+/// `snapshot` must be NULL or live; `out` must have room for `capacity` values, or be NULL.
+unsafe fn write_marks<M, T>(
+    snapshot: *const MingaEditorSnapshot,
+    window_id: u16,
+    out: *mut T,
+    capacity: usize,
+    marks: impl Fn(&Gutter) -> &Arc<[M]>,
+    convert: impl Fn(&M) -> T,
+) -> usize {
+    if out.is_null() || capacity == 0 {
+        return 0;
+    }
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        with(snapshot, 0, |s| {
+            let Some(gutter) = s.gutter(window_id) else {
+                return 0;
+            };
+            let mut written = 0;
+            for mark in marks(gutter).iter().take(capacity) {
+                // SAFETY: `written < capacity`, and the caller guarantees `out` has room for `capacity` values.
+                out.add(written).write(convert(mark));
+                written += 1;
+            }
+            written
         })
     }
 }

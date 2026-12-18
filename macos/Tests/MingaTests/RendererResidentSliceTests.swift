@@ -282,6 +282,86 @@ import Testing
         }
     }
 
+    @Test("a draw of the same committed rows reads no row from the core, and a commit that keeps the rows keeps them")
+    func preparedRowsAreKeptAcrossDraws() throws {
+        let resident = try committed(content(rowCount: 5_000, visibleStart: 2_000, visibleRows: 40))
+        var cache = PreparedRowCache()
+        func prepare(_ window: CommittedWindow, offset: Double = 0, scrollLeft: Int = 0) -> RenderPreparationResult {
+            RenderRowPreparation.prepare(window: window, fallbackVisibleRows: 40, overscanRows: 2,
+                                         localOffsetRows: offset, scrollLeft: scrollLeft, viewportCols: 80, cache: &cache)
+        }
+        func drawn(_ result: RenderPreparationResult) -> [String] {
+            result.commands.map { "\($0.rowIndex) \($0.presentationRow) \($0.gutterBufferLine) \($0.composedUTF16Start) \($0.composedUTF16End) \($0.row.rowId) \($0.row.contentHash) \($0.row.text)" }
+        }
+        let fresh = RenderRowPreparation.prepare(window: resident, fallbackVisibleRows: 40, overscanRows: 2, viewportCols: 80)
+
+        let first = prepare(resident)
+        #expect(cache.lastMisses == 44)
+        #expect(drawn(first) == drawn(fresh))
+        let again = prepare(resident)
+        #expect(cache.lastMisses == 0, "a draw with no new commit reads no row")
+        #expect(drawn(again) == drawn(fresh))
+        #expect(again.visibleRanks == fresh.visibleRanks)
+
+        // A local scroll reads only the rows it brings into view, and keeps one viewport's rows.
+        let scrolled = prepare(resident, offset: 3)
+        #expect(cache.lastMisses == 3)
+        #expect(cache.count == 44)
+        #expect(drawn(scrolled) == drawn(RenderRowPreparation.prepare(window: resident, fallbackVisibleRows: 40, overscanRows: 2, localOffsetRows: 3, viewportCols: 80)))
+
+        // A commit that left the rows alone keeps them; one with new rows, or another clip, reads them again.
+        _ = prepare(resident)
+        _ = prepare(CommittedWindow(projection: resident.projection, rowsIdentity: resident.rowsIdentity))
+        #expect(cache.lastMisses == 0)
+        _ = prepare(CommittedWindow(projection: resident.projection))
+        #expect(cache.lastMisses == 44)
+        _ = prepare(resident, scrollLeft: 2)
+        #expect(cache.lastMisses == 44)
+    }
+
+    @Test("the gutter keeps the marks the core kept, and reads the ones a frame sends again")
+    func gutterMarksFollowTheCore() throws {
+        let rect = GUICellRect(row: 0, col: 0, width: 80, height: 4)
+        let window = try GUIWindowContent(
+            windowId: 1, fullRefresh: true, contentEpoch: 8, cursorRow: 0, cursorCol: 0, cursorShape: .block,
+            rows: (0..<4).map { row(id: UInt64($0 + 1), line: UInt32($0)) },
+            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            paneGeometry: GUIPaneGeometry(
+                windowId: 1, totalRect: rect, contentRect: rect,
+                textRect: GUICellRect(row: 0, col: 2, width: 78, height: 4), gutterRect: GUICellRect(row: 0, col: 0, width: 2, height: 4),
+                clipRect: rect,
+                viewport: GUIViewportSummary(top: 0, left: 0, rows: 4, cols: 78, totalLines: 4, visualRowOffset: 0, totalVisualRows: 4),
+                gutterMetrics: GUIGutterMetrics(lineNumberWidth: 2, signColWidth: 0), hitRegions: []
+            )
+        )
+        func gutter(_ overview: Wire.DiagnosticOverviewUpdate?, review: [UInt64: Wire.GutterReviewMark]) -> RenderCommand {
+            .guiGutter(data: Wire.WindowGutterUpdate(
+                windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 4, isActive: true, contentWidth: 80,
+                cursorLine: 0, lineNumberStyle: .absolute, lineNumberWidth: 2, signColWidth: 0,
+                entryUpdate: .replace(Wire.GutterEntries([])), diagnosticOverviewUpdate: overview, reviewMarks: review
+            ))
+        }
+        let frames = CoreEditorFrames()
+        func marks(_ snapshot: CommittedEditorSnapshot?) throws -> (overview: [UInt32], review: [UInt64]) {
+            let committed = try #require(snapshot?.windowGutters[1], "the core replied \(frames.lastRefusal ?? "nothing")")
+            return ((committed.diagnosticOverview?.marks ?? []).map(\.line), committed.reviewMarks.keys.sorted())
+        }
+        let sent = Wire.DiagnosticOverview(revision: 7, marks: [.init(line: 1, severity: .error), .init(line: 3, severity: .warning)])
+        let first = try marks(frames.keyframe([.guiWindowContent(data: window), gutter(.replace(sent), review: [2: .added, 4: .removed])]))
+        #expect(first.overview == [1, 3] && first.review == [2, 4])
+        // A retain keeps the overview; review marks come with every gutter.
+        let retained = try marks(frames.delta([gutter(.retain(revision: 7), review: [2: .added, 4: .removed])]))
+        #expect(retained.overview == [1, 3] && retained.review == [2, 4])
+        // New marks under the same revision are new marks.
+        let resent = try marks(frames.delta([gutter(.replace(Wire.DiagnosticOverview(revision: 7, marks: [.init(line: 2, severity: .hint)])), review: [3: .added])]))
+        #expect(resent.overview == [2] && resent.review == [3])
+        // A frame that sends no gutter keeps every mark.
+        let kept = try marks(frames.delta([.guiTextPresentation(windowID: 1, presentationID: 9)]))
+        #expect(kept.overview == [2] && kept.review == [3])
+        let cleared = try marks(frames.delta([gutter(nil, review: [:])]))
+        #expect(cleared.overview.isEmpty && cleared.review.isEmpty)
+    }
+
     @Test("clipping preserves grapheme and wide-character boundaries", arguments: ["abcdef", "a界b", "é🙂z", "", "界界abc"])
     func clippingBoundaries(text: String) {
         let source = GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: text, spans: [])
