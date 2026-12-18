@@ -33,3 +33,8 @@ harness = false
 [[bench]]
 name = "replay"
 harness = false
+
+# Times the row store's line index: splice cost by window size, and commits and far line queries on 100,000 rows (#5947).
+[[bench]]
+name = "line_index"
+harness = false
