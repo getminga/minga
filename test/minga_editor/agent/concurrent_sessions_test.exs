@@ -312,7 +312,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
     test "a delayed conversation capture keeps and then reattaches its exact restored child" do
       incoming = start_supervised!({StubServer, messages: [{:user, "Inspect delegated work"}]})
       record = "retained-peek-parent"
-      identity = {record, "child-1"}
+      identity = {record, "child-1", incoming}
       state = [fixture_conversation(2, incoming, record)] |> base_state(nil)
       viewport = Windows.active_struct(state.workspace.windows).viewport
       source = state.workspace.windows

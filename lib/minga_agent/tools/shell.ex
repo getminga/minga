@@ -43,6 +43,7 @@ defmodule MingaAgent.Tools.Shell do
           artifact_store: GenServer.server() | nil,
           capture_key: term() | nil,
           helper_path: String.t(),
+          register_group: MingaAgent.Tools.Shell.Operation.register_group(),
           sandbox: MingaAgent.Tools.SandboxPolicy.t(),
           sandbox_backend: module(),
           monotonic_ms: (-> integer()),
@@ -211,7 +212,7 @@ defmodule MingaAgent.Tools.Shell do
         ) :: {:ok, transport()} | {:error, term()}
   defp open_output(backend, command, cwd, env, deadline, opts) do
     case apply_sandbox(command, env, opts) do
-      {:ok, wrapped} ->
+      {:ok, {wrapped, transport}} ->
         # With the sandbox on, the policy carries the environment (the backend clears the host's).
         # With it off, the command starts exactly as it always did:
         # the host environment plus the pager and terminal settings.
@@ -220,8 +221,13 @@ defmodule MingaAgent.Tools.Shell do
 
         start_opts =
           opts
-          |> Keyword.take([:input?, :helper_path])
-          |> Keyword.merge(cd: cwd, env: safe_env_charlist(port_env), deadline: deadline)
+          |> Keyword.take([:input?, :helper_path, :register_group])
+          |> Keyword.merge(
+            cd: cwd,
+            env: safe_env_charlist(port_env),
+            deadline: deadline,
+            lifetime_transport: transport
+          )
 
         ExternalCommand.start(backend, "/bin/sh", ["-c", wrapped], start_opts)
 
@@ -237,7 +243,7 @@ defmodule MingaAgent.Tools.Shell do
   # The caller-supplied and normalized environment become part of the policy,
   # because the backend clears the host environment before starting the command.
   @spec apply_sandbox(String.t(), [{String.t(), String.t()}], execute_opts()) ::
-          {:ok, String.t()} | {:error, String.t()}
+          {:ok, {String.t(), SandboxResolver.shell_transport()}} | {:error, String.t()}
   defp apply_sandbox(command, env, opts) do
     ropts = resolver_opts(opts)
 
@@ -245,8 +251,8 @@ defmodule MingaAgent.Tools.Shell do
       %SandboxPolicy{} = policy ->
         policy = %{policy | env: normalized_env() ++ policy.env ++ env}
 
-        case SandboxResolver.wrap(policy, command, ropts) do
-          {:ok, wrapped} -> {:ok, wrapped}
+        case wrap_shell(policy, command, ropts, opts) do
+          {:ok, _wrapped} = result -> result
           {:error, refusal} -> {:error, SandboxResolver.refusal_message(refusal)}
         end
 
@@ -255,8 +261,25 @@ defmodule MingaAgent.Tools.Shell do
           {:error,
            "Command not run: no sandbox policy was supplied, and the sandbox is on, so Minga does not run agent commands without one."}
         else
-          {:ok, command}
+          {:ok, {command, :group}}
         end
+    end
+  end
+
+  @spec wrap_shell(SandboxPolicy.t(), String.t(), [SandboxResolver.option()], execute_opts()) ::
+          {:ok, {String.t(), SandboxResolver.shell_transport()}}
+          | {:error, {SandboxResolver.refusal(), String.t()}}
+  defp wrap_shell(policy, command, resolver_opts, opts) do
+    if Keyword.has_key?(opts, :register_group) do
+      SandboxResolver.wrap_tracked_shell(
+        policy,
+        command,
+        resolver_opts,
+        Keyword.get(opts, :input?, false)
+      )
+    else
+      with {:ok, wrapped} <- SandboxResolver.wrap(policy, command, resolver_opts),
+           do: {:ok, {wrapped, :group}}
     end
   end
 

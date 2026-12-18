@@ -28,24 +28,135 @@ defmodule MingaAgent.Tools.Shell.Operation do
   @control_close_input 4
   @max_input_frame 65_536
 
+  @type transport :: :group | :bubblewrap
+  @type namespace_grant :: (pos_integer(), integer() -> :ok | {:error, atom()})
+  @type register_group ::
+          (port(), pos_integer(), transport(), integer() ->
+             {:ok, namespace_grant() | nil} | {:error, atom()})
+  @type open_result ::
+          {:ok, port()} | {:awaiting_namespace, port(), namespace_grant()} | {:error, String.t()}
+
+  # The helper makes this shell the group leader before exec. Nothing from the caller runs until
+  # the custodian queues the release line. EOF or a closed helper before then cannot run the payload.
+  @group_bootstrap ~S"""
+  printf 'minga-group:%s\n' "$$"
+  IFS= read -r minga_release && [ "$minga_release" = minga-release ] || exit 125
+  """
+
   @doc "Starts a shell operation with the provided `/bin/sh -c` arguments."
-  @spec open([String.t()], String.t(), [{charlist(), charlist()}], [atom()], keyword()) ::
-          {:ok, port()} | {:error, String.t()}
+  @spec open([String.t()], String.t(), [{charlist(), charlist() | false}], [atom()], keyword()) ::
+          open_result()
   def open(args, cwd, env, options \\ [], opts \\ []) do
     path = Path.join(:code.priv_dir(:minga), "minga-hook-runner")
-    mode = if Keyword.get(opts, :input?, false), do: "--shell-input", else: "--shell"
+    register = Keyword.get(opts, :register_group)
+    transport = Keyword.get(opts, :lifetime_transport, :group)
+    input? = transport == :bubblewrap or Keyword.get(opts, :input?, false)
+    mode = if input? or register, do: "--shell-input", else: "--shell"
+    args = if register, do: gated_args(args, input?), else: args
 
-    {:ok,
-     Port.open({:spawn_executable, path}, [
-       :binary,
-       :exit_status,
-       :stderr_to_stdout,
-       {:args, [mode | args]},
-       {:cd, cwd},
-       {:env, env} | options
-     ])}
+    port =
+      Port.open({:spawn_executable, path}, [
+        :binary,
+        :exit_status,
+        :stderr_to_stdout,
+        {:args, [mode | args]},
+        {:cd, cwd},
+        {:env, env} | options
+      ])
+
+    case {transport, register} do
+      {:group, nil} ->
+        {:ok, port}
+
+      {:bubblewrap, nil} ->
+        close_unreleased(port, :missing_sandbox_custodian)
+
+      {transport, callback} ->
+        await_group(port, callback, transport, Keyword.fetch!(opts, :deadline), "")
+    end
   rescue
     error -> {:error, Exception.message(error)}
+  end
+
+  @spec gated_args([String.t()], boolean()) :: [String.t()]
+  defp gated_args([command | args], input?) do
+    stdin = if input?, do: "", else: "exec </dev/null\n"
+    [@group_bootstrap <> stdin <> command | args]
+  end
+
+  @spec await_group(port(), register_group(), transport(), integer(), binary()) :: open_result()
+  defp await_group(port, register, transport, deadline, prefix) do
+    receive do
+      {^port, {:data, bytes}} when byte_size(prefix) + byte_size(bytes) <= 40 ->
+        case :binary.split(prefix <> bytes, "\n") do
+          ["minga-group:" <> group, ""] ->
+            register_group(port, group, register, transport, deadline)
+
+          [partial] ->
+            await_group(port, register, transport, deadline, partial)
+
+          _invalid ->
+            close_unreleased(port, :invalid_process_group)
+        end
+
+      {^port, _message} ->
+        close_unreleased(port, :group_bootstrap_closed)
+
+      {:EXIT, ^port, _reason} ->
+        close_unreleased(port, :group_bootstrap_closed)
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) ->
+        close_unreleased(port, :timeout)
+    end
+  end
+
+  @spec register_group(port(), binary(), register_group(), transport(), integer()) ::
+          open_result()
+  defp register_group(port, group, register, transport, deadline) do
+    case Integer.parse(group) do
+      {pgid, ""} when pgid > 1 ->
+        case {transport, register.(port, pgid, transport, deadline)} do
+          {:group, {:ok, nil}} ->
+            {:ok, port}
+
+          {:bubblewrap, {:ok, grant}} when is_function(grant, 2) ->
+            {:awaiting_namespace, port, grant}
+
+          {_, {:error, reason}} ->
+            close_unreleased(port, reason)
+
+          _invalid ->
+            close_unreleased(port, :missing_sandbox_custodian)
+        end
+
+      _invalid ->
+        close_unreleased(port, :invalid_process_group)
+    end
+  end
+
+  @spec close_unreleased(port(), atom()) :: {:error, String.t()}
+  defp close_unreleased(port, reason) do
+    close(port)
+    {:error, Atom.to_string(reason)}
+  end
+
+  @doc "Releases the next bootstrap gate after the launch owner registers its lifetime receipt."
+  @spec release_gate(port(), integer()) :: :ok | {:error, :closed | :timeout}
+  def release_gate(port, deadline) do
+    release = "minga-release\n"
+
+    cond do
+      System.monotonic_time(:millisecond) >= deadline ->
+        {:error, :timeout}
+
+      Port.command(port, [@control_input, <<byte_size(release)::32>>, release], [:nosuspend]) ->
+        :ok
+
+      true ->
+        {:error, :closed}
+    end
+  rescue
+    ArgumentError -> {:error, :closed}
   end
 
   @doc """

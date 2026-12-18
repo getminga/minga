@@ -7,21 +7,26 @@ defmodule MingaAgent.Tools.GitSandbox do
   Signing uses the user's own configuration and key directly, as in a terminal, because credential files are readable by default (as in Claude Code and Codex). Nothing here rewrites `gpg.program`, `gpg.ssh.program` or `gpg.x509.program`. If the user puts the key's directory under `:agent_sandbox_deny_read`, signing fails inside the sandbox, as it does in Claude Code.
   """
 
+  alias MingaAgent.Subagent.OSWriter
   alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
   alias MingaAgent.Tools.SandboxDenial
   alias MingaAgent.Tools.SandboxPolicy
+  alias MingaAgent.Tools.Shell.Operation
 
   @type option ::
           {:sandbox_backend, module()}
           | {:home, String.t()}
           | {:xdg_config_home, String.t() | nil}
+          | {:register_group, Operation.register_group()}
 
   @doc "Runs `fun` with every Git command it starts confined, or returns the refusal."
   @spec run(String.t(), SandboxPolicy.workspace_access(), [option()], (-> result)) ::
           result | {:error, String.t()}
         when result: var
   def run(git_root, access, opts, fun) when is_function(fun, 0) do
-    if SandboxResolver.enabled?(), do: run_confined(git_root, access, opts, fun), else: fun.()
+    if SandboxResolver.enabled?(),
+      do: run_confined(git_root, access, opts, fun),
+      else: run_unconfined(Keyword.get(opts, :register_group), fun)
   end
 
   @spec run_confined(String.t(), SandboxPolicy.workspace_access(), [option()], (-> result)) ::
@@ -34,7 +39,7 @@ defmodule MingaAgent.Tools.GitSandbox do
     with {:ok, policy} <- build_policy(git_root, access, home, xdg) do
       policy_opts = resolver_opts(opts)
 
-      case run_released(confinement(policy, policy_opts), fun) do
+      case run_released(policy, policy_opts, Keyword.get(opts, :register_group), fun) do
         {:error, message} when is_binary(message) ->
           {:error, SandboxDenial.annotate(policy, 1, message, policy_opts)}
 
@@ -44,11 +49,44 @@ defmodule MingaAgent.Tools.GitSandbox do
     end
   end
 
-  @spec run_released(Minga.Git.confinement(), (-> result)) :: result when result: var
-  defp run_released(confinement, fun) do
-    Minga.Git.confined(confinement, fun)
+  @spec run_released(SandboxPolicy.t(), keyword(), Operation.register_group() | nil, (-> result)) ::
+          result
+        when result: var
+  defp run_released(policy, opts, nil, fun) do
+    Minga.Git.confined(confinement(policy, opts), fun)
   after
     SandboxResolver.release()
+  end
+
+  defp run_released(policy, opts, register, fun) do
+    run_tracked(register, &SandboxResolver.wrap_tracked_argv(policy, &1, opts), fun)
+  after
+    SandboxResolver.release()
+  end
+
+  @spec run_unconfined(Operation.register_group() | nil, (-> result)) :: result when result: var
+  defp run_unconfined(nil, fun), do: fun.()
+  defp run_unconfined(register, fun), do: run_tracked(register, &{:ok, {&1, :group}}, fun)
+
+  @spec run_tracked(
+          Operation.register_group(),
+          ([String.t(), ...] ->
+             {:ok, {[String.t(), ...], Operation.transport()}} | {:error, term()}),
+          (-> result)
+        ) :: result
+        when result: var
+  defp run_tracked(register, confine, fun) do
+    Minga.Git.System.with_command_runner(
+      fn executable, args, opts, timeout ->
+        deadline = System.monotonic_time(:millisecond) + timeout
+
+        case confine.([executable | args]) do
+          {:ok, {argv, transport}} -> OSWriter.git(argv, opts, deadline, register, transport)
+          {:error, refusal} -> {SandboxResolver.refusal_message(refusal), 126}
+        end
+      end,
+      fun
+    )
   end
 
   @spec build_policy(String.t(), SandboxPolicy.workspace_access(), String.t(), String.t() | nil) ::

@@ -176,7 +176,10 @@ graph TD
     SUP --> SHELLS["Shell.Registry<br/><i>serialized shell publication</i>"]
     SUP --> FOUND["Foundation.Supervisor<br/><i>config, keymaps, events, registries</i>"]
     SUP --> BUFSUP["Buffer.Supervisor<br/><i>one process per open file + git tracking</i>"]
+    SUP --> CUSTODY["Subagent.LaunchCustody"]
     SUP --> SVC["Services.Supervisor<br/><i>LSP, extensions, diagnostics, agents</i>"]
+    SUP --> SESSIONS["Agent.Supervisor<br/><i>ordinary Sessions</i>"]
+    SUP --> HOSTED["Subagent.SessionSupervisor<br/><i>custody-managed Sessions</i>"]
     SUP --> RT["Runtime.Supervisor<br/><i>renderer, parser, editor orchestration</i>"]
 
     RT -. "stdin/stdout" .-> FE["Frontend Process<br/><i>Swift/Metal or GTK4</i>"]
@@ -1118,7 +1121,11 @@ LSP communication, file indexing, git operations: these run as separate BEAM pro
 
 ### Child agents
 
+Replacing a conversation retires its children and answers its pending `task_wait` calls. Child replies belong to the runner that produced them, so a replacement conversation can reuse a displayed child ID without inheriting the old child's answers or actions. If the host has already begun publishing a child, the parent waits for that exact decision before replacing the conversation. When it cannot confirm the decision, it leaves the current conversation intact.
+
 An agent hands work to background child agents with the `task` tool. The parent `MingaAgent.Session` records each child in its `MingaAgent.Session.ChildLedger`, which allows 32 running children and queues the rest. Each child is driven by a `MingaAgent.Subagent.Runner` under `MingaAgent.Subagent.RunnerSupervisor`. The runner starts the child's session through `MingaAgent.SessionManager` as a background subagent, so the tasks drawer lists it beneath its parent, and reports each final answer back to the parent, which also broadcasts it as `{:child_agent_settled, session_id, outcome, text}` for the subagent peek's Result. The parent delivers that answer to its agent the same way it delivers ended shell jobs: as a host notice at the next model call, or in a turn of its own when the agent is idle. A child session never gets the spawn tools and its Session refuses to spawn, so children are one level deep. When the parent exits, every runner stops its child's session.
+
+The hosting node's `MingaAgent.Subagent.LaunchCustody` owns runner-managed children and their checkout until their work stops. It starts before the services supervisor, so a restart in that tier does not lose the records of work still running. Hosted children start under `MingaAgent.Subagent.SessionSupervisor` instead of the ordinary Session supervisor, so a slow child initialization cannot hold up ordinary Sessions. Custody closes admission for the failed manager's children and waits for their writers before cleaning up provisional checkouts. A replacement manager starts new launches rather than adopting the old ones. It also waits for the old cleanup when draining. Published checkouts and files custody cannot safely remove are preserved.
 
 ---
 
@@ -1245,6 +1252,9 @@ See [Session Recovery](SESSION-RECOVERY.md) for the save, restart, interruption,
 Ordinary and retained Agent shell output use the same demand-driven byte transport. `MingaAgent.Tools.Shell.OutputReader` grants one bounded read from a private FIFO at a time. Retained output waits for `ArtifactStore` to admit the previous bytes before requesting more.
 The FIFO reader never starts or signals the command. The operation's linked Port owns a native helper that keeps the process-group leader's identity until the FIFO reader confirms EOF and the shell has exited.
 Timeout or loss of the controlling Port stops the process group with TERM followed by KILL. This does not contain descendants that deliberately leave the group.
+
+Runner-managed launches also wait for proof that their checkout writers have stopped. The launcher registers a command's process group before it can write. On Linux, a Bubblewrap launch also registers the process that owns its PID namespace, because the sandbox can still have a live writer after the outer launcher exits. If custody cannot confirm exit, it preserves the checkout and reports that drain did not settle.
+
 Quota, storage, reader and deadline failures retain only the durably admitted prefix and report an incomplete capture.
 See [Remote Agents](REMOTE_AGENTS.md#recover-complete-shell-output) for paged retrieval after compaction and session reload.
 

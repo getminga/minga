@@ -135,7 +135,7 @@ defmodule MingaAgent.Tools.Git do
     GitSandbox.run(
       git_root,
       access,
-      Keyword.take(opts, [:sandbox_backend, :home, :xdg_config_home]),
+      Keyword.take(opts, [:sandbox_backend, :home, :xdg_config_home, :register_group]),
       fn -> fun.(git_root) end
     )
   end

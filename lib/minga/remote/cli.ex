@@ -340,5 +340,20 @@ defmodule Minga.Remote.CLI do
   defp format_error({:drain_timeout, node}),
     do: "timed out waiting for #{node} to drain active work"
 
+  defp format_error({:drain_writer_exit_unconfirmed, node}),
+    do: "#{node} could not confirm a checkout writer stopped; the checkout was preserved"
+
+  defp format_error({:daemon_still_running, node}),
+    do: "#{node} disconnected but its daemon is still running; it was not restarted"
+
+  defp format_error({:daemon_exit_unverified, node}),
+    do: "could not verify that #{node}'s old daemon exited; it was not restarted"
+
+  defp format_error({:daemon_inactivity_unverified, host}),
+    do: "could not verify that the daemon on #{host} is inactive; it was not restarted"
+
+  defp format_error({:upgrade_version_unverified, node, version}),
+    do: "could not verify that #{node} is running the new release #{version}"
+
   defp format_error(reason), do: inspect(reason)
 end

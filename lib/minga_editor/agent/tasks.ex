@@ -459,29 +459,31 @@ defmodule MingaEditor.Agent.Tasks do
 
   @doc "The child agent the subagent peek names, while its parent task and the child are both followed."
   @spec subagent(t(), Subagent.identity()) :: Subagent.t() | nil
-  def subagent(%__MODULE__{entries: entries} = tasks, {parent_task, child_id})
-      when is_binary(parent_task) and is_binary(child_id) do
-    with %Entry{} = parent <-
-           Enum.find_value(entries, fn
-             {_pid, %Entry{task_id: ^parent_task} = entry} -> entry
-             _other -> nil
-           end) do
-      tasks |> subagents(parent) |> Enum.find(&(&1.id == child_id))
+  def subagent(%__MODULE__{} = tasks, identity) do
+    case exact_child_entries(tasks, identity) do
+      {child, parent} -> Subagent.from_entry(child, parent)
+      nil -> nil
     end
   end
 
-  @doc "The session of the parent task that started the child the peek names, while it still has that child."
-  @spec parent_session(t(), Subagent.identity()) :: pid() | nil
-  def parent_session(%__MODULE__{entries: entries} = tasks, {parent_task, _child} = identity) do
-    case subagent(tasks, identity) do
-      %Subagent{} ->
-        Enum.find_value(entries, fn
-          {pid, %Entry{task_id: ^parent_task}} -> pid
-          _other -> nil
-        end)
+  @doc "Captures the parent route and the exact published child the peek is displaying."
+  @spec child_action(t(), Subagent.identity()) ::
+          {pid(), MingaAgent.Session.child_action_target()} | nil
+  def child_action(%__MODULE__{} = tasks, {_task, id, pid} = identity) do
+    case exact_child_entries(tasks, identity) do
+      {_child, %Entry{pid: parent}} -> {parent, {id, pid}}
+      nil -> nil
+    end
+  end
 
-      nil ->
-        nil
+  @spec exact_child_entries(t(), Subagent.identity()) :: {Entry.t(), Entry.t()} | nil
+  defp exact_child_entries(%__MODULE__{entries: entries}, {task, id, pid}) do
+    with %Entry{parent: parent, spawn: %{child_id: ^id, parent_task: ^task}} = child <-
+           Map.get(entries, pid),
+         %Entry{task_id: ^task} = parent <- Map.get(entries, parent) do
+      {child, parent}
+    else
+      _unavailable -> nil
     end
   end
 

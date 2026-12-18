@@ -14,8 +14,8 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
   @typedoc "How many of a call's children have reported back, of how many it started."
   @type reports :: {received :: non_neg_integer(), started :: pos_integer()}
 
-  @typedoc "A child by its parent task's id and the id the parent knows it by, which `task_message` takes."
-  @type identity :: {parent_task :: String.t(), child_id :: String.t()}
+  @typedoc "A child by its parent task, ledger slot, and exact hosted Session."
+  @type identity :: {parent_task :: String.t(), child_id :: String.t(), session :: pid()}
 
   @type t :: %__MODULE__{
           id: String.t(),
@@ -53,9 +53,9 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
   end
 
   @doc "Lists the children the same `task` call started as the child `id`, in the order it started them."
-  @spec siblings([t()], String.t()) :: [t()]
-  def siblings(subagents, id) do
-    case Enum.find(subagents, &(&1.id == id)) do
+  @spec siblings([t()], {String.t(), pid()}) :: [t()]
+  def siblings(subagents, {id, pid}) do
+    case Enum.find(subagents, &match?(%__MODULE__{id: ^id, pid: ^pid}, &1)) do
       %__MODULE__{} = child -> Enum.filter(subagents, &(group(&1) == group(child)))
       nil -> []
     end
@@ -74,9 +74,13 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
   @spec reports([t(), ...]) :: reports()
   def reports(siblings), do: {Enum.count(siblings, &(&1.state == :done)), length(siblings)}
 
+  @doc "Names a child in its parent conversation."
+  @spec identity(String.t(), t()) :: identity()
+  def identity(parent, %__MODULE__{id: child, pid: session}), do: {parent, child, session}
+
   @doc "Returns the opaque frontend activation token for the exact child."
   @spec action_token(identity()) :: String.t()
-  def action_token({parent, child} = identity) when is_binary(parent) and is_binary(child),
+  def action_token(identity),
     do: Base.url_encode64(:erlang.term_to_binary(identity), padding: false)
 
   # A child whose call is unknown stands alone.

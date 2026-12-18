@@ -63,7 +63,7 @@ defmodule MingaEditor.Agent.RetainedOutputTarget do
           | {:error, :connection_unavailable}
   defp origin(%State{workspace: %{windows: windows}} = state) do
     case Windows.active_struct(windows) do
-      %Window{content: {:subagent_peek, {parent, {conversation, _invocation}}}} ->
+      %Window{content: {:subagent_peek, {parent, {conversation, _invocation, _child}}}} ->
         with {:ok, %Window{content: {:agent_chat, ^conversation}}} <-
                Windows.fetch(windows, parent),
              {:ok,

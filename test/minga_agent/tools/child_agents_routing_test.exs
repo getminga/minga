@@ -2,6 +2,7 @@ defmodule MingaAgent.Tools.ChildAgentsRoutingTest do
   use ExUnit.Case, async: true
 
   alias MingaAgent.Tool.Context
+  alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tools.ChildAgents
 
   test "task tool schema and argument parsing validate host, platform, and worktree" do
@@ -16,20 +17,26 @@ defmodule MingaAgent.Tools.ChildAgentsRoutingTest do
 
     test_pid = self()
 
+    invocation = %Invocation{
+      request_id: "request",
+      checkpoint_id: "checkpoint",
+      call_id: "call",
+      name: "task",
+      arguments: %{}
+    }
+
     parent =
       spawn_link(fn ->
         receive do
-          {:"$gen_call", from, {:spawn_children, _ctx, tasks}} ->
+          {:"$gen_call", from, {:child_tool, ^invocation, {:spawn, _ctx, tasks}}} ->
             send(test_pid, {:captured_tasks, tasks})
             GenServer.reply(from, {:ok, []})
         end
       end)
 
     ctx =
-      Context.new(
-        project_root: "/tmp",
-        metadata: %{session_jobs?: true, parent_session: parent}
-      )
+      Context.new(project_root: "/tmp", metadata: %{session_jobs?: true, parent_session: parent})
+      |> Context.bind_session_invocation(parent, invocation, "parent-task")
 
     run_task = task_spec.build.(ctx)
 

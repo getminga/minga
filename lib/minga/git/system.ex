@@ -38,8 +38,7 @@ defmodule Minga.Git.System do
   def worktrees(root) do
     case git_cmd(["worktree", "list", "--porcelain", "-z"], cd: root, stderr_to_stdout: true) do
       {output, 0} ->
-        for record <- :binary.split(output, <<0, 0>>, [:global, :trim_all]),
-            ["worktree " <> path | attributes] <- [:binary.split(record, <<0>>, [:global])],
+        for ["worktree " <> path | attributes] <- worktree_records(output),
             not Enum.any?(attributes, &(&1 == "bare" or String.starts_with?(&1, "prunable"))),
             Path.type(path) == :absolute,
             do: path
@@ -80,25 +79,247 @@ defmodule Minga.Git.System do
   end
 
   @impl true
-  @spec remove_worktree(String.t(), String.t(), keyword()) :: :ok | {:error, String.t()}
+  @spec remove_worktree(String.t(), String.t(), keyword()) :: Minga.Git.Backend.worktree_removal()
   def remove_worktree(git_root, worktree_path, opts \\ []) do
-    force? = Keyword.get(opts, :force, true)
+    case Keyword.fetch(opts, :owned_branch) do
+      {:ok, {branch, oid, created?}} ->
+        remove_owned_worktree(git_root, worktree_path, "refs/heads/" <> branch, oid, created?)
 
-    args =
-      if force?,
-        do: ["worktree", "remove", "--force", "--", worktree_path],
-        else: ["worktree", "remove", "--", worktree_path]
+      :error ->
+        args =
+          if Keyword.get(opts, :force, true),
+            do: ["worktree", "remove", "--force", "--", worktree_path],
+            else: ["worktree", "remove", "--", worktree_path]
 
-    case git_cmd(args, cd: git_root, stderr_to_stdout: true, timeout_ms: 15_000) do
-      {_output, 0} ->
-        maybe_delete_branch(git_root, Keyword.get(opts, :branch))
-
-      {output, _status} ->
-        {:error, "git worktree remove failed: #{String.trim(output)}"}
+        with :ok <- run_worktree_remove(git_root, args) do
+          maybe_delete_branch(git_root, Keyword.get(opts, :branch))
+        end
     end
   rescue
     e in [ErlangError, ArgumentError] ->
       {:error, "git worktree remove error: #{Exception.message(e)}"}
+  end
+
+  @spec run_worktree_remove(String.t(), [String.t()], keyword()) :: :ok | {:error, String.t()}
+  defp run_worktree_remove(git_root, args, opts \\ []) do
+    opts = Keyword.merge(opts, cd: git_root, stderr_to_stdout: true, timeout_ms: 15_000)
+
+    case git_cmd(args, opts) do
+      {_output, 0} -> :ok
+      {output, _status} -> {:error, "git worktree remove failed: #{String.trim(output)}"}
+    end
+  end
+
+  @spec remove_owned_worktree(String.t(), String.t(), String.t(), String.t(), boolean()) ::
+          Minga.Git.Backend.worktree_removal()
+  defp remove_owned_worktree(root, path, ref, oid, created?) do
+    with {:ok, records} <- read_worktree_records(root) do
+      case registered_worktree(records, Path.expand(path)) do
+        {^ref, false} ->
+          remove_registered_checkout(root, path, ref, oid)
+
+        {^ref, true} ->
+          {:preserved, :locked}
+
+        :missing ->
+          discard_without_checkout(root, path, records, ref, oid, created?)
+
+        _other_branch ->
+          {:preserved, :not_owned}
+      end
+    end
+  end
+
+  @spec remove_registered_checkout(String.t(), String.t(), String.t(), String.t()) ::
+          Minga.Git.Backend.worktree_removal()
+  defp remove_registered_checkout(root, path, ref, oid) do
+    with :ok <- remove_clean_checkout(root, path, ref),
+         {:ok, remaining} <- read_worktree_records(root) do
+      discard_owned_ref(root, remaining, ref, oid)
+    end
+  end
+
+  @spec remove_clean_checkout(String.t(), String.t(), String.t()) ::
+          Minga.Git.Backend.worktree_removal()
+  defp remove_clean_checkout(root, path, "refs/heads/" <> branch) do
+    with :ok <- check_checkout_contents(path, branch) do
+      case run_worktree_remove(root, ["worktree", "remove", "--", path], env: [{"LC_ALL", "C"}]) do
+        :ok ->
+          :ok
+
+        {:error, _reason} = error ->
+          classify_remove_failure(root, path, branch, error)
+      end
+    end
+  end
+
+  @spec classify_remove_failure(String.t(), String.t(), String.t(), {:error, String.t()}) ::
+          Minga.Git.Backend.worktree_removal()
+  defp classify_remove_failure(root, path, branch, error) do
+    with {:ok, records} <- read_worktree_records(root),
+         {"refs/heads/" <> ^branch, false} <- registered_worktree(records, Path.expand(path)),
+         :ok <- check_checkout_contents(path, branch) do
+      removal_refusal(error)
+    else
+      {"refs/heads/" <> ^branch, true} -> {:preserved, :locked}
+      {:error, _reason} = failure -> failure
+      {:preserved, _reason} = preserved -> preserved
+      {_branch, _locked} -> {:preserved, :not_owned}
+      :missing -> error
+    end
+  end
+
+  @spec removal_refusal({:error, String.t()}) :: Minga.Git.Backend.worktree_removal()
+  defp removal_refusal(
+         {:error,
+          "git worktree remove failed: fatal: working trees containing submodules cannot be moved or removed"}
+       ),
+       do: {:preserved, :submodules}
+
+  defp removal_refusal(error), do: error
+
+  @spec check_checkout_contents(String.t(), String.t()) :: Minga.Git.Backend.worktree_removal()
+  defp check_checkout_contents(path, branch) do
+    args = [
+      "--no-optional-locks",
+      "status",
+      "--porcelain=v2",
+      "--branch",
+      "-z",
+      "--untracked-files=all",
+      "--ignored=matching",
+      "--ignore-submodules=none"
+    ]
+
+    with {:ok, %{type: :directory}} <- File.lstat(path),
+         {output, 0} <- git_cmd(args, cd: path, stderr_to_stdout: true) do
+      classify_worktree_contents(output, "# branch.head " <> branch)
+    else
+      {:ok, _other_type} -> {:preserved, :not_owned}
+      {:error, :enoent} -> {:preserved, :missing}
+      {:error, reason} -> {:error, "git worktree path unavailable: #{:file.format_error(reason)}"}
+      {output, _status} -> {:error, "git worktree status failed: #{String.trim(output)}"}
+    end
+  end
+
+  @spec classify_worktree_contents(binary(), binary()) ::
+          :ok | {:preserved, Minga.Git.Backend.worktree_preservation()}
+  defp classify_worktree_contents(output, expected_head) do
+    entries = :binary.split(output, <<0>>, [:global, :trim_all])
+
+    cond do
+      expected_head not in entries -> {:preserved, :not_owned}
+      Enum.any?(entries, &(not String.starts_with?(&1, "# branch."))) -> {:preserved, :modified}
+      true -> :ok
+    end
+  end
+
+  @spec discard_without_checkout(
+          String.t(),
+          String.t(),
+          [[binary()]],
+          String.t(),
+          String.t(),
+          boolean()
+        ) ::
+          Minga.Git.Backend.worktree_removal()
+  defp discard_without_checkout(root, path, records, ref, oid, created?) do
+    # Without proof that the branch was created, it could be the cause of a failed -b.
+    case File.lstat(path) do
+      {:error, :enoent} when created? -> discard_owned_ref(root, records, ref, oid)
+      {:error, :enoent} -> :ok
+      {:ok, _unowned_path} -> {:preserved, :not_owned}
+      {:error, reason} -> {:error, "worktree path unavailable: #{:file.format_error(reason)}"}
+    end
+  end
+
+  @spec registered_worktree([[binary()]], String.t()) ::
+          {String.t() | :detached, boolean()} | :missing
+  defp registered_worktree(records, path) do
+    Enum.find_value(records, :missing, fn
+      ["worktree " <> ^path | attributes] ->
+        locked? = Enum.any?(attributes, &(&1 == "locked" or String.starts_with?(&1, "locked ")))
+        {worktree_branch(attributes), locked?}
+
+      _other ->
+        nil
+    end)
+  end
+
+  @spec read_worktree_records(String.t()) :: {:ok, [[binary()]]} | {:error, String.t()}
+  defp read_worktree_records(root) do
+    case git_cmd(["worktree", "list", "--porcelain", "-z"], cd: root, stderr_to_stdout: true) do
+      {output, 0} -> {:ok, worktree_records(output)}
+      {output, _status} -> {:error, "git worktree list failed: #{String.trim(output)}"}
+    end
+  end
+
+  @spec worktree_branch([binary()]) :: binary() | :detached
+  defp worktree_branch(attributes) do
+    Enum.find_value(attributes, :detached, fn
+      "branch " <> branch -> branch
+      _attribute -> nil
+    end)
+  end
+
+  @spec worktree_records(binary()) :: [[binary()]]
+  defp worktree_records(output) do
+    for record <- :binary.split(output, <<0, 0>>, [:global, :trim_all]),
+        do: :binary.split(record, <<0>>, [:global])
+  end
+
+  @spec discard_owned_ref(String.t(), [[binary()]], String.t(), String.t()) ::
+          :ok | {:error, String.t()}
+  defp discard_owned_ref(root, records, ref, oid) do
+    if Enum.any?(records, &(worktree_branch(&1) == ref)) do
+      :ok
+    else
+      case branch_tip(root, ref) do
+        {:ok, ^oid} -> delete_unchanged_ref(root, ref, oid)
+        {:ok, _changed_or_foreign} -> :ok
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  @spec delete_unchanged_ref(String.t(), String.t(), String.t()) :: :ok | {:error, String.t()}
+  defp delete_unchanged_ref(root, ref, oid) do
+    case git_cmd(["update-ref", "--no-deref", "-d", ref, oid], cd: root, stderr_to_stdout: true) do
+      {_output, 0} ->
+        :ok
+
+      {output, _status} ->
+        case branch_tip(root, ref) do
+          {:ok, ^oid} -> {:error, "git branch delete failed: #{String.trim(output)}"}
+          {:ok, _changed_or_foreign} -> :ok
+          {:error, _reason} = error -> error
+        end
+    end
+  end
+
+  @spec branch_tip(String.t(), String.t()) ::
+          {:ok, String.t() | :foreign_or_missing} | {:error, String.t()}
+  defp branch_tip(root, ref) do
+    case git_cmd(
+           ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", ref],
+           cd: root,
+           stderr_to_stdout: true
+         ) do
+      {output, 0} ->
+        {:ok, direct_ref_oid(output, ref)}
+
+      {output, _status} ->
+        {:error, "git branch read failed: #{String.trim(output)}"}
+    end
+  end
+
+  @spec direct_ref_oid(binary(), String.t()) :: String.t() | :foreign_or_missing
+  defp direct_ref_oid(output, ref) do
+    for line <- :binary.split(output, "\n", [:global, :trim_all]),
+        [^ref, oid, ""] <- [:binary.split(line, <<0>>, [:global])],
+        reduce: :foreign_or_missing do
+      _other -> oid
+    end
   end
 
   @spec maybe_delete_branch(String.t(), String.t() | nil) :: :ok | {:error, String.t()}
@@ -1103,9 +1324,37 @@ defmodule Minga.Git.System do
     end
   end
 
+  @doc "Runs the enclosed worktree operation with a custodian-provided command runner."
+  @spec with_command_runner(
+          (String.t(), [String.t()], keyword(), pos_integer() -> {String.t(), non_neg_integer()}),
+          (-> result)
+        ) :: result
+        when result: var
+  def with_command_runner(runner, work) do
+    previous = Process.put({__MODULE__, :command_runner}, runner)
+
+    try do
+      work.()
+    after
+      case previous do
+        nil -> Process.delete({__MODULE__, :command_runner})
+        value -> Process.put({__MODULE__, :command_runner}, value)
+      end
+    end
+  end
+
   @spec run_cmd_with_timeout(String.t(), [String.t()], keyword(), pos_integer()) ::
           {String.t(), non_neg_integer()}
   defp run_cmd_with_timeout(executable, args, opts, timeout_ms) do
+    case Process.get({__MODULE__, :command_runner}) do
+      nil -> run_unowned_command(executable, args, opts, timeout_ms)
+      runner -> runner.(executable, args, opts, timeout_ms)
+    end
+  end
+
+  @spec run_unowned_command(String.t(), [String.t()], keyword(), pos_integer()) ::
+          {String.t(), non_neg_integer()}
+  defp run_unowned_command(executable, args, opts, timeout_ms) do
     task = Task.async(fn -> System.cmd(executable, args, opts) end)
 
     case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do

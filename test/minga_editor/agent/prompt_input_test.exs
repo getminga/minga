@@ -174,9 +174,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
 
     rejected_again = PromptInput.submit_displayed(state, 201, nil, submit)
 
-    assert length(
-             :binary.matches(PromptBuffer.input_text(rejected_again.workspace.agent_ui), "!")
-           ) == 1
+    assert [_] = :binary.matches(PromptBuffer.input_text(rejected_again.workspace.agent_ui), "!")
   end
 
   test "Send and Queue reject a presentation after edit+undo aliases Buffer.version" do
@@ -228,7 +226,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
 
     key = "child-1"
     {:ok, %Window{viewport: viewport}} = Windows.fetch(state.workspace.windows, 1)
-    peek = Window.new_subagent_peek(2, {1, {state.last_conversation, key}}, viewport)
+    peek = Window.new_subagent_peek(2, {1, {state.last_conversation, key, self()}}, viewport)
     {:ok, tree} = MingaEditor.WindowTree.split(state.workspace.windows.tree, 1, :vertical, 2)
     windows = Windows.new(tree, 2, 3, Map.put(state.workspace.windows.map, 2, peek))
 

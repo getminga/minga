@@ -36,7 +36,21 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
   @impl true
   @spec wrap_argv(SandboxPolicy.t(), [String.t(), ...]) ::
           {:ok, [String.t(), ...]} | {:error, term()}
-  def wrap_argv(%SandboxPolicy{} = policy, [_ | _] = argv) do
+  def wrap_argv(%SandboxPolicy{} = policy, [_ | _] = argv), do: wrap(policy, argv, [])
+
+  @doc "Wraps a custody-tracked command, retaining stdin for its namespace admission gate."
+  @spec wrap_tracked_argv(SandboxPolicy.t(), [String.t(), ...], boolean()) ::
+          {:ok, [String.t(), ...]} | {:error, term()}
+  def wrap_tracked_argv(%SandboxPolicy{} = policy, argv, input?) do
+    gate = ~S(IFS= read -r minga_release && [ "$minga_release" = minga-release ] || exit 125)
+    stdin = if input?, do: "", else: "exec </dev/null\n"
+    script = gate <> "\n" <> stdin <> ~S(exec "$@")
+    wrap(policy, ["/bin/sh", "-c", script, "minga-sandbox-admission" | argv], ["--info-fd", "5"])
+  end
+
+  @spec wrap(SandboxPolicy.t(), [String.t(), ...], [String.t()]) ::
+          {:ok, [String.t(), ...]} | {:error, term()}
+  defp wrap(policy, argv, control) do
     case System.find_executable("bwrap") do
       nil ->
         {:error, :backend_unavailable}
@@ -45,7 +59,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
         with :ok <- SandboxTemp.ensure_all(policy.scratch_paths, policy.home),
              {:ok, filter} <- filter(policy) do
           placeholders = SandboxPlaceholders.claim(protected(policy), destinations(policy))
-          wrap_planned(policy, bwrap, plan(policy, bwrap, placeholders), filter, argv)
+          wrap_planned(policy, bwrap, plan(policy, bwrap, placeholders) ++ control, filter, argv)
         end
     end
   end

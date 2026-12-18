@@ -19,6 +19,8 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
 
   @helper_name "minga-shell-output-reader"
   @bootstrap ~S(exec 3>&1; exec >"$1" 2>&1 || exit 125; printf '\001' >&3; exec 3>&-; exec "$2" -c "$3")
+  @bubblewrap_bootstrap ~S(exec 5>&1; exec >"$1" 2>&1 || exit 125; printf '\001' >&5; exec "$2" -c "$3")
+  @max_namespace_info 2_048
   @max_data_bytes 65_536
   @max_error_bytes 1_024
 
@@ -34,7 +36,11 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
           | {:exit_status, non_neg_integer(), t()}
           | {:timeout, t()}
           | {:error, term(), t()}
-  @type env :: [{charlist(), charlist()}]
+  @type env :: [{charlist(), charlist() | false}]
+  @typep bootstrap_phase ::
+           :producer
+           | {:bubblewrap, Operation.namespace_grant()}
+           | {:namespace_info, Operation.namespace_grant(), binary()}
 
   @enforce_keys [:helper, :producer]
   defstruct [:helper, :producer, :exit_status, outstanding?: false, eof?: false]
@@ -83,7 +89,7 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
       close_port(helper)
       {:error, :timeout}
     else
-      open_producer(helper, fifo, command, cwd, env, deadline, Keyword.get(opts, :input?, false))
+      open_producer(helper, fifo, command, cwd, env, deadline, opts)
     end
   end
 
@@ -170,47 +176,56 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
 
   defp validate_path(_path), do: {:error, :invalid_output_reader_path}
 
-  @spec open_producer(port(), String.t(), String.t(), String.t(), env(), integer(), boolean()) ::
+  @spec open_producer(port(), String.t(), String.t(), String.t(), env(), integer(), keyword()) ::
           {:ok, t()} | {:error, term()}
-  defp open_producer(helper, fifo, command, cwd, env, deadline, input?) do
-    case producer_port(fifo, command, cwd, env, input?) do
+  defp open_producer(helper, fifo, command, cwd, env, deadline, opts) do
+    case producer_port(fifo, command, cwd, env, Keyword.put(opts, :deadline, deadline)) do
       {:ok, producer} ->
-        reader = %__MODULE__{helper: helper, producer: producer}
+        finish_bootstrap(%__MODULE__{helper: helper, producer: producer}, deadline, :producer)
 
-        case bootstrap(reader, deadline) do
-          :ok ->
-            {:ok, reader}
-
-          {:error, reason, reader} ->
-            close(reader)
-            {:error, reason}
-        end
+      {:awaiting_namespace, producer, grant} ->
+        finish_bootstrap(
+          %__MODULE__{helper: helper, producer: producer},
+          deadline,
+          {:bubblewrap, grant}
+        )
 
       {:error, reason} ->
         close_port(helper)
+        {:error, {:producer_start_failed, reason}}
+    end
+  end
+
+  @spec finish_bootstrap(t(), integer(), bootstrap_phase()) :: {:ok, t()} | {:error, term()}
+  defp finish_bootstrap(reader, deadline, phase) do
+    case bootstrap(reader, deadline, phase) do
+      :ok ->
+        {:ok, reader}
+
+      {:error, reason, reader} ->
+        close(reader)
         {:error, reason}
     end
   end
 
-  @spec producer_port(String.t(), String.t(), String.t(), env(), boolean()) ::
-          {:ok, port()} | {:error, term()}
-  defp producer_port(fifo, command, cwd, env, input?) do
-    args = [@bootstrap, "minga-shell-output", fifo, "/bin/sh", command]
+  @spec producer_port(String.t(), String.t(), String.t(), env(), keyword()) ::
+          Operation.open_result()
+  defp producer_port(fifo, command, cwd, env, opts) do
+    bootstrap =
+      if Keyword.get(opts, :lifetime_transport) == :bubblewrap,
+        do: @bubblewrap_bootstrap,
+        else: @bootstrap
 
-    case Operation.open(args, cwd, env, [:eof], input?: input?) do
-      {:ok, _port} = result -> result
-      {:error, message} -> {:error, {:producer_start_failed, message}}
-    end
+    args = [bootstrap, "minga-shell-output", fifo, "/bin/sh", command]
+
+    Operation.open(args, cwd, env, [:eof], opts)
   end
 
-  @spec bootstrap(t(), integer()) :: :ok | {:error, term(), t()}
-  defp bootstrap(%__MODULE__{producer: producer, helper: helper} = reader, deadline) do
+  @spec bootstrap(t(), integer(), bootstrap_phase()) :: :ok | {:error, term(), t()}
+  defp bootstrap(%__MODULE__{producer: producer, helper: helper} = reader, deadline, phase) do
     receive do
-      {^producer, {:data, <<1>>}} ->
-        :ok
-
-      {^producer, {:data, _data}} ->
-        {:error, :invalid_output_bootstrap, reader}
+      {^producer, {:data, bytes}} ->
+        bootstrap_bytes(reader, deadline, phase, bytes)
 
       {^producer, :eof} ->
         {:error, :output_bootstrap_closed, reader}
@@ -235,6 +250,52 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
         {:error, {:producer_closed, reason}, reader}
     after
       remaining(deadline) -> {:error, :timeout, reader}
+    end
+  end
+
+  @spec bootstrap_bytes(t(), integer(), bootstrap_phase(), binary()) ::
+          :ok | {:error, term(), t()}
+  defp bootstrap_bytes(_reader, _deadline, :producer, <<1>>), do: :ok
+
+  defp bootstrap_bytes(reader, deadline, {:bubblewrap, grant}, <<1, rest::binary>>),
+    do: namespace_info(reader, deadline, grant, rest)
+
+  defp bootstrap_bytes(reader, deadline, {:namespace_info, grant, prefix}, bytes)
+       when byte_size(prefix) + byte_size(bytes) <= @max_namespace_info,
+       do: namespace_info(reader, deadline, grant, prefix <> bytes)
+
+  defp bootstrap_bytes(reader, _deadline, _phase, _bytes),
+    do: {:error, :invalid_output_bootstrap, reader}
+
+  @spec namespace_info(t(), integer(), Operation.namespace_grant(), binary()) ::
+          :ok | {:error, term(), t()}
+  defp namespace_info(reader, deadline, grant, info)
+       when byte_size(info) <= @max_namespace_info do
+    # The private descriptor supplies a single JSON document, never program output.
+    case :binary.match(info, "}\n") do
+      {offset, 2} when offset + 2 == byte_size(info) ->
+        grant_namespace(reader, deadline, grant, info)
+
+      :nomatch ->
+        bootstrap(reader, deadline, {:namespace_info, grant, info})
+
+      _extra ->
+        {:error, :invalid_sandbox_namespace, reader}
+    end
+  end
+
+  defp namespace_info(reader, _deadline, _grant, _info),
+    do: {:error, :invalid_sandbox_namespace, reader}
+
+  @spec grant_namespace(t(), integer(), Operation.namespace_grant(), binary()) ::
+          :ok | {:error, term(), t()}
+  defp grant_namespace(reader, deadline, grant, info) do
+    with {:ok, %{"child-pid" => pid}} when is_integer(pid) and pid > 1 <- JSON.decode(info),
+         :ok <- grant.(pid, deadline) do
+      :ok
+    else
+      {:error, reason} when is_atom(reason) -> {:error, reason, reader}
+      _invalid -> {:error, :invalid_sandbox_namespace, reader}
     end
   end
 

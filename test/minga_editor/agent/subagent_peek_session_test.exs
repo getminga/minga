@@ -93,7 +93,7 @@ defmodule MingaEditor.Agent.SubagentPeekSessionTest do
 
   defp live(pid) do
     peek = %PeekSession{
-      identity: {"parent", "child-1"},
+      identity: {"parent", "child-1", pid},
       link: {:live, pid},
       transcript: TranscriptProjection.new()
     }

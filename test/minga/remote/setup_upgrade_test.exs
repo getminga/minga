@@ -140,7 +140,7 @@ defmodule Minga.Remote.SetupUpgradeTest do
   end
 
   describe "Bootstrap.upgrade/2" do
-    test "stages release, drains running daemon, and restarts service", %{tmp_dir: dir} do
+    setup %{tmp_dir: dir} do
       config_path = Path.join(dir, "servers.exs")
       cookie = String.duplicate("e", 32)
       node = :"minga_server@100.64.0.12"
@@ -165,54 +165,149 @@ defmodule Minga.Remote.SetupUpgradeTest do
           }
         ])
 
-      test_pid = self()
+      %{config_path: config_path, cookie: cookie, node: node, release_json: release_json}
+    end
 
-      ssh_fun = fn _args, script, _stdin ->
-        cond do
-          script =~ "os_raw=$(uname -s)" ->
-            {"""
-             os=linux
-             arch=x86_64
-             libc=glibc
-             private_ip=100.64.0.12
-             home=/home/alice
-             data_dir=/home/alice/.local/share/minga
-             config_dir=/home/alice/.config/minga
-             state_dir=/home/alice/.local/state/minga
-             """, 0}
-
-          script =~ "systemctl --user restart minga-headless.service" ->
-            send(test_pid, :restarted_service)
-            {"", 0}
-
-          true ->
-            send(test_pid, :staged_release)
-
-            {~s({"node":"minga_server@100.64.0.12","cookie":"#{cookie}","version":"0.1.0-dev.3450","remote_api_version":1}\n),
-             0}
-        end
-      end
+    test "starts only after the exact old daemon exits and verifies the staged release", ctx do
+      opts = upgrade_opts(ctx, pid_state: "gone")
 
       assert {:ok, %{drained?: true, version: "0.1.0-dev.3450"}} =
-               Bootstrap.upgrade("devbox",
-                 config_path: config_path,
-                 now?: true,
-                 http_get: fn _url -> {:ok, release_json} end,
-                 ssh_fun: ssh_fun,
-                 set_cookie_fun: fn _n, _c -> true end,
-                 connect_fun: fn _n -> true end,
-                 monitor_fun: fn _n, _f -> true end,
-                 drain_fun: fn ^node, opts ->
-                   send(test_pid, {:drained, opts})
-                   {:ok, %{draining?: true, mode: :now}}
-                 end,
-                 skip_nodedown_wait: true
-               )
+               Bootstrap.upgrade("devbox", opts)
 
       assert_received :staged_release
-      assert_received {:drained, [now?: true]}
-      assert_received :restarted_service
+      assert_received {:drained, [now?: true, failure_receipt: {_owner, _receipt}]}
+      assert_received {:exit_probed, 4832}
+      assert_received :started_service
+      assert_received :replacement_verified
     end
+
+    test "a disconnect while the old daemon is alive cannot restart the service",
+         %{node: node} = ctx do
+      opts = upgrade_opts(ctx, pid_state: "live")
+
+      assert {:error, {:daemon_still_running, ^node}} = Bootstrap.upgrade("devbox", opts)
+      assert_received {:exit_probed, 4832}
+      refute_received :started_service
+    end
+
+    test "an explicit writer failure is not treated as a harmless disconnect",
+         %{node: node} = ctx do
+      drain = fn ^node, opts ->
+        {owner, receipt} = Keyword.fetch!(opts, :failure_receipt)
+        send(owner, {:minga_drain_failed, receipt, :writer_exit_unconfirmed})
+        {:ok, %{daemon_pid: 4832, drain_receipt: receipt}}
+      end
+
+      opts = upgrade_opts(ctx, drain_fun: drain)
+      assert {:error, {:drain_writer_exit_unconfirmed, ^node}} = Bootstrap.upgrade("devbox", opts)
+      refute_received :started_service
+    end
+
+    for mode <- [:legacy, :unreachable] do
+      @tag mode: mode
+      test "#{mode} daemon evidence requires independently verified inactivity",
+           %{mode: mode} = ctx do
+        opts = upgrade_opts(ctx, mode: mode, service_state: "unknown")
+
+        assert {:error, {:daemon_inactivity_unverified, "devbox"}} =
+                 Bootstrap.upgrade("devbox", opts)
+
+        assert_received :service_probed
+        refute_received :started_service
+      end
+    end
+
+    test "an inactive service can be started non-destructively without a legacy PID", ctx do
+      opts = upgrade_opts(ctx, mode: :legacy, service_state: "inactive")
+
+      assert {:ok, %{drained?: false}} = Bootstrap.upgrade("devbox", opts)
+      assert_received :service_probed
+      assert_received :started_service
+      assert_received :replacement_verified
+    end
+
+    test "connection to the old version is not successful upgrade verification",
+         %{node: node} = ctx do
+      opts = upgrade_opts(ctx, pid_state: "gone", replacement_version: "0.1.0-dev.3449")
+
+      assert {:error, {:upgrade_version_unverified, ^node, "0.1.0-dev.3450"}} =
+               Bootstrap.upgrade("devbox", opts)
+
+      assert_received :started_service
+    end
+  end
+
+  defp upgrade_opts(ctx, overrides) do
+    %{config_path: config_path, cookie: cookie, node: node, release_json: release_json} = ctx
+    test_pid = self()
+    mode = Keyword.get(overrides, :mode, :current)
+
+    ssh_fun = fn _args, script, _stdin ->
+      refute script =~ "systemctl --user restart"
+      refute script =~ "kickstart -k"
+
+      cond do
+        script =~ "os_raw=$(uname -s)" ->
+          {"""
+           os=linux
+           arch=x86_64
+           libc=glibc
+           private_ip=100.64.0.12
+           home=/home/alice
+           data_dir=/home/alice/.local/share/minga
+           config_dir=/home/alice/.config/minga
+           state_dir=/home/alice/.local/state/minga
+           """, 0}
+
+        script =~ "pid=4832" ->
+          send(test_pid, {:exit_probed, 4832})
+          {Keyword.fetch!(overrides, :pid_state), 0}
+
+        script =~ "systemctl --user show --property=ActiveState" ->
+          send(test_pid, :service_probed)
+          {Keyword.fetch!(overrides, :service_state), 0}
+
+        script =~ "systemctl --user start minga-headless.service" ->
+          send(test_pid, :started_service)
+          {"", 0}
+
+        true ->
+          send(test_pid, :staged_release)
+
+          {~s({"node":"minga_server@100.64.0.12","cookie":"#{cookie}","version":"0.1.0-dev.3450","remote_api_version":1}\n),
+           0}
+      end
+    end
+
+    drain = fn ^node, opts ->
+      send(test_pid, {:drained, opts})
+      {owner, receipt} = Keyword.fetch!(opts, :failure_receipt)
+
+      if mode == :legacy do
+        {:ok, :legacy_node}
+      else
+        send(owner, {:nodedown, node})
+        {:ok, %{draining?: true, mode: :now, daemon_pid: 4832, drain_receipt: receipt}}
+      end
+    end
+
+    [
+      config_path: config_path,
+      now?: true,
+      http_get: fn _url -> {:ok, release_json} end,
+      ssh_fun: ssh_fun,
+      set_cookie_fun: fn _node, _cookie -> true end,
+      connect_fun: fn _node -> mode != :unreachable end,
+      monitor_fun: fn _node, _monitor -> true end,
+      drain_fun: Keyword.get(overrides, :drain_fun, drain),
+      drain_wait_timeout_ms: 500,
+      upgrade_verify_timeout_ms: 500,
+      remote_status_fun: fn ^node ->
+        send(test_pid, :replacement_verified)
+        version = Keyword.get(overrides, :replacement_version, "0.1.0-dev.3450")
+        {:ok, %{version: version, daemon_pid: 5983, remote_api_version: 1, draining?: false}}
+      end
+    ]
   end
 
   describe "Bootstrap.status/2" do

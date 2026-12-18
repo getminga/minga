@@ -117,11 +117,14 @@ defmodule Minga.Git.Backend do
   @callback add_worktree(git_root :: String.t(), worktree_path :: String.t(), opts :: keyword()) ::
               {:ok, String.t()} | {:error, String.t()}
 
+  @type worktree_preservation :: :modified | :not_owned | :locked | :missing | :submodules
+  @type worktree_removal :: :ok | {:preserved, worktree_preservation()} | {:error, String.t()}
+
   @callback remove_worktree(
               git_root :: String.t(),
               worktree_path :: String.t(),
               opts :: keyword()
-            ) :: :ok | {:error, String.t()}
+            ) :: worktree_removal()
 
   @optional_callbacks add_worktree: 3, remove_worktree: 3
 end

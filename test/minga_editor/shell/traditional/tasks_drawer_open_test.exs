@@ -364,10 +364,14 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
     state = TasksDrawerWorkflow.select(state, replacement)
     tasks = state.agent_connection.tasks
 
-    assert TasksDrawerBuilder.inspect_target(tasks, old) == {self(), {"old-record", "child-1"}}
+    %{pid: old_child} = TasksDrawerBuilder.owner_for(tasks, old)
+    %{pid: new_child} = TasksDrawerBuilder.owner_for(tasks, replacement)
+
+    assert TasksDrawerBuilder.inspect_target(tasks, old) ==
+             {self(), {"old-record", "child-1", old_child}}
 
     assert TasksDrawerBuilder.inspect_target(tasks, replacement) ==
-             {self(), {"new-record", "child-1"}}
+             {self(), {"new-record", "child-1", new_child}}
 
     next = TasksDrawerWorkflow.click(state, old, "i")
     assert TasksDrawerWorkflow.focused?(next)
@@ -402,8 +406,11 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
                <<0, 0::64, size, row::binary, 1, "i">>
              )
 
-    assert TasksDrawerBuilder.inspect_target(state.agent_connection.tasks, row) ==
-             {self(), {"old-record", "child-1"}}
+    tasks = state.agent_connection.tasks
+    %{pid: child} = TasksDrawerBuilder.owner_for(tasks, row)
+
+    assert TasksDrawerBuilder.inspect_target(tasks, row) ==
+             {self(), {"old-record", "child-1", child}}
   end
 
   test "↩ on a finished child opens its own conversation, not a review" do

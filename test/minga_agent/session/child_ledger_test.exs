@@ -26,7 +26,10 @@ defmodule MingaAgent.Session.ChildLedgerTest do
     assert {:ok, %Record{status: :queued}} = ChildLedger.fetch(ledger, "agent-33")
 
     {:ok, %Record{runner: pid, run_seq: run_seq}} = ChildLedger.fetch(ledger, "agent-1")
-    ledger = ChildLedger.settle(ledger, "agent-1", pid, run_seq, :completed, "done", @now)
+
+    {:ok, _settled, ledger} =
+      ChildLedger.settle(ledger, "agent-1", pid, run_seq, :completed, "done", @now)
+
     {[{%Record{id: "agent-33"}, nil}], ledger} = ChildLedger.start_ready(ledger)
     assert {:ok, %Record{status: :queued}} = ChildLedger.fetch(ledger, "agent-34")
   end
@@ -37,11 +40,13 @@ defmodule MingaAgent.Session.ChildLedgerTest do
     ledger = ChildLedger.bind_runner(ledger, "agent-1", pid)
     {_started, ledger} = ChildLedger.start_ready(ledger)
 
-    ledger = ChildLedger.settle(ledger, "agent-1", runner(), 1, :completed, "forged", @now)
+    assert :stale = ChildLedger.settle(ledger, "agent-1", runner(), 1, :completed, "forged", @now)
     assert {:ok, %Record{status: :running}} = ChildLedger.fetch(ledger, "agent-1")
 
-    ledger = ChildLedger.settle(ledger, "agent-1", pid, 1, :cancelled, "partial", @now)
-    ledger = ChildLedger.settle(ledger, "agent-1", pid, 1, :completed, "late", @now)
+    {:ok, _settled, ledger} =
+      ChildLedger.settle(ledger, "agent-1", pid, 1, :cancelled, "partial", @now)
+
+    assert :stale = ChildLedger.settle(ledger, "agent-1", pid, 1, :completed, "late", @now)
 
     assert {:ok, %Record{status: {:ended, :cancelled}, output: "partial", notice: :pending}} =
              ChildLedger.fetch(ledger, "agent-1")
@@ -60,7 +65,9 @@ defmodule MingaAgent.Session.ChildLedgerTest do
 
     assert {:error, :child_busy} = ChildLedger.follow_up(ledger, "agent-1", "more")
 
-    ledger = ChildLedger.settle(ledger, "agent-1", first, 1, :cancelled, "stopped", @now)
+    {:ok, _settled, ledger} =
+      ChildLedger.settle(ledger, "agent-1", first, 1, :cancelled, "stopped", @now)
+
     assert {:ok, followed} = ChildLedger.follow_up(ledger, "agent-1", "more")
 
     assert {[{%Record{id: "agent-1", runner: ^first}, "more"}], _} =
@@ -89,7 +96,9 @@ defmodule MingaAgent.Session.ChildLedgerTest do
       |> ChildLedger.bind_runner("agent-2", second)
 
     {_started, ledger} = ChildLedger.start_ready(ledger)
-    ledger = ChildLedger.settle(ledger, "agent-1", first, 1, :completed, "done", @now)
+
+    {:ok, _settled, ledger} =
+      ChildLedger.settle(ledger, "agent-1", first, 1, :completed, "done", @now)
 
     assert [%Record{id: "agent-1", notice: :pending, pending_notice_count: 1}] =
              ChildLedger.pending_notices(ledger)
@@ -141,7 +150,9 @@ defmodule MingaAgent.Session.ChildLedgerTest do
     ledger = ChildLedger.bind_runner(ledger, "agent-1", pid)
     {_started, ledger} = ChildLedger.start_ready(ledger)
     answer = Enum.map_join(1..6_000, "\n", &"line #{&1}")
-    ledger = ChildLedger.settle(ledger, "agent-1", pid, 1, :completed, answer, @now)
+
+    {:ok, _settled, ledger} =
+      ChildLedger.settle(ledger, "agent-1", pid, 1, :completed, answer, @now)
 
     [record] = ChildLedger.pending_notices(ledger)
     %{content: [%{text: text}], metadata: %{job_ids: ["agent-1"]}} = JobNotice.message([record])
@@ -181,7 +192,9 @@ defmodule MingaAgent.Session.ChildLedgerTest do
     {_started, running} = ChildLedger.start_ready(bound)
     assert ChildLedger.bind_runner(running, "agent-1", second) == running
 
-    ended = ChildLedger.settle(running, "agent-1", first, 1, :completed, "done", @now)
+    {:ok, _settled, ended} =
+      ChildLedger.settle(running, "agent-1", first, 1, :completed, "done", @now)
+
     assert ChildLedger.bind_runner(ended, "agent-1", second) == ended
   end
 
@@ -208,7 +221,10 @@ defmodule MingaAgent.Session.ChildLedgerTest do
     {_started, ledger} = ChildLedger.start_ready(ledger)
 
     {:ok, %Record{runner: pid1, run_seq: run1_seq}} = ChildLedger.fetch(ledger, "agent-1")
-    ledger = ChildLedger.settle(ledger, "agent-1", pid1, run1_seq, :completed, "done", @now)
+
+    {:ok, _settled, ledger} =
+      ChildLedger.settle(ledger, "agent-1", pid1, run1_seq, :completed, "done", @now)
+
     {:ok, ledger} = ChildLedger.follow_up(ledger, "agent-1", "again")
 
     # Starting the ready slot picks agent-33 (admitted before agent-1's follow_up) and keeps agent-1 queued.
@@ -238,19 +254,22 @@ defmodule MingaAgent.Session.ChildLedgerTest do
     {[{%Record{run_seq: seq1}, nil}], ledger} = ChildLedger.start_ready(ledger)
     assert seq1 == 1
 
-    ledger = ChildLedger.settle(ledger, "agent-1", pid, seq1, :completed, "run 1", @now)
+    {:ok, _settled, ledger} =
+      ChildLedger.settle(ledger, "agent-1", pid, seq1, :completed, "run 1", @now)
+
     {:ok, ledger} = ChildLedger.follow_up(ledger, "agent-1", "run 2 prompt")
     {[{%Record{run_seq: seq2}, "run 2 prompt"}], ledger} = ChildLedger.start_ready(ledger)
     assert seq2 > seq1
 
     # A stale report carrying seq1 from the same runner pid cannot resolve run 2.
-    unchanged = ChildLedger.settle(ledger, "agent-1", pid, seq1, :completed, "stale run 1", @now)
-    assert unchanged == ledger
+    assert :stale =
+             ChildLedger.settle(ledger, "agent-1", pid, seq1, :completed, "stale run 1", @now)
 
     assert {:ok, %Record{status: :running, output: "run 1"}} =
-             ChildLedger.fetch(unchanged, "agent-1")
+             ChildLedger.fetch(ledger, "agent-1")
 
-    settled = ChildLedger.settle(unchanged, "agent-1", pid, seq2, :completed, "run 2", @now)
+    {:ok, _record, settled} =
+      ChildLedger.settle(ledger, "agent-1", pid, seq2, :completed, "run 2", @now)
 
     assert {:ok,
             %Record{

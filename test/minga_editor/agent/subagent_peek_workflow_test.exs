@@ -12,7 +12,6 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
   alias MingaEditor.Agent.StatusEventWorkflow
   alias MingaEditor.Agent.SubagentPeekComposer, as: Composer
   alias MingaEditor.Agent.SubagentPeekWorkflow, as: Peek
-  alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Subagent
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.UIState
@@ -43,7 +42,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
 
     opened = Peek.open_latest(state, 2)
 
-    assert %Window{id: peek, content: {:subagent_peek, {2, {"parent", ^first}}}} =
+    assert %Window{id: peek, content: {:subagent_peek, {2, {"parent", ^first, _}}}} =
              Windows.active_struct(opened.workspace.windows)
 
     assert opened.workspace.windows.tree ==
@@ -58,16 +57,19 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     drafting = unfolded |> press(?i) |> press(?q) |> press(27)
     stepped = drafting |> press(?]) |> press(?])
 
-    assert %Window{id: ^peek, content: {:subagent_peek, {2, {"parent", ^second}}}} =
+    assert %Window{id: ^peek, content: {:subagent_peek, {2, {"parent", ^second, _}}}} =
              Windows.active_struct(stepped.workspace.windows)
 
     assert {"", {0, 0}, false, nil} =
-             Composer.presentation(stepped.agent_connection.peek_composer, {"parent", second})
+             Composer.presentation(
+               stepped.agent_connection.peek_composer,
+               identity(state, second)
+             )
 
     back = stepped |> press(?[) |> press(?[)
 
     assert {"q", {0, 1}, false, nil} =
-             Composer.presentation(back.agent_connection.peek_composer, {"parent", first})
+             Composer.presentation(back.agent_connection.peek_composer, identity(state, first))
 
     assert Peek.step(stepped, :next).workspace.windows == stepped.workspace.windows
     assert Peek.step(stepped, :previous).workspace.windows.active == peek
@@ -114,12 +116,12 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     opened =
       MingaEditor.Input.AgentPanel.with_prompt_buffer(state, &Peek.open_from_current/1)
 
-    assert %Window{content: {:subagent_peek, {2, {"parent", "batch:first"}}}} =
+    assert %Window{content: {:subagent_peek, {2, {"parent", "batch:first", _}}}} =
              Windows.active_struct(opened.workspace.windows)
 
     stepped = opened |> press(?]) |> press(?])
 
-    assert %Window{content: {:subagent_peek, {2, {"parent", "batch:second"}}}} =
+    assert %Window{content: {:subagent_peek, {2, {"parent", "batch:second", _}}}} =
              Windows.active_struct(stepped.workspace.windows)
 
     assert press(stepped, ?q).workspace.windows.active == 2
@@ -149,10 +151,11 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
       |> Router.route_key(?g, 0)
 
     assert UIState.pending_prefix(state.workspace.agent_ui)
-    token = Subagent.action_token({"parent", key})
+    identity = identity(state, key)
+    token = Subagent.action_token(identity)
     child = Peek.click(state, :started, parent, "", token, {0, 0})
 
-    assert %Window{content: {:subagent_peek, {^parent, {"parent", ^key}}}} =
+    assert %Window{content: {:subagent_peek, {^parent, ^identity}}} =
              Windows.active_struct(child.workspace.windows)
 
     child =
@@ -185,13 +188,13 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
       Peek.click(alpha_open, :started, alpha_open.workspace.windows.active, "", token, {0, 0})
 
     assert {"child draft", _, false, _} =
-             Composer.presentation(child.agent_connection.peek_composer, {"parent", key})
+             Composer.presentation(child.agent_connection.peek_composer, identity)
   end
 
   test "a stale Started Return goes to the parent composer that took focus" do
     key = "batch:first"
-    token = Subagent.action_token({"parent", key})
     parent = with_conversation([key])
+    token = Subagent.action_token(identity(parent, key))
 
     ui =
       parent.workspace.agent_ui
@@ -208,11 +211,11 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
   end
 
   test "committed Unicode reaches only the exact child that still owns the composer" do
-    first = {"parent", "batch:first"}
-    second = {"parent", "batch:second"}
+    state = with_conversation(["batch:first", "batch:second"])
+    first = identity(state, "batch:first")
+    second = identity(state, "batch:second")
     token = Subagent.action_token(first)
     other_token = Subagent.action_token(second)
-    state = with_conversation([elem(first, 1), elem(second, 1)])
     opened = Peek.click(state, :started, 2, "", token, {0, 0})
     window = opened.workspace.windows.active
     editing = Peek.click(opened, :compose, window, token, "", {0, 0})
@@ -266,7 +269,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
 
     opened = Peek.open_from_current(state)
     pane = opened.workspace.windows.active
-    identity = {"parent", key}
+    identity = identity(state, key)
     editing = Composer.focus(opened, {pane, identity})
     typed = MingaEditor.Input.Router.route_key(editing, ?\s, 0)
 
@@ -296,13 +299,14 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     key = "batch:selected"
     state = with_conversation([key])
 
-    assert Peek.open(state, 2, {"other-parent", key}) == state
-    assert Peek.open(state, 1, {"parent", key}) == state
-    assert Peek.open(state, 2, {"parent", "other:selected"}) == state
+    {_, _, child} = identity = identity(state, key)
+    assert Peek.open(state, 2, {"other-parent", key, child}) == state
+    assert Peek.open(state, 1, identity) == state
+    assert Peek.open(state, 2, {"parent", "other:selected", child}) == state
 
-    assert %Window{content: {:subagent_peek, {2, {"parent", ^key}}}} =
+    assert %Window{content: {:subagent_peek, {2, ^identity}}} =
              state
-             |> Peek.open(2, {"parent", key})
+             |> Peek.open(2, identity)
              |> then(&Windows.active_struct(&1.workspace.windows))
   end
 
@@ -329,7 +333,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     assert Composer.focused(replaced) == nil
 
     assert Peek.open_latest(replaced, 2) == replaced
-    assert Peek.open(replaced, 2, {"new-record", key}) == replaced
+    assert Peek.open(replaced, 2, identity(opened, key)) == replaced
 
     next_key = "new-batch:next"
 
@@ -347,7 +351,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
 
     refute peek in WindowTree.leaves(next.workspace.windows.tree)
 
-    assert %Window{content: {:subagent_peek, {2, {"new-record", ^next_key}}}} =
+    assert %Window{content: {:subagent_peek, {2, {"new-record", ^next_key, _}}}} =
              Windows.active_struct(next.workspace.windows)
   end
 
@@ -360,7 +364,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     away = Peek.resume_in_workspace(%{opened | workspace: parent.workspace})
     assert away.agent_connection.peek_session == nil
     restored = Peek.resume_in_workspace(%{away | workspace: opened.workspace})
-    assert restored.agent_connection.peek_session.identity == {"parent", key}
+    assert restored.agent_connection.peek_session.identity == identity(parent, key)
     assert restored.workspace.windows.active == peek
 
     ui = UIState.restore_chat(restored.workspace.agent_ui, :unavailable)
@@ -375,7 +379,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     key = "batch:selected"
     state = with_conversation([key])
 
-    %Subagent{pid: child} = Tasks.subagent(state.agent_connection.tasks, {"parent", key})
+    {_, _, child} = identity = identity(state, key)
 
     state =
       [{:status_changed, :thinking}, {:status_changed, :idle}]
@@ -386,7 +390,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
         2
       )
 
-    opened = Peek.open(state, 2, {"parent", key})
+    opened = Peek.open(state, 2, identity)
     ctx = opened |> Input.from_editor_state() |> Layout.put() |> Context.from_input()
     model = SubagentPeekBuilder.build(ctx)
 
@@ -407,9 +411,9 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
   test "a delayed sibling click cannot retarget a peek that no longer shows its source" do
     first = "batch:first"
     second = "batch:second"
-    first_token = Subagent.action_token({"parent", first})
-    second_token = Subagent.action_token({"parent", second})
     state = with_conversation([first, second])
+    first_token = Subagent.action_token(identity(state, first))
+    second_token = Subagent.action_token(identity(state, second))
     opcode = Opcodes.gui_action_subagent_peek_action()
     payload = <<0, 2::16, 0::16, byte_size(first_token)::16, first_token::binary, 0::64>>
 
@@ -420,7 +424,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     peek = opened.workspace.windows.active
     stepped = Peek.click(opened, :sibling, peek, first_token, second_token, {0, 0})
 
-    assert %Window{content: {:subagent_peek, {2, {"parent", ^second}}}} =
+    assert %Window{content: {:subagent_peek, {2, {"parent", ^second, _}}}} =
              Windows.active_struct(stepped.workspace.windows)
 
     assert Peek.click(stepped, :brief, peek, first_token, "", {0, 0}) == stepped
@@ -482,12 +486,12 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
   end
 
   test "a stale sibling submit cannot address the selected child or parent" do
-    first = {"parent", "batch:first"}
-    second = {"parent", "batch:second"}
+    state = with_conversation(["batch:first", "batch:second"])
+    first = identity(state, "batch:first")
+    {_, _, child} = second = identity(state, "batch:second")
     first_token = Subagent.action_token(first)
     second_token = Subagent.action_token(second)
     prompt = start_supervised!({Minga.Buffer, content: "parent draft"})
-    state = with_conversation([elem(first, 1), elem(second, 1)])
 
     state =
       Workflow.install_agent_ui(
@@ -510,7 +514,10 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
 
     assert Peek.click(editing, :submit, window, first_token, "", {0, 0}) == editing
     submitted = press(editing, 13)
-    assert_receive {:"$gen_call", parent, {:message_child, "batch:second", "second message"}}
+
+    assert_receive {:"$gen_call", parent,
+                    {:message_child_at, {"batch:second", ^child}, "second message"}}
+
     GenServer.reply(parent, :ok)
     assert_receive {:subagent_peek_sent, ^second, receipt, :ok}
     sent = Composer.sent(submitted, second, receipt, :ok)
@@ -522,7 +529,58 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
              Composer.presentation(sent.agent_connection.peek_composer, first)
 
     assert Minga.Buffer.content(prompt) == "parent draft"
-    refute_received {:"$gen_call", _, {:message_child, "batch:first", _}}
+    refute_received {:"$gen_call", _, {:message_child_at, {"batch:first", _}, _}}
+  end
+
+  test "a saved draft still names its original child after the visible ID is reused" do
+    parent = self()
+    state = Peek.open_latest(with_conversation(["batch:child"]), 2)
+    {_, _, old_child} = identity = identity(state, "batch:child")
+    old_token = Subagent.action_token(identity)
+    window = state.workspace.windows.active
+    editing = state |> press(?i) |> Composer.edit({window, identity}, {:insert, "old draft"})
+    current_child = spawn_link(fn -> receive do: (:stop -> :ok) end)
+
+    replacement =
+      Handle.new(
+        session_id: "session-batch:child",
+        pid: current_child,
+        parent_pid: parent,
+        task: "replacement",
+        call: call("batch"),
+        child_id: "batch:child"
+      )
+
+    editing =
+      editing |> State.forget_agent_task(old_child) |> TaskWorkflow.follow_subagent(replacement)
+
+    new_identity = {"parent", "batch:child", current_child}
+    new_token = Subagent.action_token(new_identity)
+
+    assert Peek.click(editing, :started, 2, "", old_token, {0, 0}) == editing
+    assert Peek.click(editing, :submit, window, old_token, "", {0, 0}) == editing
+
+    reopened = Peek.click(editing, :started, 2, "", new_token, {0, 0})
+
+    assert %{identity: ^new_identity, link: {:live, ^current_child}} =
+             reopened.agent_connection.peek_session
+
+    assert {"", _, false, nil} =
+             Composer.presentation(reopened.agent_connection.peek_composer, new_identity)
+
+    submitted = Composer.submit(editing, {window, identity})
+
+    assert_receive {:"$gen_call", from,
+                    {:message_child_at, {"batch:child", ^old_child}, "old draft"}}
+
+    GenServer.reply(from, {:error, :stale_child})
+    assert_receive {:subagent_peek_sent, ^identity, receipt, {:error, :stale_child}}
+
+    updated = Composer.sent(submitted, identity, receipt, {:error, :stale_child})
+
+    assert {"old draft", _, false,
+            "That subagent belonged to a previous conversation. Draft kept."} =
+             Composer.presentation(updated.agent_connection.peek_composer, identity)
   end
 
   test "SubagentPeekBuilder shows host attribution in elapsed only for remote and mixed-host subagents" do
@@ -558,7 +616,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     # Local sibling (batch:local opened latest) shows "· local" because tree is mixed
     assert model.pane.elapsed =~ "· local"
 
-    state_remote = Peek.open(state, 2, {"parent", "batch:remote"})
+    state_remote = Peek.open(state, 2, identity(state, "batch:remote"))
 
     ctx_remote =
       state_remote |> Input.from_editor_state() |> Layout.put() |> Context.from_input()
@@ -645,6 +703,13 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
         )
 
       TaskWorkflow.follow_subagent(acc, handle)
+    end)
+  end
+
+  defp identity(state, child) do
+    Enum.find_value(state.agent_connection.tasks.entries, fn
+      {pid, %{spawn: %{child_id: ^child, parent_task: task}}} -> {task, child, pid}
+      _entry -> nil
     end)
   end
 

@@ -222,9 +222,9 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   def inspect_target(%Tasks{} = tasks, row_id) when is_binary(row_id) do
     case Enum.find(Tasks.tree(tasks), &(row_id(&1) == row_id)) do
       # The child names the parent record it was started in, so an older record's child never resolves to a newer one's.
-      %{item: %Entry{spawn: %{child_id: child, parent_task: task}}, parent: parent}
+      %{item: %Entry{pid: pid, spawn: %{child_id: child, parent_task: task}}, parent: parent}
       when is_binary(child) and is_binary(task) ->
-        {parent, {task, child}}
+        {parent, {task, child, pid}}
 
       %{item: %Entry{} = entry} ->
         entry

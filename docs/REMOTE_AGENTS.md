@@ -33,7 +33,7 @@ Following ADR-0003, remote upgrades replace the BEAM VM generation via side-by-s
 
 1. `minga remote upgrade <host>` stages the new release into `~/.local/share/minga/server/<version>`, verifies its SHA256 digest, flips the `current` symlink, and prunes older releases (retaining `current` and one previous version for rollback).
 2. The client calls `MingaAgent.RemoteAPI.drain/1` on the running daemon. The daemon refuses new sessions and new prompts (`{:error, :draining}`), waits for active turns to finish and persist their durable boundary (or pauses active multi-round turns at the next tool-round checkpoint when `--now` is passed), flushes the event log, and calls `System.stop(0)`.
-3. Once the old VM exits, `minga remote upgrade` restarts the systemd or launchd service so the new generation boots from `current`.
+3. A lost Erlang connection is not proof that the old VM stopped. The client checks over SSH that the daemon that accepted the drain is gone, or that the service is inactive if an older daemon did not report its identity. It then starts the service without forcing a restart and checks that the replacement runs the staged version. If the client cannot confirm the service is safe to start, it reports the failure and leaves the release staged.
 
 When a local editor connects to a remote node whose `MingaAgent.RemoteAPI.remote_api_version/0` does not match, `Minga.Distribution.ConnectionManager` disconnects and marks the server `:upgrade_required` instead of failing with runtime RPC errors. Long-lived headless daemons also run periodic retention cleanup for expired sessions, artifacts, and old server release directories.
 

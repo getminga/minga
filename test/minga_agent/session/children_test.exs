@@ -17,26 +17,28 @@ defmodule MingaAgent.Session.ChildrenTest do
     ledger = ChildLedger.bind_runner(ledger, "agent-1", self())
     {_started, ledger} = ChildLedger.start_ready(ledger)
     ledger = ChildLedger.attach(ledger, "agent-1", self(), "session-1", "model")
-    %{children | ledger: ledger}
+    %{children | ledger: ledger, capabilities: %{self() => {make_ref(), make_ref()}}}
   end
 
   test "a message for a working child steers its current request" do
-    assert {:ok, _children} =
-             Children.message(running_child("work"), "agent-1", "also check x", @now)
-
-    assert_received {:"$gen_cast", {:steer, "also check x"}}
+    children = running_child("work")
+    {_owner, current_run} = Map.fetch!(children.capabilities, self())
+    assert {:ok, _children} = Children.message(children, "agent-1", "also check x", @now)
+    assert_received {:"$gen_cast", {^current_run, {:steer, "also check x"}}}
   end
 
   test "a message that reached the runner after its request settled becomes a counted follow-up" do
     children = running_child("work")
     runner = self()
 
-    children =
+    {:settled, _record, children} =
       Children.event(children, "agent-1", runner, {:settled, :completed, "first answer", 1}, @now)
 
-    children = Children.event(children, "agent-1", runner, {:steer_missed, "also check x"}, @now)
+    {:ok, children} =
+      Children.event(children, "agent-1", runner, {:steer_missed, "also check x"}, @now)
 
-    assert_received {:"$gen_cast", {:follow_up, "also check x", rep_seq}}
+    {owner, current_run} = Map.fetch!(children.capabilities, runner)
+    assert_received {:"$gen_cast", {:follow_up, ^owner, ^current_run, "also check x", rep_seq}}
     assert rep_seq > 1
 
     assert {:ok, %Record{status: :running, run_seq: ^rep_seq}} =
@@ -45,12 +47,16 @@ defmodule MingaAgent.Session.ChildrenTest do
     assert ChildLedger.running_count(children.ledger) == 1
 
     # Stale settled event from run 1 cannot settle run 2.
-    children =
-      Children.event(children, "agent-1", runner, {:settled, :completed, "stale run 1", 1}, @now)
+    assert :stale =
+             Children.event(
+               children,
+               "agent-1",
+               runner,
+               {:settled, :completed, "stale run 1", 1},
+               @now
+             )
 
-    assert {:ok, %Record{status: :running}} = Children.fetch(children, "agent-1")
-
-    children =
+    {:settled, _record, children} =
       Children.event(
         children,
         "agent-1",
@@ -64,18 +70,18 @@ defmodule MingaAgent.Session.ChildrenTest do
   end
 
   test "a message a still-running child refused is dropped, not sent back to its runner" do
-    children =
-      Children.event(running_child("work"), "agent-1", self(), {:steer_missed, "x"}, @now)
+    assert :stale =
+             Children.event(running_child("work"), "agent-1", self(), {:steer_missed, "x"}, @now)
 
     refute_received {:"$gen_cast", _request}
-    assert {:ok, %Record{status: :running}} = Children.fetch(children, "agent-1")
   end
 
   test "admission past the retained limit evicts an ended, delivered child and ends its session" do
     runners = start_supervised!(DynamicSupervisor)
     children = %{running_child("old") | supervisor: runners}
+    {owner, _run} = Map.fetch!(children.capabilities, self())
 
-    children =
+    {:settled, _record, children} =
       Children.event(children, "agent-1", self(), {:settled, :completed, "done", 1}, @now)
 
     children = Children.mark_delivered(children, ["agent-1"])
@@ -90,7 +96,7 @@ defmodule MingaAgent.Session.ChildrenTest do
     assert {:ok, [%Record{id: "agent-129"}], children} =
              Children.spawn(children, "", [%{agent: :scout, task: "new"}], @now)
 
-    assert_received {:"$gen_cast", :shut_down}
+    assert_received {:"$gen_cast", {:shut_down, ^owner}}
     assert {:error, :child_not_found} = Children.fetch(children, "agent-1")
   end
 
@@ -100,9 +106,14 @@ defmodule MingaAgent.Session.ChildrenTest do
   defp owe_result(entry), do: entry
 
   test "await from an exited caller does not consume pending notices" do
-    children =
-      running_child("work")
-      |> Children.event("agent-1", self(), {:settled, :completed, "done", 1}, @now)
+    {:settled, _record, children} =
+      Children.event(
+        running_child("work"),
+        "agent-1",
+        self(),
+        {:settled, :completed, "done", 1},
+        @now
+      )
 
     {dead_pid, ref} = spawn_monitor(fn -> :ok end)
     assert_receive {:DOWN, ^ref, :process, ^dead_pid, :normal}
@@ -115,9 +126,14 @@ defmodule MingaAgent.Session.ChildrenTest do
   end
 
   test "await preserves pending notices until explicit notice delivery" do
-    children =
-      running_child("work")
-      |> Children.event("agent-1", self(), {:settled, :completed, "done", 1}, @now)
+    {:settled, _record, children} =
+      Children.event(
+        running_child("work"),
+        "agent-1",
+        self(),
+        {:settled, :completed, "done", 1},
+        @now
+      )
 
     assert {:reply, {:ok, %{records: [%Record{id: "agent-1"}], timed_out?: false}}, still_pending} =
              Children.await(children, {self(), make_ref()}, ["agent-1"], 1_000)
@@ -131,6 +147,7 @@ defmodule MingaAgent.Session.ChildrenTest do
 
   test "stopping a queued follow-up shuts down its open runner and clears runner" do
     children = running_child("first")
+    {owner, _run} = Map.fetch!(children.capabilities, self())
 
     # Fill remaining running slots plus one queued waiter so agent-33 takes slot 32 when agent-1 settles.
     extra =
@@ -147,7 +164,7 @@ defmodule MingaAgent.Session.ChildrenTest do
     {_started, ledger} = ChildLedger.start_ready(ledger)
     children = %{children | ledger: ledger}
 
-    children =
+    {:settled, _record, children} =
       Children.event(children, "agent-1", self(), {:settled, :completed, "first", 1}, @now)
 
     assert {:ok, queued} = Children.message(children, "agent-1", "follow-up", @now)
@@ -155,7 +172,7 @@ defmodule MingaAgent.Session.ChildrenTest do
     assert pid == self()
 
     assert {:ok, stopped} = Children.stop(queued, "agent-1", @now)
-    assert_received {:"$gen_cast", :shut_down}
+    assert_received {:"$gen_cast", {:shut_down, ^owner}}
 
     assert {:ok, %Record{status: {:ended, :cancelled}, runner: nil}} =
              Children.fetch(stopped, "agent-1")
