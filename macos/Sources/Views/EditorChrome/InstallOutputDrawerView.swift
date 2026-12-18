@@ -12,6 +12,8 @@ public struct InstallOutputDrawerView: View {
         case select(offer: UInt64, line: UInt32)
     }
 
+    private typealias Drawer = InstallOutputDrawerState.Presentation
+
     private let state: InstallOutputDrawerState
     private let sendAction: ViewActionHandler<Action>?
     private let availableHeight: CGFloat
@@ -25,7 +27,10 @@ public struct InstallOutputDrawerView: View {
     }
 
     public var body: some View {
-        let drawer = state.drawer
+        if let drawer = state.presentation { drawerBody(drawer) }
+    }
+
+    private func drawerBody(_ drawer: Drawer) -> some View {
         VStack(spacing: 0) {
             Rectangle()
                 .fill(drawer.focused ? theme.accent : theme.chromeSecondaryFg.opacity(0.45))
@@ -34,18 +39,20 @@ public struct InstallOutputDrawerView: View {
             Rectangle()
                 .fill(theme.chromeSecondaryFg.opacity(0.2))
                 .frame(height: Spacing.pixel)
+            // Lines are read from the committed snapshot; only the lines the lazy stack draws read their text.
+            let lines = state.lines
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: ListDrawerMetrics.monoRowSpacing) {
-                        ForEach(state.lines) { line in
-                            outputLine(line, drawer: drawer).id(line.id)
+                        ForEach(lines.refs) { ref in
+                            outputLine(lines[ref.index], drawer: drawer).id(ref.id)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, Spacing.sm)
                 }
-                .onAppear { reveal(RevealKey(drawer, newest: state.lines.last?.id), drawer, proxy) }
-                .onChange(of: RevealKey(drawer, newest: state.lines.last?.id)) { _, key in reveal(key, drawer, proxy) }
+                .onAppear { reveal(RevealKey(drawer, newest: lines.lastID), drawer, proxy) }
+                .onChange(of: RevealKey(drawer, newest: lines.lastID)) { _, key in reveal(key, drawer, proxy) }
             }
             Rectangle()
                 .fill(theme.chromeSecondaryFg.opacity(0.2))
@@ -66,13 +73,13 @@ public struct InstallOutputDrawerView: View {
         let offer: UInt64
         let target: UInt32
 
-        init(_ drawer: Wire.InstallOutputDrawer, newest: UInt32?) {
+        init(_ drawer: Drawer, newest: UInt32?) {
             offer = drawer.offer
             target = drawer.follow ? (newest ?? 0) : drawer.selectedID
         }
     }
 
-    private func reveal(_ key: RevealKey, _ drawer: Wire.InstallOutputDrawer, _ proxy: ScrollViewProxy) {
+    private func reveal(_ key: RevealKey, _ drawer: Drawer, _ proxy: ScrollViewProxy) {
         guard key.target != 0 else { return }
         proxy.scrollTo(key.target, anchor: drawer.follow ? .bottom : .center)
     }
@@ -83,7 +90,7 @@ public struct InstallOutputDrawerView: View {
         let spine: SpineState
         let running: Bool
 
-        init(_ stage: Wire.InstallOutputDrawer.Stage) {
+        init(_ stage: Drawer.Stage) {
             switch stage {
             case .waiting: spine = .waiting; running = false
             case .resolving, .downloading, .compiling: spine = .working; running = true
@@ -93,7 +100,7 @@ public struct InstallOutputDrawerView: View {
         }
     }
 
-    private func header(_ drawer: Wire.InstallOutputDrawer) -> some View {
+    private func header(_ drawer: Drawer) -> some View {
         HStack(spacing: ListDrawerMetrics.headerGap) {
             Text(drawer.name)
                 .font(Typography.font(.emphasis, weight: .semibold))
@@ -117,7 +124,7 @@ public struct InstallOutputDrawerView: View {
         .listDrawerHeader(surfaceFg: theme.editorFg)
     }
 
-    private func footer(_ drawer: Wire.InstallOutputDrawer) -> some View {
+    private func footer(_ drawer: Drawer) -> some View {
         HStack(spacing: ListDrawerMetrics.headerGap) {
             Text(drawer.caption)
                 .font(Typography.font(.body))
@@ -149,14 +156,14 @@ public struct InstallOutputDrawerView: View {
         .anatomyPart("drawer.hints")
     }
 
-    private func hintAction(_ action: Wire.InstallOutputDrawer.Hint.Action, offer: UInt64) -> Action {
+    private func hintAction(_ action: Drawer.Hint.Action, offer: UInt64) -> Action {
         switch action {
         case .retry: .retry(offer: offer)
         case .close: .close(offer: offer)
         }
     }
 
-    private func outputLine(_ line: Wire.InstallOutputLine, drawer: Wire.InstallOutputDrawer) -> some View {
+    private func outputLine(_ line: InstallOutputDrawerState.Line, drawer: Drawer) -> some View {
         let failing = line.id == drawer.markedID
         let cursor = drawer.focused && line.id == drawer.selectedID && !failing
         let failed = theme.stateColor(.failed)

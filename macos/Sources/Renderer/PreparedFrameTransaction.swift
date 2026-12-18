@@ -27,9 +27,6 @@ package extension GUIFrameImpact {
         case .protocolError:
             return .windowOverlay
 
-        case .guiInstallOutputDrawer:
-            return .shell
-
         case .beginFrame, .commitFrame, .presentationOperation, .setTitle, .setWindowBg,
              .clipboardWrite:
             return []
@@ -135,7 +132,6 @@ package enum PreparedFrameRejection: Error, Sendable, Equatable {
 package struct PreparedFrameOperationCounts: Sendable, Equatable {
     package let theme: Int
     package let windows: Int
-    package let chrome: Int
     package let overlays: Int
     package let resources: Int
     package let focus: Int
@@ -144,7 +140,6 @@ package struct PreparedFrameOperationCounts: Sendable, Equatable {
     package init(
         theme: Int,
         windows: Int,
-        chrome: Int,
         overlays: Int,
         resources: Int,
         focus: Int,
@@ -152,24 +147,18 @@ package struct PreparedFrameOperationCounts: Sendable, Equatable {
     ) {
         self.theme = theme
         self.windows = windows
-        self.chrome = chrome
         self.overlays = overlays
         self.resources = resources
         self.focus = focus
         self.metadata = metadata
     }
 
-    package var total: Int { theme + windows + chrome + overlays + resources + focus + metadata }
+    package var total: Int { theme + windows + overlays + resources + focus + metadata }
 }
 
 /// The theme the shared Rust core committed with a frame, joined to the frame's transaction once the core applied it.
 struct PreparedThemeUpdate: Sendable {
     let slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)]
-}
-
-/// The install output drawer updates a frame staged. Every other chrome surface is the shared Rust core's, which Swift reads from its chrome and conversation snapshots at publication.
-struct PreparedChromeUpdates {
-    let commands: [RenderCommand]
 }
 
 struct PreparedOverlayUpdates: Sendable { let commands: [RenderCommand] }
@@ -186,7 +175,6 @@ struct PreparedFrameTransaction {
     /// Final consumer impact, including effects introduced while freezing the transaction.
     let impact: GUIFrameImpact
     let theme: PreparedThemeUpdate?
-    let chrome: PreparedChromeUpdates?
     let overlays: PreparedOverlayUpdates?
     let resources: PreparedResourceUpdates?
     let focus: PreparedFocusUpdates?
@@ -202,7 +190,7 @@ struct PreparedFrameTransaction {
         guard let editorSnapshot, chrome != nil else { return self }
         return PreparedFrameTransaction(
             frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation, impact: impact,
-            theme: theme, chrome: self.chrome, overlays: overlays, resources: resources, focus: focus,
+            theme: theme, overlays: overlays, resources: resources, focus: focus,
             metadata: metadata, editorSnapshot: editorSnapshot.withChrome(chrome, review: review),
             residentProjectionWindowIds: residentProjectionWindowIds, operationCounts: operationCounts
         )
@@ -212,11 +200,11 @@ struct PreparedFrameTransaction {
     func withTheme(_ slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)]) -> PreparedFrameTransaction {
         PreparedFrameTransaction(
             frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation, impact: impact.union(.all),
-            theme: PreparedThemeUpdate(slots: slots), chrome: chrome, overlays: overlays, resources: resources, focus: focus,
+            theme: PreparedThemeUpdate(slots: slots), overlays: overlays, resources: resources, focus: focus,
             metadata: metadata, editorSnapshot: editorSnapshot,
             residentProjectionWindowIds: residentProjectionWindowIds,
             operationCounts: PreparedFrameOperationCounts(
-                theme: 1, windows: operationCounts.windows, chrome: operationCounts.chrome, overlays: operationCounts.overlays,
+                theme: 1, windows: operationCounts.windows, overlays: operationCounts.overlays,
                 resources: operationCounts.resources, focus: operationCounts.focus, metadata: operationCounts.metadata
             )
         )
@@ -227,7 +215,7 @@ struct PreparedFrameTransaction {
         guard let editorSnapshot else { return self }
         return PreparedFrameTransaction(
             frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation, impact: impact,
-            theme: theme, chrome: chrome, overlays: overlays, resources: resources, focus: focus,
+            theme: theme, overlays: overlays, resources: resources, focus: focus,
             metadata: metadata, editorSnapshot: editorSnapshot.withDefaultBackground(rgb),
             residentProjectionWindowIds: residentProjectionWindowIds, operationCounts: operationCounts
         )
@@ -247,12 +235,10 @@ private enum PreparedCoalescingKey: Hashable {
     case command(Int)
     case window(kind: PreparedWindowCommandKind, id: UInt16)
     case font(UInt8)
-    case appended(Int)
 }
 
 private enum PreparedDomain {
     case window
-    case chrome
     case overlay
     case resource
     case focus
@@ -263,7 +249,6 @@ private struct PreparedDomainBuffer {
     private var order: [PreparedCoalescingKey] = []
     private var commandsByKey: [PreparedCoalescingKey: RenderCommand] = [:]
     private var weightsByKey: [PreparedCoalescingKey: FrameResourceWeight] = [:]
-    private var nextAppendKey = 0
 
     var isEmpty: Bool { order.isEmpty }
     var commands: [RenderCommand] { order.compactMap { commandsByKey[$0] } }
@@ -279,14 +264,6 @@ private struct PreparedDomainBuffer {
         if commandsByKey[key] == nil { order.append(key) }
         commandsByKey[key] = command
         weightsByKey[key] = weight
-    }
-
-    mutating func append(_ command: RenderCommand, weight: FrameResourceWeight) {
-        let key = PreparedCoalescingKey.appended(nextAppendKey)
-        order.append(key)
-        commandsByKey[key] = command
-        weightsByKey[key] = weight
-        nextAppendKey += 1
     }
 }
 
@@ -314,7 +291,6 @@ struct PreparedFrameTransactionBuilder {
     private var referencedWindowIds: Set<UInt16> = []
     private var touchedWindowIds: Set<UInt16> = []
     private var windowCommands = PreparedDomainBuffer()
-    private var chromeCommands = PreparedDomainBuffer()
     private var overlayCommands = PreparedDomainBuffer()
     private var resourceCommands = PreparedDomainBuffer()
     private var focusCommands = PreparedDomainBuffer()
@@ -326,8 +302,6 @@ struct PreparedFrameTransactionBuilder {
     private let committedMetadata: EditorSnapshotMetadata
     private var stagingWeight = FrameResourceWeight()
     private var rejection: PreparedFrameRejection?
-    /// The Show output lines the frontend will hold once the commands staged so far apply.
-    private var workingInstallOutput: InstallOutputCursor
     private let stagingLimit: FrameResourceWeight
     private let residentLimit: FrameResourceWeight
 
@@ -341,7 +315,6 @@ struct PreparedFrameTransactionBuilder {
         committedIndentGuides: [UInt16: IndentGuideData],
         committedMetadata: EditorSnapshotMetadata = .empty,
         registeredFontIds: Set<UInt8>,
-        committedInstallOutput: InstallOutputCursor = .hidden,
         stagingLimit: FrameResourceWeight = FrameResourcePolicy.default.staging.weight,
         residentLimit: FrameResourceWeight = FrameResourcePolicy.default.resident.weightPerWindow
     ) {
@@ -362,7 +335,6 @@ struct PreparedFrameTransactionBuilder {
         self.committedMetadata = committedMetadata
         self.registeredFontIds = registeredFontIds
         self.registeredFontIds.insert(0)
-        self.workingInstallOutput = committedInstallOutput
         self.stagingLimit = stagingLimit
         self.residentLimit = residentLimit
 
@@ -520,15 +492,6 @@ struct PreparedFrameTransactionBuilder {
                 weight: resourceWeight, domain: .metadata
             )
 
-        case .guiInstallOutputDrawer(let drawer):
-            // An append for another offer, or one that does not continue the held lines, is malformed (0xBA).
-            guard let next = workingInstallOutput.applying(drawer) else {
-                rejection = .decodeFailure(frameSeq: frameSeq)
-                return
-            }
-            workingInstallOutput = next
-            stageAppending(command, weight: resourceWeight, domain: .chrome)
-
         case .beginFrame, .commitFrame, .presentationOperation, .resetProbe, .applicationQuitResponse,
              .agentDesktopNotification, .guiRequest, .guiFileLocationAction, .guiDropResult:
             break
@@ -599,14 +562,12 @@ struct PreparedFrameTransactionBuilder {
             editorSnapshot = nil
         }
 
-        let hasChrome = !chromeCommands.isEmpty
         let transaction = PreparedFrameTransaction(
             frameSeq: frameSeq,
             baseFrameSeq: baseFrameSeq,
             generation: generation,
             impact: finalImpact,
             theme: nil,
-            chrome: hasChrome ? PreparedChromeUpdates(commands: chromeCommands.commands) : nil,
             overlays: overlayCommands.isEmpty ? nil : PreparedOverlayUpdates(commands: overlayCommands.commands),
             resources: resourceCommands.isEmpty ? nil : PreparedResourceUpdates(commands: resourceCommands.commands),
             focus: focusCommands.isEmpty ? nil : PreparedFocusUpdates(commands: focusCommands.commands),
@@ -618,7 +579,6 @@ struct PreparedFrameTransactionBuilder {
             operationCounts: PreparedFrameOperationCounts(
                 theme: 0,
                 windows: windowsChanged ? 1 : 0,
-                chrome: hasChrome ? 1 : 0,
                 overlays: overlayCommands.isEmpty ? 0 : 1,
                 resources: resourceCommands.isEmpty ? 0 : 1,
                 focus: focusCommands.isEmpty ? 0 : 1,
@@ -830,23 +790,11 @@ struct PreparedFrameTransactionBuilder {
         replaceDomainCommand(command, key: key, weight: weight, domain: domain)
     }
 
-    private mutating func stageAppending(
-        _ command: RenderCommand, weight: FrameResourceWeight, domain: PreparedDomain
-    ) {
-        guard replaceStagingWeight(removing: FrameResourceWeight(), adding: weight) else { return }
-        switch domain {
-        case .chrome: chromeCommands.append(command, weight: weight)
-        case .window, .overlay, .resource, .focus, .metadata:
-            rejection = .resourcePolicy
-        }
-    }
-
     private func domainWeight(
         _ domain: PreparedDomain, key: PreparedCoalescingKey
     ) -> FrameResourceWeight {
         switch domain {
         case .window: windowCommands.weight(for: key)
-        case .chrome: chromeCommands.weight(for: key)
         case .overlay: overlayCommands.weight(for: key)
         case .resource: resourceCommands.weight(for: key)
         case .focus: focusCommands.weight(for: key)
@@ -860,7 +808,6 @@ struct PreparedFrameTransactionBuilder {
     ) {
         switch domain {
         case .window: windowCommands.replace(command, key: key, weight: weight)
-        case .chrome: chromeCommands.replace(command, key: key, weight: weight)
         case .overlay: overlayCommands.replace(command, key: key, weight: weight)
         case .resource: resourceCommands.replace(command, key: key, weight: weight)
         case .focus: focusCommands.replace(command, key: key, weight: weight)
@@ -977,7 +924,6 @@ private extension RenderCommand {
         case .guiTextPresentation: 62
         case .agentDesktopNotification: 66
         case .guiFileLocationAction: 73
-        case .guiInstallOutputDrawer: 80
         case .guiDropResult: 78
         case .resetProbe: 79
         }

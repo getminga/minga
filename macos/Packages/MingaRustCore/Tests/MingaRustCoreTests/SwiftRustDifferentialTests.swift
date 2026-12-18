@@ -584,8 +584,6 @@ struct SwiftRustDifferentialTests {
                     nextCursorAnim = enabled
                 case .guiLineSpacing(let spacing):
                     nextLineSpacing = UInt16((spacing * 100.0).rounded())
-                case .guiInstallOutputDrawer(let drawer):
-                    setSurface(&nextMask, .installOutputDrawer, open: drawer.offer != 0)
                 default:
                     break
                 }
@@ -868,6 +866,7 @@ struct SwiftRustDifferentialTests {
             (.diagnosticsDrawer, (chromeSnapshot.diagnosticsDrawer?.offer ?? 0) != 0),
             (.quickfixDrawer, (chromeSnapshot.quickfixDrawer?.offer ?? 0) != 0),
             (.outputDrawer, chromeSnapshot.outputDrawer != nil),
+            (.installOutputDrawer, chromeSnapshot.installOutputDrawer != nil),
             (.notifications, !(chromeSnapshot.notifications ?? []).isEmpty),
             (.editTimeline, chromeSnapshot.editTimeline?.visible ?? false),
             (.emptyState, chromeSnapshot.emptyState != nil),
@@ -5870,5 +5869,185 @@ extension SwiftRustDifferentialTests {
         _ = rust.drainOutbound()
         #expect(rust.chromeSnapshot().subagentPeek == nil && rust.conversationSnapshot().transcript(.peek) == nil)
         #expect(first.transcript(.peek)?.messageCount == 2, "an earlier snapshot keeps its peek")
+    }
+}
+
+// MARK: - Suite 3i: The install output drawer from the chrome snapshot
+
+extension SwiftRustDifferentialTests {
+    /// The BEAM's `gui_install_output_drawer` golden fixtures, with the values the BEAM gave its encoder.
+    private static func loadInstallOutputGoldens() throws -> [OverlayGolden] {
+        let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
+        let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        return fixtures.compactMap { fixture in
+            guard fixture["message"] as? String == "gui_install_output_drawer",
+                  let name = fixture["name"] as? String,
+                  let payload = (fixture["payload"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  let expected = fixture["expected"] as? [String: Any] else { return nil }
+            return OverlayGolden(name: name, message: "gui_install_output_drawer", payload: payload, expected: expected)
+        }
+    }
+
+    /// A `gui_install_output_drawer` for `offer`. `lines` are ids, each with the text `line <id>` unless `text` gives the bytes.
+    private static func installOutputCmd(
+        offer: UInt64 = 7, focused: UInt8 = 1, stage: UInt8 = 3, hints: [(UInt8, String, String)] = [(0, "q", "close")],
+        follow: UInt8 = 1, selectedID: UInt32 = 0, markedID: UInt32 = 0, replace: UInt8, firstRetained: UInt32 = 1,
+        lines: [UInt32] = [], text: [UInt32: [UInt8]] = [:]
+    ) -> Data {
+        var body = Data()
+        appendU64(&body, offer)
+        body.append(focused)
+        appendString16(&body, offer == 0 ? "" : "minga_org")
+        body.append(stage)
+        appendString16(&body, offer == 0 ? "" : "Compiling")
+        appendString16(&body, offer == 0 ? "" : "install output")
+        body.append(UInt8(hints.count))
+        for (action, key, label) in hints {
+            body.append(action)
+            appendString8(&body, key)
+            appendString16(&body, label)
+        }
+        body.append(follow)
+        appendU32(&body, selectedID)
+        appendU32(&body, markedID)
+        body.append(replace)
+        appendU32(&body, firstRetained)
+        appendU32(&body, UInt32(lines.count))
+        for id in lines {
+            let bytes = text[id] ?? Array("line \(id)".utf8)
+            appendU32(&body, id)
+            appendU16(&body, UInt16(bytes.count))
+            body.append(contentsOf: bytes)
+        }
+        return len32Command(OP_GUI_INSTALL_OUTPUT_DRAWER, body)
+    }
+
+    private static func expectInstallOutputHeader(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
+        guard number(expected["Offer"]) != 0 else {
+            #expect(snapshot.installOutputDrawer == nil && snapshot.installOutputDrawerLines.isEmpty, "\(label): hidden"); return
+        }
+        guard let drawer = snapshot.installOutputDrawer else { Issue.record("\(label): drawer missing"); return }
+        #expect([drawer.offer, drawer.focused ? 1 : 0, UInt64(drawer.stage), drawer.follow ? 1 : 0, UInt64(drawer.selectedID), UInt64(drawer.markedID), UInt64(drawer.firstRetainedID)]
+            == ["Offer", "Focused", "Stage", "Follow", "SelectedID", "MarkedID", "FirstRetainedID"].map { number(expected[$0]) }, "\(label) scalars")
+        for (actual, key) in [(drawer.name, "Name"), (drawer.stageLabel, "StageLabel"), (drawer.caption, "Caption")] { expectText(actual, expected[key], "\(label) \(key)") }
+        let hints = list(expected["Hints"])
+        #expect(drawer.hints.count == hints.count, "\(label) hint count")
+        for (hint, want) in zip(drawer.hints, hints) {
+            #expect(UInt64(hint.action) == number(want["Action"]), "\(label) hint action")
+            expectText(hint.key, want["Key"], "\(label) hint key")
+            expectText(hint.label, want["Label"], "\(label) hint label")
+        }
+    }
+
+    @Test("Suite 3i: the install output drawer comes from the snapshot as the BEAM encoded it, its lines appended to the ones the core holds")
+    func installOutputGoldenParity() throws {
+        let goldens = try Self.loadInstallOutputGoldens()
+        #expect(goldens.count >= 15, "gui_install_output_drawer has golden fixtures")
+        #expect(goldens.contains { Self.number($0.expected["ReplaceLines"]) == 0 } && goldens.contains { Self.list($0.expected["Lines"]).contains { $0["Text"] is [String: Any] } },
+                "the goldens include appends and a line that is not UTF-8")
+        for golden in goldens {
+            let expected = golden.expected
+            let lines = Self.list(expected["Lines"])
+            let firstRetained = UInt32(Self.number(expected["FirstRetainedID"]))
+            // An append continues the lines the frontend holds for the run, so a replacement of the same run holding the lines it continues comes first.
+            var held: [UInt32] = []
+            var commands: [Data] = []
+            if Self.number(expected["ReplaceLines"]) == 0 {
+                let next = lines.first.map { UInt32(Self.number($0["ID"])) } ?? firstRetained
+                held = Array(firstRetained..<next)
+                commands.append(Self.installOutputCmd(offer: Self.number(expected["Offer"]), stage: 0, hints: [], replace: 1, firstRetained: firstRetained, lines: held))
+            }
+            commands.append(golden.payload)
+            var rust = MingaCoreSession()
+            let status = rust.feedData(Self.packet4(Self.overlayKeyframe(commands)))
+            #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
+            let snapshot = rust.chromeSnapshot()
+            Self.expectInstallOutputHeader(snapshot, expected, golden.name)
+            guard Self.number(expected["Offer"]) != 0 else { continue }
+            #expect(rust.chromeSummary.isOpen(.installOutputDrawer), "\(golden.name): open")
+            let shown = snapshot.installOutputDrawerLines
+            #expect(shown.count == held.count + lines.count, "\(golden.name) line count")
+            #expect(shown.indices.map(shown.id(at:)) == held + lines.map { UInt32(Self.number($0["ID"])) }, "\(golden.name) line ids")
+            for (line, want) in zip(shown.suffix(lines.count), lines) {
+                Self.expectDisplayText(line.text, want["Text"], "\(golden.name) line text")
+            }
+        }
+    }
+
+    @Test("Suite 3i: Swift steps over every install output drawer the BEAM encodes by its framing, landing on the next command")
+    func installOutputGoldensStepOverExactly() throws {
+        for golden in try Self.loadInstallOutputGoldens() {
+            var data = golden.payload
+            data.append(contentsOf: [OP_SET_CURSOR_SHAPE, CURSOR_BEAM])
+            let (command, size) = try decodeCommand(data: data, offset: 0)
+            #expect(command == nil && size == golden.payload.count, "\(golden.name): stepped over by its framing")
+            let (next, nextSize) = try decodeCommand(data: data, offset: size)
+            guard case .setCursorShape(.beam) = next else {
+                Issue.record("\(golden.name): the sentinel after the command did not decode"); continue
+            }
+            #expect(nextSize == 2, "\(golden.name): sentinel size")
+        }
+    }
+
+    @Test("Suite 3i: install output lines append and prune in wire order, keep their identity until a frame changes them, show text that is not UTF-8 with U+FFFD, and an append that does not continue them is refused")
+    func installOutputIdentityAppendsAndRefusals() throws {
+        var rust = MingaCoreSession()
+        func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+        func ids(_ snapshot: MingaChromeSnapshot) -> [UInt32] { snapshot.installOutputDrawerLines.map(\.id) }
+
+        let empty = rust.chromeSnapshot()
+        #expect(empty.installOutputDrawer == nil && empty.installOutputDrawerLines.isEmpty && empty.hasSameInstallOutputDrawer(as: nil))
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([
+            Self.installOutputCmd(replace: 1, lines: [1, 2], text: [2: [0x63, 0x61, 0x66, 0xC3, 0x28]]),
+        ]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let first = rust.chromeSnapshot()
+        #expect(ids(first) == [1, 2] && first.installOutputDrawerLines[1].text == "caf\u{FFFD}(")
+        #expect(first.installOutputDrawer?.hints.map { "\($0.action) \($0.key) \($0.label)" } == ["0 q close"])
+
+        // A frame that does not send the drawer keeps it; a header update keeps the very lines.
+        #expect(delta(2, []).framesCommitted == 1)
+        let retained = rust.chromeSnapshot()
+        #expect(retained.hasSameInstallOutputDrawer(as: first) && retained.hasSameInstallOutputDrawerLines(as: first))
+        #expect(delta(3, [Self.installOutputCmd(follow: 0, selectedID: 2, replace: 0)]).framesCommitted == 1)
+        let selected = rust.chromeSnapshot()
+        #expect(!selected.hasSameInstallOutputDrawer(as: retained) && selected.hasSameInstallOutputDrawerLines(as: retained))
+        #expect(selected.installOutputDrawer?.selectedID == 2 && selected.installOutputDrawer?.follow == false)
+
+        // Appends and a prune apply in wire order within one frame.
+        #expect(delta(4, [Self.installOutputCmd(replace: 0, lines: [3]), Self.installOutputCmd(replace: 0, firstRetained: 3, lines: [4, 5])]).framesCommitted == 1)
+        let appended = rust.chromeSnapshot()
+        #expect(!appended.hasSameInstallOutputDrawerLines(as: selected) && ids(appended) == [3, 4, 5])
+
+        // An append with a gap, one that repeats a line, or one for another run is malformed (docs/GUI_PROTOCOL.md 0xBA), and the core refuses the frame and changes nothing.
+        for (label, bad) in [
+            ("a gap", Self.installOutputCmd(replace: 0, lines: [7])),
+            ("a repeated line", Self.installOutputCmd(replace: 0, lines: [5])),
+            ("another run", Self.installOutputCmd(offer: 8, replace: 0, lines: [6])),
+        ] {
+            let status = delta(5, [bad])
+            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
+            #expect(rust.chromeSnapshot().hasSameInstallOutputDrawer(as: appended), "\(label): unchanged")
+        }
+
+        // A retry is a new run that replaces the lines; offer 0 hides the drawer and holds nothing.
+        #expect(delta(5, [Self.installOutputCmd(offer: 8, stage: 1, replace: 1, lines: [1])]).framesCommitted == 1)
+        let retried = rust.chromeSnapshot()
+        #expect(retried.installOutputDrawer?.offer == 8 && ids(retried) == [1] && !retried.hasSameInstallOutputDrawerLines(as: appended))
+        #expect(delta(6, [Self.installOutputCmd(offer: 0, focused: 0, stage: 0, hints: [], follow: 0, replace: 1, firstRetained: 0)]).framesCommitted == 1)
+        #expect(rust.chromeSnapshot().installOutputDrawer == nil && !rust.chromeSummary.isOpen(.installOutputDrawer))
+
+        // A keyframe that does not send the drawer leaves none; earlier snapshots keep what they held.
+        #expect(delta(7, [Self.installOutputCmd(replace: 1, lines: [1])]).framesCommitted == 1)
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 8))).framesCommitted == 1)
+        #expect(rust.chromeSnapshot().installOutputDrawer == nil)
+        rust = MingaCoreSession()
+        #expect(ids(first) == [1, 2] && ids(appended) == [3, 4, 5])
     }
 }
