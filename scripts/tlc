@@ -7,6 +7,7 @@
 #   scripts/tlc <protocol> --config <cfg>  check one other config, such as a design under review
 #   scripts/tlc --all                      the main, bug and finding configs of every protocol
 #   scripts/tlc --models <protocol>...     the main, bug and finding configs of the named protocols
+#   scripts/tlc --quick --all | --models … the same without the checks/ slices: the CI gate, while the nightly checks the slices
 #
 # It needs only Java 11 or newer. The pinned tla2tools.jar is downloaded once into ${XDG_CACHE_HOME:-$HOME/.cache}/minga/tla/ and verified against its SHA-256. TLC's state directory goes in a temporary directory, so nothing is written into the repository. Set TLC_WORKERS to change the worker count (default: auto) and TLC_JAVA_OPTS to pass JVM options.
 set -euo pipefail
@@ -20,10 +21,12 @@ SPECS="$ROOT/specs"
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/minga/tla"
 JAR="$CACHE_DIR/tla2tools-${TLA_VERSION}.jar"
 WORKERS="${TLC_WORKERS:-auto}"
+# 1 skips the checks/ slices, the exhaustive part of a model that the nightly run covers.
+QUICK=0
 read -r -a JAVA_OPTS <<<"${TLC_JAVA_OPTS:--XX:+UseParallelGC}"
 
 usage() {
-  sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -128,15 +131,17 @@ parallel_jobs() {
 }
 
 # The main config and every config in checks/ must pass. A model too big to check in one config within the time limit splits
-# its bounds into slices: <Name>.cfg is one, and each checks/*.cfg is another.
+# its bounds into slices: <Name>.cfg is one, and each checks/*.cfg is another. With --quick only the main config runs.
 check_main() {
   local protocol="$1" dir="$SPECS/$1" module start cfg name failed=0
   module="$(main_module "$dir")"
   check_pluscal "$dir" || return 1
   local configs=("$dir/$module.cfg")
-  shopt -s nullglob
-  configs+=("$dir/checks"/*.cfg)
-  shopt -u nullglob
+  if [[ "$QUICK" -eq 0 ]]; then
+    shopt -s nullglob
+    configs+=("$dir/checks"/*.cfg)
+    shopt -u nullglob
+  fi
   for cfg in "${configs[@]}"; do
     name="${cfg#"$dir"/}"
     echo "=== $protocol: $name must pass"
@@ -279,6 +284,12 @@ protocols() {
 }
 
 [[ $# -ge 1 ]] || usage
+
+if [[ "$1" == "--quick" ]]; then
+  QUICK=1
+  shift
+  [[ "${1:-}" == "--all" || "${1:-}" == "--models" ]] || usage
+fi
 
 if [[ "$1" == "--all" ]]; then
   [[ $# -eq 1 ]] || usage

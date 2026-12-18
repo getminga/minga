@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Create or update deduplicated GitHub issues from scripts/tlc-simulate JSON reports."""
+"""Create or update deduplicated GitHub issues from scripts/tlc-simulate JSON reports.
+
+A report entry comes from a random simulation, or from an exhaustive check of one config when its "mode" is "exhaustive".
+Each kind has its own label, title, dedup marker and reproduction command.
+"""
 
 from __future__ import annotations
 
@@ -11,17 +15,42 @@ from pathlib import Path
 from typing import Any
 
 SIMULATION_LABEL = "tla-simulation"
+EXHAUSTIVE_LABEL = "tla-exhaustive"
+LABEL_DESCRIPTIONS = {
+    SIMULATION_LABEL: "Nightly TLA+ TLC simulation finding",
+    EXHAUSTIVE_LABEL: "Nightly exhaustive TLA+ TLC check finding",
+}
+
+
+def exhaustive(entry: dict[str, Any]) -> bool:
+    return entry.get("mode") == "exhaustive"
+
+
+def label_for(entry: dict[str, Any]) -> str:
+    return EXHAUSTIVE_LABEL if exhaustive(entry) else SIMULATION_LABEL
 
 
 def dedup_marker(protocol: str, violation: str) -> str:
     return f"<!-- tla-simulate:protocol={protocol}:violation={violation} -->"
 
 
+def entry_marker(entry: dict[str, Any]) -> str:
+    """An exhaustive finding is one config's violation, so its marker names the config too."""
+    if exhaustive(entry):
+        return f"<!-- tla-exhaustive:protocol={entry['protocol']}:config={entry['config']}:violation={entry['violation']} -->"
+    return dedup_marker(entry["protocol"], entry["violation"])
+
+
 def issue_title(entry: dict[str, Any]) -> str:
+    if exhaustive(entry):
+        config = entry["config"].removeprefix(f"specs/{entry['protocol']}/")
+        return f"TLA+ exhaustive check failed: {entry['protocol']} {config} violated {entry['violation']}"
     return f"TLA+ simulation failed: {entry['protocol']} violated {entry['violation']}"
 
 
 def repro_command(entry: dict[str, Any]) -> str:
+    if exhaustive(entry):
+        return f"scripts/tlc {entry['protocol']} --config {entry['config']}"
     parts = ["scripts/tlc-simulate", entry["protocol"], "--depth", str(entry.get("depth", 100))]
     if entry.get("seed"):
         parts.extend(["--seed", str(entry["seed"])])
@@ -32,7 +61,27 @@ def repro_command(entry: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+def format_exhaustive_body(entry: dict[str, Any], sha: str, run_url: str) -> str:
+    counterexample = entry.get("counterexample") or "(no counterexample captured)"
+    return (
+        f"{entry_marker(entry)}\n"
+        f"The nightly exhaustive TLA+ check found a violation in `specs/{entry['protocol']}/`. "
+        f"The CI gate checks only each model's main, bug and finding configs, so the checks/ slices are checked here.\n\n"
+        f"- **Protocol:** `{entry['protocol']}`\n"
+        f"- **Config:** `{entry['config']}`\n"
+        f"- **Violation:** `{entry['violation']}`\n"
+        f"- **Commit:** `{sha}`\n"
+        f"- **Workflow run:** {run_url}\n\n"
+        f"### Reproduce locally\n\n"
+        f"```bash\n{repro_command(entry)}\n```\n\n"
+        f"### Counterexample\n\n"
+        f"```text\n{counterexample}\n```\n"
+    )
+
+
 def format_issue_body(entry: dict[str, Any], sha: str, run_url: str) -> str:
+    if exhaustive(entry):
+        return format_exhaustive_body(entry, sha, run_url)
     marker = dedup_marker(entry["protocol"], entry["violation"])
     seed = entry.get("seed") or "unknown"
     repro = repro_command(entry)
@@ -54,6 +103,8 @@ def format_issue_body(entry: dict[str, Any], sha: str, run_url: str) -> str:
 
 
 def format_repeat_comment(entry: dict[str, Any], sha: str, run_url: str) -> str:
+    if exhaustive(entry):
+        return f"Still failing in the nightly exhaustive TLA+ check on `{sha}` ({run_url}).\n\n- **Reproduce locally:** `{repro_command(entry)}`\n"
     seed = entry.get("seed") or "unknown"
     repro = repro_command(entry)
     return (
@@ -85,19 +136,19 @@ def run_gh(args: list[str]) -> str:
     return result.stdout
 
 
-def ensure_label(repo: str) -> None:
+def ensure_label(repo: str, label: str = SIMULATION_LABEL) -> None:
     subprocess.run(
         [
             "gh",
             "label",
             "create",
-            SIMULATION_LABEL,
+            label,
             "--repo",
             repo,
             "--color",
             "5319e7",
             "--description",
-            "Nightly TLA+ TLC simulation finding",
+            LABEL_DESCRIPTIONS[label],
             "--force",
         ],
         capture_output=True,
@@ -123,28 +174,30 @@ def process_failures(
     elif dry_run:
         open_issues = []
     else:
-        ensure_label(repo)
-        raw = gh_runner(
-            [
-                "issue",
-                "list",
-                "--repo",
-                repo,
-                "--label",
-                SIMULATION_LABEL,
-                "--state",
-                "open",
-                "--json",
-                "number,title,body",
-                "--limit",
-                "100",
-            ]
-        )
-        open_issues = json.loads(raw)
+        open_issues = []
+        for label in sorted({label_for(entry) for entry in failures}):
+            ensure_label(repo, label)
+            raw = gh_runner(
+                [
+                    "issue",
+                    "list",
+                    "--repo",
+                    repo,
+                    "--label",
+                    label,
+                    "--state",
+                    "open",
+                    "--json",
+                    "number,title,body",
+                    "--limit",
+                    "100",
+                ]
+            )
+            open_issues += json.loads(raw)
 
     actions: list[dict[str, Any]] = []
     for entry in failures:
-        marker = dedup_marker(entry["protocol"], entry["violation"])
+        marker = entry_marker(entry)
         existing = find_matching_issue(open_issues, marker)
         if existing is not None:
             comment = format_repeat_comment(entry, sha, run_url)
@@ -165,7 +218,7 @@ def process_failures(
                         "--title",
                         title,
                         "--label",
-                        f"bug,{SIMULATION_LABEL}",
+                        f"bug,{label_for(entry)}",
                         "--body",
                         body,
                     ]
