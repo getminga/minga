@@ -16,6 +16,8 @@ minga-frontend-core = { path = "../minga-frontend-core" }
 
 [dev-dependencies]
 minga-reference = { path = "../reference" }
+# The golden fixture reader, so the core's tests read `test/fixtures/protocol_golden/` the way minga-wire does.
+minga-wire = { path = "../minga-wire", features = ["golden"] }
 
 [lints]
 workspace = true
