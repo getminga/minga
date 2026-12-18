@@ -5265,6 +5265,8 @@ mod shell {
             .unwrap()
             .chrome;
         assert!(kept.same_notifications_command(&first));
+        // GTK reads the cards through `notifications()`, which keeps the very list too.
+        assert!(Arc::ptr_eq(kept.notifications(), first.notifications()));
         assert!(kept.same_edit_timeline_command(&first));
         assert!(kept.same_empty_state_command(&first));
         assert!(kept.same_config_state_command(&first));
@@ -5315,6 +5317,8 @@ mod shell {
             .unwrap()
             .chrome;
         assert!(cleared.notification_list().is_none());
+        assert!(cleared.notifications().is_empty());
+        assert!(!Arc::ptr_eq(cleared.notifications(), first.notifications()));
         assert!(cleared.edit_timeline().is_none());
         assert!(cleared.empty_state().is_none());
         assert!(cleared.same_config_state_command(&resent));

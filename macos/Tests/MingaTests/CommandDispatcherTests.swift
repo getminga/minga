@@ -151,6 +151,28 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.quickfixDrawerState.drawer.offer == 0)
     }
 
+    @Test("A notification card with flag bit 1 reaches the notification center as a dismissable chip-action card")
+    @MainActor func chipActionNotificationFromCore() {
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        let card = Wire.EditorNotification(
+            id: "extension_install:minga_org", level: .error, flags: 0x03,
+            createdAt: 1_715_000_000, updatedAt: 1_715_000_000, autoDismissMs: nil,
+            title: "minga_org failed to install", body: "repo.hex.pm did not answer.", source: "Extensions",
+            actions: [
+                Wire.NotificationAction(id: "retry", label: "Retry", key: "SPC ! r"),
+                Wire.NotificationAction(id: "show_output", label: "Show output", key: "SPC ! o")
+            ]
+        )
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.notifications([card]))
+
+        let shown = gui.notificationCenterState.notifications
+        #expect(shown.count == 1)
+        #expect(shown.first?.dismissable == true)
+        #expect(shown.first?.chipActions == true)
+        #expect(shown.first?.opensMessages == true)
+        #expect(shown.first?.actions.map(\.key) == ["SPC ! r", "SPC ! o"])
+    }
+
     @Test("Diagnostics selection can retain rows installed earlier in the same frame, and another offer opens with no rows")
     @MainActor func diagnosticsReplacementThenSelection() {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
