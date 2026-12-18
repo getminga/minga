@@ -94,6 +94,15 @@ def check_window(window, reference, profile, fixture_reference):
             raise ValueError(f"Changed {key} within fixture")
 
 
+def check_activity(idle, started):
+    # The catch-all clock also resets on window activation. Read only idle
+    # durations for buttons, movement, drags, keyboard, modifiers and wheel.
+    input_types = (1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 22, 25, 26, 27)
+    elapsed = time.monotonic() - started
+    if any(idle(1, event) < elapsed for event in input_types):
+        raise RuntimeError("User activity interrupted comparison")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="new private results directory")
@@ -119,20 +128,12 @@ def main():
     (out / "key.json").write_text(json.dumps(blind))
     reference = None
     windows = {}
-    # The app-local monitor guards each capture. Between launches, check only
-    # elapsed HID idle time, not key identities, so a user taking back the Mac
-    # during reduction won't have another window brought to the foreground.
     cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
     idle = cg.CGEventSourceSecondsSinceLastEventType
     idle.restype = ctypes.c_double
-    # The catch-all clock also resets on window activation. Only button,
-    # movement, drag, keyboard, modifier and wheel activity interrupts a run.
-    input_types = (1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 22, 25, 26, 27)
     started = time.monotonic()
     for pair, source, profile, pairs in schedule(args.smoke):
-        elapsed = time.monotonic() - started
-        if any(idle(1, event) < elapsed for event in input_types):
-            raise RuntimeError("User activity interrupted comparison")
+        check_activity(idle, started)
         fixture = "wrapped" if source else "numbered"
         name = f"{fixture}-{pair}-{profile}"
         folder = out / name
@@ -141,6 +142,8 @@ def main():
         info["runs"].append(dict(name=name, fixture=fixture, pair=pair, profile=profile, config=config))
         (out / "environment.json").write_text(json.dumps(info, indent=2))
         replay.capture(folder, source=source, actions=actions, config_text=config)
+        # Pointer motion can redraw the gutter even during the last idle tail.
+        check_activity(idle, started)
         window = json.loads((folder / "window.json").read_text())
         reference = reference or window
         check_window(window, reference, profile, windows.setdefault(fixture, window))

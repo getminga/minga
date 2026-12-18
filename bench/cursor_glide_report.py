@@ -58,6 +58,18 @@ def motion(frame, previous, direction):
     return (frame["box"][axis] - previous[axis]) * sign > 0
 
 
+def timings(samples):
+    """Only first_motion starts at the first key. All other latencies start at the last key."""
+    arrival = samples["arrival"]
+    result = {name + "_ms": sample["upper_ms"] for name, sample in samples.items()}
+    # The visible gap starts at the sampled text, line or selection change,
+    # not a render attempt or motion towards an earlier repeat's destination.
+    result.update(final_settle_ms=arrival["settled_ms"],
+                  arrival_minus_change_ms=arrival["upper_ms"] - samples["changed"]["upper_ms"],
+                  arrival_minus_modeline_ms=arrival["upper_ms"] - samples["modeline"]["upper_ms"])
+    return result
+
+
 def score(frames, first, last, period, goal, direction, draws, dispatch):
     before = frames[0]
     final_before = next((f for f in reversed(frames) if f["time"] < last), None)
@@ -78,16 +90,12 @@ def score(frames, first, last, period, goal, direction, draws, dispatch):
     correct = next((d for d in after if dispatch.get("input") and d.get("input") == dispatch["input"]
                     and [d["row"], d["col"]] == dispatch["target"] and "render_submit" in d), None)
     if correct:
-        record.update(first_target_draw=correct["attempt"], to_draw_ms=response.delta(last, correct["t"]),
+        record.update(first_target_draw=correct["attempt"], to_target_draw_ms=response.delta(last, correct["t"]),
                       extra_draws=sum(d["t"] > correct["t"] for d in after))
     status = next((name + "_" + s["status"] for name, s in samples.items() if s["status"] != "matched"), None)
     record["status"] = status or ("matched" if correct else "no_target_draw")
     if record["status"] == "matched":
-        record.update({name + "_ms": sample["upper_ms"] for name, sample in samples.items()})
-        record.update(draw_to_arrival_ms=response.delta(correct["t"], arrival["time"]),
-                      approach_ms=response.delta(first_motion["time"], arrival["time"]),
-                      arrival_minus_change_ms=arrival["upper_ms"] - changed["upper_ms"],
-                      arrival_minus_modeline_ms=arrival["upper_ms"] - modeline["upper_ms"])
+        record.update(timings(samples))
     return record
 
 
@@ -223,8 +231,8 @@ def group(records):
         ok = [r for r in rows if r["status"] == "matched"]
         totals = dict(counts=Counter(r["status"] for r in rows),
                       changed={"insert": "text", "extend": "selection"}.get(case, "cursor line"))
-        for field in ("first_motion_ms", "arrival_ms", "modeline_ms", "changed_ms", "to_draw_ms", "draw_to_arrival_ms",
-                      "approach_ms", "arrival_minus_change_ms", "arrival_minus_modeline_ms", "reversal_interval_ms",
+        for field in ("first_motion_ms", "arrival_ms", "final_settle_ms", "modeline_ms", "changed_ms", "to_target_draw_ms",
+                      "arrival_minus_change_ms", "arrival_minus_modeline_ms", "reversal_interval_ms",
                       "draws", "submitted", "presented", "extra_draws"):
             values = [(r[field], r["period_ms"]) for r in ok if r.get(field) is not None]
             if values:
@@ -246,7 +254,8 @@ def paired(on, off):
     for case, rows in cases.items():
         matched = [(a, b) for a, b in rows if a["status"] == b["status"] == "matched"]
         totals = dict(expected=len(rows), matched=len(matched))
-        for field in ("first_motion_ms", "arrival_ms", "modeline_ms", "changed_ms", "to_draw_ms", "extra_draws"):
+        for field in ("first_motion_ms", "arrival_ms", "final_settle_ms", "modeline_ms", "changed_ms",
+                      "to_target_draw_ms", "arrival_minus_change_ms", "extra_draws"):
             totals[field] = response.stats(a[field] - b[field] for a, b in matched)
         result[case] = totals
     return result
@@ -263,4 +272,13 @@ def summarize(out, info):
             pairs[f"{fixture}-{run['pair']}"][profile] = rows
     result = {name: group(rows) for name, rows in records.items()}
     result["on_minus_off"] = {name: paired(**arms) for name, arms in pairs.items()}
+    result["basis"] = dict(
+        first_motion="First movement request to first sampled displacement in the requested direction.",
+        to_target_draw="Last request to start of first submitted draw with its sequence and row/column. Not visibility.",
+        changed="Last request to first sampled final text, selection or cursor line.",
+        arrival="Last request to first sampled final caret silhouette.",
+        final_settle="Last request to start of the sustained final caret match (at least three sample times).",
+        arrival_minus_change="Sampled arrival minus sampled final content change, not the renderer's interpolation duration.",
+        modeline="Last request to first sampled final Ln/Col segment.",
+        extra_draws="Additional attempts after the first submitted draw of the target state, before the next action.")
     (out / "summary.json").write_text(json.dumps(result, allow_nan=False, indent=2))

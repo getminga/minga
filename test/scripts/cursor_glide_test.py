@@ -2,13 +2,14 @@
 
 from pathlib import Path
 import sys
+import time
 import unittest
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bench"))
 import cursor_glide_report as glide
-from cursor_glide import check_window
+from cursor_glide import check_activity, check_window
 
 
 def observation(i, y, changed=False, position=False):
@@ -33,13 +34,32 @@ class CursorGlideTest(unittest.TestCase):
         row = score(frames)
         self.assertEqual(row["status"], "matched")
         self.assertEqual((row["changed_ms"], row["first_motion_ms"], row["arrival_ms"], row["modeline_ms"]), (10, 20, 30, 20))
-        self.assertEqual((row["to_draw_ms"], row["extra_draws"], row["submitted"]), (3, 1, 2))
+        self.assertEqual((row["to_target_draw_ms"], row["extra_draws"], row["submitted"]), (3, 1, 2))
 
     def test_motion_toward_old_target_does_not_start_a_reversal(self):
         frames = [observation(-1, 45), observation(1, 50), observation(2, 40, True, True),
                   *[observation(i, 20, True, True) for i in range(3, 6)]]
         row = score(frames, (1, -1))
-        self.assertEqual((row["first_motion_ms"], row["approach_ms"]), (20, 10))
+        self.assertEqual((row["first_motion_ms"], row["final_settle_ms"]), (20, 30))
+
+    def test_snapped_repeat_and_reversal_have_no_caret_gap_despite_earlier_motion(self):
+        for sign in (1, -1):
+            with self.subTest(direction=sign):
+                frames = [observation(-1, 20 - 40 * sign), observation(2, 20 - 20 * sign),
+                          *[observation(i, 20, True, True) for i in range(13, 16)]]
+                draws = [dict(t=1.105, attempt=2, input=3, row=1, col=0, render_submit=1.106)]
+                row = glide.score(frames, 1, 1.1, 10, [2, 20, 9, 39], (1, sign), draws,
+                                  dict(input=3, target=[1, 0]))
+                self.assertEqual(row["first_motion_ms"], 20)
+                self.assertEqual(row["to_target_draw_ms"], 5)
+                self.assertEqual(row["final_settle_ms"], 30)
+                self.assertEqual(row["arrival_minus_change_ms"], 0)
+
+    def test_pointer_movement_alone_invalidates_the_idle_control(self):
+        def idle(source, event):
+            return 0 if event == 5 else 1000
+        with self.assertRaisesRegex(RuntimeError, "User activity"):
+            check_activity(idle, time.monotonic() - 2)
 
     def test_reappearing_old_caret_cannot_enter_successful_timings(self):
         frames = [observation(-1, 0), observation(1, 20, True, True), observation(2, 0, True, True),
@@ -59,7 +79,7 @@ class CursorGlideTest(unittest.TestCase):
 
     def test_pair_does_not_use_an_unmatched_fast_arm_for_the_delta(self):
         common = dict(case="jump", status="matched", first_motion_ms=10, modeline_ms=10,
-                      changed_ms=10, to_draw_ms=2, extra_draws=0)
+                      changed_ms=10, to_target_draw_ms=2, extra_draws=0, final_settle_ms=25, arrival_minus_change_ms=0)
         on = [dict(common, action=1, arrival_ms=60), dict(common, action=2, status="wrong")]
         off = [dict(common, action=1, arrival_ms=25), dict(common, action=2, arrival_ms=10)]
         paired = glide.paired(on, off)["jump"]
