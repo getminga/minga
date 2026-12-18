@@ -32,8 +32,8 @@ def plan(source, pairs, *, reduced=False):
     yield key("reset", "l0", cursorReduceMotion=reduced)
     for run in (0, 1):
         for _ in range(pairs if run else 1):
-            yield key("isolated", "j", 1, 125)
-            yield key("isolated", "k", 0, 125)
+            yield key("isolated", "j", 1)
+            yield key("isolated", "k", 0)
         yield key("repeat", "j", 8, repeat=7)
         yield key("jump", "gg")
         # Reverse inside the renderer's 35 ms interpolation interval. Check
@@ -125,10 +125,13 @@ def main():
     cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
     idle = cg.CGEventSourceSecondsSinceLastEventType
     idle.restype = ctypes.c_double
+    # The catch-all clock also resets on window activation. Only button,
+    # movement, drag, keyboard, modifier and wheel activity interrupts a run.
+    input_types = (1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 22, 25, 26, 27)
     started = time.monotonic()
     for pair, source, profile, pairs in schedule(args.smoke):
         elapsed = time.monotonic() - started
-        if idle(1, 0xffffffff) < elapsed:
+        if any(idle(1, event) < elapsed for event in input_types):
             raise RuntimeError("User activity interrupted comparison")
         fixture = "wrapped" if source else "numbered"
         name = f"{fixture}-{pair}-{profile}"
