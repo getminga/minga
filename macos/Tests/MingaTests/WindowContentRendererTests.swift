@@ -716,19 +716,30 @@ struct GUIStateFrameTests {
     @Test("beginFrame preserves windowContents as fallback")
     @MainActor func beginFramePreservesContents() throws {
         let state = GUIState()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: state)
+        let rect = GUICellRect(row: 0, col: 0, width: 80, height: 24)
         let content = try GUIWindowContent(
             windowId: 1, fullRefresh: true,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: [], selection: nil,
             searchMatches: [], diagnosticUnderlines: [],
-            documentHighlights: []
+            documentHighlights: [],
+            paneGeometry: GUIPaneGeometry(
+                windowId: 1, totalRect: rect, contentRect: rect, textRect: rect,
+                gutterRect: GUICellRect(row: 0, col: 0, width: 0, height: 24), clipRect: rect,
+                viewport: GUIViewportSummary(top: 0, left: 0, rows: 24, cols: 80, totalLines: 24, visualRowOffset: 0, totalVisualRows: 24),
+                gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
+            )
         )
-        state.windowContents[1] = content
+        state.replaceTheme(slots: CoreFrameHarness.completeTheme())
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.guiWindowContent(data: content)]), to: dispatcher)
         // Stale window content persists across frames by design: it is the
         // fallback that prevents blank-viewport flashes if frame delivery is
         // interrupted. The guiWindowContent dispatch overwrites per-window
         // data each frame (the cell-era beginFrame no-op was removed with
         // the clear opcode).
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         #expect(state.windowContents.count == 1)
         #expect(state.windowContents[1]?.windowId == 1)
     }

@@ -4,7 +4,7 @@ import MingaProtocol
 import MingaRustCore
 import MingaUI
 
-/// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. The commands the core reads for identity, theme and shell effects are encoded, and so is every editor window with its resident semantics keyframe (`WindowWire`), which Swift then takes as its decoder reads the bytes; other Swift-only content (menus, gutters, and the row, viewport and overlay deltas and semantics deltas that update a window) reaches Swift alone, which the core accepts because it does not judge that content.
+/// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. The commands the core reads for identity, theme and shell effects are encoded, and so is every editor window with each delta and resident semantics update to it (`WindowWire`), which Swift then takes as its decoder reads the bytes; other Swift-only content (menus, gutters) reaches Swift alone, which the core accepts because it does not judge that content.
 /// Every keyframe carries the complete theme the core requires, as bytes after its `begin_frame`. `theme` replaces that for the packet's first frame (`Data()` for none); a delta carries a theme only through it.
 /// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory, the diagnostics, quickfix, output and install output drawers, notifications, the edit timeline, the project home, settings, the menu bar, extension overlays and panels, extension runtime messages, and the agent chat) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
 @MainActor
@@ -109,14 +109,22 @@ final class CoreFrameHarness {
             + content + [.commitFrame(frameSeq: frameSeq, seq: 0)]
     }
 
-    /// A command as the packet delivers it: the command Swift stages and the bytes the core reads for it. A window and its resident semantics keyframe are what Swift decodes from their bytes.
+    /// A command as the packet delivers it: the command Swift stages and the bytes the core reads for it. A window, its deltas and its resident semantics are what Swift decodes from their bytes.
     private static func delivered(_ command: RenderCommand) -> (command: RenderCommand, bytes: Data) {
         switch command {
         case .guiWindowContent(let content):
             let window = WindowWire.content(content)
             return (.guiWindowContent(data: window.decoded), window.bytes)
-        case .guiResidentSemantics(let update) where update.mode == 0:
-            // A keyframe of a resident window's semantics belongs to the window the core holds; a delta pairs with a row delta, which still reaches Swift alone.
+        case .guiWindowRowsDelta(let delta):
+            let wire = WindowWire.rowsDelta(delta, viewport: false)
+            return (.guiWindowRowsDelta(data: wire.decoded), wire.bytes)
+        case .guiWindowViewportDelta(let delta):
+            let wire = WindowWire.rowsDelta(delta, viewport: true)
+            return (.guiWindowViewportDelta(data: wire.decoded), wire.bytes)
+        case .guiWindowOverlayDelta(let delta):
+            let wire = WindowWire.overlayDelta(delta)
+            return (.guiWindowOverlayDelta(data: wire.decoded), wire.bytes)
+        case .guiResidentSemantics(let update):
             let semantics = WindowWire.semantics(update)
             return (.guiResidentSemantics(data: semantics.decoded), semantics.bytes)
         default:
