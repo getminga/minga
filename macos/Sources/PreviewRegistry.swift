@@ -589,6 +589,7 @@ enum PreviewRegistry {
             CoreFrameHarness.keyframe(frameSeq: 1, content),
             theme: CoreFrameHarness.theme(previewThemeSlots())
         ))
+        precondition(dispatcher.committedEditorSnapshot?.frameSeq == 1, "the core and Swift must both commit the preview's editor keyframe")
     }
 
     private static func previewGutterEntries() -> [Wire.GutterEntry] {

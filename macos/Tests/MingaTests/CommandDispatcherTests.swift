@@ -2117,6 +2117,8 @@ struct CommandDispatcherRoutingTests {
     @Test("a stale guiWindowOverlayDelta rejects its frame and keeps the committed window")
     @MainActor func staleGuiWindowOverlayDeltaIgnored() throws {
         let (dispatcher, gui) = makeDispatcher()
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
         try commitDeltaBase(dispatcher)
         let committed = try #require(gui.windowContents[7])
 
@@ -2126,12 +2128,19 @@ struct CommandDispatcherRoutingTests {
             cursorline: nil
         ))))
 
+        #expect(results.last == .rejected(
+            generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
+            reason: GeneratedProtocol.FrameRejectionReason.windowEpochMismatch.rawValue,
+            disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
+        ))
         #expect(gui.windowContents[7] === committed)
     }
 
     @Test("a guiWindowOverlayDelta without a committed window rejects its frame")
     @MainActor func missingGuiWindowOverlayDeltaIgnored() throws {
         let (dispatcher, gui) = makeDispatcher()
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
 
         #expect(!commitDelta(dispatcher, .guiWindowOverlayDelta(data: GUIWindowOverlayDelta(
             windowId: 7, contentEpoch: 42, cursorVisible: false,
@@ -2139,6 +2148,11 @@ struct CommandDispatcherRoutingTests {
             cursorline: nil
         ))))
 
+        #expect(results.last == .rejected(
+            generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0,
+            reason: GeneratedProtocol.FrameRejectionReason.missingWindowReference.rawValue,
+            disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
+        ))
         #expect(gui.windowContents[7] == nil)
     }
 
@@ -4526,7 +4540,7 @@ struct CommandDispatcherStagingTests {
 
     // MARK: - Prepared transaction publication contract (#2747)
 
-    @Test("prepared publication is equivalent to the direct command fixture")
+    @Test("a prepared frame publishes the built window's rows, the theme and the cursor shape")
     @MainActor func preparedPublicationEquivalence() throws {
         let directGUI = GUIState()
         let (prepared, preparedGUI) = makeDispatcher()
