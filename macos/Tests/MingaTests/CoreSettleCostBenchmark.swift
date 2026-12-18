@@ -8,9 +8,9 @@ import Testing
 
 /// Measures what each frame costs, on the reader thread and on the main thread, with the shared Rust core settling every frame alone (#5957).
 ///
-/// Reader thread: the core's framer reads each packet and decodes it into deliveries; Swift decodes nothing. It is timed per packet that settles a frame.
+/// Reader thread: the core's framer reads each packet and decodes it into deliveries; Swift decodes nothing. Then the dispatcher's `FramePreparer` settles the deliveries ahead of time on a fork of the core and prepares each frame's publication (#5804). Both are timed per packet that settles a frame.
 ///
-/// Main thread: each packet is dispatched in a fresh dispatcher settling through `EditorCoreSession`: the core's receive, commit decision and status, and Swift's publication of what the core committed. Framing happens on the reader thread in the app, so it is done before the timed dispatch. Run the same benchmark on another commit to compare the two.
+/// Main thread: each prepared packet is dispatched in a fresh dispatcher settling through `EditorCoreSession`: installing what the reader settled, assigning what it prepared, and writing the status. Framing and preparation happen on the reader thread in the app, so they are done before the timed dispatch. Run the same benchmark on another commit to compare the two.
 ///
 /// The ordinary unit run replays the conformance corpus once to keep the measurement working, and reports nothing: a skipped test fails that run. `scripts/bench_core_settle_cost` sets `MINGA_CORE_SETTLE_BENCH`, builds with optimization and runs the full measurement; set `MINGA_FRAME_STAGING_CAPTURES` to a directory written by `bench/frame_staging_capture.exs` to add the scroll, typing and agent-stream workloads to the conformance corpus.
 @Suite("Core settle cost benchmark", .serialized)
@@ -28,6 +28,8 @@ struct CoreSettleCostBenchmark {
     private struct Samples {
         var cpu: [Double] = []
         var wall: [Double] = []
+        var prepare: [Double] = []
+        var fallbacks = 0
     }
 
     private static let measuring = ProcessInfo.processInfo.environment["MINGA_CORE_SETTLE_BENCH"] != nil
@@ -51,7 +53,7 @@ struct CoreSettleCostBenchmark {
     private static func captureWorkloads() throws -> [Workload] {
         guard measuring, let directory = ProcessInfo.processInfo.environment["MINGA_FRAME_STAGING_CAPTURES"] else { return [] }
         let root = URL(fileURLWithPath: directory, isDirectory: true)
-        return try ["scroll", "typing", "agent_stream"].compactMap { name in
+        return try ["scroll", "typing", "agent_stream", "chrome_heavy", "overview_cursor", "overview_publish"].compactMap { name in
             let packetsURL = root.appendingPathComponent("\(name).packets")
             let manifestURL = root.appendingPathComponent("\(name).json")
             guard FileManager.default.fileExists(atPath: packetsURL.path) else { return nil }
@@ -83,8 +85,13 @@ struct CoreSettleCostBenchmark {
         )
         var settled = 0
         dispatcher.onTransactionResult = { _ in settled += 1 }
-        for (index, packet) in packets.enumerated() {
+        for (index, framed) in packets.enumerated() {
             let before = settled
+            // The reader thread prepares each packet once the main thread has consumed the one before.
+            let prepareStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            let prepared = dispatcher.preparer.prepare(framed.deliveries)
+            let prepareEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            let packet = InboundPacket(deliveries: framed.deliveries, prepared: prepared, packetBytes: framed.packetBytes)
             let wallStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             dispatcher.dispatch(packet)
@@ -93,7 +100,9 @@ struct CoreSettleCostBenchmark {
             guard index >= measureFrom, settled != before else { continue }
             samples.cpu.append(Double(cpuEnd - cpuStart) / 1_000)
             samples.wall.append(Double(wallEnd - wallStart) / 1_000)
+            samples.prepare.append(Double(prepareEnd - prepareStart) / 1_000)
         }
+        samples.fallbacks += dispatcher.preparedFallbackCount
     }
 
     private static func percentile(_ sorted: [Double], _ ratio: Double) -> Double {
@@ -160,8 +169,11 @@ struct CoreSettleCostBenchmark {
             }
             try #require(!main.cpu.isEmpty && !reader.isEmpty)
             lines.append(Self.line(workload.name, "reader-thread cpu", reader))
+            lines.append(Self.line(workload.name, "reader-thread prepare cpu", main.prepare))
             lines.append(Self.line(workload.name, "main-thread cpu", main.cpu))
             lines.append(Self.line(workload.name, "main-thread wall", main.wall))
+            lines.append("\(workload.name) prepared-fallbacks \(main.fallbacks)")
+            #expect(main.fallbacks == 0, "every prepared packet installs")
         }
         guard Self.measuring else { return }
         let report = lines.joined(separator: "\n")

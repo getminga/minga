@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Compare the macOS main thread's whole turn per committed frame on a base revision and on this tree (#5804).
+
+The main thread's turn is the work the protocol handoff's consume closure does for one packet: `CommandDispatcher.dispatch`. Both trees are measured with their own Release `minga-native-render-performance --frame-staging-replay`, which times exactly that call per packet that commits a frame and leaves the reader thread's work untimed:
+
+* On a base without the shared Rust core (90ead9e11), the reader thread decoded each packet into a `DecodedFrame` and the main thread staged, froze and published it: the replay decodes before timing and times `dispatch(DecodedFrame)`.
+* On this tree the reader thread frames each packet with the core and prepares it (`FramePreparer`): the replay prepares before timing and times `dispatch(InboundPacket)`, which installs what the reader settled and assigns what it prepared. The replay also reports the preparation's cost and how many prepared packets fell back to the ordinary path.
+
+The wire format changed after the base, so each tree captures its own packets with its own Editor (`bench/frame_staging_capture.exs`). The base runs this tree's capture script, so both trees drive the same workloads with the same inputs; only the Editor call that changed since the base is rewritten for it (see BASE_CAPTURE_REWRITES).
+
+Runs alternate base and head per round, five rounds by default, and the report gives each workload's median p50 and p95 over the rounds with their spread (lowest to highest). Raw JSON stays in the work directory with --keep.
+
+usage: scripts/bench_main_thread_turn [--base REV] [--runs N] [--work-dir DIR] [--keep] [WORKLOAD...]
+"""
+
+import argparse
+import json
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKLOADS = ["scroll", "typing", "agent_stream", "chrome_heavy", "overview_cursor", "overview_publish"]
+BINARY = "Build/Products/Release/minga-native-render-performance"
+# The Editor call the capture script makes that changed between 90ead9e11 and this tree: the ready handshake gained the connection fields.
+BASE_CAPTURE_REWRITES = [
+    (
+        "send(editor, {:minga_input, {:ready, @width, @height, 0, :new_connection}})",
+        "send(editor, {:minga_input, {:ready, @width, @height}})",
+    ),
+]
+
+
+def run(command, cwd, env=None, log=None):
+    print("+ " + " ".join(str(part) for part in command), file=sys.stderr, flush=True)
+    merged = dict(os.environ, **(env or {}))
+    if log is None:
+        subprocess.run(command, cwd=cwd, env=merged, check=True)
+        return
+    with open(log, "a") as handle:
+        result = subprocess.run(command, cwd=cwd, env=merged, stdout=handle, stderr=subprocess.STDOUT)
+    if result.returncode != 0:
+        sys.exit(f"error: {' '.join(map(str, command))} failed; log: {log}")
+
+
+def prepare_base(base_rev, tree):
+    if not tree.exists():
+        run(["git", "worktree", "add", "--detach", str(tree), base_rev], cwd=ROOT)
+    script = (ROOT / "bench/frame_staging_capture.exs").read_text()
+    for old, new in BASE_CAPTURE_REWRITES:
+        if old not in script:
+            sys.exit(f"error: the capture script no longer holds {old!r}; update BASE_CAPTURE_REWRITES")
+        script = script.replace(old, new)
+    (tree / "bench/frame_staging_capture.exs").write_text(script)
+
+
+def capture(tree, out, workloads, log):
+    env = {"MIX_ENV": "test", "MIX_DEPS_PATH": str(ROOT / "deps")}
+    run(["mix", "run", "bench/frame_staging_capture.exs", str(out), *workloads], cwd=tree, env=env, log=log)
+
+
+def build(tree, build_dir, log):
+    env = {"MINGA_NATIVE_RENDER_ROOT": str(tree), "MIX_DEPS_PATH": str(ROOT / "deps"), "MIX_ENV": "test"}
+    run([str(tree / "scripts/check_native_render_performance"), "--build", str(build_dir)], cwd=tree, env=env, log=log)
+
+
+def replay(build_dir, captures, workload, output):
+    command = [
+        str(build_dir / BINARY), "--frame-staging-replay",
+        str(captures / f"{workload}.packets"), str(captures / f"{workload}.json"), str(output),
+    ]
+    # Xcode leaves the package frameworks beside the binary in PackageFrameworks, which its rpath does not name.
+    products = build_dir / "Build/Products/Release"
+    env = dict(os.environ, DYLD_FRAMEWORK_PATH=f"{products / 'PackageFrameworks'}:{products}")
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL, env=env)
+    return json.loads(output.read_text())
+
+
+def spread(values):
+    return f"{statistics.median(values):.4f} ({min(values):.4f} to {max(values):.4f})"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--base", default="90ead9e11")
+    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--work-dir")
+    parser.add_argument("--keep", action="store_true", help="keep the work directory and the base worktree")
+    parser.add_argument("workloads", nargs="*", default=WORKLOADS)
+    args = parser.parse_args()
+
+    work = Path(args.work_dir or tempfile.mkdtemp(prefix="minga-main-thread-turn."))
+    work.mkdir(parents=True, exist_ok=True)
+    base_tree = work / "base-tree"
+    log = work / "build.log"
+    try:
+        prepare_base(args.base, base_tree)
+        trees = {"base": base_tree, "head": ROOT}
+        for side, tree in trees.items():
+            if not (work / f"captures-{side}").exists():
+                capture(tree, work / f"captures-{side}", args.workloads, log)
+            if not (work / f"build-{side}" / BINARY).exists():
+                build(tree, work / f"build-{side}", log)
+
+        results = {side: {workload: [] for workload in args.workloads} for side in trees}
+        for round_index in range(args.runs):
+            order = ["base", "head"] if round_index % 2 == 0 else ["head", "base"]
+            for workload in args.workloads:
+                for side in order:
+                    output = work / f"{side}-{workload}-{round_index + 1}.json"
+                    results[side][workload].append(replay(work / f"build-{side}", work / f"captures-{side}", workload, output))
+            print(f"round {round_index + 1}/{args.runs} done", file=sys.stderr, flush=True)
+
+        print(f"Main-thread turn per committed frame, thread CPU ms: median over {args.runs} interleaved runs (lowest to highest run)")
+        print(f"base {args.base} vs head {subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'], cwd=ROOT, text=True).strip()} (with working-tree changes)")
+        print("workload | frames base/head | base p50 | head p50 | base p95 | head p95 | head prepare p50 (reader) | head fallbacks")
+        for workload in args.workloads:
+            base, head = results["base"][workload], results["head"][workload]
+            fallbacks = max(run.get("preparedFallbacks", 0) for run in head)
+            print(" | ".join([
+                workload,
+                f"{base[0]['measuredFrames']}/{head[0]['measuredFrames']}",
+                spread([run["dispatchCPUP50Ms"] for run in base]),
+                spread([run["dispatchCPUP50Ms"] for run in head]),
+                spread([run["dispatchCPUP95Ms"] for run in base]),
+                spread([run["dispatchCPUP95Ms"] for run in head]),
+                spread([run.get("prepareCPUP50Ms", 0.0) for run in head]),
+                str(fallbacks),
+            ]))
+        print("\nWall-clock ms, same runs:")
+        for workload in args.workloads:
+            base, head = results["base"][workload], results["head"][workload]
+            print(" | ".join([
+                workload,
+                spread([run["dispatchWallP50Ms"] for run in base]),
+                spread([run["dispatchWallP50Ms"] for run in head]),
+                spread([run["dispatchWallP95Ms"] for run in base]),
+                spread([run["dispatchWallP95Ms"] for run in head]),
+            ]))
+    finally:
+        if not args.keep:
+            subprocess.run(["git", "worktree", "remove", "--force", str(base_tree)], cwd=ROOT, check=False)
+            if args.work_dir is None:
+                shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

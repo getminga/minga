@@ -7,7 +7,7 @@ import os
 
 /// One replayed workload's main-thread dispatch cost per committed frame (#3652).
 ///
-/// The replay feeds packets captured from a real Editor (`bench/frame_staging_capture.exs`) through the production `CommandDispatcher` and the shared Rust core that decides each commit and holds the agent transcript. Packets are framed by the core before timing, as the protocol reader does off the main thread, so each sample covers only the main-thread work: the core's settlement, the publication of what it committed (the transcript read from the core included), and the post-commit callbacks. The `FrameStage`, `FrameFreeze`, and `FramePublish` signposts split that work when Instruments records the run.
+/// The replay feeds packets captured from a real Editor (`bench/frame_staging_capture.exs`) through the production `CommandDispatcher` and the shared Rust core that decides each commit and holds the agent transcript. Each packet is framed by the core and prepared by the dispatcher's `FramePreparer` before timing, as the protocol reader does off the main thread (#5804), so each sample covers only the main thread's turn: installing what the reader settled, assigning what it prepared, writing the status and the post-commit callbacks. The preparation is timed apart, as the reader thread's work. The `FrameStage`, `FrameFreeze`, and `FramePublish` signposts split that work when Instruments records the run.
 struct FrameStagingReplayMeasurement: Codable {
     let workload: String
     let measuredPackets: Int
@@ -22,6 +22,11 @@ struct FrameStagingReplayMeasurement: Codable {
     let sampleFullTranscriptReplace: [Bool]
     let signpostsEnabled: Bool
     let revision: String
+    /// The reader thread's preparation of each measured packet that settled a frame, untimed in the dispatch samples.
+    let prepareCPUP50Ms: Double
+    let prepareCPUP95Ms: Double
+    /// Prepared packets the dispatcher could not install and settled the ordinary way (#5804); zero in normal operation.
+    let preparedFallbacks: Int
 }
 
 struct FrameStagingManifest: Decodable {
@@ -88,11 +93,17 @@ func runFrameStagingReplay(capturePath: String, manifestPath: String, outputURL:
     var wallSamples: [Double] = []
     var frameSeqs: [UInt32] = []
     var fullReplace: [Bool] = []
+    var prepareSamples: [Double] = []
     var measuredFrames = 0
     var measuredBytes = 0
     var conversation = core.conversationSnapshot()
-    for (index, packet) in inbound.enumerated() {
+    for (index, framed) in inbound.enumerated() {
         applied.removeAll(keepingCapacity: true)
+        // The reader thread prepares the packet after the main thread consumed the one before (the one-slot handoff), so it is prepared here, between dispatches, and not timed as main-thread work.
+        let prepareStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let prepared = dispatcher.preparer.prepare(framed.deliveries)
+        let prepareEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let packet = InboundPacket(deliveries: framed.deliveries, prepared: prepared, packetBytes: framed.packetBytes)
         let wallStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         dispatcher.dispatch(packet)
@@ -111,6 +122,7 @@ func runFrameStagingReplay(capturePath: String, manifestPath: String, outputURL:
                 && current.transcriptOverlap(.main, with: previous).kept == 0
         } ?? false)
         cpuSamples.append(Double(cpuEnd - cpuStart) / 1_000_000)
+        prepareSamples.append(Double(prepareEnd - prepareStart) / 1_000_000)
         wallSamples.append(Double(wallEnd - wallStart) / 1_000_000)
     }
     precondition(rejections.isEmpty, "replay rejected frames: \(rejections.prefix(3))")
@@ -131,15 +143,18 @@ func runFrameStagingReplay(capturePath: String, manifestPath: String, outputURL:
         sampleFullTranscriptReplace: fullReplace,
         // The frame signposts use `renderLog`; reading it directly keeps this file buildable against a base revision without them.
         signpostsEnabled: OSSignposter(logHandle: renderLog).isEnabled,
-        revision: ProcessInfo.processInfo.environment["MINGA_BENCHMARK_REVISION"] ?? "unknown"
+        revision: ProcessInfo.processInfo.environment["MINGA_BENCHMARK_REVISION"] ?? "unknown",
+        prepareCPUP50Ms: replayPercentile(prepareSamples, 0.50),
+        prepareCPUP95Ms: replayPercentile(prepareSamples, 0.95),
+        preparedFallbacks: dispatcher.preparedFallbackCount
     )
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     try encoder.encode(measurement).write(to: outputURL, options: .atomic)
     let summary = String(
-        format: "workload=%@ frames=%d dispatch_cpu_p50_ms=%.4f dispatch_cpu_p95_ms=%.4f signposts=%@\n",
+        format: "workload=%@ frames=%d dispatch_cpu_p50_ms=%.4f dispatch_cpu_p95_ms=%.4f prepare_cpu_p50_ms=%.4f prepared_fallbacks=%d signposts=%@\n",
         measurement.workload, measurement.measuredFrames,
-        measurement.dispatchCPUP50Ms, measurement.dispatchCPUP95Ms,
+        measurement.dispatchCPUP50Ms, measurement.dispatchCPUP95Ms, measurement.prepareCPUP50Ms, measurement.preparedFallbacks,
         measurement.signpostsEnabled ? "enabled" : "disabled"
     )
     FileHandle.standardOutput.write(Data(summary.utf8))
