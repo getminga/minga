@@ -127,7 +127,7 @@ struct AgentQueueTests {
         #expect(empty.request(for: .pasteAfter) == nil)
 
         let pipe = Pipe()
-        let encoder = try ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try ProtocolWriter(output: pipe.fileHandleForWriting)
         for request in [select, paste, close, composer] {
             #expect(encoder.send(FrontendActionComposition.outbound(AgentChatView.Action.queue(request))) == .accepted)
         }

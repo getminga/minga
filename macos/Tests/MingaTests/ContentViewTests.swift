@@ -3395,7 +3395,7 @@ struct ContentViewTests {
         #expect(dispatcher.lastCommittedFrameSeq == 90)
 
         let oldOutput = Pipe()
-        let oldEncoder = try ProtocolEncoder(output: oldOutput.fileHandleForWriting)
+        let oldEncoder = try ProtocolWriter(output: oldOutput.fileHandleForWriting)
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: oldEncoder)
         let replacementInput = Pipe()
         let replacementOutput = Pipe()

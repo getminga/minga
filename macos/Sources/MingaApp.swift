@@ -7,7 +7,7 @@
 /// Architecture:
 ///   ProtocolReader (background thread) → decodes commands → dispatches to main thread
 ///   CommandDispatcher (main thread) → updates FrameState + GUIState → triggers CoreTextMetalRenderer
-///   EditorNSView (main thread) → keyboard/mouse → ProtocolEncoder → stdout
+///   EditorNSView (main thread) → keyboard/mouse → ProtocolWriter → stdout
 
 import MingaCore
 import MingaProtocol
@@ -613,7 +613,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var beamManager: BEAMProcessManager?
     private var protocolConnection: ProtocolConnection?
-    private var encoder: ProtocolEncoder? { protocolConnection?.encoder }
+    private var encoder: ProtocolWriter? { protocolConnection?.encoder }
     private var dispatcher: CommandDispatcher?
     private var desktopAgentNotifications: DesktopAgentNotifications?
     /// Mirrors the leader keymap into the menu bar (docs/design/surfaces.md, Mouse).
@@ -1250,7 +1250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ request: NativeFileDialogRequest,
         response: NSApplication.ModalResponse,
         panel: NSSavePanel?,
-        encoder: ProtocolEncoder
+        encoder: ProtocolWriter
     ) {
         guard response == .OK, let panel else {
             encoder.send(.fileDialogResult(requestID: request.requestID, outcome: 0, paths: []))
@@ -1665,7 +1665,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleOutboundReaderDisconnect(
-        encoder: ProtocolEncoder,
+        encoder: ProtocolWriter,
         connectionID: UInt64,
         disconnect: ProtocolReaderDisconnect
     ) {

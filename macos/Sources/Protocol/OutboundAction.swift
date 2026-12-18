@@ -96,7 +96,7 @@ nonisolated public enum TextPresentationState: UInt8, Equatable, Sendable {
 
 /// Every event the native frontend can send to the BEAM.
 ///
-/// This is the only production outbound action hierarchy. `ProtocolEncoder`
+/// This is the only production outbound action hierarchy. `ProtocolWriter`
 /// exhaustively chooses the wire encoding for every case.
 nonisolated public enum OutboundAction: Equatable, Sendable {
     /// `textInset` is the columns at the end of every editor pane's text area that the gutter margins cover (`GridFit.textInsetColumns`).

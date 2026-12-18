@@ -8,7 +8,7 @@ struct OperationProtocolTests {
     @Test("encodes attempted and last-visible evidence in fixed layout")
     func encodeNativeResult() {
         let pipe = Pipe()
-        let encoder = try! ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try! ProtocolWriter(output: pipe.fileHandleForWriting)
         let evidence = MingaProtocol.NativePresentationEvidence(targetToken: 72, applicationRevision: 44, generation: 3, frameSeq: 10, windowID: 4, focusReady: true, boundary: .metalDrawableCompleted)
         let lastVisible = MingaProtocol.NativePresentationEvidence(targetToken: 61, applicationRevision: 43, generation: 2, frameSeq: 9, windowID: 1, focusReady: true, boundary: .metalDrawableCompleted)
 
@@ -40,7 +40,7 @@ struct OperationProtocolTests {
     @Test("encodes continuous native presentation evidence in fixed layout")
     func encodeNativePresentationObservation() {
         let pipe = Pipe()
-        let encoder = try! ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try! ProtocolWriter(output: pipe.fileHandleForWriting)
         let evidence = MingaProtocol.NativePresentationEvidence(targetToken: 72, applicationRevision: 44, generation: 3, frameSeq: 10, windowID: 4, focusReady: true, boundary: .metalDrawableCompleted)
 
         encoder.send(.nativePresentationObservation(evidence))

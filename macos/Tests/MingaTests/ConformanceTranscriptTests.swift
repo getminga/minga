@@ -360,7 +360,7 @@ struct ConformanceTranscriptTests {
         let request = AgentQuestionRequest(offer: card.offer, step: card.step, action: action, index: option)
         let expected = try payload(step, index: index, name: name)
         let pipe = Pipe()
-        let encoder = try ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try ProtocolWriter(output: pipe.fileHandleForWriting)
         #expect(encoder.send(FrontendActionComposition.outbound(AgentChatView.Action.question(request))) == .accepted)
         #expect(encoder.waitForPendingWritesForTesting())
         try pipe.fileHandleForWriting.close()

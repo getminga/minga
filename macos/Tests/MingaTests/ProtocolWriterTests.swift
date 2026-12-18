@@ -10,8 +10,8 @@ import QuartzCore
 import os
 import MingaProtocol
 
-@Suite("Protocol Encoder")
-struct ProtocolEncoderTests {
+@Suite("Protocol Writer")
+struct ProtocolWriterTests {
     // Encoder writes to stdout, so we test the binary layout indirectly
     // by verifying the ready event structure.
     @Test("Ready event has correct size")
@@ -404,7 +404,7 @@ struct PortLoggerTests {
 
     @Test("sendLog binary layout matches Zig encodeLogMessage")
     func logBinaryLayout() {
-        // Verify the real ProtocolEncoder produces the right binary.
+        // Verify the real ProtocolWriter produces the right binary.
         // We can't capture stdout easily, but we can verify the
         // constants match the Zig protocol.
         #expect(OP_LOG_MESSAGE == 0x60)

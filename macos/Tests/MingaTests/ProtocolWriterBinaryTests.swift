@@ -1,4 +1,4 @@
-/// Tests for ProtocolEncoder binary layout.
+/// Tests for ProtocolWriter binary layout.
 ///
 /// Verifies the exact bytes the encoder writes to the wire match the
 /// protocol spec. Uses a pipe to capture output instead of stdout.
@@ -13,9 +13,9 @@ import MingaProtocol
 import MingaRustCore
 
 /// Captures every framed byte written by the encoder.
-private func captureWire(_ action: (ProtocolEncoder) -> Void) -> Data {
+private func captureWire(_ action: (ProtocolWriter) -> Void) -> Data {
     let pipe = Pipe()
-    let encoder = try! ProtocolEncoder(output: pipe.fileHandleForWriting)
+    let encoder = try! ProtocolWriter(output: pipe.fileHandleForWriting)
     action(encoder)
     #expect(encoder.waitForPendingWritesForTesting())
     // Close write end so read doesn't block
@@ -24,7 +24,7 @@ private func captureWire(_ action: (ProtocolEncoder) -> Void) -> Data {
 }
 
 /// Helper to read the first payload from a pipe-backed encoder.
-private func captureFrame(_ action: (ProtocolEncoder) -> Void) -> Data {
+private func captureFrame(_ action: (ProtocolWriter) -> Void) -> Data {
     let raw = captureWire(action)
     // Strip the 4-byte length prefix to get the payload
     guard raw.count >= 4 else { return Data() }
@@ -1196,7 +1196,7 @@ struct EncoderFrameHeaderTests {
     @Test("frame has correct {:packet, 4} length prefix")
     func frameHeader() {
         let pipe = Pipe()
-        let encoder = try! ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try! ProtocolWriter(output: pipe.fileHandleForWriting)
         encoder.send(.resize(cols: 80, rows: 24))
         #expect(encoder.waitForPendingWritesForTesting())
         pipe.fileHandleForWriting.closeFile()
@@ -1255,7 +1255,7 @@ struct EncoderPickerFitTests {
     @Test("a fit without rows or without a picker never enters the transport")
     func invalidFitIsRejected() throws {
         let pipe = Pipe()
-        let encoder = try ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try ProtocolWriter(output: pipe.fileHandleForWriting)
         for action: OutboundAction in [.pickerFit(generation: 0, rows: 13), .pickerFit(generation: 7, rows: 0)] {
             guard case .rejected(.invalidPayload) = encoder.send(action) else {
                 Issue.record("Invalid picker fit entered the transport")
@@ -1297,7 +1297,7 @@ struct EncoderAgentPromptTests {
     @Test("invalid targets and zero fit dimensions are rejected before transport")
     func fitAdmission() throws {
         let pipe = Pipe()
-        let encoder = try ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try ProtocolWriter(output: pipe.fileHandleForWriting)
         for action: OutboundAction in [
             .agentPromptFit(windowID: 1, generation: 3, columns: 80, maxRows: 8),
             .agentPromptFit(windowID: 65534, generation: 3, columns: 0, maxRows: 8),
@@ -1359,7 +1359,7 @@ struct EncoderAgentToolApprovalTests {
     @Test("missing identities are rejected and leave the encoder available")
     func emptyIdentity() throws {
         let pipe = Pipe()
-        let encoder = try ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try ProtocolWriter(output: pipe.fileHandleForWriting)
         for invalidIndex in 0..<3 {
             var identities = ["session-a", "request-a", "tool-a"]
             identities[invalidIndex] = ""

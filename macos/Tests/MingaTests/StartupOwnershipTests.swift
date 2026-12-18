@@ -35,7 +35,7 @@ struct StartupOwnershipTests {
         let connection = try makeConnection(
             input.fileHandleForReading, output.fileHandleForWriting,
             encoderFactory: { handle in
-                try ProtocolEncoder(output: handle, writeOperation: { _, _, count in
+                try ProtocolWriter(output: handle, writeOperation: { _, _, count in
                     entered.signal()
                     release.wait()
                     return count
