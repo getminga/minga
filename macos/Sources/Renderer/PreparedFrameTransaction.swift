@@ -21,10 +21,7 @@ package extension GUIFrameImpact {
         case .setCursorShape, .setLinkCursor, .presentationTarget, .guiTextPresentation,
              .guiGutterSeparator, .guiCursorline,
              .guiGutter, .guiIndentGuides, .guiCursorAnimation,
-             .guiSplitSeparators, .guiAgentTranscript:
-            return .editor
-
-        case .guiSubagentPeek, .guiSubagentPeekTranscript:
+             .guiSplitSeparators:
             return .editor
 
         case .protocolError:
@@ -85,9 +82,6 @@ package enum PreparedFrameRejection: Error, Sendable, Equatable {
     case invalidRetainedRows(windowId: UInt16, contentEpoch: UInt32)
     case invalidRowSplice(windowId: UInt16, contentEpoch: UInt32)
     case missingFontResource(fontId: UInt8)
-    case transcriptBeforeSeed
-    case transcriptEpochMismatch
-    case transcriptDesynced
     case decodeFailure(frameSeq: UInt32)
     case resourcePolicy
 
@@ -101,7 +95,6 @@ package enum PreparedFrameRejection: Error, Sendable, Equatable {
         case .invalidResidentGutter, .invalidRetainedRows:
             return GeneratedProtocol.FrameRejectionReason.invalidRetainedRows.rawValue
         case .missingFontResource: return GeneratedProtocol.FrameRejectionReason.missingFontResource.rawValue
-        case .transcriptBeforeSeed, .transcriptEpochMismatch, .transcriptDesynced: return GeneratedProtocol.FrameRejectionReason.transcriptDesync.rawValue
         case .decodeFailure: return GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue
         case .invalidRowSplice: return GeneratedProtocol.FrameRejectionReason.invalidRowSplice.rawValue
         case .resourcePolicy: return GeneratedProtocol.FrameRejectionReason.resourcePolicy.rawValue
@@ -130,12 +123,6 @@ package enum PreparedFrameRejection: Error, Sendable, Equatable {
             return "window \(windowId) has an invalid row splice for epoch \(epoch)"
         case .missingFontResource(let fontId):
             return "missing font resource \(fontId)"
-        case .transcriptBeforeSeed:
-            return "agent transcript append before seed"
-        case .transcriptEpochMismatch:
-            return "agent transcript epoch mismatch"
-        case .transcriptDesynced:
-            return "agent transcript append desynced"
         case .decodeFailure(let frameSeq):
             return "decode failure in frame \(frameSeq)"
         case .resourcePolicy:
@@ -180,16 +167,9 @@ struct PreparedThemeUpdate: Sendable {
     let slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)]
 }
 
-/// The agent transcripts and install output drawer updates a frame staged. Every other chrome surface is the shared Rust core's, which Swift reads from its chrome snapshot at publication.
+/// The install output drawer updates a frame staged. Every other chrome surface is the shared Rust core's, which Swift reads from its chrome and conversation snapshots at publication.
 struct PreparedChromeUpdates {
     let commands: [RenderCommand]
-    let transcript: AgentTranscriptSnapshot?
-    let peek: PreparedSubagentPeekUpdate?
-}
-
-struct PreparedSubagentPeekUpdate {
-    let metadata: Wire.SubagentPeek?
-    let transcript: AgentTranscriptSnapshot?
 }
 
 struct PreparedOverlayUpdates: Sendable { let commands: [RenderCommand] }
@@ -215,8 +195,6 @@ struct PreparedFrameTransaction {
     /// Non-nil only when resident window content changed or a keyframe authoritatively pruned it. The IDs scope scroll-reset reconciliation to content that actually changed.
     let residentProjectionWindowIds: Set<UInt16>?
     let operationCounts: PreparedFrameOperationCounts
-    /// Transcript preparation work performed by this frame. Unrelated frames stay zeroed.
-    let transcriptAccountingCounters: AgentTranscriptAccountingCounters
 
     /// This transaction with the core chrome its frame committed, so its editor snapshot draws the core's gutter authorship and its open task review (`review`, built from that chrome).
     func withChrome(_ chrome: MingaChromeSnapshot?, review: Wire.TaskReviewDocument?) -> PreparedFrameTransaction {
@@ -226,8 +204,7 @@ struct PreparedFrameTransaction {
             frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation, impact: impact,
             theme: theme, chrome: self.chrome, overlays: overlays, resources: resources, focus: focus,
             metadata: metadata, editorSnapshot: editorSnapshot.withChrome(chrome, review: review),
-            residentProjectionWindowIds: residentProjectionWindowIds, operationCounts: operationCounts,
-            transcriptAccountingCounters: transcriptAccountingCounters
+            residentProjectionWindowIds: residentProjectionWindowIds, operationCounts: operationCounts
         )
     }
 
@@ -241,8 +218,7 @@ struct PreparedFrameTransaction {
             operationCounts: PreparedFrameOperationCounts(
                 theme: 1, windows: operationCounts.windows, chrome: operationCounts.chrome, overlays: operationCounts.overlays,
                 resources: operationCounts.resources, focus: operationCounts.focus, metadata: operationCounts.metadata
-            ),
-            transcriptAccountingCounters: transcriptAccountingCounters
+            )
         )
     }
 
@@ -253,8 +229,7 @@ struct PreparedFrameTransaction {
             frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation, impact: impact,
             theme: theme, chrome: chrome, overlays: overlays, resources: resources, focus: focus,
             metadata: metadata, editorSnapshot: editorSnapshot.withDefaultBackground(rgb),
-            residentProjectionWindowIds: residentProjectionWindowIds, operationCounts: operationCounts,
-            transcriptAccountingCounters: transcriptAccountingCounters
+            residentProjectionWindowIds: residentProjectionWindowIds, operationCounts: operationCounts
         )
     }
 }
@@ -349,15 +324,6 @@ struct PreparedFrameTransactionBuilder {
     /// Editor render metadata carried by the prior committed snapshot. Delta
     /// frames build on this; base-0 keyframes reset the geometry parts.
     private let committedMetadata: EditorSnapshotMetadata
-    private var workingTranscript: AgentTranscriptSnapshot
-    private var changedTranscript: AgentTranscriptSnapshot?
-    private var workingPeek: Wire.SubagentPeek
-    private var workingPeekTranscript: AgentTranscriptSnapshot
-    private var changedPeek: Wire.SubagentPeek?
-    private var changedPeekTranscript: AgentTranscriptSnapshot?
-    private var peekMetadataWeight = FrameResourceWeight()
-    private var transcriptWeight = FrameResourceWeight()
-    private var transcriptAccountingCounters = AgentTranscriptAccountingCounters()
     private var stagingWeight = FrameResourceWeight()
     private var rejection: PreparedFrameRejection?
     /// The Show output lines the frontend will hold once the commands staged so far apply.
@@ -375,9 +341,6 @@ struct PreparedFrameTransactionBuilder {
         committedIndentGuides: [UInt16: IndentGuideData],
         committedMetadata: EditorSnapshotMetadata = .empty,
         registeredFontIds: Set<UInt8>,
-        committedTranscript: AgentTranscriptSnapshot,
-        committedPeek: Wire.SubagentPeek = .empty,
-        committedPeekTranscript: AgentTranscriptSnapshot = .empty,
         committedInstallOutput: InstallOutputCursor = .hidden,
         stagingLimit: FrameResourceWeight = FrameResourcePolicy.default.staging.weight,
         residentLimit: FrameResourceWeight = FrameResourcePolicy.default.resident.weightPerWindow
@@ -399,20 +362,11 @@ struct PreparedFrameTransactionBuilder {
         self.committedMetadata = committedMetadata
         self.registeredFontIds = registeredFontIds
         self.registeredFontIds.insert(0)
-        self.workingTranscript = committedTranscript
-        self.workingPeek = baseFrameSeq == 0 ? .empty : committedPeek
-        self.workingPeekTranscript = baseFrameSeq == 0 ? .empty : committedPeekTranscript
-        if baseFrameSeq == 0, committedPeek != .empty {
-            self.changedPeek = .empty
-            self.changedPeekTranscript = .empty
-        }
         self.workingInstallOutput = committedInstallOutput
         self.stagingLimit = stagingLimit
         self.residentLimit = residentLimit
 
         do {
-            transcriptWeight = committedTranscript.resourceWeight
-            stagingWeight = try transcriptWeight.adding(workingPeekTranscript.resourceWeight)
             for content in workingWindows.values {
                 stagingWeight = try stagingWeight.adding(content.exactResourceWeight())
             }
@@ -566,33 +520,6 @@ struct PreparedFrameTransactionBuilder {
                 weight: resourceWeight, domain: .metadata
             )
 
-        case .guiAgentTranscript(let mode, let epoch, let truncated, let trimFront, let baseCount, let messages):
-            stageTranscript(
-                mode: mode, epoch: epoch, truncated: truncated,
-                trimFront: Int(trimFront), baseCount: Int(baseCount), messages: messages
-            )
-
-        case .guiSubagentPeek(let peek):
-            guard replaceStagingWeight(removing: peekMetadataWeight, adding: resourceWeight) else { return }
-            peekMetadataWeight = resourceWeight
-            if workingPeek.pane?.token != peek.pane?.token {
-                guard replaceStagingWeight(removing: workingPeekTranscript.resourceWeight, adding: .init()) else { return }
-                workingPeekTranscript = .empty
-                changedPeekTranscript = .empty
-            }
-            workingPeek = peek
-            changedPeek = peek
-
-        case .guiSubagentPeekTranscript(let mode, let epoch, let truncated, let trimFront, let baseCount, let messages):
-            guard workingPeek.pane != nil else {
-                rejection = .transcriptDesynced
-                return
-            }
-            stageTranscript(
-                mode: mode, epoch: epoch, truncated: truncated,
-                trimFront: Int(trimFront), baseCount: Int(baseCount), messages: messages, child: true
-            )
-
         case .guiInstallOutputDrawer(let drawer):
             // An append for another offer, or one that does not continue the held lines, is malformed (0xBA).
             guard let next = workingInstallOutput.applying(drawer) else {
@@ -672,21 +599,14 @@ struct PreparedFrameTransactionBuilder {
             editorSnapshot = nil
         }
 
-        let peek = changedPeek == nil && changedPeekTranscript == nil ? nil : PreparedSubagentPeekUpdate(
-            metadata: changedPeek, transcript: changedPeekTranscript
-        )
-        let hasChrome = !chromeCommands.isEmpty || changedTranscript != nil || peek != nil
+        let hasChrome = !chromeCommands.isEmpty
         let transaction = PreparedFrameTransaction(
             frameSeq: frameSeq,
             baseFrameSeq: baseFrameSeq,
             generation: generation,
             impact: finalImpact,
             theme: nil,
-            chrome: hasChrome ? PreparedChromeUpdates(
-                commands: chromeCommands.commands,
-                transcript: changedTranscript,
-                peek: peek
-            ) : nil,
+            chrome: hasChrome ? PreparedChromeUpdates(commands: chromeCommands.commands) : nil,
             overlays: overlayCommands.isEmpty ? nil : PreparedOverlayUpdates(commands: overlayCommands.commands),
             resources: resourceCommands.isEmpty ? nil : PreparedResourceUpdates(commands: resourceCommands.commands),
             focus: focusCommands.isEmpty ? nil : PreparedFocusUpdates(commands: focusCommands.commands),
@@ -703,8 +623,7 @@ struct PreparedFrameTransactionBuilder {
                 resources: resourceCommands.isEmpty ? 0 : 1,
                 focus: focusCommands.isEmpty ? 0 : 1,
                 metadata: metadataCommands.isEmpty ? 0 : 1
-            ),
-            transcriptAccountingCounters: transcriptAccountingCounters
+            )
         )
         return .success(transaction)
     }
@@ -902,36 +821,6 @@ struct PreparedFrameTransactionBuilder {
         recordFontResources(in: delta)
     }
 
-    private mutating func stageTranscript(
-        mode: UInt8, epoch: UInt32, truncated: Bool,
-        trimFront: Int, baseCount: Int, messages: [Wire.ChatMessage], child: Bool = false
-    ) {
-        switch AgentChatState.prepareTranscript(
-            from: child ? workingPeekTranscript : workingTranscript, mode: mode, epoch: epoch,
-            truncated: truncated, trimFront: trimFront,
-            baseCount: baseCount, messages: messages
-        ) {
-        case .success(let prepared):
-            guard replaceStagingWeight(
-                removing: child ? workingPeekTranscript.resourceWeight : transcriptWeight,
-                adding: prepared.resourceWeight
-            ) else { return }
-            transcriptAccountingCounters.add(prepared.accountingCounters)
-            if child {
-                workingPeekTranscript = prepared
-                changedPeekTranscript = prepared
-            } else {
-                transcriptWeight = prepared.resourceWeight
-                workingTranscript = prepared
-                changedTranscript = prepared
-            }
-        case .failure(.beforeSeed): rejection = .transcriptBeforeSeed
-        case .failure(.epochMismatch): rejection = .transcriptEpochMismatch
-        case .failure(.desynced): rejection = .transcriptDesynced
-        case .failure(.resourcePolicy): rejection = .resourcePolicy
-        }
-    }
-
     private mutating func stageReplacing(
         _ command: RenderCommand, key: PreparedCoalescingKey,
         weight: FrameResourceWeight, domain: PreparedDomain
@@ -1068,7 +957,6 @@ private extension RenderCommand {
         case .setFont: 8
         case .setFontFallback: 9
         case .registerFont: 10
-        case .guiAgentTranscript: 23
         case .guiGutterSeparator: 24
         case .guiCursorline: 25
         case .guiGutter: 26
@@ -1088,8 +976,6 @@ private extension RenderCommand {
         case .guiRequest: 59
         case .guiTextPresentation: 62
         case .agentDesktopNotification: 66
-        case .guiSubagentPeek: 70
-        case .guiSubagentPeekTranscript: 71
         case .guiFileLocationAction: 73
         case .guiInstallOutputDrawer: 80
         case .guiDropResult: 78

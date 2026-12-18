@@ -295,8 +295,10 @@ public enum Wire {
             public let cursorColumn: UInt32
             public let flags: UInt8
             public let notice: String
+            /// Whether `prompt` shows U+FFFD for bytes the BEAM sent that are not UTF-8, so a byte offset measured in it does not name a byte of the BEAM's draft.
+            public let promptIsLossy: Bool
 
-            public init(windowID: UInt16, parentRect: Rect, peekRect: Rect, token: String, parent: String, title: String, state: UInt8, elapsed: String, index: UInt16, siblings: [Sibling], brief: String, result: String, prompt: String, cursorRow: UInt32, cursorColumn: UInt32, flags: UInt8, notice: String) {
+            public init(windowID: UInt16, parentRect: Rect, peekRect: Rect, token: String, parent: String, title: String, state: UInt8, elapsed: String, index: UInt16, siblings: [Sibling], brief: String, result: String, prompt: String, cursorRow: UInt32, cursorColumn: UInt32, flags: UInt8, notice: String, promptIsLossy: Bool = false) {
                 self.windowID = windowID
                 self.parentRect = parentRect
                 self.peekRect = peekRect
@@ -314,6 +316,7 @@ public enum Wire {
                 self.cursorColumn = cursorColumn
                 self.flags = flags
                 self.notice = notice
+                self.promptIsLossy = promptIsLossy
             }
 
             public var focused: Bool { flags & 1 != 0 }
@@ -2340,6 +2343,7 @@ public enum Wire {
         case changed(label: String, duration: String)
     }
 
+    /// A transcript message's local time and reply footer, from the details companion (0xB9) the core attached to it.
     public struct AgentTurnPresentation: Sendable, Equatable {
         public let timestamp: String?
         public let footer: AgentReplyFooter?
@@ -2348,55 +2352,6 @@ public enum Wire {
             self.timestamp = timestamp
             self.footer = footer
         }
-
-        public var textByteCount: Int {
-            let timestampBytes = timestamp?.utf8.count ?? 0
-            switch footer {
-            case .waiting(let label): return timestampBytes + label.utf8.count
-            case .changed(let label, let duration): return timestampBytes + label.utf8.count + duration.utf8.count
-            case nil: return timestampBytes
-            }
-        }
-    }
-
-    /// A chat message from gui_agent_transcript, with a stable BEAM-assigned ID.
-    public struct ChatMessage: Sendable {
-        /// Stable uint32 ID assigned by the BEAM. Persists across streaming updates.
-        public let beamId: UInt32
-        public let content: ChatMessageContent
-        public let retainedOutputOffer: RetainedOutputOffer?
-        public let sourceOffer: TranscriptSourceOffer?
-        public let presentation: AgentTurnPresentation?
-
-        public init(
-            beamId: UInt32, content: ChatMessageContent, retainedOutputOffer: RetainedOutputOffer? = nil,
-            sourceOffer: TranscriptSourceOffer? = nil, presentation: AgentTurnPresentation? = nil
-        ) {
-            self.beamId = beamId
-            self.content = content
-            self.retainedOutputOffer = retainedOutputOffer
-            self.sourceOffer = sourceOffer
-            self.presentation = presentation
-        }
-    }
-
-    /// The payload of a chat message (type-specific data).
-    public enum ChatMessageContent: Sendable {
-        case user(text: String)
-        /// A message you sent into a working turn, which Minga read after a step: drawn inside that reply, marked sent now.
-        case sentNow(text: String)
-        case assistant(text: String)
-        /// Assistant message with pre-styled text runs from tree-sitter.
-        case styledAssistant(lines: [[StyledTextRun]])
-        /// Assistant message with BEAM-authored semantic markdown blocks.
-        case assistantMarkdown(blocks: [AgentMarkdownBlock])
-        case thinking(text: String, collapsed: Bool, durationMs: UInt32 = 0)
-        case toolCall(name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, result: String, previewKind: UInt8, previewLines: [String], step: ToolStep = ToolStep())
-        /// Tool call with pre-styled result runs from tree-sitter.
-        case styledToolCall(name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, resultLines: [[StyledTextRun]], previewKind: UInt8, previewLines: [String], step: ToolStep = ToolStep())
-        case approvalToolCall(name: String, summary: String, toolCallId: String, sessionId: String, requestId: String, previewKind: UInt8, previewLines: [String], offer: ApprovalOffer)
-        case system(text: String, isError: Bool)
-        case usage(input: UInt32, output: UInt32, cacheRead: UInt32, cacheWrite: UInt32, costMicros: UInt32)
     }
 
     // MARK: - Edit timeline

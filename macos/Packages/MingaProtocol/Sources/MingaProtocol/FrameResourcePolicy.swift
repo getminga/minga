@@ -188,7 +188,7 @@ public struct FrameResourceWeight: Sendable, Equatable {
 
     /// Measures owned strings, data, and collection entries in an already-materialized value.
     ///
-    /// This walks the value by reflection and costs tens of microseconds per nested value. Hot paths with known types (the Agent transcript) measure with `FrameOwnedPayloadTally` instead and must produce the same weight.
+    /// This walks the value by reflection and costs tens of microseconds per nested value. Hot paths with known types measure with `FrameOwnedPayloadTally` instead and must produce the same weight.
     public static func measuringOwnedPayload(_ value: Any) throws -> Self {
         if let string = value as? String {
             return Self(ownedUTF8Bytes: string.utf8.count)
@@ -259,47 +259,6 @@ public struct FrameOwnedPayloadTally: Sendable, Equatable {
         let (result, overflow) = lhs.addingReportingOverflow(rhs)
         guard !overflow else { throw FrameResourceError.arithmeticOverflow }
         return result
-    }
-}
-
-extension Wire.StyledTextRun {
-    /// Adds this run's owned strings to `tally`.
-    public func measureOwnedPayload(into tally: inout FrameOwnedPayloadTally) throws {
-        try tally.add(text)
-        try tally.add(linkURL)
-    }
-
-    /// Adds a styled-line collection: one entry per line, one per run, and each run's strings.
-    public static func measureOwnedPayload(
-        lines: [[Wire.StyledTextRun]], into tally: inout FrameOwnedPayloadTally
-    ) throws {
-        try tally.addEntries(lines.count)
-        for line in lines {
-            try tally.addEntries(line.count)
-            for run in line { try run.measureOwnedPayload(into: &tally) }
-        }
-    }
-}
-
-extension Wire.AgentMarkdownBlock {
-    /// Adds this block's owned lines and strings to `tally`.
-    public func measureOwnedPayload(into tally: inout FrameOwnedPayloadTally) throws {
-        try Wire.StyledTextRun.measureOwnedPayload(lines: lines, into: &tally)
-        try tally.add(language)
-        try tally.add(label)
-        try tally.add(targetPath)
-    }
-}
-
-extension Wire.ToolStep {
-    /// Adds the sentence and any recovery label and hint to `tally`.
-    public func measureOwnedPayload(into tally: inout FrameOwnedPayloadTally) throws {
-        try tally.add(text)
-        try tally.add(stopKey)
-        if let folderRecovery {
-            try tally.add(folderRecovery.label)
-            try tally.add(folderRecovery.keyHint)
-        }
     }
 }
 

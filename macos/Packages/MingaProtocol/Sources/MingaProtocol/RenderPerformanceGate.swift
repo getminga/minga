@@ -359,30 +359,24 @@ public enum RenderPerformanceGate {
     private static func format(_ value: Double) -> String { String(format: "%.2f", value) }
 }
 
-/// Release evidence that unrelated frame staging stays independent of resident transcript size.
+/// Release evidence that frames which leave the agent transcript alone cost the same whatever its size. The shared Rust core holds the transcript; these frames must publish no transcript and build no message entry in Swift.
 public struct NativeTranscriptAccountingMeasurement: Codable, Equatable, Sendable {
     /// Stable fixture name used to pair measurements across revisions.
     public let fixture: String
     /// Resident transcript message count.
     public let messageCount: Int
-    /// Exact resident transcript owned UTF-8 byte weight.
-    public let ownedUTF8Bytes: Int
-    /// Median CPU time spent staging a cursor-only or unrelated frame.
+    /// Wire bytes of the `gui_agent_transcript` command that seeded the transcript.
+    public let transcriptCommandBytes: Int
+    /// Median CPU time spent settling and publishing a cursor-only or unrelated frame.
     public let stageCPUP50Ms: Double
-    /// P95 CPU time spent staging a cursor-only or unrelated frame.
+    /// P95 CPU time spent settling and publishing a cursor-only or unrelated frame.
     public let stageCPUP95Ms: Double
-    /// P99 CPU time spent staging a cursor-only or unrelated frame.
+    /// P99 CPU time spent settling and publishing a cursor-only or unrelated frame.
     public let stageCPUP99Ms: Double
-    /// Changed transcript entries measured during the sampled frames, when instrumented.
-    public let changedEntriesMeasured: Int?
-    /// Unchanged transcript entries visited during the sampled frames, when instrumented.
-    public let unchangedEntriesVisited: Int?
-    /// Retained transcript entries copied during the sampled frames, when instrumented.
-    public let retainedEntriesCopied: Int?
-    /// Retained transcript payload bytes copied during the sampled frames, when instrumented.
-    public let retainedUTF8BytesCopied: Int?
-    /// Persistent transcript sequence nodes allocated during the sampled frames, when instrumented.
-    public let sequenceNodeAllocations: Int?
+    /// Message entries Swift built from the core during the sampled frames.
+    public let entriesBuilt: Int
+    /// Transcripts published during the sampled frames.
+    public let transcriptPublications: Int
     /// Number of cursor-only and unrelated frames sampled after warm-up.
     public let measuredFrameCount: Int
     /// Swift optimization and active compilation-condition flags used for the executable.
@@ -392,23 +386,19 @@ public struct NativeTranscriptAccountingMeasurement: Codable, Equatable, Sendabl
 
     /// Creates one transcript-size fixture measurement.
     public init(
-        fixture: String, messageCount: Int, ownedUTF8Bytes: Int,
+        fixture: String, messageCount: Int, transcriptCommandBytes: Int,
         stageCPUP50Ms: Double, stageCPUP95Ms: Double, stageCPUP99Ms: Double,
-        changedEntriesMeasured: Int?, unchangedEntriesVisited: Int?, retainedEntriesCopied: Int?,
-        retainedUTF8BytesCopied: Int?, sequenceNodeAllocations: Int?,
+        entriesBuilt: Int, transcriptPublications: Int,
         measuredFrameCount: Int, compilerFlags: [String], revision: String
     ) {
         self.fixture = fixture
         self.messageCount = messageCount
-        self.ownedUTF8Bytes = ownedUTF8Bytes
+        self.transcriptCommandBytes = transcriptCommandBytes
         self.stageCPUP50Ms = stageCPUP50Ms
         self.stageCPUP95Ms = stageCPUP95Ms
         self.stageCPUP99Ms = stageCPUP99Ms
-        self.changedEntriesMeasured = changedEntriesMeasured
-        self.unchangedEntriesVisited = unchangedEntriesVisited
-        self.retainedEntriesCopied = retainedEntriesCopied
-        self.retainedUTF8BytesCopied = retainedUTF8BytesCopied
-        self.sequenceNodeAllocations = sequenceNodeAllocations
+        self.entriesBuilt = entriesBuilt
+        self.transcriptPublications = transcriptPublications
         self.measuredFrameCount = measuredFrameCount
         self.compilerFlags = compilerFlags
         self.revision = revision
@@ -747,17 +737,11 @@ public enum NativeRenderPerformanceGate {
     ) -> [String] {
         var failures: [String] = []
         for fixture in measurement.transcriptAccounting ?? [] {
-            if let count = fixture.changedEntriesMeasured, count != 0 {
-                failures.append("\(fixture.fixture) measured changed transcript entries in unrelated frames")
+            if fixture.entriesBuilt != 0 {
+                failures.append("\(fixture.fixture) built transcript entries in unrelated frames")
             }
-            if let count = fixture.unchangedEntriesVisited, count != 0 {
-                failures.append("\(fixture.fixture) visited unchanged transcript entries")
-            }
-            if (fixture.retainedEntriesCopied ?? 0) != 0 || (fixture.retainedUTF8BytesCopied ?? 0) != 0 {
-                failures.append("\(fixture.fixture) copied retained transcript payload")
-            }
-            if let count = fixture.sequenceNodeAllocations, count != 0 {
-                failures.append("\(fixture.fixture) allocated transcript sequence nodes")
+            if fixture.transcriptPublications != 0 {
+                failures.append("\(fixture.fixture) published the transcript in unrelated frames")
             }
         }
         return failures

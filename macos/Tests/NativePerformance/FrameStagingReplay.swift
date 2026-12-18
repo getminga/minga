@@ -7,7 +7,7 @@ import os
 
 /// One replayed workload's main-thread dispatch cost per committed frame (#3652).
 ///
-/// The replay feeds packets captured from a real Editor (`bench/frame_staging_capture.exs`) through the production `CommandDispatcher`. Packets are decoded before timing, as the protocol reader does off the main thread, so each sample covers only the main-thread work: staging, freeze, publish, and the post-commit callbacks. The `FrameStage`, `FrameFreeze`, and `FramePublish` signposts split that work when Instruments records the run.
+/// The replay feeds packets captured from a real Editor (`bench/frame_staging_capture.exs`) through the production `CommandDispatcher` and the shared Rust core that decides each commit and holds the agent transcript. Packets are framed and decoded before timing, as the protocol reader does off the main thread, so each sample covers only the main-thread work: the core's settlement, Swift's staging, freeze, publish (the transcript read from the core included), and the post-commit callbacks. The `FrameStage`, `FrameFreeze`, and `FramePublish` signposts split that work when Instruments records the run.
 struct FrameStagingReplayMeasurement: Codable {
     let workload: String
     let measuredPackets: Int
@@ -70,19 +70,49 @@ private struct PacketShape {
     var fullTranscriptReplace = false
 }
 
-private func packetShape(_ frame: DecodedFrame) -> PacketShape {
+/// One `gui_agent_transcript` (0x86) a packet carries: its mode, epoch, truncation, trim and base, and message count, read from its header.
+struct CapturedTranscriptUpdate {
+    let mode: UInt8
+    let epoch: UInt32
+    let truncated: Bool
+    let trimFront: UInt32
+    let baseCount: UInt32
+    let messageCount: UInt32
+}
+
+/// The `gui_agent_transcript` commands in `packet`, read from their headers (`docs/GUI_PROTOCOL.md`, 0x86). Each command is stepped over by its framing; the shared Rust core, not Swift, decodes the messages.
+func capturedTranscriptUpdates(in packet: Data) -> [CapturedTranscriptUpdate] {
+    var updates: [CapturedTranscriptUpdate] = []
+    var offset = packet.startIndex
+    func u32(_ at: Int) -> UInt32 {
+        (0..<4).reduce(UInt32(0)) { ($0 << 8) | UInt32(packet[at + $1]) }
+    }
+    while offset < packet.endIndex {
+        guard let (_, size) = try? decodeCommand(data: packet, offset: offset), size > 0 else { break }
+        if packet[offset] == OP_GUI_AGENT_TRANSCRIPT, size >= 16 {
+            let payload = offset + 5
+            let mode = packet[payload + 1]
+            let append = mode == 1 && size >= 24
+            updates.append(CapturedTranscriptUpdate(
+                mode: mode, epoch: u32(payload + 2), truncated: packet[payload + 6] != 0,
+                trimFront: append ? u32(payload + 7) : 0, baseCount: append ? u32(payload + 11) : 0,
+                messageCount: u32(payload + (append ? 15 : 7))
+            ))
+        }
+        offset += size
+    }
+    return updates
+}
+
+private func packetShape(_ frame: DecodedFrame, packet: Data) -> PacketShape {
     var shape = PacketShape()
     for decoded in frame.commands {
-        switch decoded.command {
-        case .commitFrame(let frameSeq, _):
+        if case .commitFrame(let frameSeq, _) = decoded.command {
             shape.commits += 1
             shape.lastFrameSeq = frameSeq
-        case .guiAgentTranscript(let mode, _, _, _, _, _):
-            if mode == 0 { shape.fullTranscriptReplace = true }
-        default:
-            break
         }
     }
+    shape.fullTranscriptReplace = capturedTranscriptUpdates(in: packet).contains { $0.mode == 0 }
     return shape
 }
 
@@ -94,18 +124,27 @@ func runFrameStagingReplay(capturePath: String, manifestPath: String, outputURL:
     )
     let packets = try readCapturedPackets(URL(fileURLWithPath: capturePath))
     precondition(manifest.measureFromPacket < packets.count, "capture has no measured packets")
+    let framer = RecordedPacketFramer()
+    var inbound: [InboundPacket] = []
     var frames: [DecodedFrame] = []
+    inbound.reserveCapacity(packets.count)
     frames.reserveCapacity(packets.count)
-    for packet in packets { frames.append(try decodeFrame(from: packet)) }
+    for packet in packets {
+        let delivered = framer.packet(packet)
+        guard case .frame(let frame) = delivered.decoded else { preconditionFailure("a captured packet did not decode") }
+        inbound.append(delivered)
+        frames.append(frame)
+    }
 
     if ProcessInfo.processInfo.environment["MINGA_FRAME_STAGING_DESCRIBE"] == "1" {
-        describeMeasuredCommands(frames.dropFirst(manifest.measureFromPacket))
+        describeMeasuredCommands(frames.dropFirst(manifest.measureFromPacket), packets: packets.dropFirst(manifest.measureFromPacket))
         return
     }
 
     let guiState = GUIState()
     let dispatcher = CommandDispatcher(
-        cols: 220, rows: 60, guiState: guiState, applicationEffectSink: { _ in }
+        cols: 220, rows: 60, guiState: guiState,
+        frameAuthority: EditorCoreSession { _ in }, applicationEffectSink: { _ in }
     )
     var rejections: [FrameTransactionResult] = []
     dispatcher.onTransactionResult = { result in
@@ -123,11 +162,11 @@ func runFrameStagingReplay(capturePath: String, manifestPath: String, outputURL:
     for (index, frame) in frames.enumerated() {
         let wallStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-        dispatcher.dispatch(frame)
+        dispatcher.dispatch(inbound[index])
         let cpuEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         let wallEnd = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         guard index >= manifest.measureFromPacket else { continue }
-        let shape = packetShape(frame)
+        let shape = packetShape(frame, packet: packets[index])
         measuredBytes += packets[index].count
         guard shape.commits > 0 else { continue }
         measuredFrames += shape.commits
@@ -172,7 +211,7 @@ func runFrameStagingReplay(capturePath: String, manifestPath: String, outputURL:
 }
 
 /// Prints measured command composition to standard error so a capture can be checked against the workload it claims to represent.
-private func describeMeasuredCommands(_ frames: ArraySlice<DecodedFrame>) {
+private func describeMeasuredCommands(_ frames: ArraySlice<DecodedFrame>, packets: ArraySlice<Data>) {
     var counts: [UInt8: Int] = [:]
     var ownedBytes: [UInt8: Int] = [:]
     var transcriptModes: [UInt8: Int] = [:]
@@ -181,15 +220,15 @@ private func describeMeasuredCommands(_ frames: ArraySlice<DecodedFrame>) {
         for decoded in frame.commands {
             counts[decoded.opcode, default: 0] += 1
             ownedBytes[decoded.opcode, default: 0] += decoded.resourceWeight.ownedUTF8Bytes
-            if case .guiAgentTranscript(let mode, let epoch, let truncated, let trimFront, let baseCount, let messages) = decoded.command {
-                transcriptModes[mode, default: 0] += 1
-                transcriptMessages += messages.count
-                if transcriptModes.values.reduce(0, +) <= 12 {
-                    let first = messages.first?.beamId ?? 0
-                    let last = messages.last?.beamId ?? 0
-                    let detail = "transcript mode=\(mode) epoch=\(epoch) truncated=\(truncated) trim=\(trimFront) base=\(baseCount) count=\(messages.count) ids=\(first)...\(last)\n"
-                    FileHandle.standardError.write(Data(detail.utf8))
-                }
+        }
+    }
+    for packet in packets {
+        for update in capturedTranscriptUpdates(in: packet) {
+            transcriptModes[update.mode, default: 0] += 1
+            transcriptMessages += Int(update.messageCount)
+            if transcriptModes.values.reduce(0, +) <= 12 {
+                let detail = "transcript mode=\(update.mode) epoch=\(update.epoch) truncated=\(update.truncated) trim=\(update.trimFront) base=\(update.baseCount) count=\(update.messageCount)\n"
+                FileHandle.standardError.write(Data(detail.utf8))
             }
         }
     }

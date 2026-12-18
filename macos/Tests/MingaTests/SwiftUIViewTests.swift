@@ -10,6 +10,7 @@
 /// which text appears) without needing Metal, a window, or pixel output.
 
 @testable import MingaUI
+import MingaCore
 import Testing
 import SwiftUI
 import AppKit
@@ -1221,15 +1222,11 @@ struct AgentChatViewTests {
     @Test("Timestamps come from the user row and the first row of a Minga reply starting with a rail")
     @MainActor func turnTimestampsFollowBoxOpenings() throws {
         let state = chatState()
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
-            .init(beamId: 1, content: .user(text: "Inspect the retry delay"),
-                  presentation: .init(timestamp: "8:55 PM", footer: nil)),
-            .init(beamId: 2, content: .thinking(text: "Read the retry path", collapsed: true),
-                  presentation: .init(timestamp: "8:56 PM", footer: nil)),
-            .init(beamId: 3, content: .thinking(text: "Check the tests", collapsed: true),
-                  presentation: .init(timestamp: "8:57 PM", footer: nil)),
-            .init(beamId: 4, content: .assistant(text: "The retries have no cap."),
-                  presentation: .init(timestamp: "8:58 PM", footer: nil))
+        state.publishRows([
+            (.user(id: 1, text: "Inspect the retry delay"), .init(timestamp: "8:55 PM", footer: nil)),
+            (.thinking(id: 2, text: "Read the retry path", collapsed: true), .init(timestamp: "8:56 PM", footer: nil)),
+            (.thinking(id: 3, text: "Check the tests", collapsed: true), .init(timestamp: "8:57 PM", footer: nil)),
+            (.assistant(id: 4, text: "The retries have no cap."), .init(timestamp: "8:58 PM", footer: nil))
         ])
 
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
@@ -1244,13 +1241,11 @@ struct AgentChatViewTests {
         let state = chatState()
         let displayed = AgentPaneTarget(windowID: 7, generation: 11)
         state.setPaneTarget(displayed)
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
-            .init(beamId: 1, content: .user(text: "Make retries back off")),
-            .init(beamId: 2, content: .thinking(text: "Earlier step", collapsed: true),
-                  presentation: .init(timestamp: nil, footer: .waiting(label: "Superseded approval notice"))),
-            .init(beamId: 3, content: .thinking(text: "Changed the retry delay", collapsed: true),
-                  presentation: .init(timestamp: nil, footer: .changed(label: "1 file changed", duration: "12 s"))),
-            .init(beamId: 4, content: .thinking(text: "Check the result", collapsed: true))
+        state.publishRows([
+            (.user(id: 1, text: "Make retries back off"), nil),
+            (.thinking(id: 2, text: "Earlier step", collapsed: true), .init(timestamp: nil, footer: .waiting(label: "Superseded approval notice"))),
+            (.thinking(id: 3, text: "Changed the retry delay", collapsed: true), .init(timestamp: nil, footer: .changed(label: "1 file changed", duration: "12 s"))),
+            (.thinking(id: 4, text: "Check the result", collapsed: true), nil)
         ])
         let spy = SpyEncoder()
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: { action in
@@ -1275,14 +1270,13 @@ struct AgentChatViewTests {
     @MainActor func completedReplyFooterFollowsUsage() throws {
         let state = chatState()
         state.setReplyChrome(.init(sessionStartedAtUnixMs: nil, reviewKey: "SPC c r"))
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
-            .init(beamId: 1, content: .user(text: "Make retries back off")),
-            .init(beamId: 2, content: .assistant(text: "I updated the backoff."),
-                  presentation: .init(timestamp: "8:57 PM", footer: .changed(label: "1 file changed", duration: "12 s"))),
-            .init(beamId: 3, content: .usage(input: 5, output: 5, cacheRead: 0, cacheWrite: 0, costMicros: 0)),
-            .init(beamId: 4, content: .user(text: "Thanks")),
-            .init(beamId: 5, content: .assistant(text: "You're welcome.")),
-            .init(beamId: 6, content: .usage(input: 10, output: 10, cacheRead: 0, cacheWrite: 0, costMicros: 0))
+        state.publishRows([
+            (.user(id: 1, text: "Make retries back off"), nil),
+            (.assistant(id: 2, text: "I updated the backoff."), .init(timestamp: "8:57 PM", footer: .changed(label: "1 file changed", duration: "12 s"))),
+            (.usage(id: 3, input: 5, output: 5, cacheRead: 0, cacheWrite: 0, costMicros: 0), nil),
+            (.user(id: 4, text: "Thanks"), nil),
+            (.assistant(id: 5, text: "You're welcome."), nil),
+            (.usage(id: 6, input: 10, output: 10, cacheRead: 0, cacheWrite: 0, costMicros: 0), nil)
         ])
 
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
@@ -1301,18 +1295,16 @@ struct AgentChatViewTests {
     @MainActor func approvalWaitingFooter() throws {
         let state = chatState()
         state.status = .approvalWaiting
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
-            .init(beamId: 1, content: .user(text: "Make retries back off")),
-            .init(beamId: 2,
-                  content: .approvalToolCall(
-                      name: "edit", summary: "Update retry delay", toolCallId: "call", sessionId: "session",
+        state.publishRows([
+            (.user(id: 1, text: "Make retries back off"), nil),
+            (.approvalToolCall(
+                      id: 2, name: "edit", summary: "Update retry delay", toolCallId: "call", sessionId: "session",
                       requestId: "request", previewKind: 0, previewLines: [], offer: Self.standardApprovalOffer
-                  ),
-                  presentation: .init(timestamp: nil, footer: .waiting(label: "Waiting for you"))),
-            .init(beamId: 3, content: .toolCall(
-                name: "read_file", summary: "Verify the edit", status: 0, isError: false, collapsed: true,
+                  ), .init(timestamp: nil, footer: .waiting(label: "Waiting for you"))),
+            (.toolCall(
+                id: 3, name: "read_file", summary: "Verify the edit", status: 0, isError: false, collapsed: true,
                 autoApprovedScope: 0, durationMs: 0, result: "", previewKind: 0, previewLines: []
-            ))
+            ), nil)
         ])
 
         let segments = AgentTranscriptSegmentation.build(state.messages, peekState: nil, showWorkingTail: false).segments
@@ -1333,7 +1325,7 @@ struct AgentChatViewTests {
     @Test("Truncated transcript offers to browse retained messages")
     @MainActor func truncatedTranscriptOpensHistory() throws {
         let state = chatState()
-        state.applyTranscript(mode: 0, epoch: 1, truncated: true, baseCount: 0, messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "Hello"))])
+        state.publishTranscript(AgentTranscriptMessages(entries: [.user(id: 1, text: "Hello")]), epoch: 1, truncated: true)
         let spy = SpyEncoder()
 
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
@@ -1383,13 +1375,11 @@ struct AgentChatViewTests {
         let output = "Changed content"
         let run = Wire.StyledTextRun(text: output, fgR: 255, fgG: 255, fgB: 255,
                                     bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false)
-        let content: Wire.ChatMessageContent = styled
-            ? .styledToolCall(name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, resultLines: [[run]], previewKind: 0, previewLines: [], step: step)
-            : .toolCall(name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, result: output, previewKind: 0, previewLines: [], step: step)
+        let entry: ChatMessageEntry = styled
+            ? .styledToolCall(id: Int(id), name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, resultLines: [[run]], previewKind: 0, previewLines: [], retainedOutputOffer: retained, sourceOffer: offer, step: step)
+            : .toolCall(id: Int(id), name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, result: output, previewKind: 0, previewLines: [], retainedOutputOffer: retained, sourceOffer: offer, step: step)
         let state = chatState()
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: id, content: content, retainedOutputOffer: retained, sourceOffer: offer)
-        ])
+        state.seed(messages: [entry])
         let spy = SpyEncoder()
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
             .environment(\.themeColors, ThemeColors())
@@ -1421,7 +1411,7 @@ struct AgentChatViewTests {
     @Test("Complete transcript hides the browse earlier messages action")
     @MainActor func nonTruncatedTranscriptIndicatorHidden() throws {
         let state = chatState()
-        state.applyTranscript(mode: 0, epoch: 1, truncated: false, baseCount: 0, messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "Hello"))])
+        state.publishTranscript(AgentTranscriptMessages(entries: [.user(id: 1, text: "Hello")]), epoch: 1, truncated: false)
 
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
@@ -1632,9 +1622,9 @@ struct AgentChatViewTests {
 
         // Keep the rendered closures, then switch to a different session whose
         // pending tool has the same tool-call ID. Current state cannot retarget them.
-        state.applyTranscript(mode: 0, epoch: 2, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: 2, content: .approvalToolCall(name: "shell", summary: "other command", toolCallId: "call-1", sessionId: "session-b", requestId: "request-b", previewKind: 2, previewLines: [], offer: Self.standardApprovalOffer))
-        ])
+        state.publishTranscript(AgentTranscriptMessages(entries: [
+            .approvalToolCall(id: 2, name: "shell", summary: "other command", toolCallId: "call-1", sessionId: "session-b", requestId: "request-b", previewKind: 2, previewLines: [], offer: Self.standardApprovalOffer)
+        ]), epoch: 2, truncated: false)
 
         func tap(_ title: String) throws {
             let button = try #require(buttons.first(where: {
@@ -3335,5 +3325,14 @@ struct BackgroundExtensionInstallChromeTests {
         state.hide()
         #expect(state.drawer == .hidden)
         #expect(state.cursor == InstallOutputCursor(offer: 0, nextLineID: 0))
+    }
+}
+
+private extension AgentChatState {
+    /// Publishes `rows` as one transcript, each entry with the local time and reply footer the core would have attached to it.
+    func publishRows(_ rows: [(ChatMessageEntry, Wire.AgentTurnPresentation?)]) {
+        publishTranscript(
+            AgentTranscriptMessages(entries: rows.map(\.0), presentations: rows.map(\.1)), epoch: 1, truncated: false
+        )
     }
 }

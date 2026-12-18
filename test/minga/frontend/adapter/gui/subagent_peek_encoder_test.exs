@@ -46,6 +46,62 @@ defmodule Minga.Frontend.Adapter.GUI.SubagentPeekEncoderTest do
     assert {nil, ^caches} = SubagentPeekTranscriptEncoder.encode(model, caches)
   end
 
+  test "peek metadata and its child transcript encode as separate scoped commands" do
+    model = %SubagentPeek{
+      parent_window_id: 12,
+      steps: [{77, "child-one", "Started Citation Audit", "1 of 2 reports in"}],
+      parent_rect: {0, 0, 40, 30},
+      peek_rect: {0, 41, 40, 30},
+      pane: %{
+        window_id: 13,
+        token: "child-one",
+        parent: "Find sources",
+        title: "Citation Audit",
+        state: :done,
+        elapsed: "3m",
+        index: 1,
+        siblings: [{"child-one", "Citation Audit", :done}, {"child-two", "Review", :working}],
+        brief: "Check citations",
+        brief_open?: false,
+        result: "Vérifié",
+        prompt: "",
+        cursor: {0, 0},
+        focused?: true,
+        editing?: false,
+        sending?: false,
+        notice: nil
+      },
+      transcript: {7, [{77, {:assistant, "First child only"}}], false}
+    }
+
+    {metadata, caches} = SubagentPeekEncoder.encode(model, Caches.new())
+    {child, _caches} = SubagentPeekTranscriptEncoder.encode(model, caches)
+
+    peek_op = Opcodes.gui_subagent_peek()
+    result = "Vérifié"
+    result_size = byte_size(result)
+
+    assert <<^peek_op, size::32, payload::binary-size(size)>> = metadata
+
+    assert <<12::16, 1::16, 77::32, 9::16, "child-one", 22::16, "Started Citation Audit", 17::16,
+             "1 of 2 reports in", 1, 13::16, 0::16, 0::16, 40::16, 30::16, 0::16, 41::16, 40::16,
+             30::16, 9::16, "child-one", 12::16, "Find sources", 14::16, "Citation Audit", _state,
+             2, "3m", 1::16, 2::16, 9::16, "child-one", 14::16, "Citation Audit", _done, 9::16,
+             "child-two", 6::16, "Review", _working, 15::32, "Check citations", ^result_size::32,
+             "Vérifié", 0::32, 0::32, 0::32, flags, 0::16>> = payload
+
+    assert Bitwise.band(flags, 0x01) == 0x01
+    assert Bitwise.band(flags, 0x10) == 0x10
+
+    transcript_op = Opcodes.gui_subagent_peek_transcript()
+    text = "First child only"
+
+    assert <<^transcript_op, size::32, payload::binary-size(size)>> = child
+
+    assert <<1, 0, 7::32, 0, 1::32, 77::32, _body_size::32, 0x02, 16::32, ^text::binary>> =
+             payload
+  end
+
   defp model(token, messages) do
     %SubagentPeek{pane: %{token: token}, transcript: {9, messages, false}}
   end

@@ -487,7 +487,7 @@ impl<'c> Candidate<'c> {
         Ok(())
     }
 
-    /// Stages one command onto the frame's model. `gui_theme` replaces the theme; `register_font` adds or renames a font; the four window commands do what `crate::window` says and then record what the pairing rule owes; `gui_resident_semantics` does what `stage_semantics` says; `gui_gutter`, `gui_indent_guides` and `gui_text_presentation` name a window the frame must hold; the four agent conversation commands do what `crate::conversation::Staged::stage` says. Every other command changes nothing here and cannot fail.
+    /// Stages one command onto the frame's model. `gui_theme` replaces the theme; `register_font` adds or renames a font; the four window commands do what `crate::window` says and then record what the pairing rule owes; `gui_resident_semantics` does what `stage_semantics` says; `gui_gutter`, `gui_indent_guides` and `gui_text_presentation` name a window the frame must hold; the five agent conversation commands do what `crate::conversation::Staged::stage` says. Every other command changes nothing here and cannot fail.
     fn stage(&mut self, command: &Command) -> Result<(), Fault> {
         const { assert!(MAX_STAGING_BYTES == minga_wire::MAX_PACKET_BYTES) };
         self.staged_bytes = checked_budget_add(
@@ -570,6 +570,7 @@ impl<'c> Candidate<'c> {
                 Ok(())
             }
             Command::GuiAgentTranscript(_)
+            | Command::GuiAgentTranscriptDetails(_)
             | Command::GuiSubagentPeek(_)
             | Command::GuiSubagentPeekTranscript(_)
             | Command::GuiAgentChat(_) => self.conversation.stage(command),

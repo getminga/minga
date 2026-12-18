@@ -4,7 +4,7 @@
 //!
 //! The chat (`gui_agent_chat`, 0x78) has a header accessor that writes its scalars, strings and child counts, accessors for its optional parts (completion, question card, stop, continue and queue targets, lifecycle, context usage) that return false when the chat holds none, indexed child accessors for its lists, and [`minga_conversation_snapshot_same_chat`], which says whether two snapshots hold the very chat one frame sent (pointer identity of the shared `Chat`), so the shell applies each chat once. Every byte pointer borrows from the snapshot and stays valid until `minga_conversation_snapshot_free`. The chat's strings are held as sent (`minga_model::conversation::Chat`): the ones macOS requires to be UTF-8 refuse their frame otherwise, and the rest (the model, prompt, thinking level, completion, title, context usage, pending model change, thinking options, model pill and stop key hint) may not be UTF-8, so the shell reads display text with U+FFFD and identities as empty.
 //!
-//! The transcript and the subagent peek's transcript live in the same snapshot; their accessors (indexed messages with an identity token per shared message) belong beside these, read the same way.
+//! The transcript and the subagent peek's transcript live in the same snapshot; their accessors are in `super::transcript`.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -190,7 +190,7 @@ pub struct MingaAgentChatPair {
 ///
 /// # Safety
 /// `snapshot`, when non-null, must come from `minga_core_conversation_snapshot` and not yet be freed.
-unsafe fn snapshot_conversation<'a>(
+pub(super) unsafe fn snapshot_conversation<'a>(
     snapshot: *const MingaConversationSnapshot,
 ) -> Option<&'a Conversation> {
     // SAFETY: the caller guarantees a live snapshot or NULL.

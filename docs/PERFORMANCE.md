@@ -117,7 +117,7 @@ For native resource ownership, run the optimized production renderer investigati
 ```sh
 make release-mac
 export PATH="$PWD/.tools/xcodegen/bin:$PATH"
-MINGA_NATIVE_RENDER_SWIFT_CONDITIONS="MINGA_SNAPSHOT_RENDERER MINGA_TRANSCRIPT_ACCOUNTING" scripts/check_native_render_performance --build /tmp/minga-native-memory
+MINGA_NATIVE_RENDER_SWIFT_CONDITIONS="MINGA_SNAPSHOT_RENDERER" scripts/check_native_render_performance --build /tmp/minga-native-memory
 scripts/check_native_render_performance --investigate /tmp/minga-native-memory /tmp/minga-native-memory.json
 ```
 

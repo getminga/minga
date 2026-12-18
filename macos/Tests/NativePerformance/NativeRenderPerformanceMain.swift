@@ -402,35 +402,36 @@ private struct TranscriptFixture {
     let textBytesPerMessage: Int
 }
 
-private func transcriptMessages(for fixture: TranscriptFixture) -> [Wire.ChatMessage] {
+private func transcriptMessages(for fixture: TranscriptFixture) -> [ChatMessageEntry] {
     guard fixture.messageCount > 0 else { return [] }
     let text = String(repeating: "x", count: fixture.textBytesPerMessage)
     let run = Wire.StyledTextRun(
         text: text, fgR: 1, fgG: 2, fgB: 3, bgR: 0, bgG: 0, bgB: 0,
-        bold: false, italic: false, underline: false, code: true, linkURL: ""
+        bold: false, italic: false, underline: false, code: true
     )
     let block = Wire.AgentMarkdownBlock(
         id: 1, kind: .paragraph, flags: 0, lines: [[run]], level: 0, indent: 0,
-        ordered: false, ordinal: 0, height: 1, language: "swift", label: "",
+        ordered: false, ordinal: 0, height: 1, language: "", label: "",
         targetPath: "", capabilityFlags: 0
     )
     return (0..<fixture.messageCount).map { index in
-        let id = UInt32(index + 1)
+        let id = index + 1
         switch index % 1_000 {
         case 0:
-            return Wire.ChatMessage(beamId: id, content: .assistantMarkdown(blocks: [block]))
+            return .assistantMarkdown(id: id, blocks: [block])
         case 1:
-            return Wire.ChatMessage(beamId: id, content: .toolCall(
-                name: "read_file", summary: "fixture", status: 1, isError: false,
+            return .toolCall(
+                id: id, name: "read_file", summary: "fixture", status: 1, isError: false,
                 collapsed: false, autoApprovedScope: 0, durationMs: 1, result: text,
                 previewKind: 1, previewLines: ["fixture.swift"]
-            ))
+            )
         default:
-            return Wire.ChatMessage(beamId: id, content: .user(text: text))
+            return .user(id: id, text: text)
         }
     }
 }
 
+/// Measures cursor-only and unrelated frames against a resident transcript held by the shared Rust core, as the app holds it: each frame is a whole BEAM packet, framed and decoded before timing as the reader thread does, then settled by the core and published by the dispatcher on the timed main thread. A frame that leaves the transcript alone must publish no transcript and build no message entry in Swift, whatever the transcript's size.
 @MainActor
 private func measureTranscriptAccounting(
     fixture: TranscriptFixture
@@ -438,86 +439,61 @@ private func measureTranscriptAccounting(
     let guiState = GUIState()
     let dispatcher = CommandDispatcher(
         cols: viewportCols, rows: viewportRows, guiState: guiState,
-        applicationEffectSink: { _ in }
+        frameAuthority: EditorCoreSession { _ in }, applicationEffectSink: { _ in }
     )
-    dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-    dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-    dispatcher.dispatch(.guiAgentTranscript(
-        mode: 0, epoch: 1, truncated: false, trimFront: 0, baseCount: 0,
-        messages: transcriptMessages(for: fixture)
-    ))
-    dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-    precondition(dispatcher.publicationCount == 1, "transcript benchmark seed must publish")
+    var rejections = 0
+    dispatcher.onTransactionResult = { result in
+        if case .applied = result { return }
+        rejections += 1
+    }
+    let framer = RecordedPacketFramer()
+    let seedCommand = TranscriptWire.agentTranscript(.fullReplace, epoch: 1, transcriptMessages(for: fixture))
+    let seed = TranscriptWire.frame(
+        frameSeq: 1, base: 0, themeSlots: CommandDispatcher.requiredThemeSlots, seedCommand
+    )
+    dispatcher.dispatch(framer.packet(seed))
+    precondition(rejections == 0 && dispatcher.publicationCount == 1, "transcript benchmark seed must publish")
+    precondition(guiState.agentChatState.messages.count == fixture.messageCount, "the core holds the seeded transcript")
 
-    let residentWeight = guiState.agentChatState.transcriptSnapshot.resourceWeight
-
-    var samples: [Double] = []
-    samples.reserveCapacity(transcriptMeasuredFrameCount)
-    var frameSeq: UInt32 = 1
-    var changedEntriesMeasured = 0
-    var unchangedEntriesVisited = 0
-    var retainedEntriesCopied = 0
-    let retainedUTF8BytesCopied = 0
-    var sequenceNodeAllocations = 0
     let totalFrames = transcriptWarmupFrameCount + transcriptMeasuredFrameCount
+    var packets: [InboundPacket] = []
+    packets.reserveCapacity(totalFrames)
     for index in 0..<totalFrames {
-        let nextFrameSeq = frameSeq + 1
-        let start = threadCPUTimeNanoseconds()
-        dispatcher.dispatch(.beginFrame(
-            frameSeq: nextFrameSeq, baseFrameSeq: frameSeq, generation: 1
-        ))
+        let frameSeq = UInt32(index + 2)
+        var content = Data()
         if index.isMultiple(of: 2) {
-            dispatcher.dispatch(.setCursorShape(index.isMultiple(of: 4) ? .block : .beam))
+            content.append(contentsOf: [OP_SET_CURSOR_SHAPE, index.isMultiple(of: 4) ? CURSOR_BLOCK : CURSOR_BEAM])
         } else {
-            dispatcher.dispatch(.setTitle("transcript-accounting-\(index)"))
+            let title = Data("transcript-accounting-\(index)".utf8)
+            content.append(contentsOf: [OP_SET_TITLE, UInt8(title.count >> 8), UInt8(title.count & 0xFF)])
+            content.append(title)
         }
-        dispatcher.dispatch(.commitFrame(frameSeq: nextFrameSeq, seq: 0))
-        let elapsed = Double(threadCPUTimeNanoseconds() - start) / 1_000_000
-        frameSeq = nextFrameSeq
-
-        #if MINGA_TRANSCRIPT_ACCOUNTING
-        guard let counters = dispatcher.lastTranscriptAccountingCounters else {
-            preconditionFailure("transcript benchmark frame did not publish accounting counters")
-        }
-        changedEntriesMeasured += counters.changedEntriesMeasured
-        unchangedEntriesVisited += counters.unchangedEntriesVisited
-        retainedEntriesCopied += counters.retainedEntriesCopied
-        sequenceNodeAllocations += counters.sequenceNodesCreated
-        #endif
-
-        if index >= transcriptWarmupFrameCount { samples.append(elapsed) }
+        packets.append(framer.packet(TranscriptWire.frame(frameSeq: frameSeq, base: frameSeq - 1, themeSlots: [], content)))
     }
 
-    #if MINGA_TRANSCRIPT_ACCOUNTING
-    let measuredChangedEntries: Int? = changedEntriesMeasured
-    let measuredUnchangedVisits: Int? = unchangedEntriesVisited
-    let measuredRetainedCopies: Int? = retainedEntriesCopied
-    let measuredRetainedBytesCopied: Int? = retainedUTF8BytesCopied
-    let measuredSequenceAllocations: Int? = sequenceNodeAllocations
-    let compilerFlags = ["-O", "-DMINGA_SNAPSHOT_RENDERER", "-DMINGA_TRANSCRIPT_ACCOUNTING"]
-    #else
-    let measuredChangedEntries: Int? = nil
-    let measuredUnchangedVisits: Int? = nil
-    let measuredRetainedCopies: Int? = nil
-    let measuredRetainedBytesCopied: Int? = nil
-    let measuredSequenceAllocations: Int? = nil
-    let compilerFlags = ["-O", "-DMINGA_SNAPSHOT_RENDERER"]
-    #endif
+    let builtBefore = dispatcher.mainTranscript.entriesBuilt
+    let revisionBefore = guiState.agentChatState.transcriptRevision
+    var samples: [Double] = []
+    samples.reserveCapacity(transcriptMeasuredFrameCount)
+    for (index, packet) in packets.enumerated() {
+        let start = threadCPUTimeNanoseconds()
+        dispatcher.dispatch(packet)
+        let elapsed = Double(threadCPUTimeNanoseconds() - start) / 1_000_000
+        if index >= transcriptWarmupFrameCount { samples.append(elapsed) }
+    }
+    precondition(rejections == 0, "transcript benchmark frames must apply")
 
     return NativeTranscriptAccountingMeasurement(
         fixture: fixture.name,
         messageCount: fixture.messageCount,
-        ownedUTF8Bytes: residentWeight.ownedUTF8Bytes,
+        transcriptCommandBytes: seedCommand.count,
         stageCPUP50Ms: percentile(samples, 0.50),
         stageCPUP95Ms: percentile(samples, 0.95),
         stageCPUP99Ms: percentile(samples, 0.99),
-        changedEntriesMeasured: measuredChangedEntries,
-        unchangedEntriesVisited: measuredUnchangedVisits,
-        retainedEntriesCopied: measuredRetainedCopies,
-        retainedUTF8BytesCopied: measuredRetainedBytesCopied,
-        sequenceNodeAllocations: measuredSequenceAllocations,
+        entriesBuilt: dispatcher.mainTranscript.entriesBuilt - builtBefore,
+        transcriptPublications: Int(guiState.agentChatState.transcriptRevision &- revisionBefore),
         measuredFrameCount: samples.count,
-        compilerFlags: compilerFlags,
+        compilerFlags: ["-O", "-DMINGA_SNAPSHOT_RENDERER"],
         revision: ProcessInfo.processInfo.environment["MINGA_BENCHMARK_REVISION"] ?? "unknown"
     )
 }

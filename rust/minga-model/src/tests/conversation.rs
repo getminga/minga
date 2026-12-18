@@ -3,12 +3,15 @@
 use std::sync::Arc;
 
 use minga_reference::generate_conversation::{
-    append, chat_command, full_replace, question, section, transcript_command, user, visible_header,
+    append, chat_command, full_replace, peek_command, peek_transcript_command, question, section,
+    transcript_command, user, visible_header,
 };
+use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
-    GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPendingModelChange,
-    GuiAgentChatReplyChrome, GuiAgentChatStopKeyHint, GuiAgentChatThinkingOptions, ThinkingOption,
+    AgentTranscriptEntryDetails, GuiAgentChatModelPill, GuiAgentChatPaneLabel,
+    GuiAgentChatPendingModelChange, GuiAgentChatReplyChrome, GuiAgentChatStopKeyHint,
+    GuiAgentChatThinkingOptions, GuiAgentTranscriptDetails, ThinkingOption,
 };
 use minga_wire::hand::agent_conversation::{MessageBody, StyledLine, StyledRun, TranscriptMessage};
 use minga_wire::hand::gui_agent_chat::{
@@ -571,4 +574,204 @@ fn the_stop_key_hint_is_held_as_sent_and_the_last_one_wins() {
             .stop_key_hint
             .is_empty()
     );
+}
+
+fn detail(id: u32, filename: &[u8], stop_key: &[u8]) -> AgentTranscriptEntryDetails {
+    AgentTranscriptEntryDetails {
+        id,
+        has_diff: 1,
+        lines_added: 3,
+        lines_removed: 0,
+        edit_filename: filename.to_vec(),
+        started_at_unix_ms: 1_700_000_000_000,
+        stop_key: stop_key.to_vec(),
+        ..AgentTranscriptEntryDetails::default()
+    }
+}
+
+fn details_command(epoch: u32, entries: Vec<AgentTranscriptEntryDetails>) -> Command {
+    Command::GuiAgentTranscriptDetails(GuiAgentTranscriptDetails { epoch, entries })
+}
+
+fn held_details(model: &Model) -> Vec<Option<AgentTranscriptEntryDetails>> {
+    model
+        .committed()
+        .conversation()
+        .transcript()
+        .details()
+        .iter()
+        .map(|detail| detail.as_deref().cloned())
+        .collect()
+}
+
+/// A details companion (0xB9) attaches each detail to the message of its id that the next transcript update emits, in order. An append keeps the details of the messages it keeps; a message it sends again has only what its own companion gives it. The filename and Stop key are held as sent, even when they are not UTF-8, and no detail value refuses the frame.
+#[test]
+fn transcript_details_attach_to_the_messages_their_update_emits() {
+    let mut model = model_with_transcript();
+    assert_eq!(held_details(&model), vec![None, None]);
+
+    let odd = AgentTranscriptEntryDetails {
+        has_diff: 2,
+        ..detail(4, b"lib/caf\xC3.ex", b"\xFF.")
+    };
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![
+                details_command(EPOCH, vec![detail(2, b"", b""), odd.clone()]),
+                transcript_command(append(
+                    EPOCH,
+                    false,
+                    0,
+                    1,
+                    vec![user(2, "hi"), user(3, "plain"), user(4, "edit")],
+                )),
+            ],
+        ),
+    ));
+    assert_eq!(
+        held_details(&model),
+        vec![None, Some(detail(2, b"", b"")), None, Some(odd.clone())]
+    );
+
+    // A streaming patch keeps the first three messages and their details, and sends message 4 again with none.
+    applied(apply(
+        &mut model,
+        &delta(
+            3,
+            vec![transcript_command(append(
+                EPOCH,
+                false,
+                0,
+                3,
+                vec![user(4, "edit, again")],
+            ))],
+        ),
+    ));
+    assert_eq!(
+        held_details(&model),
+        vec![None, Some(detail(2, b"", b"")), None, None]
+    );
+
+    // A trimmed append keeps the details of what it keeps, and a full replace keeps none it did not send.
+    applied(apply(
+        &mut model,
+        &delta(
+            4,
+            vec![transcript_command(append(EPOCH, false, 1, 3, vec![]))],
+        ),
+    ));
+    assert_eq!(
+        held_details(&model),
+        vec![Some(detail(2, b"", b"")), None, None]
+    );
+    applied(apply(
+        &mut model,
+        &delta(
+            5,
+            vec![transcript_command(full_replace(
+                EPOCH + 1,
+                false,
+                vec![user(2, "hi")],
+            ))],
+        ),
+    ));
+    assert_eq!(held_details(&model), vec![None]);
+}
+
+/// A companion of another epoch, or one naming a message its update does not emit (or emits out of order), does not describe that update, so the frame is `decode_failure` and nothing changes. A companion no update follows annotates nothing and the frame applies; a later companion replaces one still waiting.
+#[test]
+fn transcript_details_that_do_not_describe_their_update_refuse_the_frame() {
+    let mut model = model_with_transcript();
+    let before = model.committed().clone();
+    let update = || {
+        transcript_command(append(
+            EPOCH,
+            false,
+            0,
+            2,
+            vec![user(3, "three"), user(4, "four")],
+        ))
+    };
+    for companion in [
+        details_command(EPOCH + 1, vec![detail(3, b"", b"")]),
+        details_command(EPOCH, vec![detail(5, b"", b"")]),
+        details_command(EPOCH, vec![detail(4, b"", b""), detail(3, b"", b"")]),
+        details_command(EPOCH, vec![detail(1, b"", b"")]),
+    ] {
+        let reason = rejected(apply(&mut model, &delta(2, vec![companion, update()])));
+        assert_eq!(reason, FrameRejectionReason::DecodeFailure);
+        assert_eq!(model.committed().conversation(), before.conversation());
+    }
+
+    // An append that does not fit is transcript_desync whatever its companion says.
+    let reason = rejected(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![
+                details_command(EPOCH, vec![detail(9, b"", b"")]),
+                transcript_command(append(EPOCH, false, 0, 9, vec![])),
+            ],
+        ),
+    ));
+    assert_eq!(reason, FrameRejectionReason::TranscriptDesync);
+
+    // A dangling companion annotates nothing.
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![update(), details_command(EPOCH, vec![detail(3, b"", b"")])],
+        ),
+    ));
+    assert_eq!(held_details(&model), vec![None, None, None, None]);
+
+    // The later of two waiting companions annotates the update.
+    applied(apply(
+        &mut model,
+        &delta(
+            3,
+            vec![
+                details_command(EPOCH, vec![detail(9, b"", b"")]),
+                details_command(EPOCH, vec![detail(4, b"x", b"")]),
+                transcript_command(append(EPOCH, false, 0, 3, vec![user(4, "four")])),
+            ],
+        ),
+    ));
+    assert_eq!(
+        held_details(&model),
+        vec![None, None, None, Some(detail(4, b"x", b""))]
+    );
+}
+
+/// The peek's child transcript takes a companion the same way as the main transcript.
+#[test]
+fn a_peek_transcript_takes_its_details_companion() {
+    let mut model = model_with_transcript();
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![
+                peek_command(Some("child")),
+                details_command(7, vec![detail(8, b"a.ex", b"")]),
+                peek_transcript_command(full_replace(7, false, vec![user(8, "child")])),
+            ],
+        ),
+    ));
+    let peek = model
+        .committed()
+        .conversation()
+        .peek()
+        .expect("an open peek");
+    let held: Vec<_> = peek
+        .transcript()
+        .details()
+        .iter()
+        .map(|detail| detail.as_deref().cloned())
+        .collect();
+    assert_eq!(held, vec![Some(detail(8, b"a.ex", b""))]);
+    assert_eq!(held_details(&model), vec![None, None]);
 }

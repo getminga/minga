@@ -51,6 +51,8 @@ mod extensions;
 pub use extensions::*;
 mod conversation;
 pub use conversation::*;
+mod transcript;
+pub use transcript::*;
 
 /// Opaque FFI handle wrapping `MingaCore`.
 pub struct MingaCoreHandle(MingaCore);

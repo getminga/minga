@@ -439,6 +439,8 @@ targets:
         type: file
       - path: Tests/NativePerformance/AgentTranscriptViewReplay.swift
         type: file
+      - path: Tests/SharedTestSupport/TranscriptWire.swift
+        type: file
       - path: Sources/Renderer/CoreTextShaders.metal
         type: file
     settings:

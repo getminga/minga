@@ -157,6 +157,10 @@ package final class CommandDispatcher {
     private var committedChrome: MingaChromeSnapshot?
     /// The core conversation the last published frame left, taken with `committedChrome`. The chat is applied when a newer snapshot holds a chat this one does not share, which is when a frame sent `gui_agent_chat`; this snapshot stays alive until then, so the comparison holds.
     private var committedConversation: MingaConversationSnapshot?
+    /// Publishes the main transcript of each committed conversation onto the agent chat, building entries only for the messages a frame added.
+    package let mainTranscript = CoreTranscriptPublisher(.main)
+    /// Publishes the open subagent peek's child transcript onto the peek's chat state.
+    package let peekTranscript = CoreTranscriptPublisher(.peek)
     /// The task review document built from `committedChrome`'s open review. Its node index is rebuilt only when a frame sends new nodes.
     private var committedTaskReview: Wire.TaskReviewDocument?
 
@@ -416,9 +420,6 @@ package final class CommandDispatcher {
     /// Cost of the most recently published frame in changed-domain operations.
     package private(set) var lastPublicationOperationCounts: PreparedFrameOperationCounts?
 
-    /// Transcript accounting work performed by the most recently published frame.
-    package private(set) var lastTranscriptAccountingCounters: AgentTranscriptAccountingCounters?
-
     /// The frame_seq the core last committed (0 for none), read from the core, never tracked here.
     package var lastCommittedFrameSeq: UInt32 { frameAuthority.committedFrame?.frameSeq ?? 0 }
     /// The generation the core last committed (0 for none).
@@ -492,6 +493,8 @@ package final class CommandDispatcher {
         committedEditorSnapshot = nil
         committedChrome = nil
         committedConversation = nil
+        mainTranscript.replaceConnection()
+        peekTranscript.replaceConnection()
         committedTaskReview = nil
         visibleEditorPresentation = nil
         guiState.actMenuState.updatePresentedCaret(nil)
@@ -508,7 +511,6 @@ package final class CommandDispatcher {
         transactionBuilder = nil
         registeredFontIds = [0]
         lastPublicationOperationCounts = nil
-        lastTranscriptAccountingCounters = nil
         lastCommittedInputSeq = 0
         swiftFailureReason = nil
         lastStagingRefusal = nil
@@ -705,9 +707,6 @@ package final class CommandDispatcher {
             committedIndentGuides: priorSnapshot?.windowIndentGuides ?? [:],
             committedMetadata: priorSnapshot?.metadata ?? .empty,
             registeredFontIds: registeredFontIds,
-            committedTranscript: guiState.agentChatState.transcriptSnapshot,
-            committedPeek: guiState.subagentPeekState.metadata,
-            committedPeekTranscript: guiState.subagentPeekState.transcript.transcriptSnapshot,
             committedInstallOutput: guiState.installOutputDrawerState.cursor,
             stagingLimit: resourcePolicy.staging.weight,
             residentLimit: resourcePolicy.resident.weightPerWindow
@@ -953,13 +952,15 @@ package final class CommandDispatcher {
             finalImpact.formUnion(.shell)
         }
         if let chrome = transaction.chrome {
-            if let transcript = chrome.transcript {
-                guiState.agentChatState.publishTranscript(transcript)
-            }
-            if let peek = chrome.peek {
-                guiState.subagentPeekState.publish(metadata: peek.metadata, transcript: peek.transcript)
-            }
             for command in chrome.commands { apply(command, effects: &effects) }
+        }
+        if let conversation {
+            if mainTranscript.publish(conversation, to: guiState.agentChatState) { finalImpact.formUnion([.shell, .editor]) }
+            if peekTranscript.publish(conversation, to: guiState.subagentPeekState.transcript) { finalImpact.formUnion(.shell) }
+        }
+        if let chrome, !chrome.hasSameSubagentPeek(as: committedChrome) {
+            guiState.subagentPeekState.publish(metadata: Wire.SubagentPeek.projected(from: chrome))
+            finalImpact.formUnion(.shell)
         }
         // The chat applies after the transcript it may hide, as the staged chat command did.
         if let conversation { applyAgentChat(from: conversation, chrome: chrome, impact: &finalImpact, effects: &effects) }
@@ -1000,7 +1001,6 @@ package final class CommandDispatcher {
         guiState.presentationMetrics.beginCommitted(frame: committed, impact: finalImpact)
         publicationCount += 1
         lastPublicationOperationCounts = transaction.operationCounts
-        lastTranscriptAccountingCounters = transaction.transcriptAccountingCounters
     }
 
     /// Project the accepted pane layout using the current native font metrics.
@@ -1186,17 +1186,6 @@ package final class CommandDispatcher {
     /// this; it routes through `dispatch`. Routing/setup tests use it to assert a
     /// command's mutation without bracketing every call in begin/commit.
     package func applyForTesting(_ command: RenderCommand) {
-        if case .guiAgentTranscript(let mode, let epoch, let truncated, let trimFront, let baseCount, let messages) = command {
-            _ = guiState.agentChatState.applyTranscript(
-                mode: mode,
-                epoch: epoch,
-                truncated: truncated,
-                trimFront: Int(trimFront),
-                baseCount: Int(baseCount),
-                messages: messages
-            )
-            return
-        }
         applyImmediately(command)
     }
 
@@ -1335,11 +1324,6 @@ package final class CommandDispatcher {
 
         case .guiCursorAnimation(let enabled):
             effects.append(.application(.cursorAnimationChanged(enabled)))
-
-        case .guiAgentTranscript, .guiSubagentPeek, .guiSubagentPeekTranscript:
-            // Prepared transactions publish the validated value snapshot directly.
-            // Reaching this path would bypass all-or-nothing transcript validation.
-            assertionFailure("resident Agent updates must be prepared before publication")
 
         case .guiGutterSeparator(_, let r, let g, let b):
             let rgb: UInt32 = (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)

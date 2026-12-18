@@ -143,11 +143,11 @@ Removing only the handler's force-keyframe setter is a documented wire-equivalen
 
 ### Chat steps (resident agent transcript, 0x86, #2654)
 
-The `chat/*.json` family is a distinct transcript shape for the resident agent-chat transcript stream (`gui_agent_transcript`, 0x86). Its frames are produced by the real `Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder` and folded through each frontend's real store apply (Swift `AgentChatState.applyTranscript`, Go `residentTranscript.apply`), so an encoder change regenerates the corpus and drift is caught. A third leg, the BEAM oracle in `test/conformance/agent_transcript_corpus_test.exs`, re-decodes the same bytes and asserts they carry exactly what the expectations claim.
+The `chat/*.json` family is a distinct transcript shape for the resident agent-chat transcript stream (`gui_agent_transcript`, 0x86). Its frames are produced by the real `Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder` and folded through each frontend's real store apply (on macOS, the shared Rust core's transcript, read back into `AgentChatState` by the dispatcher; in Go, `residentTranscript.apply`), so an encoder change regenerates the corpus and drift is caught. A third leg, the BEAM oracle in `test/conformance/agent_transcript_corpus_test.exs`, re-decodes the same bytes and asserts they carry exactly what the expectations claim.
 
 There are three chat step kinds:
 
-1. **transcript_frame** — a single framed 0x86 message. The runner base64-decodes `payload_base64`, decodes it through the real protocol decoder, applies it through the real resident store, then asserts `expect.transcript` (the shared parity core, asserted identically on both frontends and the BEAM oracle).
+1. **transcript_frame** — a single framed 0x86 message. The runner base64-decodes `payload_base64`, applies it through the real resident store (the macOS runner wraps it in a frame the shared Rust core commits, then reads the transcript the dispatcher published), then asserts `expect.transcript` (the shared parity core, asserted identically on both frontends and the BEAM oracle).
 
    ```json
    { "kind": "transcript_frame", "opcode": 134, "note": "full_replace 8 messages",

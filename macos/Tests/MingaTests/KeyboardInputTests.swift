@@ -786,7 +786,7 @@ struct KeyboardInputTests {
             index: 1, siblings: [sibling], brief: "Inspect", result: "", prompt: "",
             cursorRow: 0, cursorColumn: 0, flags: 3, notice: ""
         )
-        gui.subagentPeekState.publish(metadata: .init(parentWindowID: 7, steps: [], pane: pane), transcript: nil)
+        gui.subagentPeekState.publish(metadata: .init(parentWindowID: 7, steps: [], pane: pane))
         let notFound = NSRange(location: NSNotFound, length: 0)
         view.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: notFound)
         view.insertText("日本", replacementRange: notFound)

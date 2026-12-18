@@ -1828,6 +1828,236 @@ bool minga_conversation_snapshot_same_chat(const MingaConversationSnapshot *snap
 /** Writes the pane target of the last gui_agent_chat since the last keyframe; false when that chat was hidden or named none. Read it when the conversation's chat changed. */
 bool minga_chrome_snapshot_agent_pane_target(const MingaChromeSnapshot *snapshot, MingaAgentPaneTarget *out);
 
+/* --- Agent transcripts (gui_agent_transcript 0x86, gui_subagent_peek_transcript 0xB0) --- */
+
+/** The `transcript` argument: the main transcript, or the open subagent peek's child transcript. */
+#define MINGA_TRANSCRIPT_MAIN 0
+#define MINGA_TRANSCRIPT_PEEK 1
+
+/**
+ * One transcript message, borrowed from the conversation snapshot that returned it until that snapshot is freed.
+ * Its address is the message's identity (the shared message's `Arc::as_ptr`): two snapshots return the same pointer
+ * exactly when they share the message, and a message a later frame streamed again is a new one. Keep the older
+ * snapshot alive while comparing identities, so no freed address can be matched.
+ */
+typedef struct MingaTranscriptMessage MingaTranscriptMessage;
+
+/** A transcript's state. */
+typedef struct MingaTranscript {
+    bool seeded;
+    uint32_t epoch;
+    bool truncated;
+    size_t message_count;
+} MingaTranscript;
+
+/** Every message's id, body type byte as sent (0x01 to 0x10), a styled assistant's (0x07) line count and an assistant markdown message's (0x0A) block count. */
+typedef struct MingaTranscriptMessageHeader {
+    uint32_t id;
+    uint8_t kind;
+    size_t line_count;
+    size_t block_count;
+} MingaTranscriptMessageHeader;
+
+/** A user, assistant, thinking, system or sent-now message's text; `collapsed` and `duration_ms` are thinking's, `system_level` (0 info, 1 error) a system message's. */
+typedef struct MingaTranscriptText {
+    MingaBytes text;
+    bool collapsed;
+    uint32_t duration_ms;
+    uint8_t system_level;
+} MingaTranscriptText;
+
+typedef struct MingaTranscriptUsage {
+    uint32_t input;
+    uint32_t output;
+    uint32_t cache_read;
+    uint32_t cache_write;
+    uint32_t cost_micros;
+} MingaTranscriptUsage;
+
+/** A 16-byte opaque offer, as sent. */
+typedef struct MingaOffer {
+    uint8_t bytes[16];
+} MingaOffer;
+
+/** A plain (`styled` false: `result`) or styled (`result_line_count` styled lines) tool call; `status`, `auto_approved` and `preview_kind` are wire bytes, `state` the design-token state byte. Each offer is present when its `has_` flag is. */
+typedef struct MingaTranscriptToolCall {
+    bool styled;
+    uint8_t status;
+    bool error;
+    bool collapsed;
+    uint32_t duration_ms;
+    MingaBytes name;
+    MingaBytes summary;
+    uint8_t state;
+    MingaBytes step;
+    MingaBytes result;
+    size_t result_line_count;
+    uint8_t auto_approved;
+    uint8_t preview_kind;
+    size_t preview_line_count;
+    bool has_retained_output;
+    MingaOffer retained_output_offer;
+    bool has_folder_recovery;
+    MingaOffer folder_recovery_offer;
+    MingaBytes folder_recovery_label;
+    MingaBytes folder_recovery_key_hint;
+    bool has_source;
+    MingaOffer source_offer;
+    MingaBytes source_label;
+} MingaTranscriptToolCall;
+
+/** An approval card (0x09); its preview lines, access lines and actions are read by index. The key hint's keys are empty while the card's own keys answer it. */
+typedef struct MingaTranscriptApproval {
+    uint8_t status;
+    MingaBytes name;
+    MingaBytes summary;
+    MingaBytes tool_call_id;
+    MingaBytes session_id;
+    MingaBytes request_id;
+    uint8_t preview_kind;
+    size_t preview_line_count;
+    size_t access_line_count;
+    MingaBytes rule_text;
+    size_t action_count;
+    MingaBytes key_hint_keys;
+    MingaBytes key_hint_action;
+} MingaTranscriptApproval;
+
+/** One approval control; `decision` is the agent_approval_decision byte. */
+typedef struct MingaTranscriptApprovalAction {
+    MingaBytes key;
+    uint8_t decision;
+    MingaBytes label;
+} MingaTranscriptApprovalAction;
+
+/** One styled run; `fg` and `bg` are 0xRRGGBB, `flags` the byte as sent, `url` present exactly when `has_url`. */
+typedef struct MingaTranscriptRun {
+    MingaBytes text;
+    uint32_t fg;
+    uint32_t bg;
+    uint8_t flags;
+    bool has_url;
+    MingaBytes url;
+} MingaTranscriptRun;
+
+/** One assistant markdown block; `kind` is the kind byte (0x01 to 0x07) and only its own fields are set. Its lines are read by index. */
+typedef struct MingaTranscriptMarkdownBlock {
+    uint32_t block_id;
+    uint8_t kind;
+    uint8_t flags;
+    uint8_t level;
+    uint8_t indent;
+    bool ordered;
+    uint32_t ordinal;
+    uint8_t height;
+    MingaBytes language;
+    MingaBytes label;
+    MingaBytes target_path;
+    uint8_t capability_flags;
+    size_t line_count;
+} MingaTranscriptMarkdownBlock;
+
+/** The details a gui_agent_transcript_details (0xB9) gave one message. `has_diff` is the wire flag 1; the filename and Stop key are held as sent and may not be UTF-8; empty or 0 means absent. */
+typedef struct MingaTranscriptDetails {
+    bool has_diff;
+    uint32_t lines_added;
+    uint32_t lines_removed;
+    MingaBytes edit_filename;
+    uint64_t started_at_unix_ms;
+    MingaBytes stop_key;
+    MingaBytes timestamp;
+    uint8_t footer_kind;
+    MingaBytes footer_label;
+    MingaBytes footer_duration;
+} MingaTranscriptDetails;
+
+/** Writes the details of message `index` of a transcript; false when it has none. */
+bool minga_conversation_snapshot_message_details(
+    const MingaConversationSnapshot *snapshot,
+    uint8_t transcript,
+    size_t index,
+    MingaTranscriptDetails *out);
+
+/** Writes the transcript `transcript` names; false for the peek's while no peek is open. */
+bool minga_conversation_snapshot_transcript(const MingaConversationSnapshot *snapshot, uint8_t transcript, MingaTranscript *out);
+/** Message `index` of the transcript, borrowed from `snapshot`; NULL when there is none. */
+const MingaTranscriptMessage *minga_conversation_snapshot_message(const MingaConversationSnapshot *snapshot, uint8_t transcript, size_t index);
+/** Writes up to `capacity` message pointers from message `start` on into `out`; returns how many it wrote. */
+size_t minga_conversation_snapshot_messages(const MingaConversationSnapshot *snapshot, uint8_t transcript, size_t start, const MingaTranscriptMessage **out, size_t capacity);
+/** Whether both hold the very transcript (constant time); a NULL `previous` is a fresh session's. False may still name equal transcripts. */
+bool minga_conversation_snapshot_same_transcript(const MingaConversationSnapshot *snapshot, const MingaConversationSnapshot *previous, uint8_t transcript);
+/** Writes the run of `previous`'s messages `snapshot`'s transcript starts with: `previous`'s messages `trim_front ..< trim_front + kept` are its first `kept`, each compared. (0, 0) when nothing is shared or `previous` is NULL. */
+bool minga_conversation_snapshot_transcript_overlap(const MingaConversationSnapshot *snapshot, const MingaConversationSnapshot *previous, uint8_t transcript, size_t *out_trim_front, size_t *out_kept);
+/** Writes the open peek's child token; false while no peek is open. */
+bool minga_conversation_snapshot_peek_token(const MingaConversationSnapshot *snapshot, MingaBytes *out);
+bool minga_transcript_message_header(const MingaTranscriptMessage *message, MingaTranscriptMessageHeader *out);
+/** Each kind accessor returns false for a message of another kind, and each indexed one when there is no such child. */
+bool minga_transcript_message_text(const MingaTranscriptMessage *message, MingaTranscriptText *out);
+bool minga_transcript_message_usage(const MingaTranscriptMessage *message, MingaTranscriptUsage *out);
+bool minga_transcript_message_tool_call(const MingaTranscriptMessage *message, MingaTranscriptToolCall *out);
+/** A tool call's or approval card's preview line. */
+bool minga_transcript_message_preview_line(const MingaTranscriptMessage *message, size_t index, MingaBytes *out);
+/** A styled assistant's line, or a styled tool call's result line: its run count, then each run. */
+bool minga_transcript_message_styled_line(const MingaTranscriptMessage *message, size_t line, size_t *out_run_count);
+bool minga_transcript_message_styled_run(const MingaTranscriptMessage *message, size_t line, size_t run, MingaTranscriptRun *out);
+bool minga_transcript_message_approval(const MingaTranscriptMessage *message, MingaTranscriptApproval *out);
+bool minga_transcript_message_approval_access_line(const MingaTranscriptMessage *message, size_t index, MingaBytes *out);
+bool minga_transcript_message_approval_action(const MingaTranscriptMessage *message, size_t index, MingaTranscriptApprovalAction *out);
+bool minga_transcript_message_markdown_block(const MingaTranscriptMessage *message, size_t block, MingaTranscriptMarkdownBlock *out);
+bool minga_transcript_message_markdown_line(const MingaTranscriptMessage *message, size_t block, size_t line, size_t *out_run_count);
+bool minga_transcript_message_markdown_run(const MingaTranscriptMessage *message, size_t block, size_t line, size_t run, MingaTranscriptRun *out);
+
+/* --- Subagent peek metadata (gui_subagent_peek 0xAF) --- */
+
+/** The committed peek: its parent window, its started steps (by index), and whether a pane is open. */
+typedef struct MingaSubagentPeek {
+    uint16_t parent_window_id;
+    size_t step_count;
+    bool has_pane;
+} MingaSubagentPeek;
+
+typedef struct MingaSubagentPeekStep {
+    uint32_t entry_id;
+    MingaBytes token;
+    MingaBytes label;
+    MingaBytes report;
+} MingaSubagentPeekStep;
+
+/** The open pane; `state` is the design-token state byte, `flags` the byte as sent. Its siblings are read by index. */
+typedef struct MingaSubagentPeekPane {
+    uint16_t window_id;
+    MingaRect parent_rect;
+    MingaRect peek_rect;
+    MingaBytes token;
+    MingaBytes parent;
+    MingaBytes title;
+    uint8_t state;
+    MingaBytes elapsed;
+    uint16_t index;
+    size_t sibling_count;
+    MingaBytes brief;
+    MingaBytes result;
+    MingaBytes prompt;
+    uint32_t cursor_row;
+    uint32_t cursor_column;
+    uint8_t flags;
+    MingaBytes notice;
+} MingaSubagentPeekPane;
+
+typedef struct MingaSubagentPeekSibling {
+    MingaBytes token;
+    MingaBytes title;
+    uint8_t state;
+} MingaSubagentPeekSibling;
+
+/** Writes the committed peek; false when none is open (no pane and no step since the last keyframe). */
+bool minga_chrome_snapshot_subagent_peek(const MingaChromeSnapshot *snapshot, MingaSubagentPeek *out);
+bool minga_chrome_snapshot_subagent_peek_step(const MingaChromeSnapshot *snapshot, size_t index, MingaSubagentPeekStep *out);
+bool minga_chrome_snapshot_subagent_peek_pane(const MingaChromeSnapshot *snapshot, MingaSubagentPeekPane *out);
+bool minga_chrome_snapshot_subagent_peek_sibling(const MingaChromeSnapshot *snapshot, size_t index, MingaSubagentPeekSibling *out);
+/** Whether both hold the very peek one frame sent; a NULL `previous` is the empty chrome. */
+bool minga_chrome_snapshot_same_subagent_peek(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
 /** Pops the next queued effect into `out_effect`. Returns false when the effect queue is empty. */
 bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect);
 

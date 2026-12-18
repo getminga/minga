@@ -126,6 +126,7 @@ public final class GUIState {
         agentChatState.publishConversationPaneGeometry(nil)
         agentQueueState.update(nil)
         agentHelpState.hide()
+        subagentPeekState.resetProtocolConnection()
         outputDrawerState.hide()
         minibufferState.hide()
         hoverPopupState.hide()

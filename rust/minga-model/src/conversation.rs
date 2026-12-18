@@ -1,4 +1,4 @@
-//! The agent conversation the committed model holds: the chat chrome, the main transcript and the subagent peek, and what `gui_agent_chat` (0x78), `gui_agent_transcript` (0x86), `gui_subagent_peek` (0xAF) and `gui_subagent_peek_transcript` (0xB0) do to it.
+//! The agent conversation the committed model holds: the chat chrome, the main transcript and the subagent peek, and what `gui_agent_chat` (0x78), `gui_agent_transcript` (0x86), `gui_agent_transcript_details` (0xB9), `gui_subagent_peek` (0xAF) and `gui_subagent_peek_transcript` (0xB0) do to it.
 //!
 //! The rules are the reference model's (`rust/reference/README.md`, "The agent conversation"), which follow macOS. `crate::frame::validate` stages a frame's conversation commands on a `Staged` beside the rest of the frame, in command order, so the first fault in the frame decides it; the conversation is published with the rest of `crate::Committed` in one assignment or not at all.
 //!
@@ -9,7 +9,9 @@ use std::sync::Arc;
 use imbl::Vector;
 use minga_wire::Command;
 use minga_wire::generated::enums::{AgentApprovalDecision, FrameRejectionReason};
-use minga_wire::generated::messages::GuiSubagentPeek;
+use minga_wire::generated::messages::{
+    AgentTranscriptEntryDetails, GuiAgentTranscriptDetails, GuiSubagentPeek,
+};
 use minga_wire::hand::agent_conversation::{
     ApprovalCard, MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
 };
@@ -30,7 +32,12 @@ use crate::window::Fault;
 /// One transcript message, as the wire crate decoded it, shared between every model that holds it.
 pub type Message = Arc<TranscriptMessage>;
 
+/// The details a `gui_agent_transcript_details` (0xB9) gave one transcript message, as sent: its exact line counts, the file an edit approval names, the clock anchor of a running tool and the Stop key, shared between every model that holds it. The filename and the Stop key are held as sent and may not be UTF-8.
+pub type Details = Arc<AgentTranscriptEntryDetails>;
+
 const DESYNC: Fault = Fault::Reject(FrameRejectionReason::TranscriptDesync);
+/// A details companion that names a message its update does not emit, or another epoch: the pair does not describe one transcript update, as a count that does not match its items would not.
+const UNMATCHED_DETAILS: Fault = Fault::Reject(FrameRejectionReason::DecodeFailure);
 
 /// The agent conversation of the committed frame. `Conversation::default()` is a new process's: a hidden chat, an unseeded transcript and no peek.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -64,6 +71,8 @@ pub struct HeldTranscript {
     epoch: u32,
     truncated: bool,
     messages: Vector<Message>,
+    /// The details of each message, by position beside `messages`: `None` for a message no details companion annotated.
+    details: Vector<Option<Details>>,
 }
 
 impl HeldTranscript {
@@ -89,19 +98,32 @@ impl HeldTranscript {
         &self.messages
     }
 
+    /// The details of each message, by position: element `i` belongs to `messages()[i]`, and is `None` when the update that sent that message carried no details for it. A message an append keeps keeps its details; a message an update sends again has only the details that update's companion gives it (`docs/GUI_PROTOCOL.md`, "0xB9 — gui_agent_transcript_details").
+    pub fn details(&self) -> &Vector<Option<Details>> {
+        &self.details
+    }
+
     /// What `update` leaves of this transcript, or `None` when it does not fit, which rejects the frame with `transcript_desync`.
     ///
     /// A full replace always fits and seeds the transcript with its epoch, flag and messages (`macos/Sources/Views/Agent/AgentChatState.swift` lines 1044 to 1055). An append must fit (`crate::pure::transcript::append_fits`, lines 1060 to 1066) and then keeps the epoch, takes the update's flag, and cuts and adds as `crate::pure::transcript::append` says (lines 407 to 425 and 1067 to 1082). Only the update's own messages are copied out of the frame.
-    fn apply(&self, update: &Transcript) -> Option<HeldTranscript> {
+    ///
+    /// `details` is the companion that preceded the update in the frame, whose details attach to the messages the update emits (`details_of`).
+    fn apply(
+        &self,
+        update: &Transcript,
+        details: Option<&GuiAgentTranscriptDetails>,
+    ) -> Result<HeldTranscript, Fault> {
         match update.update {
             TranscriptUpdate::FullReplace => {
+                let added_details = details_of(update, details)?;
                 let added: Vector<Message> =
                     update.messages.iter().cloned().map(Arc::new).collect();
-                Some(HeldTranscript {
+                Ok(HeldTranscript {
                     seeded: true,
                     epoch: update.epoch,
                     truncated: update.truncated,
                     messages: added,
+                    details: added_details,
                 })
             }
             TranscriptUpdate::Append {
@@ -116,11 +138,12 @@ impl HeldTranscript {
                     trim_front,
                     base_count,
                 ) {
-                    return None;
+                    return Err(DESYNC);
                 }
+                let added_details = details_of(update, details)?;
                 let added: Vector<Message> =
                     update.messages.iter().cloned().map(Arc::new).collect();
-                Some(HeldTranscript {
+                Ok(HeldTranscript {
                     seeded: true,
                     epoch: self.epoch,
                     truncated: update.truncated,
@@ -130,10 +153,46 @@ impl HeldTranscript {
                         base_count as usize,
                         added,
                     ),
+                    details: append(
+                        self.details.clone(),
+                        trim_front as usize,
+                        base_count as usize,
+                        added_details,
+                    ),
                 })
             }
         }
     }
+}
+
+/// The details of each message `update` emits, by position, from the companion that preceded it.
+///
+/// Each detail names, by id and in order, a distinct message the update emits, so they are matched in one pass: a detail attaches to the first emitted message after the previous match whose id is its id. A message no detail names has none. A companion of another epoch, or a detail no emitted message matches, does not describe this update, so the frame is refused (`UNMATCHED_DETAILS`). No other detail value is refused: the counts, flag, start time, filename and Stop key are held as sent.
+fn details_of(
+    update: &Transcript,
+    details: Option<&GuiAgentTranscriptDetails>,
+) -> Result<Vector<Option<Details>>, Fault> {
+    let Some(details) = details else {
+        return Ok(update.messages.iter().map(|_| None).collect());
+    };
+    if details.epoch != update.epoch {
+        return Err(UNMATCHED_DETAILS);
+    }
+    let mut out = Vector::new();
+    let mut next = 0;
+    for message in &update.messages {
+        match details.entries.get(next) {
+            Some(detail) if detail.id == message.id => {
+                out.push_back(Some(Arc::new(detail.clone())));
+                next += 1;
+            }
+            _ => out.push_back(None),
+        }
+    }
+    if next != details.entries.len() {
+        return Err(UNMATCHED_DETAILS);
+    }
+    Ok(out)
 }
 
 /// The open subagent peek pane: the token of its child, and the child's transcript.
@@ -184,6 +243,8 @@ pub(crate) struct Staged {
     conversation: Arc<Conversation>,
     /// Whether the last `gui_agent_chat` staged so far leaves the chat hidden.
     hides_chat: bool,
+    /// The `gui_agent_transcript_details` waiting for the transcript update it annotates.
+    details: Option<GuiAgentTranscriptDetails>,
 }
 
 impl Staged {
@@ -196,19 +257,29 @@ impl Staged {
         Staged {
             conversation,
             hides_chat: false,
+            details: None,
         }
     }
 
-    /// Stages one command. The four conversation commands do what this module says, against what the frame has staged so far; every other command changes nothing here.
+    /// Stages one command. The five conversation commands do what this module says, against what the frame has staged so far; every other command changes nothing here.
     ///
-    /// - `gui_agent_transcript` applies to the main transcript, and one that does not fit is `transcript_desync` (`PreparedFrameTransaction.swift` lines 1019 to 1040).
+    /// - `gui_agent_transcript_details` waits for the next transcript update in the frame, which it annotates (`HeldTranscript::details`). The BEAM sends it immediately before that update; a later companion replaces one still waiting, and one no update follows annotates nothing. Neither holds anything the frame could not, so neither refuses it.
+    /// - `gui_agent_transcript` applies to the main transcript, and one that does not fit is `transcript_desync` (`PreparedFrameTransaction.swift` lines 1019 to 1040). A details companion that does not describe it refuses the frame (`details_of`).
     /// - `gui_subagent_peek` does what `peek_after` says.
     /// - `gui_subagent_peek_transcript` applies to the child transcript, and with no pane open it does not fit, a full replace included (lines 656 to 660).
     /// - `gui_agent_chat` replaces the whole chat, so the last one in a frame wins (lines 621 to 629). The main transcript is dropped only when the frame is whole (`finish`).
     pub(crate) fn stage(&mut self, command: &Command) -> Result<(), Fault> {
         match command {
+            Command::GuiAgentTranscriptDetails(details) => {
+                self.details = Some(details.clone());
+                Ok(())
+            }
             Command::GuiAgentTranscript(update) => {
-                let transcript = self.conversation.transcript.apply(update).ok_or(DESYNC)?;
+                let details = self.details.take();
+                let transcript = self
+                    .conversation
+                    .transcript
+                    .apply(update, details.as_ref())?;
                 Arc::make_mut(&mut self.conversation).transcript = transcript;
                 Ok(())
             }
@@ -218,8 +289,9 @@ impl Staged {
                 Ok(())
             }
             Command::GuiSubagentPeekTranscript(update) => {
+                let details = self.details.take();
                 let held = self.conversation.peek.as_ref().ok_or(DESYNC)?;
-                let transcript = held.transcript.apply(update).ok_or(DESYNC)?;
+                let transcript = held.transcript.apply(update, details.as_ref())?;
                 if let Some(peek) = Arc::make_mut(&mut self.conversation).peek.as_mut() {
                     peek.transcript = transcript;
                 }

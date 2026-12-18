@@ -1491,10 +1491,11 @@ struct CommandDispatcherRoutingTests {
     @Test("The committed agent chat updates chrome and leaves resident messages unchanged")
     @MainActor func guiAgentChatVisible() throws {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
-        gui.agentChatState.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: 1, content: .user(text: "hello"))
-        ])
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: TranscriptWire.agentTranscript(
+            .fullReplace, epoch: 1, [.user(id: 1, text: "hello")]
+        ))
+        let revision = gui.agentChatState.transcriptRevision
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
             status: .thinking, model: "claude", thinkingLevel: "medium", prompt: "Fix this", promptMode: .insert
         ))
 
@@ -1502,6 +1503,7 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.agentChatState.model == "claude")
         #expect(gui.agentChatState.thinkingLevel == "medium")
         #expect(gui.agentChatState.messages.map(\.id) == [1])
+        #expect(gui.agentChatState.transcriptRevision == revision, "a chat-only frame publishes no transcript")
     }
 
     @Test("The committed chat's Stop shortcut rides its stop target, and its display text that is not UTF-8 shows U+FFFD")
@@ -1562,17 +1564,16 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.agentChatState.replyReviewKey == nil)
     }
 
-    @Test("guiAgentTranscript populates agentChatState messages")
+    @Test("The core's committed transcript populates agentChatState messages")
     @MainActor func guiAgentTranscriptPopulatesMessages() throws {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
         // Chrome frame first (visible), then the resident transcript stream.
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
             status: .thinking, model: "claude", thinkingLevel: "medium", promptMode: .insert
         ))
-        dispatcher.applyForTesting(.guiAgentTranscript(mode: 0, epoch: 3, truncated: false, trimFront: 0, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: 1, content: .user(text: "hello")),
-            Wire.ChatMessage(beamId: 2, content: .assistant(text: "hi"))
-        ]))
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: TranscriptWire.agentTranscript(
+            .fullReplace, epoch: 3, [.user(id: 1, text: "hello"), .assistant(id: 2, text: "hi")]
+        ))
 
         #expect(gui.agentChatState.messages.map(\.id) == [1, 2])
         #expect(gui.agentChatState.transcriptEpoch == 3)
@@ -1581,11 +1582,10 @@ struct CommandDispatcherRoutingTests {
     @Test("A committed hidden agent chat clears agentChatState")
     @MainActor func guiAgentChatHidden() throws {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(model: "claude"))
-        gui.agentChatState.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: 1, content: .user(text: "hello"))
-        ])
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(model: "claude")
+            + TranscriptWire.agentTranscript(.fullReplace, epoch: 1, [.user(id: 1, text: "hello")]))
         #expect(gui.agentChatState.visible)
+        #expect(gui.agentChatState.messages.map(\.id) == [1])
         harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(visible: false))
 
         #expect(gui.agentChatState.visible == false)
@@ -4959,81 +4959,36 @@ struct CommandDispatcherStagingTests {
         #expect(results == [.applied(generation: 1, frameSeq: 1)])
     }
 
-    @Test("resource rejection preserves the complete resident transcript snapshot")
-    @MainActor func stagingBoundsResultingTranscript() throws {
-        let staging = FrameResourceWeight(
-            commands: .max, ownedUTF8Bytes: 5, arrayEntries: .max,
-            rows: .max, spans: .max, overlays: .max,
-            spliceEntries: .max, locatorEntries: .max
-        )
-        let gui = GUIState()
-        let harness = CoreFrameHarness()
-        let dispatcher = harness.makeDispatcher(guiState: gui, resourcePolicy: policy(stagingWeight: staging))
+    @Test("a frame the core rejects publishes neither its transcript nor its chat")
+    @MainActor func rejectedFrameKeepsCommittedTranscript() throws {
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
 
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.guiAgentTranscript(
-            mode: 0, epoch: 1, truncated: false, trimFront: 0, baseCount: 0,
-            messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "seed"))]
-        )]), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(model: "committed"))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(model: "committed")
+            + TranscriptWire.agentTranscript(.fullReplace, epoch: 1, [.user(id: 1, text: "seed")]))
 
-        let baseline = gui.agentChatState.transcriptSnapshot
         let baselineEpoch = gui.agentChatState.transcriptEpoch
-        let baselineTruncated = gui.agentChatState.transcriptTruncated
         let baselineRevision = gui.agentChatState.transcriptRevision
         let baselinePrompt = gui.agentChatState.prompt
-        let baselineModel = gui.agentChatState.model
         let baselineStatus = gui.agentChatState.status
 
-        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiAgentTranscript(
-            mode: 1, epoch: 1, truncated: false, trimFront: 0, baseCount: 1,
-            messages: [Wire.ChatMessage(beamId: 2, content: .assistant(text: "more"))]
-        )]), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+        // The chat stages first; the append then does not fit the one message the transcript holds.
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
             status: .thinking, model: "would-publish", thinkingLevel: "high", prompt: "would-publish"
-        ))
+        ) + TranscriptWire.agentTranscript(.append(trimFront: 0, baseCount: 5), epoch: 1, [.assistant(id: 2, text: "more")]))
 
-        #expect(baselineModel == "committed")
         #expect(gui.agentChatState.messages.map(\.id) == [1])
         #expect(gui.agentChatState.transcriptEpoch == baselineEpoch)
-        #expect(gui.agentChatState.transcriptTruncated == baselineTruncated)
         #expect(gui.agentChatState.transcriptRevision == baselineRevision)
         #expect(gui.agentChatState.prompt == baselinePrompt)
-        #expect(gui.agentChatState.model == baselineModel)
+        #expect(gui.agentChatState.model == "committed")
         #expect(gui.agentChatState.status == baselineStatus)
-        #expect(gui.agentChatState.transcriptSnapshot.resourceWeight == baseline.resourceWeight)
         #expect(results.last == .rejected(
             generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
-            reason: .resourcePolicy
+            reason: GeneratedProtocol.FrameRejectionReason.transcriptDesync.rawValue,
+            disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
         ))
-    }
-
-    @Test("cursor-only staging performs zero transcript accounting work")
-    @MainActor func cursorOnlyStagingSkipsResidentTranscript() {
-        for messageCount in [100, 10_000] {
-            let (dispatcher, _) = makeDispatcher()
-            let messages = (0..<messageCount).map { index in
-                Wire.ChatMessage(
-                    beamId: UInt32(index + 1),
-                    content: .user(text: "resident message \(index)")
-                )
-            }
-
-            dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-            dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-            dispatcher.dispatch(.guiAgentTranscript(
-                mode: 0, epoch: 1, truncated: false, trimFront: 0,
-                baseCount: 0, messages: messages
-            ))
-            dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-
-            #expect(dispatcher.lastTranscriptAccountingCounters?.changedEntriesMeasured == messageCount)
-
-            dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-            dispatcher.dispatch(.setCursorShape(.beam))
-            dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
-
-            #expect(dispatcher.lastTranscriptAccountingCounters == AgentTranscriptAccountingCounters())
-        }
     }
 
     @Test("resource failure in a later packet terminally rejects the open frame")
@@ -5352,37 +5307,28 @@ struct CommandDispatcherStagingTests {
         ))
     }
 
-    @Test("invalid transcript operations reject without publishing sibling state")
+    @Test("a transcript update the core cannot fit rejects the whole frame, its chat included")
     @MainActor func invalidTranscriptRejectsWholeTransaction() throws {
-        let invalidCommands: [(RenderCommand, PreparedFrameRejection)] = [
-            (
-                .guiAgentTranscript(mode: 1, epoch: 1, truncated: false, trimFront: 0, baseCount: 0, messages: []),
-                .transcriptBeforeSeed
-            ),
-            (
-                .guiAgentTranscript(mode: 1, epoch: 2, truncated: false, trimFront: 0, baseCount: 1, messages: []),
-                .transcriptEpochMismatch
-            ),
-            (
-                .guiAgentTranscript(mode: 1, epoch: 1, truncated: false, trimFront: 0, baseCount: 9, messages: []),
-                .transcriptDesynced
-            ),
+        let invalidUpdates: [Data] = [
+            // An append before any full replace seeded the transcript.
+            TranscriptWire.agentTranscript(.append(trimFront: 0, baseCount: 0), epoch: 1, []),
+            // An append for another epoch.
+            TranscriptWire.agentTranscript(.append(trimFront: 0, baseCount: 1), epoch: 2, []),
+            // An append that keeps more messages than the transcript holds.
+            TranscriptWire.agentTranscript(.append(trimFront: 0, baseCount: 9), epoch: 1, []),
         ]
 
-        for (index, invalid) in invalidCommands.enumerated() {
+        for (index, invalid) in invalidUpdates.enumerated() {
             let (harness, dispatcher, gui) = makeCoreDispatcher()
             var results: [FrameTransactionResult] = []
             dispatcher.onTransactionResult = { results.append($0) }
 
             if index > 0 {
-                harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.guiAgentTranscript(
-                    mode: 0, epoch: 1, truncated: false, trimFront: 0, baseCount: 0,
-                    messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "seed"))]
-                )]), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(model: "committed"))
+                harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(model: "committed")
+                    + TranscriptWire.agentTranscript(.fullReplace, epoch: 1, [.user(id: 1, text: "seed")]))
             }
 
             let baselinePublications = dispatcher.publicationCount
-            let baselineTranscript = gui.agentChatState.transcriptSnapshot
             let baselineEpoch = gui.agentChatState.transcriptEpoch
             let baselineTruncated = gui.agentChatState.transcriptTruncated
             let baselineRevision = gui.agentChatState.transcriptRevision
@@ -5392,14 +5338,18 @@ struct CommandDispatcherStagingTests {
             let frameSeq = UInt32(index > 0 ? 2 : 1)
             let baseSeq = UInt32(index > 0 ? 1 : 0)
             harness.send([
-                .beginFrame(frameSeq: frameSeq, baseFrameSeq: baseSeq, generation: 1), invalid.0,
+                .beginFrame(frameSeq: frameSeq, baseFrameSeq: baseSeq, generation: 1),
                 .commitFrame(frameSeq: frameSeq, seq: 0),
             ], to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
                 status: .thinking, model: "would-publish", thinkingLevel: "high", prompt: "would-publish"
-            ))
+            ) + invalid)
 
             #expect(dispatcher.publicationCount == baselinePublications)
-            #expect(results.last == .rejected(generation: 1, frameSeq: frameSeq, lastAppliedFrameSeq: UInt32(index > 0 ? 1 : 0), reason: invalid.1))
+            #expect(results.last == .rejected(
+                generation: 1, frameSeq: frameSeq, lastAppliedFrameSeq: UInt32(index > 0 ? 1 : 0),
+                reason: GeneratedProtocol.FrameRejectionReason.transcriptDesync.rawValue,
+                disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
+            ))
             #expect(gui.agentChatState.messages.map(\.id) == (index > 0 ? [1] : []))
             #expect(gui.agentChatState.transcriptEpoch == baselineEpoch)
             #expect(gui.agentChatState.transcriptTruncated == baselineTruncated)
@@ -5407,7 +5357,6 @@ struct CommandDispatcherStagingTests {
             #expect(gui.agentChatState.prompt == baselinePrompt)
             #expect(gui.agentChatState.model == baselineModel)
             #expect(gui.agentChatState.status == baselineStatus)
-            #expect(gui.agentChatState.transcriptSnapshot.resourceWeight == baselineTranscript.resourceWeight)
         }
     }
 
@@ -5430,37 +5379,23 @@ struct CommandDispatcherStagingTests {
             return .init(parentWindowID: 7, steps: [], pane: pane)
         }
 
-        let (dispatcher, gui) = makeDispatcher()
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiAgentTranscript(
-            mode: 0, epoch: 7, truncated: false, trimFront: 0, baseCount: 0,
-            messages: [.init(beamId: 11, content: .user(text: "Parent seed"))]
-        ))
-        dispatcher.dispatch(.guiSubagentPeek(peek(1)))
-        dispatcher.dispatch(.guiSubagentPeekTranscript(
-            mode: 0, epoch: 7, truncated: false, trimFront: 0, baseCount: 0,
-            messages: [.init(beamId: 11, content: .assistant(text: "First child seed"))]
-        ))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiAgentTranscript(
-            mode: 1, epoch: 7, truncated: false, trimFront: 0, baseCount: 1,
-            messages: [.init(beamId: 12, content: .assistant(text: "Do not publish"))]
-        ))
-        dispatcher.dispatch(.guiSubagentPeek(peek(2)))
-        dispatcher.dispatch(.guiSubagentPeekTranscript(
-            mode: 1, epoch: 7, truncated: false, trimFront: 0, baseCount: 1,
-            messages: [.init(beamId: 12, content: .assistant(text: "Do not alias"))]
-        ))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly:
+            TranscriptWire.agentTranscript(.fullReplace, epoch: 7, [.user(id: 11, text: "Parent seed")])
+            + TranscriptWire.subagentPeek(peek(1))
+            + TranscriptWire.peekTranscript(.fullReplace, epoch: 7, [.assistant(id: 11, text: "First child seed")]))
+        #expect(gui.subagentPeekState.metadata.pane?.token == "one")
+        #expect(gui.subagentPeekState.transcript.messages.map(\.id) == [11])
+
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly:
+            TranscriptWire.agentTranscript(.append(trimFront: 0, baseCount: 1), epoch: 7, [.assistant(id: 12, text: "Do not publish")])
+            + TranscriptWire.subagentPeek(peek(2))
+            + TranscriptWire.peekTranscript(.append(trimFront: 0, baseCount: 1), epoch: 7, [.assistant(id: 12, text: "Do not alias")]))
         #expect(gui.subagentPeekState.metadata.pane?.token == "one")
         #expect(gui.subagentPeekState.transcript.messages.map(\.id) == [11])
         #expect(gui.agentChatState.messages.map(\.id) == [11])
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiSubagentPeek(peek(2)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 1), to: dispatcher, coreOnly: TranscriptWire.subagentPeek(peek(2)))
         #expect(gui.subagentPeekState.metadata.pane?.token == "two")
         #expect(gui.subagentPeekState.transcript.messages.isEmpty)
         #expect(gui.agentChatState.messages.map(\.id) == [11])
@@ -5679,20 +5614,16 @@ struct CommandDispatcherStagingTests {
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         for index in 0..<100 {
-            dispatcher.dispatch(.guiAgentTranscript(
-                mode: 0, epoch: 1, truncated: false, trimFront: 0, baseCount: 0,
-                messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "\(index).ex"))]
-            ))
+            dispatcher.dispatch(.setCursorShape(index.isMultiple(of: 2) ? .block : .beam))
         }
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
 
         #expect(dispatcher.lastPublicationOperationCounts == PreparedFrameOperationCounts(
-            theme: 0, windows: 0, chrome: 1, overlays: 0,
-            resources: 0, focus: 0, metadata: 0
+            theme: 0, windows: 0, chrome: 0, overlays: 0,
+            resources: 0, focus: 1, metadata: 0
         ))
         #expect(dispatcher.publicationCount == 2)
-        #expect(gui.agentChatState.messages.count == 1)
-        if case .user(_, let text) = gui.agentChatState.messages.first { #expect(text == "99.ex") } else { Issue.record("the last transcript did not publish") }
+        _ = gui
     }
 
     // MARK: - Negative-guard dispatch (#2634)

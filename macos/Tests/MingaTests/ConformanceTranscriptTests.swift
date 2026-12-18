@@ -68,6 +68,7 @@ struct ConformanceTranscriptTests {
         var injectedRowOffset: [UInt16: Int] = [:]
         var injectedColOffset: [UInt16: Int] = [:]
         var pendingWheel: (window: UInt16, delta: Int)?
+        var transcriptFrameSeq: UInt32 = 0
         var transactionResult: FrameTransactionResult?
         var outboundActions: [OutboundAction] = []
         var title: String?
@@ -282,8 +283,18 @@ struct ConformanceTranscriptTests {
                                    index: i, name: entry.name)
 
             case "transcript_frame":
-                let commands = try Self.decodeCommands(step, index: i, name: entry.name)
-                for command in commands { dispatcher.applyForTesting(command) }
+                // The transcript command reaches the shared Rust core inside a frame of its own, as the BEAM sends it.
+                guard let encoded = step["payload_base64"] as? String, let bytes = Data(base64Encoded: encoded) else {
+                    throw ConformanceError.badPayload("\(entry.name) step \(i)")
+                }
+                transcriptFrameSeq += 1
+                let frame = transcriptFrameSeq == 1
+                    ? CoreFrameHarness.keyframe(frameSeq: transcriptFrameSeq)
+                    : CoreFrameHarness.delta(frameSeq: transcriptFrameSeq, base: transcriptFrameSeq - 1)
+                transactionResult = nil
+                harness.send(frame, to: dispatcher, coreOnly: bytes)
+                #expect(transactionResult == .applied(generation: 1, frameSeq: transcriptFrameSeq),
+                        "\(entry.name) step \(i): the core applies the transcript frame")
                 if let expect = step["expect"] as? [String: Any],
                    let transcript = expect["transcript"] as? [String: Any] {
                     Self.assertTranscript(transcript, state: gui.agentChatState, index: i, name: entry.name)
@@ -682,10 +693,10 @@ struct ConformanceTranscriptTests {
 
     // MARK: - Resident agent-transcript assertions (0x86, #2654)
 
-    /// Asserts the resident store's epoch, truncated flag, count, and ordered
+    /// Asserts the published transcript's epoch, truncated flag, count, and ordered
     /// message ids after a 0x86 frame. This is the shared parity assertion the Go
-    /// runner mirrors: both decode the same encoder bytes through their real store
-    /// apply (`AgentChatState.applyTranscript`) and must produce the same id list.
+    /// runner mirrors: both apply the same encoder bytes through their real store
+    /// (the shared Rust core's committed transcript here) and must produce the same id list.
     @MainActor
     static func assertTranscript(_ expect: [String: Any], state: AgentChatState, index: Int, name: String) {
         if let wantEpoch = expect["epoch"] as? Int {
