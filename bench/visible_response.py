@@ -140,7 +140,9 @@ def capture(out, source=False, smoke=False, trace=True, pixels=True, *, gtk_env=
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="new, private results folder")
-    parser.add_argument("--smoke", action="store_true", help="short numbered-file diagnostic, not a baseline")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--smoke", action="store_true", help="short numbered-file diagnostic, not a baseline")
+    mode.add_argument("--primary-only", action="store_true", help="both full workloads, without the observer controls")
     parser.add_argument("--no-build", action="store_true", help="reuse the traced Release build during development")
     args = parser.parse_args()
     DRIVE["install_exit_signals"]()
@@ -162,8 +164,9 @@ def main():
     capture(out / "numbered", smoke=args.smoke)
     if not args.smoke:
         capture(out / "wrapped", source=True)
-        capture(out / "pixels_only", trace=False)
-        capture(out / "stages_only", pixels=False)
+        if not args.primary_only:
+            capture(out / "pixels_only", trace=False)
+            capture(out / "stages_only", pixels=False)
     from visible_response_report import report
     report(out)
 
