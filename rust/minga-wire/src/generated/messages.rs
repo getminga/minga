@@ -473,6 +473,21 @@ pub struct TasksDrawerRow {
     pub approval_offer: u64,
 }
 
+/// The `install_output_hint` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallOutputHint {
+    pub action: InstallOutputAction,
+    pub key: Vec<u8>,
+    pub label: Vec<u8>,
+}
+
+/// The `install_output_line` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallOutputLine {
+    pub id: u32,
+    pub text: Vec<u8>,
+}
+
 /// The `agent_queue_hint` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentQueueHint {
@@ -699,7 +714,7 @@ pub struct GuiWindowContentScrollPresentation {
     pub horizontal_pan_ack: u32,
     pub horizontal_pan_limit: u16,
     pub scroll_ack: u32,
-    pub authoritative_scroll_seq: u32,
+    pub authoritative_scroll_seq: u64,
     pub fold_generation: u32,
     pub buffer_sequence: u64,
 }
@@ -1345,6 +1360,24 @@ pub struct GuiQuickfixDrawer {
     pub hints: Vec<TasksDrawerHint>,
     pub replace_rows: u8,
     pub rows: Vec<QuickfixDrawerRow>,
+}
+
+/// The `gui_install_output_drawer` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiInstallOutputDrawer {
+    pub offer: u64,
+    pub focused: u8,
+    pub name: Vec<u8>,
+    pub stage: InstallStage,
+    pub stage_label: Vec<u8>,
+    pub caption: Vec<u8>,
+    pub hints: Vec<InstallOutputHint>,
+    pub follow: u8,
+    pub selected_id: u32,
+    pub marked_id: u32,
+    pub replace_lines: u8,
+    pub first_retained_id: u32,
+    pub lines: Vec<InstallOutputLine>,
 }
 
 /// The `gui_task_review` command.

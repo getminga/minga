@@ -48,7 +48,7 @@ def parser_payloads():
         yield payload
         yield struct.pack(">I", len(payload)) + payload
 
-    # Multi-command batched packets and multi-packet streams seed `split_commands`, `decode_packet`, and multi-step `ParserState` lifecycles.
+    # Multi-command packets and multi-packet streams seed `split_commands` and `decode_packet`.
     stream = bytearray()
     for start in range(0, len(payloads), 6):
         batch = b"".join(payloads[start : start + 6])

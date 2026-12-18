@@ -1,6 +1,8 @@
 defmodule Minga.Frontend.Adapter.GUI.NotificationsEncoder do
   @moduledoc false
 
+  import Bitwise
+
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.Wire.Writer
   alias Minga.Protocol.Opcodes
@@ -45,7 +47,10 @@ defmodule Minga.Frontend.Adapter.GUI.NotificationsEncoder do
 
   @spec encode_notification(Notifications.notification_item(), Writer.t()) :: Writer.t()
   defp encode_notification(notification, %Writer{} = writer) do
-    flags = if notification.dismissable, do: 0x01, else: 0x00
+    flags =
+      dismissable_flag(notification.dismissable) |||
+        style_flag(Map.get(notification, :style, :standard))
+
     auto_dismiss_ms = notification.auto_dismiss_ms || @max_u32
 
     writer =
@@ -72,6 +77,15 @@ defmodule Minga.Frontend.Adapter.GUI.NotificationsEncoder do
     |> Writer.string16(:notification_action_label, action.label)
     |> Writer.string16(:notification_action_key, Map.get(action, :key, ""))
   end
+
+  @spec dismissable_flag(boolean()) :: 0 | 1
+  defp dismissable_flag(true), do: 0x01
+  defp dismissable_flag(false), do: 0x00
+
+  # Bit 1: the card draws its actions as button chips with short keys and has no Messages button.
+  @spec style_flag(Notifications.style()) :: 0 | 2
+  defp style_flag(:chips), do: 0x02
+  defp style_flag(:standard), do: 0x00
 
   @spec notification_level_byte(Notifications.level()) :: non_neg_integer()
   defp notification_level_byte(:info), do: 0

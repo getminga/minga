@@ -36,10 +36,7 @@ package extension GUIFrameImpact {
         case .guiNotifications, .guiExtensionRuntime, .protocolError:
             return .windowOverlay
 
-        case .guiFileTree, .guiFileTreeSelection, .guiObservatory,
-             .guiGitStatus,
-             .guiEditTimeline, .guiDiagnosticsDrawer, .guiQuickfixDrawer,
-             .guiSidebars:
+        case .guiEditTimeline, .guiDiagnosticsDrawer, .guiQuickfixDrawer, .guiInstallOutputDrawer:
             return .shell
 
         case .guiAgentChat, .guiEmptyState:
@@ -369,6 +366,8 @@ struct PreparedFrameTransactionBuilder {
     private var transcriptAccountingCounters = AgentTranscriptAccountingCounters()
     private var stagingWeight = FrameResourceWeight()
     private var rejection: PreparedFrameRejection?
+    /// The Show output lines the frontend will hold once the commands staged so far apply.
+    private var workingInstallOutput: InstallOutputCursor
     private let stagingLimit: FrameResourceWeight
     private let residentLimit: FrameResourceWeight
 
@@ -385,6 +384,7 @@ struct PreparedFrameTransactionBuilder {
         committedTranscript: AgentTranscriptSnapshot,
         committedPeek: Wire.SubagentPeek = .empty,
         committedPeekTranscript: AgentTranscriptSnapshot = .empty,
+        committedInstallOutput: InstallOutputCursor = .hidden,
         stagingLimit: FrameResourceWeight = FrameResourcePolicy.default.staging.weight,
         residentLimit: FrameResourceWeight = FrameResourcePolicy.default.resident.weightPerWindow
     ) {
@@ -412,6 +412,7 @@ struct PreparedFrameTransactionBuilder {
             self.changedPeek = .empty
             self.changedPeekTranscript = .empty
         }
+        self.workingInstallOutput = committedInstallOutput
         self.stagingLimit = stagingLimit
         self.residentLimit = residentLimit
 
@@ -556,7 +557,7 @@ struct PreparedFrameTransactionBuilder {
             registeredFontIds.insert(id)
             stageReplacing(command, key: .font(id), weight: resourceWeight, domain: .resource)
 
-        case .setCursorShape, .setLinkCursor, .guiFileTreeSelection:
+        case .setCursorShape, .setLinkCursor:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .focus
@@ -604,13 +605,20 @@ struct PreparedFrameTransactionBuilder {
                 trimFront: Int(trimFront), baseCount: Int(baseCount), messages: messages, child: true
             )
 
+        case .guiInstallOutputDrawer(let drawer):
+            // An append for another offer, or one that does not continue the held lines, is malformed (0xBA).
+            guard let next = workingInstallOutput.applying(drawer) else {
+                rejection = .decodeFailure(frameSeq: frameSeq)
+                return
+            }
+            workingInstallOutput = next
+            stageAppending(command, weight: resourceWeight, domain: .chrome)
+
         case .guiOutputDrawer, .guiExtensionRuntime, .guiDiagnosticsDrawer, .guiQuickfixDrawer:
             // Appends, upserts and same-offer retains depend on earlier payloads in the frame.
             stageAppending(command, weight: resourceWeight, domain: .chrome)
 
-        case .guiFileTree, .guiObservatory,
-             .guiGitStatus, .guiNotifications,
-             .guiEditTimeline, .guiExtensionPanel, .guiSidebars:
+        case .guiNotifications, .guiEditTimeline, .guiExtensionPanel:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .chrome
@@ -1096,9 +1104,6 @@ private extension RenderCommand {
         case .setFontFallback: 9
         case .registerFont: 10
         case .guiTheme: 11
-        case .guiFileTree: 13
-        case .guiFileTreeSelection: 14
-        case .guiObservatory: 15
         case .guiAgentChat: 22
         case .guiAgentTranscript: 23
         case .guiGutterSeparator: 24
@@ -1115,14 +1120,12 @@ private extension RenderCommand {
         case .guiLineSpacing: 40
         case .guiCursorAnimation: 41
         case .guiSplitSeparators: 42
-        case .guiGitStatus: 43
         case .guiConfigState: 47
         case .guiNotifications: 48
         case .guiEditTimeline: 49
         case .guiExtensionOverlay: 50
         case .guiExtensionPanel: 51
         case .guiExtensionRuntime: 52
-        case .guiSidebars: 54
         case .guiEmptyState: 55
         case .applicationQuitResponse: 56
         case .presentationTarget: 57
@@ -1136,6 +1139,7 @@ private extension RenderCommand {
         case .guiFileLocationAction: 73
         case .guiDiagnosticsDrawer: 74
         case .guiQuickfixDrawer: 75
+        case .guiInstallOutputDrawer: 80
         case .guiDropResult: 78
         case .resetProbe: 79
         }

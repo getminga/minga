@@ -1,7 +1,7 @@
 //! The agent conversation's one-row pane label (`AgentPaneLabelView`) and lifecycle notice (`AgentChatView.lifecycleNoticeView`).
 
 use std::cell::{Cell, RefCell};
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -93,15 +93,9 @@ pub fn build_state_mark(state: SpineState, box_px: i32) -> gtk::DrawingArea {
                 cr.arc(cx, cy, (half - 0.75).max(1.0), 0.0, TAU);
                 let _ = cr.stroke();
             }
-            StateShape::Diamond => {
-                let side = (STATE_MARK_PX - 2.0 * f64::from(metrics::spacing::PIXEL)).max(2.0);
-                let _ = cr.save();
-                cr.translate(cx, cy);
-                cr.rotate(PI / 4.0);
-                cr.rectangle(-side / 2.0, -side / 2.0, side, side);
+            StateShape::CircledCross => {
                 cr.set_source_rgba(r, g, b, a);
-                let _ = cr.fill();
-                let _ = cr.restore();
+                style::stroke_failure_mark(cr, cx, cy, half.max(1.0));
             }
             StateShape::SolidDot => {
                 cr.set_source_rgba(r, g, b, a);

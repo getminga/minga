@@ -254,7 +254,8 @@ struct WindowContentBuilder {
         appendU32(&data, 0x12345678) // horizontal_pan_ack
         appendU16(&data, 0x012C) // horizontal_pan_limit
         appendU32(&data, 17) // scroll_ack
-        appendU32(&data, 5) // authoritative_scroll_seq
+        appendU32(&data, 0x0000_0001) // authoritative_scroll_seq hi, so a decoder that reads 32 bits fails
+        appendU32(&data, 0x0000_0005) // authoritative_scroll_seq lo
         appendU32(&data, 9) // fold_generation
         appendU32(&data, 0x01020304) // buffer_sequence hi
         appendU32(&data, 0x05060708) // buffer_sequence lo
@@ -907,7 +908,7 @@ struct WindowContentDecoderTests {
         #expect(presentation.horizontalPanAck == 0x12345678)
         #expect(presentation.horizontalPanLimit == 0x012C)
         #expect(presentation.scrollAck == 17)
-        #expect(presentation.authoritativeScrollSeq == 5)
+        #expect(presentation.authoritativeScrollSeq == 0x0000_0001_0000_0005)
         #expect(presentation.foldGeneration == 9)
         #expect(presentation.bufferSequence == 0x0102030405060708)
     }
@@ -1389,7 +1390,7 @@ struct WindowContentDecoderTests {
         #expect(presentation.horizontalPanAck == 0x12345678)
         #expect(presentation.horizontalPanLimit == 0x012C)
         #expect(presentation.scrollAck == 17)
-        #expect(presentation.authoritativeScrollSeq == 5)
+        #expect(presentation.authoritativeScrollSeq == 0x0000_0001_0000_0005)
         #expect(presentation.foldGeneration == 9)
         #expect(presentation.bufferSequence == 0x0102030405060708)
     }

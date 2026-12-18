@@ -44,6 +44,27 @@ struct KeyboardInputTests {
                             coreTextRenderer: ctRenderer, fontManager: fm)
     }
 
+    /// A view whose dispatcher settles through the shared Rust core, holding a committed file tree of `entries` with local navigation enabled.
+    @MainActor
+    private func makeFileTreeView(spy: SpyEncoder, selectedId: String, entries: [Wire.FileTreeEntry]) -> EditorNSView? {
+        let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
+        let harness = CoreFrameHarness()
+        let disp = harness.makeDispatcher(guiState: GUIState())
+        guard let ctRenderer = CoreTextMetalRenderer() else { return nil }
+        ctRenderer.setupRenderers(fontManager: fm)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: disp, coreOnly: CoreFrameHarness.fileTree(
+            treeFlags: FileTreeNavigationTestConstants.visibleFlag |
+                FileTreeNavigationTestConstants.focusedFlag |
+                FileTreeNavigationTestConstants.localNavigationFlag,
+            treeState: FileTreeNavigationTestConstants.readyState,
+            selectedId: selectedId,
+            rootPath: "/project",
+            entries: entries
+        ))
+        return EditorNSView(encoder: spy, dispatcher: disp,
+                            coreTextRenderer: ctRenderer, fontManager: fm)
+    }
+
     @MainActor
     private func makeRequiredView(spy: SpyEncoder, guiState: GUIState? = nil) -> EditorNSView? {
         let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
@@ -528,25 +549,11 @@ struct KeyboardInputTests {
     @Test("Down arrow previews eligible file tree selection and still sends key")
     @MainActor func downArrowPreviewsFileTreeSelection() throws {
         let spy = SpyEncoder()
-        guard let view = makeView(spy: spy) else { return }
         let entries = [
             keyboardFileTreeEntry(pathHash: 1, isSelected: true, isFocused: true, id: "/project/a", path: "/project/a", name: "a", relPath: "a"),
             keyboardFileTreeEntry(pathHash: 2, isFocused: true, id: "/project/b", path: "/project/b", name: "b", relPath: "b")
         ]
-        view.dispatcher.applyForTesting(
-            .guiFileTree(
-                version: 2,
-                treeFlags: FileTreeNavigationTestConstants.visibleFlag |
-                    FileTreeNavigationTestConstants.focusedFlag |
-                    FileTreeNavigationTestConstants.localNavigationFlag,
-                treeState: FileTreeNavigationTestConstants.readyState,
-                selectedId: "/project/a",
-                treeWidth: 30,
-                rootPath: "/project",
-                errorReason: "",
-                entries: entries
-            )
-        )
+        guard let view = makeFileTreeView(spy: spy, selectedId: "/project/a", entries: entries) else { return }
 
         guard let event = keyEvent(keyCode: FileTreeNavigationTestConstants.keyCodeDownArrow) else { return }
         view.keyDown(with: event)
@@ -560,25 +567,11 @@ struct KeyboardInputTests {
     @Test("k previews eligible file tree selection and still sends key")
     @MainActor func kKeyPreviewsFileTreeSelection() throws {
         let spy = SpyEncoder()
-        guard let view = makeView(spy: spy) else { return }
         let entries = [
             keyboardFileTreeEntry(pathHash: 1, isSelected: true, isFocused: true, id: "/project/a", path: "/project/a", name: "a", relPath: "a"),
             keyboardFileTreeEntry(pathHash: 2, isFocused: true, id: "/project/b", path: "/project/b", name: "b", relPath: "b")
         ]
-        view.dispatcher.applyForTesting(
-            .guiFileTree(
-                version: 2,
-                treeFlags: FileTreeNavigationTestConstants.visibleFlag |
-                    FileTreeNavigationTestConstants.focusedFlag |
-                    FileTreeNavigationTestConstants.localNavigationFlag,
-                treeState: FileTreeNavigationTestConstants.readyState,
-                selectedId: "/project/a",
-                treeWidth: 30,
-                rootPath: "/project",
-                errorReason: "",
-                entries: entries
-            )
-        )
+        guard let view = makeFileTreeView(spy: spy, selectedId: "/project/a", entries: entries) else { return }
 
         guard let event = keyEvent(keyCode: FileTreeNavigationTestConstants.keyCodeK, characters: "k", charactersIgnoringModifiers: "k") else { return }
         view.keyDown(with: event)
@@ -592,25 +585,11 @@ struct KeyboardInputTests {
     @Test("Up arrow previews eligible file tree selection and still sends key")
     @MainActor func upArrowPreviewsFileTreeSelection() throws {
         let spy = SpyEncoder()
-        guard let view = makeView(spy: spy) else { return }
         let entries = [
             keyboardFileTreeEntry(pathHash: 1, isSelected: false, isFocused: true, id: "/project/a", path: "/project/a", name: "a", relPath: "a"),
             keyboardFileTreeEntry(pathHash: 2, isSelected: true, isFocused: true, id: "/project/b", path: "/project/b", name: "b", relPath: "b")
         ]
-        view.dispatcher.applyForTesting(
-            .guiFileTree(
-                version: 2,
-                treeFlags: FileTreeNavigationTestConstants.visibleFlag |
-                    FileTreeNavigationTestConstants.focusedFlag |
-                    FileTreeNavigationTestConstants.localNavigationFlag,
-                treeState: FileTreeNavigationTestConstants.readyState,
-                selectedId: "/project/b",
-                treeWidth: 30,
-                rootPath: "/project",
-                errorReason: "",
-                entries: entries
-            )
-        )
+        guard let view = makeFileTreeView(spy: spy, selectedId: "/project/b", entries: entries) else { return }
 
         guard let event = keyEvent(keyCode: FileTreeNavigationTestConstants.keyCodeUpArrow) else { return }
         view.keyDown(with: event)

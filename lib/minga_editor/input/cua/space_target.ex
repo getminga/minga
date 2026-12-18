@@ -27,6 +27,7 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
     :tasks,
     :diagnostics,
     :quickfix,
+    :install_output,
     :output
   ]
 
@@ -43,7 +44,7 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
       Minga.Editing.prompt_mode?(state) -> :overlay
       surface not in @surfaces -> :overlay
       # The focused list drawers take keys ahead of other surfaces and do not take text.
-      surface in [:tasks, :diagnostics, :quickfix, :output] -> :no_text
+      surface in [:tasks, :diagnostics, :quickfix, :install_output, :output] -> :no_text
       surface == :queue -> :no_text
       workspace.keymap_scope == :subagent_peek -> :no_text
       question_owns_space?(state) -> :overlay

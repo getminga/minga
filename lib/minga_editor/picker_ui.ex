@@ -122,7 +122,7 @@ defmodule MingaEditor.PickerUI do
   def open_extension(state, source, owner, args) do
     case ModalWorkflow.admit_open(state, :picker) do
       :ok -> do_open_extension(state, source, owner, args)
-      {:error, :modal_busy} -> state
+      {:error, :modal_busy} -> MingaEditor.Input.Ordered.picker_failed(state)
     end
   end
 
@@ -144,7 +144,9 @@ defmodule MingaEditor.PickerUI do
         |> schedule_extension_page(picker_state, :start)
 
       {:error, message} ->
-        NoticeWorkflow.publish(state, message)
+        state
+        |> NoticeWorkflow.publish(message)
+        |> MingaEditor.Input.Ordered.picker_failed()
     end
   end
 
@@ -2271,6 +2273,20 @@ defmodule MingaEditor.PickerUI do
     request = FetchEffect.request(source, callback_source, context, revision)
     schedule_fetch(loading_state, request, source, revision)
   end
+
+  @doc """
+  Replaces the open picker's title, for a source whose title counts something the editor tracks (the extensions list counts installs). Without an open picker, nothing changes.
+  """
+  @spec retitle(state(), String.t()) :: state()
+  def retitle(
+        %{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: %{picker: %Picker{}}}}}}} =
+          state,
+        title
+      )
+      when is_binary(title),
+      do: update_picker(state, &PickerState.update_picker(&1, Picker.retitle(&1.picker, title)))
+
+  def retitle(state, _title), do: state
 
   @doc """
   Applies `fun` to the current PickerState inside the modal and writes back

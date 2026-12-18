@@ -1065,7 +1065,7 @@ defmodule MingaAgent.SessionStoreTest do
       post_rename =
         [fault_injector: %{after_session_snapshot_rename: {:error, :after_rename}}] ++ opts
 
-      assert {:error, :after_rename} =
+      assert {:error, {:snapshot_commit_uncertain, :after_rename}} =
                SessionStore.save_presentation(id, 1, draft, dir, post_rename)
 
       assert :ok = ArtifactStore.release(store, candidate_delivery)
@@ -2459,7 +2459,7 @@ defmodule MingaAgent.SessionStoreTest do
       assert :ok = ArtifactStore.release(store, old_delivery)
       {new_output, _new_delivery} = store_output(store, "new", "new bytes", "text/plain")
 
-      assert {:error, :injected_post_rename_failure} =
+      assert {:error, {:snapshot_commit_uncertain, :injected_post_rename_failure}} =
                SessionStore.save(
                  data_with_output(session_id, new_output, Continuation.new()),
                  config_dir,

@@ -703,6 +703,7 @@ package final class CommandDispatcher {
             committedTranscript: guiState.agentChatState.transcriptSnapshot,
             committedPeek: guiState.subagentPeekState.metadata,
             committedPeekTranscript: guiState.subagentPeekState.transcript.transcriptSnapshot,
+            committedInstallOutput: guiState.installOutputDrawerState.cursor,
             stagingLimit: resourcePolicy.staging.weight,
             residentLimit: resourcePolicy.resident.weightPerWindow
         )
@@ -938,6 +939,7 @@ package final class CommandDispatcher {
         if let chrome { applyKeyboardOverlays(from: chrome, impact: &finalImpact) }
         if let chrome { applyAgentSurfaces(from: chrome, impact: &finalImpact) }
         if let chrome { applyEditorPopups(from: chrome, impact: &finalImpact) }
+        if let chrome { applySidebarSurfaces(from: chrome, impact: &finalImpact, effects: &effects) }
         if let chrome, !chrome.hasSameSearchState(as: committedChrome), let search = chrome.searchState {
             guiState.searchState.update(
                 active: search.active, matchCount: search.matchCount, currentIndex: search.currentIndex,
@@ -1299,6 +1301,9 @@ package final class CommandDispatcher {
         case .guiQuickfixDrawer(let drawer):
             guiState.quickfixDrawerState.update(drawer)
 
+        case .guiInstallOutputDrawer(let drawer):
+            guiState.installOutputDrawerState.update(drawer)
+
         case .guiTheme(let slots):
             guiState.replaceTheme(slots: slots)
             let tc = guiState.themeColors
@@ -1338,25 +1343,6 @@ package final class CommandDispatcher {
 
         case .guiCursorAnimation(let enabled):
             effects.append(.application(.cursorAnimationChanged(enabled)))
-
-        case .guiObservatory(let visible, _, let nodes):
-            if visible {
-                guiState.observatoryState.update(visible: true, rawNodes: nodes)
-            } else {
-                guiState.observatoryState.hide()
-            }
-
-        case .guiFileTree(let version, let treeFlags, let treeState, let generation, let selectedId, let treeWidth, let rootPath, let errorReason, let entries, let empty, let closeHint):
-            let visible = treeState != FileTreeVisibilityState.hidden.rawValue
-            let focused = treeFlags & 0x02 != 0
-            if visible {
-                guiState.fileTreeState.update(version: version, generation: generation, treeFlags: treeFlags, selectedId: selectedId, focused: focused, treeWidth: treeWidth, rootPath: rootPath, rawEntries: entries, treeState: treeState, errorReason: errorReason, empty: empty, closeHint: closeHint)
-            } else {
-                guiState.fileTreeState.hide(rootPath: rootPath)
-            }
-
-        case .guiFileTreeSelection(let generation, let selectedId, let focused):
-            guiState.fileTreeState.updateSelection(generation: generation, selectedId: selectedId, focused: focused)
 
         case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptMode, let promptVisibleRows, let promptCompletion, _, _, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, let queueTarget, let lifecycle, let composerHints, let continueTarget, let promptFocused, let title, let contextUsage, let pendingModelChange, let thinkingOptions, let paneLabel, let modelPill, let paneTarget, let replyChrome):
             let wasVisible = guiState.agentChatState.visible
@@ -1435,56 +1421,6 @@ package final class CommandDispatcher {
             // FrameState (#2999 AC6).
             break
 
-        case .guiGitStatus(let repoState, let syncing, let ahead, let behind, let branchName, let rawEntries, let rawToast, let entryBasePath, let lastCommitMessage, let stashCount, let toastID, let panelID, let commitTargetID, let empty):
-            let parsedRepoState = GitRepoState(rawValue: repoState) ?? .notARepo
-            let toast: (String, ToastLevel, ToastAction)? = rawToast.map { t in
-                let parsedLevel = ToastLevel(rawValue: t.level)
-                let parsedAction = ToastAction(rawValue: t.action)
-                if parsedLevel == nil || parsedAction == nil {
-                    effects.append(.warningLog(
-                        "Invalid git toast metadata: level=\(t.level) action=\(t.action)"
-                    ))
-                }
-                return (t.message, parsedLevel ?? .error, parsedAction ?? .none)
-            }
-
-            if panelID == 0 {
-                guiState.gitStatusState.hide(syncing: syncing, toast: toast, toastID: toastID)
-            } else {
-                let entries = rawEntries.compactMap { raw -> GitStatusEntry? in
-                    guard let section = GitStatusSection(rawValue: raw.section) else {
-                        effects.append(.warningLog("Invalid git status section: \(raw.section)"))
-                        return nil
-                    }
-                    let status = GitFileStatus(rawValue: raw.status) ?? .unknown
-                    if status == .unknown && raw.status != GitFileStatus.unknown.rawValue {
-                        effects.append(.warningLog("Invalid git file status: \(raw.status)"))
-                    }
-                    return GitStatusEntry(
-                        pathHash: raw.pathHash,
-                        section: section,
-                        status: status,
-                        path: raw.path
-                    )
-                }
-                guiState.gitStatusState.update(
-                    repoState: parsedRepoState,
-                    branchName: branchName,
-                    ahead: ahead,
-                    behind: behind,
-                    syncing: syncing,
-                    entries: entries,
-                    toast: toast,
-                    entryBasePath: entryBasePath,
-                    lastCommitMessage: lastCommitMessage,
-                    stashCount: stashCount,
-                    toastID: toastID,
-                    panelID: panelID,
-                    commitTargetID: commitTargetID,
-                    cleanTree: empty
-                )
-            }
-
         case .guiExtensionOverlay(let entries):
             guiState.extensionOverlayState.update(entries)
 
@@ -1493,9 +1429,6 @@ package final class CommandDispatcher {
 
         case .guiExtensionRuntime(let message):
             effects.append(.extensionRuntime(message))
-
-        case .guiSidebars(_, let activeId, let sidebars):
-            guiState.sidebarHostState.update(activeId: activeId, sidebars: sidebars)
         }
     }
 
@@ -2188,6 +2121,245 @@ private extension Wire.HoverOffer {
             canCopyDocument: offer.flags & 0x04 != 0, canCloseDocument: offer.flags & 0x08 != 0,
             hasDocumentLinks: offer.flags & 0x10 != 0,
             openLabel: offer.openLabel, openKey: offer.openKey, actionsKey: offer.actionsKey
+        )
+    }
+}
+
+// MARK: - Sidebar surfaces from the chrome snapshot
+
+extension CommandDispatcher {
+    /// Shows the file tree, git status, the sidebar host and the Observatory a published snapshot holds, each when a frame sent it, and hides a surface the snapshot no longer holds. A file tree selection is reconciled once per selection command, whether or not it landed, so a stale one discards the local navigation preview as the Swift-decoded selection did. Each value comes from a nonisolated projection of the snapshot, so this only assigns it.
+    private func applySidebarSurfaces(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact, effects: inout [CommitEffect]) {
+        if !chrome.hasSameFileTree(as: committedChrome) {
+            switch FileTreeProjection.projected(from: chrome) {
+            case .shown(let tree):
+                guiState.fileTreeState.update(
+                    version: 4, generation: tree.generation, treeFlags: tree.treeFlags, selectedId: tree.selectedID, focused: tree.focused,
+                    treeWidth: tree.treeWidth, rootPath: tree.rootPath, rootPathIsLossy: tree.rootPathIsLossy, rawEntries: tree.entries,
+                    treeState: tree.treeState, errorReason: tree.errorReason, empty: tree.empty, closeHint: tree.closeHint
+                )
+            case .hidden(let rootPath, let rootPathIsLossy):
+                guiState.fileTreeState.hide(rootPath: rootPath, rootPathIsLossy: rootPathIsLossy)
+            }
+            impact.formUnion(.shell)
+        }
+        if !chrome.hasSameFileTreeSelection(as: committedChrome), let selection = FileTreeSelectionProjection.projected(from: chrome) {
+            guiState.fileTreeState.updateSelection(generation: selection.generation, selectedId: selection.selectedID, focused: selection.focused)
+            impact.formUnion(.shell)
+        }
+        if !chrome.hasSameGitStatus(as: committedChrome) {
+            let status = GitStatusProjection.projected(from: chrome)
+            for warning in status.warnings { effects.append(.warningLog(warning)) }
+            switch status.panel {
+            case .shown(let panel):
+                guiState.gitStatusState.update(
+                    repoState: panel.repoState, branchName: panel.branchName, ahead: panel.ahead, behind: panel.behind,
+                    syncing: panel.syncing, entries: panel.entries, toast: panel.toast,
+                    entryBasePath: panel.entryBasePath, entryBasePathIsLossy: panel.entryBasePathIsLossy,
+                    lastCommitMessage: panel.lastCommitMessage, lastCommitMessageIsLossy: panel.lastCommitMessageIsLossy,
+                    stashCount: panel.stashCount, toastID: panel.toastID,
+                    panelID: panel.panelID, commitTargetID: panel.commitTargetID, cleanTree: panel.cleanTree
+                )
+            case .hidden(let syncing, let toast, let toastID):
+                guiState.gitStatusState.hide(syncing: syncing, toast: toast, toastID: toastID)
+            }
+            impact.formUnion(.shell)
+        }
+        if !chrome.hasSameSidebars(as: committedChrome) {
+            let host = SidebarHostProjection.projected(from: chrome)
+            guiState.sidebarHostState.update(activeId: host.activeID, sidebars: host.sidebars)
+            impact.formUnion(.shell)
+        }
+        if !chrome.hasSameObservatory(as: committedChrome) {
+            if let nodes = Wire.ObservatoryNode.projected(from: chrome) {
+                guiState.observatoryState.update(visible: true, rawNodes: nodes)
+            } else {
+                guiState.observatoryState.hide()
+            }
+            impact.formUnion(.shell)
+        }
+    }
+}
+
+/// The file tree a chrome snapshot holds, as `FileTreeState` takes it: shown, or hidden with the project root a hidden tree keeps.
+enum FileTreeProjection: Sendable {
+    case shown(Shown)
+    case hidden(rootPath: String, rootPathIsLossy: Bool)
+
+    struct Shown: Sendable {
+        let generation: UInt32
+        let treeFlags: UInt8
+        let selectedID: String
+        let focused: Bool
+        let treeWidth: UInt16
+        let rootPath: String
+        let rootPathIsLossy: Bool
+        let entries: [Wire.FileTreeEntry]
+        let treeState: UInt8
+        let errorReason: String
+        let empty: Wire.EmptyList?
+        let closeHint: Wire.EmptyListAction?
+    }
+
+    /// The tree `chrome` holds; a tree no frame sent, or one in the hidden state, is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> FileTreeProjection {
+        guard let tree = chrome.fileTree, tree.treeState != FileTreeVisibilityState.hidden.rawValue else {
+            return .hidden(rootPath: chrome.fileTree?.root ?? "", rootPathIsLossy: chrome.fileTree?.rootIsLossy ?? false)
+        }
+        return .shown(Shown(
+            generation: tree.generation, treeFlags: tree.treeFlags, selectedID: tree.selectedID, focused: tree.focused,
+            treeWidth: tree.treeWidth, rootPath: tree.root, rootPathIsLossy: tree.rootIsLossy, entries: tree.rows.map(Wire.FileTreeEntry.init),
+            treeState: tree.treeState, errorReason: tree.errorReason, empty: tree.empty.map(Wire.EmptyList.init),
+            closeHint: tree.closeHint.map { Wire.EmptyListAction(id: $0.id, key: $0.key, label: $0.label) }
+        ))
+    }
+}
+
+/// The file tree selection a chrome snapshot holds as it was sent, landed or not.
+struct FileTreeSelectionProjection: Sendable {
+    let generation: UInt32
+    let selectedID: String
+    let focused: Bool
+
+    /// The selection sent since `chrome`'s file tree command, or nil when none was.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> FileTreeSelectionProjection? {
+        chrome.fileTreeSelection.map { FileTreeSelectionProjection(generation: $0.generation, selectedID: $0.selectedID, focused: $0.focused) }
+    }
+}
+
+/// Git status as `GitStatusState` takes it, with the warnings the core reported for the log.
+///
+/// The panel shows when the command names one, and otherwise keeps only its syncing state and toast, as the Swift-decoded command did. The core refuses a repo state, status, toast level or action the schema does not name, and has already dropped each entry of an unknown section, reporting it in `warnings`. The UI enums are written by hand, so the mapping is a version-skew guard, not validation: a value a newer schema adds that they lack fails an assertion in debug builds and tests, and in release falls back to the default the Swift decoder used (an error toast, no action, an unknown status, not a repo) or skips the entry of an unmapped section.
+struct GitStatusProjection: Sendable {
+    typealias Toast = (String, ToastLevel, ToastAction)
+
+    enum Panel: Sendable {
+        case shown(Shown)
+        case hidden(syncing: Bool, toast: Toast?, toastID: UInt64)
+    }
+
+    struct Shown: Sendable {
+        let repoState: GitRepoState
+        let branchName: String
+        let ahead: UInt16
+        let behind: UInt16
+        let syncing: Bool
+        let entries: [GitStatusEntry]
+        let toast: Toast?
+        let entryBasePath: String
+        let entryBasePathIsLossy: Bool
+        let lastCommitMessage: String
+        let lastCommitMessageIsLossy: Bool
+        let stashCount: UInt16
+        let toastID: UInt64
+        let panelID: UInt64
+        let commitTargetID: UInt64
+        let cleanTree: Wire.EmptyList?
+    }
+
+    let panel: Panel
+    let warnings: [String]
+
+    /// The git status `chrome` holds; one no frame sent hides the panel with no toast.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> GitStatusProjection {
+        guard let status = chrome.gitStatus else {
+            return GitStatusProjection(panel: .hidden(syncing: false, toast: nil, toastID: 0), warnings: [])
+        }
+        let toast: Toast? = status.toast.map { t in
+            (t.message, mapped(t.level, as: ToastLevel.self, else: .error), mapped(t.action, as: ToastAction.self, else: .none))
+        }
+        let toastID = status.toast?.id ?? 0
+        guard status.panelID != 0 else {
+            return GitStatusProjection(panel: .hidden(syncing: status.syncing, toast: toast, toastID: toastID), warnings: status.warnings)
+        }
+        let entries = status.entries.compactMap { raw -> GitStatusEntry? in
+            guard let section = GitStatusSection(rawValue: raw.section) else {
+                assertionFailure("GitStatusSection has no case for \(raw.section)")
+                return nil
+            }
+            return GitStatusEntry(
+                pathHash: raw.pathHash, section: section, status: mapped(raw.status, as: GitFileStatus.self, else: .unknown), path: raw.path,
+                pathIsLossy: raw.pathIsLossy
+            )
+        }
+        let shown = Shown(
+            repoState: mapped(status.repoState, as: GitRepoState.self, else: .notARepo), branchName: status.branch,
+            ahead: status.ahead, behind: status.behind, syncing: status.syncing, entries: entries, toast: toast,
+            entryBasePath: status.entryBasePath, entryBasePathIsLossy: status.entryBasePathIsLossy,
+            lastCommitMessage: status.lastCommitMessage, lastCommitMessageIsLossy: status.lastCommitMessageIsLossy, stashCount: status.stashCount,
+            toastID: toastID, panelID: status.panelID, commitTargetID: status.commitTargetID,
+            cleanTree: status.empty.title.isEmpty ? nil : Wire.EmptyList(status.empty)
+        )
+        return GitStatusProjection(panel: .shown(shown), warnings: status.warnings)
+    }
+
+    /// The hand-written UI case for a raw value the core accepted; a value the case list lacks is version skew, so it asserts and falls back to `fallback`.
+    private nonisolated static func mapped<Value: RawRepresentable>(_ raw: UInt8, as _: Value.Type, else fallback: Value) -> Value where Value.RawValue == UInt8 {
+        guard let value = Value(rawValue: raw) else {
+            assertionFailure("\(Value.self) has no case for \(raw)")
+            return fallback
+        }
+        return value
+    }
+}
+
+/// The sidebar host a chrome snapshot holds, as `SidebarHostState` takes it.
+struct SidebarHostProjection: Sendable {
+    let activeID: String
+    let sidebars: [Wire.SidebarMetadata]
+
+    /// The host `chrome` holds, or an empty host when no frame sent one.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> SidebarHostProjection {
+        let host = chrome.sidebars
+        return SidebarHostProjection(activeID: host?.activeID ?? "", sidebars: (host?.sidebars ?? []).map(Wire.SidebarMetadata.init))
+    }
+}
+
+extension Wire.ObservatoryNode {
+    /// The processes of the visible Observatory `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.ObservatoryNode]? {
+        chrome.observatory?.map(Wire.ObservatoryNode.init)
+    }
+}
+
+private extension Wire.FileTreeEntry {
+    /// The row as Swift's retired `gui_file_tree` decoder handed it over: its flag bits split out, any non-zero guide drawn, and its icon colour split into channels.
+    init(_ row: MingaFileTreeRow) {
+        self.init(
+            pathHash: row.pathHash, id: row.id, path: row.path,
+            isDir: row.rowFlags & 0x0001 != 0, isExpanded: row.rowFlags & 0x0002 != 0, isSelected: row.rowFlags & 0x0004 != 0,
+            isFocused: row.rowFlags & 0x0008 != 0, isActive: row.rowFlags & 0x0010 != 0, isDirty: row.rowFlags & 0x0020 != 0,
+            isEditing: row.rowFlags & 0x0040 != 0, isLastChild: row.rowFlags & 0x0080 != 0,
+            depth: row.depth, gitStatus: row.gitStatus,
+            diagnosticErrorCount: row.diagnosticErrorCount, diagnosticWarningCount: row.diagnosticWarningCount,
+            diagnosticInfoCount: row.diagnosticInfoCount, diagnosticHintCount: row.diagnosticHintCount,
+            guides: row.guides.map { $0 != 0 }, icon: row.icon,
+            iconColorR: UInt8((row.iconColor >> 16) & 0xFF), iconColorG: UInt8((row.iconColor >> 8) & 0xFF), iconColorB: UInt8(row.iconColor & 0xFF),
+            name: row.name, relPath: row.relPath, editingType: row.editingType, editingText: row.editingText,
+            editingTextIsLossy: row.editingTextIsLossy, pathIsLossy: row.pathIsLossy,
+            editingToken: row.editingToken, heatLevel: row.heatLevel
+        )
+    }
+}
+
+private extension Wire.SidebarMetadata {
+    /// The sidebar as Swift's retired `gui_sidebars` decoder handed it over: flag bit 0 is visible, bit 1 focused, and badge 0xFFFF means no badge.
+    init(_ sidebar: MingaSidebar) {
+        self.init(
+            id: sidebar.id, displayName: sidebar.displayName, semanticKind: sidebar.semanticKind, icon: sidebar.icon, order: sidebar.order,
+            visible: sidebar.flags & 0x01 != 0, focused: sidebar.flags & 0x02 != 0, preferredWidth: sidebar.preferredWidth,
+            badgeCount: sidebar.badgeCount == .max ? nil : sidebar.badgeCount
+        )
+    }
+}
+
+private extension Wire.ObservatoryNode {
+    /// The node as Swift's retired `gui_observatory` decoder handed it over, with its sparkline samples scaled to 0...1.
+    init(_ node: MingaObservatoryNode) {
+        self.init(
+            pid: node.pid, parentPid: node.parentPID, name: node.name, processClass: node.processClass, depth: node.depth,
+            memory: node.memory, messageQueueLen: node.messageQueueLength, reductions: node.reductions,
+            sparkline: node.samples.map { Float($0) / 65535.0 }
         )
     }
 }

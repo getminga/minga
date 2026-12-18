@@ -98,6 +98,7 @@ defmodule MingaEditor.Handlers.SessionRestore do
     state
     |> EditorState.mark_home_waiting(resume.waiting_projects)
     |> announce(restored, recovered_count)
+    |> maybe_announce_conversation_durability_warning(Map.get(resume, :conversations, %{}))
   end
 
   @doc """
@@ -210,6 +211,9 @@ defmodule MingaEditor.Handlers.SessionRestore do
       {%{id: id}, {:local, _title}} ->
         ConversationWorkflow.activate(state, id)
 
+      {%{id: id}, {:local, _title, _warning}} ->
+        ConversationWorkflow.activate(state, id)
+
       {%{id: id}, _snapshot} when id == focus ->
         state
         |> ConversationWorkflow.activate(id, :remote_snapshot)
@@ -220,6 +224,20 @@ defmodule MingaEditor.Handlers.SessionRestore do
 
       nil ->
         state
+    end
+  end
+
+  @spec maybe_announce_conversation_durability_warning(
+          state(),
+          %{ConversationRestore.reference_key() => ConversationRestore.attachment()}
+        ) :: state()
+  defp maybe_announce_conversation_durability_warning(state, conversations) do
+    case Enum.find_value(conversations, fn
+           {_key, {_entry, {:local, _title, warning}}} -> warning
+           _other -> nil
+         end) do
+      nil -> state
+      warning -> NoticeWorkflow.publish(state, warning)
     end
   end
 

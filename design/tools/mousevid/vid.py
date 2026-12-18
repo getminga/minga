@@ -51,7 +51,7 @@ def glyph(state,size=12):
     g={"working":f'<circle cx="8" cy="8" r="5.5" fill="none" stroke="{MAUVE}" stroke-opacity=".28" stroke-width="1.5"/><path d="M8 2.5 A5.5 5.5 0 0 1 13.5 8" fill="none" stroke="{MAUVE}" stroke-width="1.5" stroke-linecap="round"/><circle cx="13.5" cy="8" r="2.1" fill="{MAUVE}"/>',
        "needs":f'<circle cx="8" cy="8" r="6" fill="{PEACH}" fill-opacity=".25"/><circle cx="8" cy="8" r="3.4" fill="{PEACH}"/>',
        "waiting":f'<circle cx="8" cy="8" r="3" fill="none" stroke="{SUB0}" stroke-width="1.6"/>',
-       "failed":f'<rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.2" fill="{RED}" transform="rotate(45 8 8)"/>',
+       "failed":f'<circle cx="8" cy="8" r="6.4" fill="none" stroke="{RED}" stroke-width="1.7"/><path d="M5.9 5.9l4.2 4.2m0-4.2l-4.2 4.2" fill="none" stroke="{RED}" stroke-width="1.7" stroke-linecap="round"/>',
        "done":f'<circle cx="8" cy="8" r="3.4" fill="{GREEN}"/>'}[state]
     return f'<svg width="{size}" height="{size}" viewBox="{v}" style="display:inline-block;vertical-align:-2px">{g}</svg>'
 
@@ -375,19 +375,19 @@ def board_tui():
         for ri,(k,lab) in enumerate(col):
             wk_a+=T(WR+2+ri,3+ci*27,k,MAUVE,MANTLE,True)+T(WR+2+ri,3+ci*27+4,lab,PEACH if "needs" in lab else ("#BABBF1" if "›" in lab else TXT),MANTLE)
     DR=14
-    drawer=box(DR,0,MR-DR,COLS,BLUE,[(" *minga-tasks* ",OV1,False),(" Agents ",TXT,True),(" ◉ 1  ◐ 1  ○ 1  ◆ 1  ● 1 ",SUB0,False)],[(" ↩ open · x stop · ",OV1,False),("[esc close]",TXT,True),(" ",OV1,False)])
+    drawer=box(DR,0,MR-DR,COLS,BLUE,[(" *minga-tasks* ",OV1,False),(" Agents ",TXT,True),(" ◉ 1  ◐ 1  ○ 1  ⊗ 1  ● 1 ",SUB0,False)],[(" ↩ open · x stop · ",OV1,False),("[esc close]",TXT,True),(" ",OV1,False)])
     rb=(T(DR+2,2,"▌",PEACH,MANTLE)+T(DR+2,4,"◉ Add tests for the usage-limit classifier",PEACH,MANTLE)+T(DR+2,60,"Needs you · wants to create a file",PEACH,MANTLE)
         +T(DR+3,6,"Create test/minga_agent/usage_limit_test.exs +86",SUB0,MANTLE)
         +T(DR+4,6,"[y Approve once]",CRUST,BLUE,True)+T(DR+4,24,"[a Always]",TXT,S0)+T(DR+4,36,"[t This turn]",TXT,S0)+T(DR+4,51,"[n Deny]",TXT,S0)
         +T(DR+6,4,"◐ Show the plan limit instead of “rate limited”",MAUVE,MANTLE)+T(DR+6,60,"Editing chrome_state.ex · 2 of 3",MAUVE,MANTLE)
         +T(DR+7,4,"○ Refactor the picker sources",SUB0,MANTLE)+T(DR+7,60,"Waiting · retry in 40 s",SUB0,MANTLE)
-        +T(DR+8,4,"◆ Run the session test suite",RED,MANTLE)+T(DR+8,60,"Failed · test run crashed",RED,MANTLE)
+        +T(DR+8,4,"⊗ Run the session test suite",RED,MANTLE)+T(DR+8,60,"Failed · test run crashed",RED,MANTLE)
         +T(DR+9,4,"● Update the agent docs",GREEN,MANTLE)+T(DR+9,60,"Done · 2 files to review",GREEN,MANTLE))
     ra=(T(DR+2,4,"◐ Add tests for the usage-limit classifier",MAUVE,MANTLE)+T(DR+2,60,"Working · creating usage_limit_test.exs",MAUVE,MANTLE)
         +T(DR+3,6,"Approved once.",OV1,MANTLE)
         +T(DR+5,4,"◐ Show the plan limit instead of “rate limited”",MAUVE,MANTLE)+T(DR+5,60,"Editing chrome_state.ex · 2 of 3",MAUVE,MANTLE)
         +T(DR+6,4,"○ Refactor the picker sources",SUB0,MANTLE)+T(DR+6,60,"Waiting · retry in 40 s",SUB0,MANTLE)
-        +T(DR+7,4,"◆ Run the session test suite",RED,MANTLE)+T(DR+7,60,"Failed · test run crashed",RED,MANTLE)
+        +T(DR+7,4,"⊗ Run the session test suite",RED,MANTLE)+T(DR+7,60,"Failed · test run crashed",RED,MANTLE)
         +T(DR+8,4,"● Update the agent docs",GREEN,MANTLE)+T(DR+8,60,"Done · 2 files to review",GREEN,MANTLE))
     def flash(t,r,c,w):
         k=tl.vis([(t,t+0.25)],fade=0.02)

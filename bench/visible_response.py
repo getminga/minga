@@ -107,7 +107,7 @@ def plan(source, smoke):
         yield key("reset", "gg0", 280)
 
 
-def capture(out, source=False, smoke=False, trace=True, pixels=True):
+def capture(out, source=False, smoke=False, trace=True, pixels=True, *, gtk_env=None, config_text=CONFIG):
     out.mkdir(mode=0o700)
     # Preserve the same intervening edits and gestures in both observer controls.
     actions = list(plan(source, smoke))
@@ -118,11 +118,12 @@ def capture(out, source=False, smoke=False, trace=True, pixels=True):
         sample = instance.project / ("wrapped.exs" if source else "numbered.txt")
         sample.write_text(fixture(source))
         env = DRIVE["instance_env"](instance.workspace / "profile", instance.socket_path)
-        env.update(MINGA_GUI_RENDERER=str(APP), MINGA_LAUNCH_DIR=str(instance.project),
-                   MINGA_RESPONSE_OUTPUT=str(out), MINGA_RESPONSE_TRACE=str(int(trace)), MINGA_RESPONSE_PIXELS=str(int(pixels)))
+        env.update(MINGA_LAUNCH_DIR=str(instance.project), MINGA_RESPONSE_OUTPUT=str(out),
+                   MINGA_RESPONSE_TRACE=str(int(trace)), MINGA_RESPONSE_PIXELS=str(int(pixels)))
+        env.update(gtk_env if gtk_env is not None else {"MINGA_GUI_RENDERER": str(APP)})
         config = Path(env["XDG_CONFIG_HOME"]) / "minga/config.exs"
         config.parent.mkdir()
-        config.write_text(CONFIG)
+        config.write_text(config_text)
         instance.log = (out / "launcher.log").open("wb")
         instance.process = subprocess.Popen(["mix", "run", "--no-start", "--no-compile", "bench/visible_response.exs", str(sample)],
                                             cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=instance.log,

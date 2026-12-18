@@ -2,9 +2,13 @@ defmodule Minga.Extension.HexIsolatedInstall do
   @moduledoc """
   Installs Hex extensions in a disposable, Mix-project-free BEAM OS process.
 
-  `Mix.install/2` refuses to run inside a Mix project, and the development launcher (`bin/minga`) runs Minga through `mix minga`. This module runs `Mix.install/2` in a standalone OS process instead, with a dedicated install directory, and then appends the resulting dependency `ebin` directories to the host code path. Extension admission then proceeds exactly as it does after an in-VM install: `Minga.Extension.Instance.Source` starts the declared application and adopts its modules through `Minga.Extension.ArtifactAdmission`.
+  `Mix.install/2` changes the whole VM while it runs (the working directory, the Mix project stack, the applications it starts and stops), and it refuses to run inside a Mix project, which is how the development launcher (`bin/minga`) runs Minga. So Minga never runs it in its own VM: this module runs it in a standalone OS process with a dedicated install directory, and then appends the resulting dependency `ebin` directories to the host code path. `Minga.Extension.Instance.Source` then starts the declared application and adopts its modules through `Minga.Extension.ArtifactAdmission`.
 
   The child process boots with the host code path, so `use Minga.Extension` expands against the real host modules, and `minga_sdk` compiles no stub modules (its `mix.exs` detects the host). Protocol consolidation is disabled in the child because consolidated protocols would replace host modules.
+
+  ## The admitted-build cache
+
+  A build counts as installed only once it completed. The host then writes `.minga-admitted.json` into the build's directory, naming the `ebin` directories it reported; before a build runs into that directory the host removes it. A failed build therefore never has the file. An install writes it after the build passed admission in this VM, and one admission refused gets none. A staged build (an update for the next start) writes it as soon as it completed, because the running VM may still hold the previous build of the same applications and cannot judge the new one. `installed?/3` asks for the file, and `admit_cached/3` loads a cached build at startup without running Mix at all, through the same admission checks a fresh build passes, so neither kind of cached build can ever shadow a host module. A cached build admission refuses loses its file.
 
   The host never lets an installed dependency shadow a host module:
 
@@ -24,6 +28,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
   alias Minga.SecureFile
 
   @default_timeout 600_000
+  @admitted_file ".minga-admitted.json"
   @max_report_bytes 256 * 1024
   @max_message_chars 8_000
   @max_symlink_depth 40
@@ -43,13 +48,19 @@ defmodule Minga.Extension.HexIsolatedInstall do
           {:install_dir, String.t()}
           | {:force, boolean()}
           | {:stage_only, boolean()}
+          | {:executable, String.t()}
           | {:timeout, pos_integer()}
           | {:owner_uid, non_neg_integer()}
+          | {:on_output, (String.t() -> term())}
 
   @doc """
   Installs `deps` in a disposable OS process and appends their `ebin` directories to the host code path.
 
   `extension_apps` names the declared extension applications. Returns the appended `ebin` directories.
+
+  The build counts as installed (`installed?/3`) only after it completed and, for an install, was admitted. A staged build (`:stage_only`) is recorded as soon as it completed without touching this VM, so the next start loads it before the first frame through `admit_cached/3`, which admits it then.
+
+  Options: `:install_dir` (default `default_install_dir/0`), `:force`, `:stage_only` (build without touching the host code path), `:timeout`, `:owner_uid`, `:on_output` (called with each line the installer prints, credentials redacted) and `:executable` (the `erl` to start, for tests).
   """
   @spec install([dep()], [atom()], [option()]) :: {:ok, [String.t()]} | {:error, String.t()}
   def install(deps, extension_apps, opts \\ []) when is_list(deps) and is_list(extension_apps) do
@@ -57,22 +68,145 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
     with {:ok, install_dir} <-
            make_install_dir(Keyword.get(opts, :install_dir, default_install_dir()), opts),
-         {:ok, encoded_deps} <- encode_deps(deps),
-         {:ok, ebins} <- run_child(encoded_deps, install_dir, opts, timeout) do
-      maybe_admit_ebins(ebins, install_dir, extension_apps, opts)
+         {:ok, encoded_deps} <- encode_deps(deps) do
+      admitted_file = admitted_file(install_dir, deps)
+      _ = File.rm(admitted_file)
+
+      with {:ok, ebins} <- run_child(encoded_deps, install_dir, opts, timeout) do
+        maybe_admit_ebins(ebins, install_dir, extension_apps, admitted_file, opts)
+      end
     end
   end
 
-  @spec maybe_admit_ebins([String.t()], String.t(), [atom()], [option()]) ::
+  @spec maybe_admit_ebins([String.t()], String.t(), [atom()], String.t(), [option()]) ::
           {:ok, [String.t()]} | {:error, String.t()}
-  defp maybe_admit_ebins(ebins, install_dir, extension_apps, opts) do
+  defp maybe_admit_ebins(ebins, install_dir, extension_apps, admitted_file, opts) do
     if Keyword.get(opts, :stage_only, false) do
+      # Admission judges a build against this VM, which may still run the previous build of these applications, so a
+      # staged build is admitted when the next start loads it (admit_cached/3), like every cached build.
+      :ok = record_admitted(admitted_file, ebins)
       {:ok, ebins}
     else
       with {:ok, accepted} <- admit_ebins(ebins, install_dir, extension_apps) do
         :ok = Code.append_paths(accepted, cache: false)
+        :ok = record_admitted(admitted_file, ebins)
         {:ok, accepted}
       end
+    end
+  end
+
+  @doc """
+  Whether the build of `deps` completed (and, for an install, was admitted), so the next start can load it without an install.
+
+  It only reads files: the build's record must exist and name an `ebin` directory, still on disk, for every application in `apps`.
+  """
+  @spec installed?([dep()], [atom()], [option()]) :: boolean()
+  def installed?(deps, apps, opts \\ []) do
+    with {:ok, install_dir} <- existing_install_dir(opts),
+         {:ok, ebins} <- read_admitted(admitted_file(install_dir, deps)) do
+      covers?(ebins, apps)
+    else
+      _other -> false
+    end
+  end
+
+  @doc """
+  Loads a cached build of `deps` without running Mix: the `ebin` directories its admitted-build record names go through `admit_ebins/3` again and are appended to the code path.
+
+  Returns `:miss` when there is no admitted build. A build admission now refuses (the host changed since) loses its record and returns the refusal, so the next start installs it again instead of trusting it.
+  """
+  @spec admit_cached([dep()], [atom()], [option()]) ::
+          {:ok, [String.t()]} | :miss | {:error, String.t()}
+  def admit_cached(deps, extension_apps, opts \\ []) do
+    with {:ok, install_dir} <- existing_install_dir(opts),
+         admitted_file = admitted_file(install_dir, deps),
+         {:ok, ebins} <- read_admitted(admitted_file),
+         {:ok, ebins} <- covering(ebins, extension_apps) do
+      case admit_ebins(ebins, install_dir, extension_apps) do
+        {:ok, accepted} ->
+          :ok = Code.append_paths(accepted, cache: false)
+          {:ok, accepted}
+
+        {:error, _reason} = refused ->
+          _ = File.rm(admitted_file)
+          refused
+      end
+    else
+      _miss -> :miss
+    end
+  end
+
+  @doc """
+  The directory `Mix.install/2` builds `deps` in under `install_dir`: the MD5 of `{deps, config, system_env, consolidate_protocols}` under a folder for this Elixir and ERTS version, as Mix names it, with the options the child uses.
+  """
+  @spec project_dir(String.t(), [dep()]) :: String.t()
+  def project_dir(install_dir, deps) do
+    id =
+      {deps, [], [], false}
+      |> :erlang.term_to_binary()
+      |> :erlang.md5()
+      |> Base.url_encode64(padding: false)
+
+    Path.join([install_dir, "ex-#{System.version()}-erl-#{:erlang.system_info(:version)}", id])
+  end
+
+  @spec admitted_file(String.t(), [dep()]) :: String.t()
+  defp admitted_file(install_dir, deps),
+    do: Path.join(project_dir(install_dir, deps), @admitted_file)
+
+  # Written next to the build and renamed into place, so a reader sees the whole record or none.
+  @spec record_admitted(String.t(), [String.t()]) :: :ok
+  defp record_admitted(admitted_file, ebins) do
+    temporary = admitted_file <> ".tmp-" <> unique_suffix()
+
+    with :ok <- File.mkdir_p(Path.dirname(admitted_file)),
+         :ok <- File.write(temporary, JSON.encode!(%{"ebins" => ebins}), [:binary, :exclusive]),
+         :ok <- File.rename(temporary, admitted_file) do
+      :ok
+    else
+      # The build is loaded either way; without the record the next start installs it again.
+      {:error, _reason} ->
+        _ = File.rm(temporary)
+        :ok
+    end
+  end
+
+  @spec read_admitted(String.t()) :: {:ok, [String.t()]} | :error
+  defp read_admitted(path) do
+    with {:ok, binary} <- SecureFile.read(path, @max_report_bytes),
+         {:ok, %{"ebins" => ebins}} when is_list(ebins) <- JSON.decode(binary) do
+      if Enum.all?(ebins, &is_binary/1), do: {:ok, ebins}, else: :error
+    else
+      _other -> :error
+    end
+  end
+
+  @spec covering([String.t()], [atom()]) :: {:ok, [String.t()]} | :error
+  defp covering(ebins, apps), do: if(covers?(ebins, apps), do: {:ok, ebins}, else: :error)
+
+  @spec covers?([String.t()], [atom()]) :: boolean()
+  defp covers?(ebins, apps) do
+    Enum.all?(apps, fn app ->
+      Enum.any?(
+        ebins,
+        &(Path.basename(Path.dirname(&1)) == Atom.to_string(app) and File.dir?(&1))
+      )
+    end)
+  end
+
+  # The install directory as the installer saw it (symbolic links resolved), without creating it.
+  @spec existing_install_dir([option()]) :: {:ok, String.t()} | :error
+  defp existing_install_dir(opts) do
+    expanded = opts |> Keyword.get(:install_dir, default_install_dir()) |> Path.expand()
+
+    if File.dir?(expanded), do: resolved(expanded), else: :error
+  end
+
+  @spec resolved(String.t()) :: {:ok, String.t()} | :error
+  defp resolved(path) do
+    case resolve_real_path(path, @max_symlink_depth) do
+      {:ok, real} -> {:ok, real}
+      {:error, _reason} -> :error
     end
   end
 
@@ -219,30 +353,42 @@ defmodule Minga.Extension.HexIsolatedInstall do
       "deps" => encoded_deps,
       "install_dir" => install_dir,
       "force" => Keyword.get(opts, :force, false),
-      "report_path" => report_path
+      "report_path" => report_path,
+      "stream" => Keyword.has_key?(opts, :on_output)
     }
 
+    # DisposableBeam hands over whole lines, so a credential is never split across two pieces that are redacted apart.
+    run_opts =
+      Keyword.take(opts, [:executable]) ++
+        case Keyword.fetch(opts, :on_output) do
+          {:ok, on_output} -> [on_line: &on_output.(redact_url_credentials(&1))]
+          :error -> []
+        end
+
     result =
-      case DisposableBeam.run(:hex_installer, request, install_dir, timeout) do
-        :ok ->
-          read_report(report_path)
-
-        {:error, :timeout} ->
-          {:error, "isolated Hex installer timed out"}
-
-        {:error, :output_limit_exceeded} ->
-          {:error, "isolated Hex installer output exceeded limit"}
-
-        {:error, :executable_unavailable} ->
-          {:error, "isolated Hex installer could not find erl"}
-
-        {:error, reason} ->
-          {:error, "isolated Hex installer failed: #{inspect(reason)}"}
+      case DisposableBeam.run(:hex_installer, request, install_dir, timeout, run_opts) do
+        :ok -> read_report(report_path)
+        {:error, reason} -> {:error, run_error(reason)}
       end
 
     File.rm(report_path)
     result
   end
+
+  # The reasons the installer can fail to run, in words that never carry a term from the port or the OS process: a
+  # launch error can quote the command line, and nothing from it may reach the log, a card or *Messages*.
+  @spec run_error(DisposableBeam.run_error()) :: String.t()
+  defp run_error(:timeout), do: "isolated Hex installer timed out"
+  defp run_error(:output_limit_exceeded), do: "isolated Hex installer output exceeded limit"
+  defp run_error(:executable_unavailable), do: "isolated Hex installer could not find erl"
+  defp run_error({:port_failed, _reason}), do: "isolated Hex installer could not start"
+  defp run_error(:request_too_large), do: "isolated Hex installer request was too large"
+
+  defp run_error({:exit_status, status}) when is_integer(status),
+    do: "isolated Hex installer exited with status #{status}"
+
+  defp run_error({:request_write_failed, reason}) when is_atom(reason),
+    do: "isolated Hex installer could not write its request: #{:file.format_error(reason)}"
 
   @spec read_report(String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
   defp read_report(path) do
@@ -489,15 +635,17 @@ defmodule Minga.Extension.HexIsolatedInstall do
   `Minga.Extension.DisposableBeam` calls this in the child; the host never calls it.
   """
   @spec run_disposable(map()) :: :ok
-  def run_disposable(%{
-        "deps" => deps,
-        "install_dir" => install_dir,
-        "force" => force,
-        "report_path" => report_path
-      })
+  def run_disposable(
+        %{
+          "deps" => deps,
+          "install_dir" => install_dir,
+          "force" => force,
+          "report_path" => report_path
+        } = request
+      )
       when is_list(deps) and is_binary(install_dir) and is_boolean(force) and
              is_binary(report_path) do
-    {:ok, capture} = StringIO.open("")
+    {:ok, capture} = open_child_capture(Map.get(request, "stream", false))
     capture_output(capture)
 
     report =
@@ -543,6 +691,16 @@ defmodule Minga.Extension.HexIsolatedInstall do
 
     {:ok, ebins}
   end
+
+  # A streamed install also copies every write to the child's own stdout, which the host reads line by line.
+  # `InstallOutput` answers `StringIO.contents/1` the same way, so the failure tail reads either device.
+  @spec open_child_capture(boolean()) :: {:ok, pid()}
+  defp open_child_capture(true) do
+    stdout = Process.group_leader()
+    Minga.Extension.InstallOutput.start_link(&IO.binwrite(stdout, &1))
+  end
+
+  defp open_child_capture(_buffered), do: StringIO.open("")
 
   # Mix and the compiler print errors to the group leader and to `:standard_error`. The child is
   # disposable, so it redirects both into a buffer and returns the tail with a failure.

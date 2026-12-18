@@ -2,6 +2,7 @@
 docs/PROTOCOL.md
 lib/minga/buffer/change_log.ex
 lib/minga/buffer/process.ex
+lib/minga/buffer/render_revision.ex
 lib/minga/buffer/syntax.ex
 lib/minga/parser/budgets.ex
 lib/minga/parser/buffer_config.ex
@@ -23,8 +24,8 @@ lib/minga/parser/request_handler.ex
 lib/minga/parser/request_state.ex
 lib/minga/parser/snippet_state.ex
 lib/minga/parser/worker.ex
-rust/minga-parser-core/src/state.rs
 rust/minga-parser-core/src/types.rs
 rust/minga-parser/src/budget.rs
+rust/minga-parser/src/highlighter.rs
+rust/minga-parser/src/main.rs
 rust/minga-parser/src/port.rs
-rust/minga-parser/src/work.rs

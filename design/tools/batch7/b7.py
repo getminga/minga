@@ -217,12 +217,12 @@ tmenuA(gt,4,16,36,"neutral",[("retry.ex",G.TXT,"b")],("primary",("↩","Open",""
 gt.fill(TH-3,0,62,"#1b1c21"); gt.put(TH-3,1,"right mouse button at the row opens the same menu",G.DIM,"#1b1c21")
 tmode(gt,TH-2,"NORMAL",[(" *tree* ",G.TXT,"#30313a","b")]," 4:1 ")
 gb=G.Grid(62,TH)
-blk=[("◆ │ ~/code/minga main › mix test",G.RED),("    1) test usage limit names the plan",G.RED),("       test/minga_agent/usage_limit_test.exs:25",G.FN),("    9 tests, 1 failure",G.RED),("",G.CODE),("● │ ~/code/minga main › mix compile",G.GREEN)]
+blk=[("⊗ │ ~/code/minga main › mix test",G.RED),("    1) test usage limit names the plan",G.RED),("       test/minga_agent/usage_limit_test.exs:25",G.FN),("    9 tests, 1 failure",G.RED),("",G.CODE),("● │ ~/code/minga main › mix compile",G.GREEN)]
 for i,(t,c) in enumerate(blk): gb.put(i,1,t,c,"#2a1f24" if i<4 else None);
 for i in range(4): gb.bgrow(i,0,62,"#2a1f24")
 for i,(t,c) in enumerate(blk[:4]): gb.put(i,1,t,c,"#2a1f24")
-tmenuA(gb,4,14,40,"failure",[("◆ ",G.RED),("mix test",G.TXT,"b"),(" · exit 2",G.DIM)],("primary",("f","Ask Minga to fix","output attached","")),[("This command",[("y","Copy output","","yic"),("r","Rerun"),("Q","Send to quickfix"),("c","Copy command")])],cover_gutter=False)
-tmline(gb,TH-2,"NORMAL",[(" *terminal 1* ",G.TXT,"#30313a","b"),(" ◆ exit 2 ",G.RED,"#3a2328")]," zsh ")
+tmenuA(gb,4,14,40,"failure",[("⊗ ",G.RED),("mix test",G.TXT,"b"),(" · exit 2",G.DIM)],("primary",("f","Ask Minga to fix","output attached","")),[("This command",[("y","Copy output","","yic"),("r","Rerun"),("Q","Send to quickfix"),("c","Copy command")])],cover_gutter=False)
+tmline(gb,TH-2,"NORMAL",[(" *terminal 1* ",G.TXT,"#30313a","b"),(" ⊗ exit 2 ",G.RED,"#3a2328")]," zsh ")
 write("Batch7_act_targets.dc.html",board("Batch 7: the act menu on other targets",("One menu, many targets","the same shape on a diagnostic, a file, a task and a command; right-click opens it too"),mac,"",tterms((gt,"TUI","right-click on a tree row"),(gb,"","g. on a command block")),
  [("diagnostic: f","edit.plain (fix applied)"),("diagnostic: m","minga.task.new (with the diagnostic attached)"),("file row: ↩","edit.plain"),("file row: v","windows.split"),("file row: r","edit.prompt (rename)"),("file row: D","edit.prompt (confirm delete)"),("task row: ↩","minga.conversation"),("task row: o","minga.task.output"),("task row: x","edit.prompt (confirm stop)"),("command block: f","minga.task.new"),("command block: Q","search.quickfix"),("any: esc","the surface it came from")],
  "The specific actions come first and the likely one is preselected: Fix on a diagnostic with one fix, Open on a file, Open agent on an agent row, Ask Minga to fix on a failed command. Destructive actions (Delete, Stop, Reject) are last and ask to confirm."))

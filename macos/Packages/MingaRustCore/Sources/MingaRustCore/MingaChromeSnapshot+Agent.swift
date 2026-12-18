@@ -6,7 +6,7 @@ import Foundation
 // Each property copies the committed command out of the snapshot into Swift values through the core's indexed child accessors, and is `nil` while the surface is hidden or no frame since the last keyframe sent it. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again; the shell applies a surface only when it does not. Task review splits its metadata (`taskReview`) from its nodes (`taskReviewNodes`), and `hasSameTaskReviewNodes(as:)` says whether both hold the nodes of the very same command, so the shell reads the nodes only when a frame sent new ones. `nil` for `previous` stands for the empty chrome before any frame.
 
 extension MingaChromeSnapshot {
-    private func emptyList(
+    func emptyList(
         _ read: (OpaquePointer?, UnsafeMutablePointer<CMingaMacosCore.MingaEmptyList>) -> Bool,
         action: (OpaquePointer?, Int, UnsafeMutablePointer<CMingaMacosCore.MingaEmptyListAction>) -> Bool
     ) -> MingaEmptyList? {

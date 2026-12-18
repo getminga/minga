@@ -102,7 +102,7 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
       )
 
     {:ok, editor} = MingaEditor.GenerationSupervisor.editor_owner(generation)
-    send(editor, {:minga_input, {:ready, cols, rows}})
+    send(editor, {:minga_input, {:ready, cols, rows, 0, :new_connection}})
     _ = :sys.get_state(editor)
     generations = :atomics.new(1, signed: false)
 

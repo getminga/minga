@@ -535,7 +535,10 @@ defmodule MingaEditor.UI.Picker.TodoSearchSourceTest do
   @spec temporary_root() :: String.t()
   defp temporary_root do
     root_path =
-      Path.join(System.tmp_dir!(), "minga-todo-effect-#{System.unique_integer([:positive])}")
+      Path.join(
+        Minga.Test.TempDir.root!(),
+        "minga-todo-effect-#{System.unique_integer([:positive])}"
+      )
 
     File.mkdir_p!(root_path)
     on_exit(fn -> File.rm_rf(root_path) end)

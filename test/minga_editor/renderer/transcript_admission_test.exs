@@ -419,7 +419,11 @@ defmodule MingaEditor.Renderer.TranscriptAdmissionTest do
          input.intent.frame.force_keyframe?, summary(input.intent)}
       )
 
-      %{input | caches: %{input.caches | last_emitted_frame_seq: input.frame_seq}}
+      %{
+        input
+        | frame_admission: :accepted,
+          caches: %{input.caches | last_emitted_frame_seq: input.frame_seq}
+      }
     end
 
     start_supervised!(

@@ -10,6 +10,7 @@ use minga_model::window::SourceLineShift;
 use minga_wire::generated::messages::GuiWindowContentScrollPresentation;
 use minga_wire::outbound::{ScrollBatch, ScrollDirection};
 
+use super::intents::committed_scroll_token;
 use super::source::ModelSource;
 
 /// Scroll presentation flag bit 0: BEAM demands an immediate presentation reset.
@@ -25,7 +26,7 @@ pub struct PendingVerticalScroll {
     pub anchor_line: u32,
     pub anchor_offset: u16,
     pub buffer_sequence: u64,
-    pub authoritative_scroll_seq: u32,
+    pub authoritative_scroll_seq: u64,
     pub fold_generation: u32,
     pub content_epoch: u32,
     pub last_committed_anchor_top: u32,
@@ -226,7 +227,7 @@ impl VerticalScrollState {
             anchor_line: target.map_or(0, |t| t.0),
             anchor_offset: target.map_or(0, |t| t.1),
             buffer_sequence: scroll.map_or(0, |s| s.buffer_sequence),
-            authoritative_scroll_seq: scroll.map_or(0, |s| s.authoritative_scroll_seq),
+            authoritative_scroll_seq: scroll.map_or(0, committed_scroll_token),
             fold_generation: scroll.map_or(0, |s| s.fold_generation),
             content_epoch: scroll
                 .map_or_else(|| source.window().content_epoch(), |s| s.content_epoch),
@@ -283,7 +284,7 @@ impl VerticalScrollState {
         let Some(scroll) = source.window().scroll_presentation() else {
             return false;
         };
-        if scroll.authoritative_scroll_seq != pending.authoritative_scroll_seq {
+        if committed_scroll_token(scroll) != pending.authoritative_scroll_seq {
             return false;
         }
         if scroll.content_epoch != pending.content_epoch

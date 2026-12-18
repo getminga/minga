@@ -1,49 +1,47 @@
-//! What the fuzzer checks about `minga-parser-core` on arbitrary bytes.
-//!
-//! A panic anywhere in `minga-parser-core` crashes the fuzzer because the harness is built with debug assertions and overflow checks. On top of that, `check_bytes` asserts stream and packet framing invariants, parity between owned and zero-copy decoders, exact consistency across event length prediction, allocation-based event encoding, and fixed stack encoders, plus bounded memory and panic-freedom in `ParserState` lifecycle transitions.
+//! Checks parser wire framing, decoder and encoder parity, and the shipped
+//! Port's buffer lifecycle. Only bounded, structured commands reach the runtime.
 
+use std::cell::RefCell;
+use std::io;
+use std::ops::Range;
+
+use minga_parser::port::{ParserRuntime, PortSink};
 use minga_parser_core::{
-    BudgetExceeded, BudgetSubject, ConcealSpan, ConcealSpans, DocumentSymbol,
+    AncestorChainResult, BudgetExceeded, BudgetSubject, ConcealSpan, ConcealSpans, DocumentSymbol,
     DocumentSymbolsResult, EncodeErrorKind, FoldRange, FoldRanges, GrammarLoaded,
     HighlightLineSpans, HighlightNames, IndentResult, InjectionRange, InjectionRanges,
     LanguageAtResponse, LineSpanRecord, LogLevel, LogMessage, MAX_NODE_TYPE_NAME_BYTES,
-    MAX_PACKET_BYTES, MatchItemResult, NodeInfo, NodeInfoPayload, PacketSpan, ParseComplete,
-    ParserCommand, ParserEvent, ParserState, Position, RequestReparse, SymbolKind, TextRange,
-    TextobjectResult, TextobjectTargetResult, TooLarge, decode_command, decode_command_at,
-    decode_command_ref, decode_command_ref_at, decode_packet, decode_packet_ref,
-    encode_budget_exceeded_fixed, encode_event, encode_event_into, encode_indent_result_fixed,
-    encode_match_item_result_fixed, encode_packet, encode_packet_into, encode_parse_complete_fixed,
-    encode_request_reparse_fixed, encode_textobject_result_fixed,
-    encode_textobject_target_result_fixed, encoded_event_len, next_command, next_packet,
-    split_commands, split_packets, validate_edit_deltas,
+    MAX_PACKET_BYTES, MatchItemResult, NodeInfo, NodeInfoPayload, OP_CLOSE_BUFFER, OP_EDIT_BUFFER,
+    OP_INDENT_RESULT, OP_PARSE_BUFFER, OP_PARSE_COMPLETE, OP_REQUEST_INDENT, OP_REQUEST_REPARSE,
+    OP_SET_LANGUAGE, PacketSpan, ParseComplete, ParserCommand, ParserEvent, Position,
+    RequestReparse, SymbolKind, TextRange, TextobjectResult, TextobjectTargetResult, TooLarge,
+    decode_command, decode_command_at, decode_command_ref, decode_command_ref_at, decode_packet,
+    decode_packet_ref, encode_budget_exceeded_fixed, encode_event, encode_event_into,
+    encode_indent_result_fixed, encode_indent_unavailable_fixed, encode_match_item_result_fixed,
+    encode_packet, encode_packet_into, encode_parse_complete_fixed, encode_request_reparse_fixed,
+    encode_textobject_result_fixed, encode_textobject_target_result_fixed, encoded_event_len,
+    next_command, next_packet, split_commands, split_packets,
 };
 
 const MAX_FUZZ_STR_BYTES: usize = 256;
 const MAX_FUZZ_VEC_LEN: usize = 16;
 
-/// Runs every framing, decoding, encoding, and state-machine check on `data`.
+thread_local! {
+    // Keep compiled built-in queries warm. Each input closes all its slots.
+    static RUNTIME: RefCell<ParserRuntime> = RefCell::new(ParserRuntime::new());
+}
+
+/// Runs the arbitrary wire checks and a bounded Port lifecycle seeded by `data`.
 pub fn check_bytes(data: &[u8]) {
-    let mut state = bounded_state(data);
-    check_stream(data, &mut state);
-    check_packet(data, &mut state);
+    check_stream(data);
+    check_packet(data);
     check_packet_framing_roundtrip(data);
     check_offsets(data);
     check_synthetic_events(data);
+    RUNTIME.with_borrow_mut(|runtime| check_runtime(runtime, data));
 }
 
-fn bounded_state(data: &[u8]) -> ParserState {
-    let mut state = ParserState::with_bounds(16, 8);
-    let _ = state.register_language(b"elixir");
-    let _ = state.register_language(b"rust");
-    let custom_len = data.first().map_or(0, |b| usize::from(*b) % 32);
-    if custom_len > 0 && data.len() >= custom_len {
-        let _ = state.register_language(&data[..custom_len]);
-    }
-    state.begin_frame();
-    state
-}
-
-fn check_stream(stream: &[u8], state: &mut ParserState) {
+fn check_stream(stream: &[u8]) {
     let Ok(packets) = split_packets(stream) else {
         return;
     };
@@ -62,8 +60,7 @@ fn check_stream(stream: &[u8], state: &mut ParserState) {
             "a packet is over the limit"
         );
         expected_start = span.end + 4;
-        state.begin_frame();
-        check_packet(&stream[span.start..span.end], state);
+        check_packet(&stream[span.start..span.end]);
     }
     let end = packets.last().map_or(0, |span| span.end);
     assert_eq!(
@@ -105,7 +102,7 @@ fn check_packet_framing_roundtrip(payload: &[u8]) {
     }
 }
 
-fn check_packet(packet: &[u8], state: &mut ParserState) {
+fn check_packet(packet: &[u8]) {
     if let Ok(spans) = split_commands(packet) {
         let mut expected_start = 0;
         for span in &spans {
@@ -159,16 +156,9 @@ fn check_packet(packet: &[u8], state: &mut ParserState) {
         (Ok(cmds), Ok(refs)) => {
             let converted: Vec<ParserCommand> = refs.iter().map(|r| r.to_owned()).collect();
             assert_eq!(&converted, cmds);
-            for (idx, cmd) in cmds.iter().enumerate() {
-                drive_state(state, cmd, idx as u64, packet.len());
-            }
         }
         (Err(e1), Err(e2)) => assert_eq!(e1, e2),
         _ => panic!("decode_packet and decode_packet_ref disagreed on Ok vs Err"),
-    }
-
-    if let Ok(cmd) = &owned_cmd {
-        drive_state(state, cmd, 100, packet.len());
     }
 }
 
@@ -212,60 +202,182 @@ fn check_offsets(data: &[u8]) {
     }
 }
 
-fn drive_state(state: &mut ParserState, cmd: &ParserCommand, work_micros: u64, seed_len: usize) {
-    if let ParserCommand::EditBuffer(edit) = cmd {
-        let _ = validate_edit_deltas(0, &edit.edits);
-        let _ = validate_edit_deltas(usize::MAX, &edit.edits);
-        let _ = validate_edit_deltas(seed_len, &edit.edits);
+fn check_runtime(runtime: &mut ParserRuntime, data: &[u8]) {
+    let mut cur = ByteCursor::new(data);
+    let mut packet = Vec::new();
+    let ids = [1, 2];
+    // Only the built-in grammars and single-line ASCII reach the runtime.
+    let languages: [&[u8]; 2] = [b"elixir", b"rust"];
+    let mut sources = [runtime_text(&mut cur), runtime_text(&mut cur)];
+    for ((buffer_id, language), source) in ids.into_iter().zip(languages).zip(&sources) {
+        register_parse(runtime, &mut packet, buffer_id, language, source);
     }
 
-    let outcome = state.apply_command_with_cost(cmd, work_micros);
-    for effect in &outcome.effects {
-        match effect {
-            minga_parser_core::Effect::EmitEvent(ev) => check_event_encode(ev),
-            minga_parser_core::Effect::LoadGrammar { name, .. } => {
-                let load_outcome = state.complete_grammar_load(name, (name.len() & 1) == 0);
-                for ev_eff in &load_outcome.effects {
-                    if let minga_parser_core::Effect::EmitEvent(ev) = ev_eff {
-                        check_event_encode(ev);
-                    }
-                }
-            }
-            minga_parser_core::Effect::RunFullParse {
-                buffer_id,
-                generation,
-                version,
-                ..
-            }
-            | minga_parser_core::Effect::RunIncrementalParse {
-                buffer_id,
-                generation,
-                version,
-                ..
-            } => {
-                let _ = state.is_completion_fresh(*buffer_id, *generation, *version);
-                if let Some(fence) = state.capture_fence(*buffer_id) {
-                    let _ = state.check_response_fence(fence);
-                }
-            }
-            minga_parser_core::Effect::ExecuteRequest {
-                buffer_id,
-                generation,
-                version,
-                ..
-            } => {
-                let _ = state.is_completion_fresh(*buffer_id, *generation, *version);
-                if let Some(fence) = state.capture_fence(*buffer_id) {
-                    let _ = state.check_response_fence(fence);
-                }
-            }
-            _ => {}
+    for version in 2..=2 + u32::from(cur.next_u8() % 4) {
+        let slot = usize::from(cur.next_u8() % 2);
+        let buffer_id = ids[slot];
+        let source = &mut sources[slot];
+        let start = usize::from(cur.next_u8()) % (source.len() + 1);
+        let end = start + usize::from(cur.next_u8()) % (source.len() - start + 1);
+        let text = runtime_text(&mut cur);
+        edit_packet(&mut packet, buffer_id, version, start..end, &text);
+        let reply = encode_parse_complete_fixed(&ParseComplete { buffer_id, version });
+        expect_port_reply(runtime, &packet, Some(&reply));
+        source.splice(start..end, text);
+        for (id, expected) in ids.into_iter().zip(&sources) {
+            assert_eq!(&runtime.buffers[&id].source, expected);
         }
     }
 
-    let _ = state.budget();
-    let _ = state.buffer(0);
-    let _ = state.language(b"elixir");
+    let closed = usize::from(cur.next_u8() % 2);
+    let buffer_id = ids[closed];
+    packet.clear();
+    push_buffer_command(&mut packet, OP_CLOSE_BUFFER, buffer_id);
+    expect_port_reply(runtime, &packet, None);
+    assert!(!runtime.buffers.contains_key(&buffer_id));
+
+    // This valid insertion cannot recreate a closed slot. The editor gets a
+    // reparse request for the edit and an unavailable reply for the late query.
+    edit_packet(&mut packet, buffer_id, 6, 0..0, b"x");
+    let reparse = encode_request_reparse_fixed(&RequestReparse { buffer_id });
+    expect_port_reply(runtime, &packet, Some(&reparse));
+    assert!(!runtime.buffers.contains_key(&buffer_id));
+
+    let request_id = cur.next_u32();
+    packet.clear();
+    push_buffer_command(&mut packet, OP_REQUEST_INDENT, buffer_id);
+    packet.extend_from_slice(&request_id.to_be_bytes());
+    packet.extend_from_slice(&0u32.to_be_bytes()); // line
+    let reply = encode_indent_unavailable_fixed(request_id);
+    expect_port_reply(runtime, &packet, Some(&reply));
+    assert!(!runtime.buffers.contains_key(&buffer_id));
+
+    // A fresh registration on the same ID can start at parse version 1 again.
+    sources[closed] = runtime_text(&mut cur);
+    register_parse(
+        runtime,
+        &mut packet,
+        buffer_id,
+        languages[closed],
+        &sources[closed],
+    );
+    // Completion alone does not tell the caller whether the runtime kept the tree.
+    let end = sources[closed].len();
+    edit_packet(&mut packet, buffer_id, 2, end..end, b"x");
+    let reply = encode_parse_complete_fixed(&ParseComplete {
+        buffer_id,
+        version: 2,
+    });
+    expect_port_reply(runtime, &packet, Some(&reply));
+    sources[closed].push(b'x');
+    for (id, expected) in ids.into_iter().zip(&sources) {
+        assert_eq!(&runtime.buffers[&id].source, expected);
+    }
+
+    // A range past the end of a live buffer also requires a full reparse.
+    let past_end = sources[closed].len() + 1;
+    edit_packet(&mut packet, buffer_id, 3, past_end..past_end, b"x");
+    expect_port_reply(runtime, &packet, Some(&reparse));
+
+    packet.clear();
+    for id in ids {
+        push_buffer_command(&mut packet, OP_CLOSE_BUFFER, id);
+    }
+    expect_port_reply(runtime, &packet, None);
+    assert!(runtime.buffers.is_empty());
+}
+
+fn runtime_text(cur: &mut ByteCursor<'_>) -> Vec<u8> {
+    let mut text = cur.next_bytes(32);
+    for byte in &mut text {
+        *byte = b'a' + *byte % 26;
+    }
+    text
+}
+
+fn register_parse(
+    runtime: &mut ParserRuntime,
+    packet: &mut Vec<u8>,
+    buffer_id: u32,
+    language: &[u8],
+    source: &[u8],
+) {
+    let version = 1u32;
+    packet.clear();
+    push_buffer_command(packet, OP_SET_LANGUAGE, buffer_id);
+    packet.extend_from_slice(&(language.len() as u16).to_be_bytes());
+    packet.extend_from_slice(language);
+    push_buffer_command(packet, OP_PARSE_BUFFER, buffer_id);
+    packet.extend_from_slice(&version.to_be_bytes());
+    packet.extend_from_slice(&(source.len() as u32).to_be_bytes());
+    packet.extend_from_slice(source);
+
+    let reply = encode_parse_complete_fixed(&ParseComplete { buffer_id, version });
+    expect_port_reply(runtime, packet, Some(&reply));
+}
+
+fn edit_packet(
+    packet: &mut Vec<u8>,
+    buffer_id: u32,
+    version: u32,
+    range: Range<usize>,
+    text: &[u8],
+) {
+    let start = range.start as u32;
+    let end = range.end as u32;
+    let new_end = start + text.len() as u32;
+    packet.clear();
+    push_buffer_command(packet, OP_EDIT_BUFFER, buffer_id);
+    packet.extend_from_slice(&version.to_be_bytes());
+    packet.extend_from_slice(&1u16.to_be_bytes()); // one delta
+    // Byte offsets equal columns in the single-line ASCII source.
+    for n in [
+        start,
+        end,
+        new_end,
+        0,
+        start,
+        0,
+        end,
+        0,
+        new_end,
+        text.len() as u32,
+    ] {
+        packet.extend_from_slice(&n.to_be_bytes());
+    }
+    packet.extend_from_slice(text);
+}
+
+fn push_buffer_command(packet: &mut Vec<u8>, opcode: u8, buffer_id: u32) {
+    packet.push(opcode);
+    packet.extend_from_slice(&buffer_id.to_be_bytes());
+}
+
+struct ExpectedPortReply<'a>(Option<&'a [u8]>);
+
+impl PortSink for ExpectedPortReply<'_> {
+    fn write_frame(&mut self, payload: &[u8]) -> io::Result<()> {
+        if matches!(
+            payload,
+            [
+                OP_PARSE_COMPLETE | OP_REQUEST_REPARSE | OP_INDENT_RESULT,
+                ..
+            ]
+        ) {
+            assert_eq!(self.0.take(), Some(payload));
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn expect_port_reply(runtime: &mut ParserRuntime, packet: &[u8], reply: Option<&[u8]>) {
+    let mut sink = ExpectedPortReply(reply);
+    runtime.run_packet(packet, &mut sink);
+    assert_eq!(sink.0, None, "the Port omitted a lifecycle reply");
 }
 
 fn check_event_encode(ev: &ParserEvent) {
@@ -564,6 +676,23 @@ fn check_synthetic_events(data: &[u8]) {
                 _ => LogLevel::Debug,
             },
             msg: small_bytes,
+        }),
+        ParserEvent::AncestorChainResult(AncestorChainResult {
+            request_id: cur.next_u32(),
+            ranges: None,
+        }),
+        ParserEvent::AncestorChainResult(AncestorChainResult {
+            request_id: cur.next_u32(),
+            ranges: Some(
+                (0..=cur.next_count())
+                    .map(|_| TextRange {
+                        start_row: cur.next_u32(),
+                        start_col: cur.next_u32(),
+                        end_row: cur.next_u32(),
+                        end_col: cur.next_u32(),
+                    })
+                    .collect(),
+            ),
         }),
     ];
 

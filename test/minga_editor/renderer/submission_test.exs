@@ -390,7 +390,7 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     assert_receive {:presented, _, _, false, ["keyword"]}
     editor = MingaEditor.Renderer.render_buffer(editor)
     assert_receive {:presented, _, _, false, ["keyword"]}
-    editor = MingaEditor.Renderer.reset_connection(editor)
+    editor = MingaEditor.Renderer.frontend_ready(editor, :new_connection)
     assert_receive {:presented, _, _, true, ["keyword"]}
     assert editor.render.submitted_highlights == editor.parser.highlighting.revisions
     assert Call.state(renderer).semantic_tokens == editor.lsp.semantic_tokens
@@ -561,7 +561,11 @@ defmodule MingaEditor.Renderer.SubmissionTest do
          input.intent.frame.force_keyframe?, names}
       )
 
-      %{input | caches: %{input.caches | last_emitted_frame_seq: input.frame_seq}}
+      %{
+        input
+        | frame_admission: :accepted,
+          caches: %{input.caches | last_emitted_frame_seq: input.frame_seq}
+      }
     end
 
     start_supervised!(

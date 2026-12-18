@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use minga_model::window::Window;
+use minga_wire::generated::messages::GuiWindowContentScrollPresentation;
 use minga_wire::outbound::{
     EditorTextEvent, GuiAction, HorizontalPan, KeyPress, MouseEvent, Outbound, PasteEvent,
     PresentationLifetime, ScrollBatch, ScrollDirection, TextCommit, TextPresentationState,
@@ -15,9 +16,15 @@ use minga_wire::outbound::{
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CommittedScrollFences {
     pub buffer_sequence: u64,
-    pub authoritative_scroll_seq: u32,
+    pub authoritative_scroll_seq: u64,
     pub fold_generation: u32,
     pub content_epoch: u32,
+}
+
+/// The committed authoritative scroll token as the u64 the frontend keeps and echoes. The generated field is a u32 until protocol version 117 and a u64 from then on, so this conversion compiles against both and is a no-op after the change.
+#[allow(clippy::useless_conversion)]
+pub fn committed_scroll_token(scroll: &GuiWindowContentScrollPresentation) -> u64 {
+    u64::from(scroll.authoritative_scroll_seq)
 }
 
 impl CommittedScrollFences {
@@ -26,7 +33,7 @@ impl CommittedScrollFences {
         let scroll = window.scroll_presentation();
         CommittedScrollFences {
             buffer_sequence: scroll.map_or(0, |s| s.buffer_sequence),
-            authoritative_scroll_seq: scroll.map_or(0, |s| s.authoritative_scroll_seq),
+            authoritative_scroll_seq: scroll.map_or(0, committed_scroll_token),
             fold_generation: scroll.map_or(0, |s| s.fold_generation),
             content_epoch: scroll.map_or_else(|| window.content_epoch(), |s| s.content_epoch),
         }

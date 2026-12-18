@@ -11,7 +11,7 @@ defmodule Minga.Mix.DesignTokenGenerator do
   @rust_path "rust/minga-model/src/generated/design_tokens.rs"
 
   @role_slot_range 0x70..0x8F
-  @shapes ~w(orbit halo_dot hollow_dot diamond solid_dot)
+  @shapes ~w(orbit halo_dot hollow_dot circled_cross solid_dot)
   @voice_lines ~w(welcome done farewell)
   @id_pattern ~r/^[a-z][a-z0-9_]*$/
 

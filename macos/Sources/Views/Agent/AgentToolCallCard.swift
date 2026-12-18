@@ -148,11 +148,6 @@ public struct AgentToolCallCard: View {
                     .font(Typography.font(.small, weight: .semibold))
                     .foregroundStyle(theme.agentMutedFg)
                     .accessibilityLabel(state.accessibilityLabel)
-            } else if state == .failed && insideRail {
-                Image(systemName: "xmark")
-                    .font(Typography.font(.small, weight: .semibold))
-                    .foregroundStyle(theme.roleColor(.failure))
-                    .accessibilityLabel(state.accessibilityLabel)
             } else {
                 StateMark(state: state)
                     .frame(width: Self.markSize, height: Self.markSize)

@@ -11,7 +11,7 @@ def st(lab,size=14):
     "Working":f'<circle cx="8" cy="8" r="5.5" fill="none" stroke="{P}" stroke-opacity="0.28" stroke-width="1.5"/><path d="M8 2.5 A5.5 5.5 0 0 1 13.5 8" fill="none" stroke="{P}" stroke-width="1.5" stroke-linecap="round"/><circle cx="13.5" cy="8" r="2.1" fill="{P}"/>',
     "Needs you":f'<circle cx="8" cy="8" r="6" fill="{A}" fill-opacity="0.25"/><circle cx="8" cy="8" r="3.4" fill="{A}"/>',
     "Waiting":f'<circle cx="8" cy="8" r="3" fill="none" stroke="{G}" stroke-width="1.6"/>',
-    "Failed":f'<rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.2" fill="{R}" transform="rotate(45 8 8)"/>',
+    "Failed":f'<circle cx="8" cy="8" r="6.4" fill="none" stroke="{R}" stroke-width="1.7"/><path d="M5.9 5.9l4.2 4.2m0-4.2l-4.2 4.2" fill="none" stroke="{R}" stroke-width="1.7" stroke-linecap="round"/>',
     "Done":f'<circle cx="8" cy="8" r="3.4" fill="{D}"/>'}[lab]
     return f'<svg width="{size}" height="{size}" viewBox="0 0 16 16" aria-label="{lab}" style="flex:none">{body}</svg>'
 H=26

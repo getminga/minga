@@ -204,16 +204,12 @@ defmodule MingaEditor.RenderPipeline.Input do
   def refresh_focus_tree(%__MODULE__{} = input),
     do: with_focus_tree(input, FocusTree.from_state(input))
 
-  @doc """
-  Installs the emit stage's results, including local refusal or frontend admission.
-
-  `admission` is `nil` when encoding failed.
-  """
+  @doc "Installs the emit stage's results, including local refusal or frontend admission."
   @spec accept_emit_results(
           t(),
           Caches.t(),
           FontRegistry.t(),
-          MingaEditor.Frontend.Emit.frame_admission() | nil
+          MingaEditor.Frontend.Emit.frame_admission()
         ) :: t()
   def accept_emit_results(
         %__MODULE__{} = input,

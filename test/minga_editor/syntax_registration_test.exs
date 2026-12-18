@@ -191,7 +191,7 @@ defmodule MingaEditor.SyntaxRegistrationTest do
 
       assert registrations(ctx, manager) == 1
 
-      send(ctx.editor, {:minga_input, {:ready, ctx.width, ctx.height}})
+      send(ctx.editor, {:minga_input, {:ready, ctx.width, ctx.height, 0, :new_connection}})
 
       # A GUI Editor defers activation and connection to this message; two queued ones register nothing more.
       send(ctx.editor, {:ensure_highlight, ctx.buffer})
@@ -228,7 +228,7 @@ defmodule MingaEditor.SyntaxRegistrationTest do
       restarted = %{ctx | editor: editor}
 
       # The frontend replays its ready event to the restarted Editor, as `MingaEditor.Frontend.Manager` does.
-      send(editor, {:minga_input, {:ready, ctx.width, ctx.height}})
+      send(editor, {:minga_input, {:ready, ctx.width, ctx.height, 0, :new_connection}})
 
       await_colors(restarted)
 
@@ -258,7 +258,7 @@ defmodule MingaEditor.SyntaxRegistrationTest do
       restarted = %{ctx | editor: editor}
       before = registrations(restarted, manager)
 
-      send(editor, {:minga_input, {:ready, ctx.width, ctx.height}})
+      send(editor, {:minga_input, {:ready, ctx.width, ctx.height, 0, :new_connection}})
 
       # The recovered session rebuilds the split the Editor had, as `MingaEditor.Session.Recovery` does on the
       # Editor process. Its two buffers' ensures are deferred and queued together.

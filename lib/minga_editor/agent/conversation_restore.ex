@@ -11,6 +11,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
   alias MingaEditor.Effect.{Outcome, Policy, Request}
   alias MingaEditor.Remote.{EventReplay, SessionClient}
   alias MingaEditor.Remote.SessionClient.Attachment
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State
   alias MingaEditor.State.{Conversation, Conversations, Remote, Windows}
   alias MingaEditor.State.Conversation.RemoteSession
@@ -32,8 +33,9 @@ defmodule MingaEditor.Agent.ConversationRestore do
           events: [MingaAgent.EventLog.EventRecord.t()],
           latest_event_id: non_neg_integer()
         }
+  @type local_attachment :: {:local, String.t() | nil} | {:local, String.t() | nil, String.t()}
   @type attachment ::
-          {Conversation.t(), {:local, String.t() | nil} | replay()}
+          {Conversation.t(), local_attachment() | replay()}
   @type t :: %__MODULE__{
           context: context(),
           key: reference_key(),
@@ -255,15 +257,20 @@ defmodule MingaEditor.Agent.ConversationRestore do
   def acquire(context, key, last_seen \\ 0)
 
   def acquire(context, {id, nil}, _last_seen) do
-    with {:ok, session} <- local_session(context, id),
+    with {:ok, session, durability_warning} <- local_session(context, id),
          # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
          :ok <- Session.subscribe(session, context.subscriber, questions?: true) do
+      maybe_record_local_durability_warning(session, id, durability_warning)
+
       # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
       root = canonical_source_root(Session.source_project_root(session))
 
       # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
       title = Session.metadata(session).title
-      {:ok, {Conversation.in_project(entry(id, session), root), {:local, title}}}
+
+      {:ok,
+       {Conversation.in_project(entry(id, session), root),
+        local_receipt(title, durability_warning)}}
     end
   catch
     :exit, reason -> {:error, reason}
@@ -342,25 +349,58 @@ defmodule MingaEditor.Agent.ConversationRestore do
   defp entry(id, session),
     do: id |> Conversation.new(UIState.toggle(UIState.new())) |> Conversation.attach(session)
 
-  @spec local_session(context(), String.t()) :: {:ok, pid()} | {:error, term()}
+  @spec local_session(context(), String.t()) :: {:ok, pid(), String.t() | nil} | {:error, term()}
   defp local_session(context, id) do
     case SessionManager.get_session(context.manager, id) do
-      {:ok, session} -> {:ok, session}
+      {:ok, session} -> {:ok, session, nil}
       {:error, :not_found} -> load_local_session(context, id)
     end
   end
 
-  @spec load_local_session(context(), String.t()) :: {:ok, pid()} | {:error, term()}
+  @spec load_local_session(context(), String.t()) ::
+          {:ok, pid(), String.t() | nil} | {:error, term()}
   defp load_local_session(context, id) do
     with {:ok, _saved} <- SessionStore.load_recoverable(id, context.opts[:session_store_dir]),
          {:ok, :ready} <- load_catalog(context.opts),
          {:ok, ^id, session} <-
            SessionManager.start_or_get_session(context.manager, id, context.opts),
-         # minga:allow-blocking — local hydration runs in the conversation or startup recovery effect worker
-         :ok <- Session.load_session(session, id, id) do
-      {:ok, session}
+         {:ok, durability_warning} <- load_installed_local_session(session, id) do
+      {:ok, session, durability_warning}
     end
   end
+
+  @spec load_installed_local_session(pid(), String.t()) ::
+          {:ok, String.t() | nil} | {:error, term()}
+  defp load_installed_local_session(session, id) do
+    # minga:allow-blocking — local hydration runs in the conversation or startup recovery effect worker
+    case Session.load_session(session, id, id) do
+      :ok ->
+        {:ok, nil}
+
+      {:error, {:checkpoint_reconciliation_uncertain, reason}} ->
+        {:ok, local_durability_warning(reason)}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec local_durability_warning(term()) :: String.t()
+  defp local_durability_warning(reason) do
+    "Opened conversation, but disk durability after checkpoint reconciliation could not be confirmed: #{inspect(reason)}"
+  end
+
+  @spec maybe_record_local_durability_warning(pid(), String.t(), String.t() | nil) :: :ok
+  defp maybe_record_local_durability_warning(_session, _id, nil), do: :ok
+
+  defp maybe_record_local_durability_warning(session, id, warning) do
+    Minga.Log.warning(:editor, "[ConversationRestore] #{id}: #{warning}")
+    Session.add_system_message_for_id(session, id, warning, :error)
+  end
+
+  @spec local_receipt(String.t() | nil, String.t() | nil) :: local_attachment()
+  defp local_receipt(title, nil), do: {:local, title}
+  defp local_receipt(title, warning), do: {:local, title, warning}
 
   @spec load_catalog(keyword()) :: {:ok, :ready} | {:error, term()}
   defp load_catalog(opts) do
@@ -497,6 +537,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
         |> register(attach)
         |> ConversationWorkflow.open(id, arrival(attach))
         |> present_opened(attach, intent)
+        |> maybe_publish_durability_warning(attach)
 
       {state, outcome}
     else
@@ -537,8 +578,15 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
   defp report_open_failure(state, _failure), do: ConversationWorkflow.unavailable(state)
 
+  @spec maybe_publish_durability_warning(State.t(), attachment()) :: State.t()
+  defp maybe_publish_durability_warning(state, {_entry, {:local, _title, warning}}),
+    do: NoticeWorkflow.publish(state, warning)
+
+  defp maybe_publish_durability_warning(state, _attach), do: state
+
   @spec arrival(attachment()) :: ConversationWorkflow.arrival()
   defp arrival({_entry, {:local, _title}}), do: :fetch
+  defp arrival({_entry, {:local, _title, _warning}}), do: :fetch
   defp arrival({_entry, _receipt}), do: :remote_snapshot
 
   @doc "Rejects a remote result whose prepared driver no longer belongs to the request."
@@ -624,10 +672,11 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
   @spec remember_remote_replay(
           Conversation.t(),
-          {:local, String.t() | nil} | replay()
+          local_attachment() | replay()
         ) ::
           Conversation.t()
   defp remember_remote_replay(entry, {:local, _title}), do: entry
+  defp remember_remote_replay(entry, {:local, _title, _warning}), do: entry
 
   defp remember_remote_replay(%Conversation{} = entry, %{events: events, snapshot: snapshot}) do
     pending =
@@ -664,13 +713,15 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
   defp project_remote_connection(entry, _snapshot), do: entry
 
-  @spec title({:local, String.t() | nil} | replay()) ::
+  @spec title(local_attachment() | replay()) ::
           String.t() | nil
   defp title({:local, title}), do: title
+  defp title({:local, title, _warning}), do: title
   defp title(%{snapshot: snapshot}), do: Map.get(snapshot, :conversation_title)
 
   @spec present(State.t(), attachment()) :: State.t()
   def present(state, {_entry, {:local, _title}}), do: state
+  def present(state, {_entry, {:local, _title, _warning}}), do: state
 
   def present(state, {%Conversation{id: id}, _snapshot} = attachment) do
     if state.last_conversation == id and Conversations.focused_id(state) == id,

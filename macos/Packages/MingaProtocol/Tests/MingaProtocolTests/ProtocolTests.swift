@@ -814,7 +814,7 @@ struct ProtocolDecoderTests {
         #expect(enabled == false)
     }
 
-    @Test("Decode gui_sidebars command")
+    @Test("gui_sidebars is stepped over by its length; the shared Rust core decodes it")
     func decodeGuiSidebars() throws {
         var payload = Data()
         payload.append(1)
@@ -844,20 +844,7 @@ struct ProtocolDecoderTests {
         encoded.append(payload)
 
         let (cmd, size) = try decodeCommand(data: encoded, offset: 0)
-        #expect(size == encoded.count)
-        guard case .guiSidebars(let version, let activeId, let sidebars) = cmd else {
-            Issue.record("Expected .guiSidebars, got \(String(describing: cmd))")
-            return
-        }
-        #expect(version == 1)
-        #expect(activeId == "file_tree")
-        #expect(sidebars.count == 2)
-        #expect(sidebars[0].id == "file_tree")
-        #expect(sidebars[0].visible)
-        #expect(sidebars[0].focused)
-        #expect(sidebars[0].badgeCount == nil)
-        #expect(sidebars[1].id == "git_status")
-        #expect(sidebars[1].badgeCount == 7)
+        #expect(cmd == nil && size == encoded.count)
     }
 
     @Test("Decode gui_config_state command")
@@ -939,9 +926,48 @@ struct ProtocolDecoderTests {
         #expect(notifications[0].updatedAt == 1_715_000_030)
         #expect(notifications[0].title == "Config reload failed")
         #expect(notifications[0].dismissable)
+        #expect(!notifications[0].chipActions)
         #expect(notifications[0].repeatCount == 3)
         #expect(notifications[0].actions[0].label == "Messages")
         #expect(notifications[0].actions[0].key == "SPC b m")
+    }
+
+    @Test("A gui_notifications card with flag bit 1 draws chip actions")
+    func decodeChipActionNotification() throws {
+        var payload = Data()
+        payload.append(2)
+        appendConfigStateU16(&payload, 1)
+        appendConfigStateString16(&payload, "extension_install:minga_org")
+        payload.append(2)
+        payload.append(0x03)
+        appendConfigStateU64(&payload, 1_715_000_000)
+        appendConfigStateU64(&payload, 1_715_000_000)
+        appendConfigStateU32(&payload, UInt32.max)
+        appendConfigStateString16(&payload, "minga_org failed to install")
+        appendConfigStateString16(&payload, "repo.hex.pm did not answer.")
+        appendConfigStateString16(&payload, "Extensions")
+        appendConfigStateU16(&payload, 1)
+        payload.append(2)
+        appendConfigStateString16(&payload, "retry")
+        appendConfigStateString16(&payload, "Retry")
+        appendConfigStateString16(&payload, "SPC ! r")
+        appendConfigStateString16(&payload, "show_output")
+        appendConfigStateString16(&payload, "Show output")
+        appendConfigStateString16(&payload, "SPC ! o")
+
+        var encoded = Data([OP_GUI_NOTIFICATIONS])
+        appendConfigStateU16(&encoded, UInt16(payload.count))
+        encoded.append(payload)
+
+        let (cmd, _) = try decodeCommand(data: encoded, offset: 0)
+        guard case .guiNotifications(let notifications) = cmd else {
+            Issue.record("Expected .guiNotifications, got \(String(describing: cmd))")
+            return
+        }
+
+        #expect(notifications[0].dismissable)
+        #expect(notifications[0].chipActions)
+        #expect(notifications[0].actions.map(\.key) == ["SPC ! r", "SPC ! o"])
     }
 
     @Test("Decode multiple commands in one payload")

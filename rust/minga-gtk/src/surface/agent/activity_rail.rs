@@ -13,7 +13,7 @@ use minga_wire::hand::agent_conversation::{MessageBody, TranscriptMessage};
 
 use super::pane_label::{MARK_SIZE_PX, build_state_mark};
 use super::tool_card::{
-    build_chevron, build_rail_check_mark, build_rail_xmark, duration_label, extract_tool_parts,
+    build_chevron, build_rail_check_mark, duration_label, extract_tool_parts,
     render_tool_card_in_rail, resolved_state, split_sentence,
 };
 use super::transcript::{LIVE_THINKING_LINES, build_brain_icon, last_lines};
@@ -481,7 +481,6 @@ fn build_header_bar(
 
     let mark: gtk::Widget = match info.state {
         SpineState::Done => build_rail_check_mark(false).upcast(),
-        SpineState::Failed => build_rail_xmark().upcast(),
         _ => build_state_mark(info.state, MARK_SIZE_PX).upcast(),
     };
     lead.append(&mark);

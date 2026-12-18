@@ -314,6 +314,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:quickfix_drawer_action, offer, action}),
     do: MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.click(state, offer, action)
 
+  defp dispatch_action(state, {:install_output_drawer_action, offer, action}),
+    do: MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.click(state, offer, action)
+
   defp dispatch_action(
          state,
          {:task_review_action, window, generation, offer, {:press, line, field}}

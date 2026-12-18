@@ -5,11 +5,16 @@ defmodule MingaEditor.UI.Notification do
   Both frontends draw these as cards at the bottom right: native cards on macOS, a bordered box above the modeline in the TUI. An error card stays until it is dismissed or its problem is fixed, and is also one error entry in `*Messages*`; `message` is that entry's text, so opening Messages from the card can select it.
 
   `repeat_count` counts how often the same failure, by id, has been reported while its card was showing.
+
+  `style` is how the card's actions read. `:standard` cards end with a Messages button and show each action's leader key. `:chips` cards (the error card anatomy from #5792 on) show their actions as button chips with the short `SPC !` keys and no Messages button; a click on the card still opens `*Messages*`.
   """
 
   alias MingaEditor.UI.Notification.Action
 
   @type level :: :info | :warning | :error | :success | :progress
+
+  @typedoc "How a card's actions read; see the module doc."
+  @type style :: :standard | :chips
 
   @enforce_keys [:id, :level, :title, :created_at]
   # The wire carries the count as a u16; a failure repeated more often than that keeps showing the ceiling.
@@ -28,7 +33,8 @@ defmodule MingaEditor.UI.Notification do
     :message,
     repeat_count: 1,
     actions: [],
-    dismissable: true
+    dismissable: true,
+    style: :standard
   ]
 
   @type t :: %__MODULE__{
@@ -44,7 +50,8 @@ defmodule MingaEditor.UI.Notification do
           updated_at: integer() | nil,
           dismiss_ref: reference() | nil,
           message: String.t() | nil,
-          repeat_count: pos_integer()
+          repeat_count: pos_integer(),
+          style: style()
         }
 
   @doc "Builds a notification from attrs."
@@ -67,7 +74,8 @@ defmodule MingaEditor.UI.Notification do
       updated_at: Map.get(attrs, :updated_at),
       dismiss_ref: nil,
       message: optional_string(Map.get(attrs, :message)),
-      repeat_count: Map.get(attrs, :repeat_count, 1)
+      repeat_count: Map.get(attrs, :repeat_count, 1),
+      style: validate_style!(Map.get(attrs, :style, :standard))
     }
   end
 
@@ -119,6 +127,17 @@ defmodule MingaEditor.UI.Notification do
   def with_updated_at(%__MODULE__{} = notification, updated_at) when is_integer(updated_at) do
     %{notification | updated_at: updated_at}
   end
+
+  @spec validate_style!(style()) :: style()
+  defp validate_style!(style) when style in [:standard, :chips], do: style
+
+  defp validate_style!(style),
+    do: raise(ArgumentError, "invalid notification style: #{inspect(style)}")
+
+  @doc "The action whose letter runs after `SPC !`, or nil when the card has none."
+  @spec letter_action(t(), String.t()) :: Action.t() | nil
+  def letter_action(%__MODULE__{actions: actions}, letter) when is_binary(letter),
+    do: Enum.find(actions, &(&1.letter == letter))
 
   @spec validate_level!(level()) :: level()
   defp validate_level!(level) when level in [:info, :warning, :error, :success, :progress],

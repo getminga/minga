@@ -138,9 +138,7 @@ defmodule Minga.Keymap.Active do
   @spec leader_trie(GenServer.server()) :: Bindings.node_t()
   def leader_trie, do: leader_trie(__MODULE__)
 
-  def leader_trie(server) do
-    ets_get(server, @leader_trie_key, Defaults.leader_trie())
-  end
+  def leader_trie(server), do: stored_leader_trie(server)
 
   @doc """
   Returns the command the leader sequence `keys` (without the leader key) runs, or nil.
@@ -479,10 +477,20 @@ defmodule Minga.Keymap.Active do
     end
   end
 
+  # The defaults are built only when the table has no trie yet. The render path reads the trie every frame, and
+  # building the default trie as a fallback argument on every read would rebuild every leader binding each time.
+  @spec stored_leader_trie(GenServer.server()) :: Bindings.node_t()
+  defp stored_leader_trie(server) do
+    case :ets.lookup(table_name(server), @leader_trie_key) do
+      [{@leader_trie_key, trie}] -> trie
+      [] -> Defaults.leader_trie()
+    end
+  end
+
   @spec update_leader_trie(GenServer.server(), (Bindings.node_t() -> Bindings.node_t())) :: :ok
   defp update_leader_trie(server, fun) do
     table = table_name(server)
-    put_leader_trie(table, fun.(ets_get(server, @leader_trie_key, Defaults.leader_trie())))
+    put_leader_trie(table, fun.(stored_leader_trie(server)))
     :ok
   end
 

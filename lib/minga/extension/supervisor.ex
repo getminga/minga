@@ -71,20 +71,28 @@ defmodule Minga.Extension.Supervisor do
     RootSupervisor.start_link(Keyword.put(opts, :name, name))
   end
 
-  @doc "Starts all declared extensions after bulk source prerequisites."
+  @doc """
+  Starts all declared extensions after bulk source prerequisites.
+
+  `pending_installs: names` leaves those extensions declared but not installed or started, because `Minga.Extension.BackgroundInstall` installs them after the first frame and starts each one with `activate/4`. Every other extension installs and starts here, before the first frame.
+  """
   @spec start_all() :: :ok | {:error, [start_failure()]}
   @spec start_all(GenServer.server(), GenServer.server()) :: :ok | {:error, [start_failure()]}
-  @spec start_all(GenServer.server(), GenServer.server(), start_opts()) ::
-          :ok | {:error, [start_failure()]}
+  @spec start_all(
+          GenServer.server(),
+          GenServer.server(),
+          start_opts() | [{:pending_installs, [atom()]}]
+        ) :: :ok | {:error, [start_failure()]}
   def start_all, do: start_all(__MODULE__, ExtRegistry, [])
   def start_all(supervisor, registry), do: start_all(supervisor, registry, [])
 
   def start_all(supervisor, registry, opts) do
+    {pending, opts} = Keyword.pop(opts, :pending_installs, [])
     reconciliation_failures = reconcile_declarations(supervisor, registry, opts)
     authority_failures = ensure_declared_authorities(supervisor, registry, opts)
 
-    hex_failures = install_hex(registry)
-    git_failures = resolve_git_extensions(registry)
+    hex_failures = install_hex(registry, pending)
+    git_failures = resolve_git_extensions(registry, pending)
     prerequisite_failures = git_failures ++ hex_failures
 
     routing_failures =
@@ -106,7 +114,7 @@ defmodule Minga.Extension.Supervisor do
       |> ExtRegistry.all()
       |> Enum.reduce({Enum.reverse(initial_failures), []}, fn {name, entry},
                                                               {failures, deferred} ->
-        if MapSet.member?(failed_names, name) or
+        if MapSet.member?(failed_names, name) or name in pending or
              Enum.any?(authority_failures, &(&1.extension == name)) do
           {failures, deferred}
         else
@@ -121,6 +129,60 @@ defmodule Minga.Extension.Supervisor do
       failures -> {:error, failures}
     end
   end
+
+  @doc """
+  Starts one extension whose install finished after the editor opened, following its load policy.
+
+  A Git extension's checkout is resolved first. An eager or deferred extension starts now, because the first frame has long been drawn; a trigger-based one registers its stubs, as it would have at startup.
+  """
+  @spec activate(GenServer.server(), GenServer.server(), atom(), start_opts()) ::
+          :ok | {:error, term()}
+  def activate(supervisor, registry, name, opts \\ []) do
+    with {:ok, entry} <- declared_entry(registry, name),
+         [] <- resolve_git_extension(registry, {name, entry}, []),
+         {:ok, entry} <- declared_entry(registry, name) do
+      supervisor
+      |> call_declared_instance(registry, name, entry, opts, &activate_instance(&1, name, entry))
+      |> activation_result()
+    else
+      [%{reason: reason} | _rest] -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @spec activate_instance(GenServer.server(), atom(), ExtRegistry.entry()) :: term()
+  defp activate_instance(instance, name, entry) do
+    with {:ok, policy} <- Instance.load_policy(instance) do
+      activate_policy(policy, instance, name, entry)
+    end
+  end
+
+  @spec declared_entry(GenServer.server(), atom()) ::
+          {:ok, ExtRegistry.entry()} | {:error, term()}
+  defp declared_entry(registry, name) do
+    case ExtRegistry.get(registry, name) do
+      {:ok, entry} -> {:ok, entry}
+      :error -> {:error, {:extension_not_declared, name}}
+    end
+  end
+
+  @spec activate_policy(
+          Minga.Extension.load_policy(),
+          GenServer.server(),
+          atom(),
+          ExtRegistry.entry()
+        ) :: {:ok, pid()} | :ok | {:deferred, GenServer.server()} | {:error, term()}
+  defp activate_policy(:deferred, instance, name, entry),
+    do: apply_policy(:eager, instance, name, entry)
+
+  defp activate_policy(policy, instance, name, entry),
+    do: apply_policy(policy, instance, name, entry)
+
+  @spec activation_result({:ok, pid()} | :ok | {:deferred, GenServer.server()} | {:error, term()}) ::
+          :ok | {:error, term()}
+  defp activation_result({:ok, _pid}), do: :ok
+  defp activation_result(:ok), do: :ok
+  defp activation_result({:error, reason}), do: {:error, reason}
 
   @doc "Stops all declared extension authorities, aggregating failures."
   @spec stop_all() :: :ok | {:error, [stop_failure()]}
@@ -597,9 +659,15 @@ defmodule Minga.Extension.Supervisor do
   defp prerequisite_rollback_result(other, reason),
     do: {:error, {:prerequisite_rollback_unexpected, reason, other}}
 
-  @spec install_hex(GenServer.server()) :: [start_failure()]
-  defp install_hex(registry) do
-    case ExtHex.install_all(registry) do
+  @spec install_hex(GenServer.server(), [atom()]) :: [start_failure()]
+  defp install_hex(registry, pending) do
+    opts =
+      case pending do
+        [] -> []
+        _pending -> [only: installed_hex_names(registry, pending)]
+      end
+
+    case ExtHex.install_all(registry, opts) do
       :ok ->
         []
 
@@ -612,10 +680,18 @@ defmodule Minga.Extension.Supervisor do
     end
   end
 
-  @spec resolve_git_extensions(GenServer.server()) :: [start_failure()]
-  defp resolve_git_extensions(registry) do
+  @spec installed_hex_names(GenServer.server(), [atom()]) :: [atom()]
+  defp installed_hex_names(registry, pending) do
+    for {name, %{source: {:hex, _opts}}} <- ExtRegistry.all(registry),
+        name not in pending,
+        do: name
+  end
+
+  @spec resolve_git_extensions(GenServer.server(), [atom()]) :: [start_failure()]
+  defp resolve_git_extensions(registry, pending) do
     registry
     |> ExtRegistry.all()
+    |> Enum.reject(fn {name, _entry} -> name in pending end)
     |> Enum.reduce([], &resolve_git_extension(registry, &1, &2))
     |> Enum.reverse()
   end

@@ -99,7 +99,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:commands_key?) => boolean(),
           optional(:mcp_mode) => :read_only | :sessions | nil,
           optional(:mcp_control?) => boolean(),
-          optional(:mcp_clients) => non_neg_integer()
+          optional(:mcp_clients) => non_neg_integer(),
+          optional(:extensions_installing) => [atom()]
         }
 
   @type render_segment :: ModelineSegment.render_segment()
@@ -158,6 +159,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
       |> configured_segment_names()
       |> place_queue_name(data)
       |> place_mcp_control(data)
+      |> place_installing()
 
     left =
       left_names
@@ -251,6 +253,14 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   end
 
   defp place_queue_name(names, _data), do: names
+
+  # Installing leads the right cluster unless the config placed it; an older config still shows it.
+  @spec place_installing({[atom()], [atom()]}) :: {[atom()], [atom()]}
+  defp place_installing({left, right}) do
+    if :installing in left or :installing in right,
+      do: {left, right},
+      else: {left, [:installing | right]}
+  end
 
   @spec render_side([atom()], context(), ModelineSegments.table()) :: [Segment.t()]
   defp render_side(names, ctx, modeline_segments_table) do
@@ -452,6 +462,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
   defp render_segment(:selection, _ctx, _table), do: []
   defp render_segment(:mcp, ctx, _table), do: mcp_segment(ctx)
+  defp render_segment(:installing, ctx, _table), do: installing_segment(ctx)
   defp render_segment(:remote_hosts, ctx, _table), do: remote_hosts_segment(ctx)
 
   defp render_segment(name, ctx, table) do
@@ -1109,6 +1120,28 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         }
 
         [segment]
+    end
+  end
+
+  # "Installing 3 extensions" (narrow: "Installing 3") while extensions install; a click opens SPC h e l.
+  @spec installing_segment(context()) :: [Segment.t()]
+  defp installing_segment(ctx) do
+    case Map.get(ctx.data, :extensions_installing, []) do
+      [] ->
+        []
+
+      names ->
+        count = length(names)
+        text = "Installing #{count} #{plural(count, "extension", "extensions")}"
+        label = Enum.map_join(names, ", ", &Atom.to_string/1)
+
+        [
+          %{
+            optional_segment(ctx, :installing, text, :extension_list, label)
+            | icon: :package,
+              compact: "Installing #{count}"
+          }
+        ]
     end
   end
 

@@ -32,6 +32,7 @@ defmodule Minga.Test.Storyboard.Model do
           | :tasks_drawer
           | :diagnostics_drawer
           | :quickfix_drawer
+          | :install_output_drawer
           | :output_drawer
           | :task_review
           | :observatory
@@ -139,6 +140,7 @@ defmodule Minga.Test.Storyboard.Model do
     :tasks_drawer,
     :diagnostics_drawer,
     :quickfix_drawer,
+    :install_output_drawer,
     :output_drawer
   ]
 
@@ -333,6 +335,7 @@ defmodule Minga.Test.Storyboard.Model do
       tasks_drawer: visible?(ui.tasks_drawer),
       diagnostics_drawer: match?(%{offer: offer} when offer > 0, ui.diagnostics_drawer),
       quickfix_drawer: match?(%{offer: offer} when offer > 0, ui.quickfix_drawer),
+      install_output_drawer: match?(%{offer: offer} when offer > 0, ui.install_output_drawer),
       output_drawer: match?(%{offer: offer} when offer > 0, ui.output_drawer),
       observatory: visible?(ui.observatory),
       extension_overlay: visible?(ui.extension_overlay)

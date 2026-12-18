@@ -19,14 +19,16 @@ use minga_wire::generated::messages::{
     GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion, GuiFocusOwner, GuiGutter,
     GuiGutterWindow, GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery,
     GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
-    GuiWhichKeyPanel, GutterEntry, KeyHint, PaneFileIcon, PaneFileIdentity, PaneReviewSource,
-    PickerItem, PickerKey, Rect,
+    GuiWhichKeyPanel, GutterEntry, KeyHint, NotificationCard, PaneFileIcon, PaneFileIdentity,
+    PaneReviewSource, PickerItem, PickerKey, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
 use minga_wire::hand::gui_agent_chat::AgentChatSection;
 use minga_wire::hand::gui_agent_help::GuiAgentHelp;
+use minga_wire::hand::gui_file_tree::TreeState;
+use minga_wire::hand::gui_file_tree_selection::GuiFileTreeSelection;
 use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
 use minga_wire::hand::gui_hover_action::{GuiHoverAction, HoverOffer};
 use minga_wire::hand::gui_hover_popup::{GuiHoverPopup, HoverPopup};
@@ -34,6 +36,7 @@ use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
 use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine};
 use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
+use minga_wire::hand::gui_sidebars::GuiSidebars;
 use minga_wire::hand::gui_signature_help::{GuiSignatureHelp, SignatureHelp};
 use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
 use minga_wire::hand::gui_status_bar::GuiStatusBar;
@@ -48,8 +51,14 @@ use crate::gutter::{GutterLayout, LineNumberStyle};
 use crate::keys::CommitOwner;
 use crate::surface::SurfaceKind;
 
+mod install_output_drawer;
 mod output_drawer;
+pub use install_output_drawer::InstallOutputDrawer;
 pub use output_drawer::OutputDrawer;
+mod sidebar;
+
+pub use sidebar::{FileTreeChrome, GitStatusChrome, ObservatoryChrome};
+use sidebar::{check_file_tree, check_observatory, check_sidebars};
 
 const INVALID_ROWS: FrameRejectionReason = FrameRejectionReason::InvalidRetainedRows;
 
@@ -136,6 +145,7 @@ pub struct Chrome {
     search_state: Option<Arc<GuiSearchState>>,
     /// Which surfaces the BEAM last said are open.
     open: BTreeMap<SurfaceKind, bool>,
+    notifications: Arc<[NotificationCard]>,
     extension_overlay_open: bool,
     extension_panel_open: bool,
     which_key: Option<Arc<WhichKeyPanel>>,
@@ -150,6 +160,7 @@ pub struct Chrome {
     last_input_seq: u32,
     tasks_drawer: Option<Arc<GuiTasksDrawer>>,
     output_drawer: Option<Arc<OutputDrawer>>,
+    install_output_drawer: Option<Arc<InstallOutputDrawer>>,
     surface_layout: Option<Arc<GuiSurfaceLayout>>,
     agent_queue: Option<Arc<GuiAgentQueue>>,
     agent_help: Option<Arc<GuiAgentHelp>>,
@@ -168,6 +179,12 @@ pub struct Chrome {
     hover: Option<Arc<HoverChrome>>,
     signature_help: Option<Arc<SignatureHelp>>,
     float_popup: Option<Arc<FloatPopup>>,
+    file_tree: Option<Arc<FileTreeChrome>>,
+    /// The `gui_file_tree_selection` the BEAM sent since the last file tree command, whether or not it landed.
+    file_tree_selection: Option<Arc<GuiFileTreeSelection>>,
+    git_status: Option<Arc<GitStatusChrome>>,
+    sidebars: Option<Arc<GuiSidebars>>,
+    observatory: Option<Arc<ObservatoryChrome>>,
 }
 
 /// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
@@ -323,6 +340,63 @@ impl Chrome {
         same_arc(self.float_popup.as_ref(), other.float_popup.as_ref())
     }
 
+    /// Whether `self` and `other` hold the file tree of the very same `gui_file_tree` command. A selection merged into it since does not make it a new command.
+    pub fn same_file_tree_command(&self, other: &Chrome) -> bool {
+        match (self.file_tree.as_deref(), other.file_tree.as_deref()) {
+            (Some(a), Some(b)) => Arc::ptr_eq(&a.tree, &b.tree),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether `self` and `other` hold the very `gui_file_tree_selection` one frame sent.
+    pub fn same_file_tree_selection_command(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.file_tree_selection.as_ref(),
+            other.file_tree_selection.as_ref(),
+        )
+    }
+
+    /// Whether `self` and `other` hold the very git status one frame committed.
+    pub fn same_git_status_command(&self, other: &Chrome) -> bool {
+        same_arc(self.git_status.as_ref(), other.git_status.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very sidebar host one frame committed.
+    pub fn same_sidebars_command(&self, other: &Chrome) -> bool {
+        same_arc(self.sidebars.as_ref(), other.sidebars.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very Observatory one frame committed.
+    pub fn same_observatory_command(&self, other: &Chrome) -> bool {
+        same_arc(self.observatory.as_ref(), other.observatory.as_ref())
+    }
+
+    /// The last file tree command, hidden or not, with the selections merged into it since.
+    pub fn file_tree(&self) -> Option<&FileTreeChrome> {
+        self.file_tree.as_deref()
+    }
+
+    /// The `gui_file_tree_selection` sent since the last file tree command, as sent.
+    pub fn file_tree_selection(&self) -> Option<&GuiFileTreeSelection> {
+        self.file_tree_selection.as_deref()
+    }
+
+    /// The last git status command, which hides the panel when its `panel_id` is 0.
+    pub fn git_status(&self) -> Option<&GitStatusChrome> {
+        self.git_status.as_deref()
+    }
+
+    /// The last sidebar host command.
+    pub fn sidebars(&self) -> Option<&GuiSidebars> {
+        self.sidebars.as_deref()
+    }
+
+    /// The visible Observatory.
+    pub fn observatory(&self) -> Option<&ObservatoryChrome> {
+        self.observatory.as_deref()
+    }
+
     /// The open completion, with the selection merged into it since its command.
     pub fn completion(&self) -> Option<&CompletionChrome> {
         self.completion.as_deref()
@@ -441,6 +515,11 @@ impl Chrome {
         self.output_drawer.as_ref()
     }
 
+    /// The committed Show output run for one extension install, shared until another drawer command.
+    pub fn install_output_drawer(&self) -> Option<&Arc<InstallOutputDrawer>> {
+        self.install_output_drawer.as_ref()
+    }
+
     pub fn surface_layout(&self) -> Option<&GuiSurfaceLayout> {
         self.surface_layout.as_deref()
     }
@@ -471,6 +550,11 @@ impl Chrome {
 
     pub fn act_menu(&self) -> Option<&GuiActMenu> {
         self.act_menu.as_deref()
+    }
+
+    /// The in-app notifications the BEAM committed, oldest first. Deltas without notifications keep the same snapshot.
+    pub fn notifications(&self) -> &Arc<[NotificationCard]> {
+        &self.notifications
     }
 
     /// Returns `(window_id, displayed_token)` when the subagent peek composer owns keyboard focus (`surface == 2`, `focused && editing`).
@@ -767,11 +851,29 @@ impl Chrome {
                         .open
                         .insert(SurfaceKind::OutputDrawer, chrome.output_drawer.is_some());
                 }
+                Command::GuiInstallOutputDrawer(drawer) => {
+                    chrome.install_output_drawer = InstallOutputDrawer::stage(
+                        chrome.install_output_drawer.as_deref(),
+                        drawer,
+                    )?
+                    .map(Arc::new);
+                    chrome.open.insert(
+                        SurfaceKind::InstallOutputDrawer,
+                        chrome.install_output_drawer.is_some(),
+                    );
+                }
                 Command::GuiActMenu(menu) => {
                     check_act_menu(menu)?;
                     let open = menu.visible != 0;
                     chrome.open.insert(SurfaceKind::ActMenu, open);
                     chrome.act_menu = open.then(|| Arc::new(menu.clone()));
+                }
+                Command::GuiNotifications(notifications) => {
+                    chrome.open.insert(
+                        SurfaceKind::Notifications,
+                        !notifications.notifications.is_empty(),
+                    );
+                    chrome.notifications = Arc::from(notifications.notifications.as_slice());
                 }
                 Command::GuiSurfaceLayout(layout) => {
                     chrome.surface_layout = Some(Arc::new(layout.clone()));
@@ -952,6 +1054,38 @@ impl Chrome {
                         chrome.float_popup = Some(Arc::new(popup.clone()));
                     }
                 },
+                Command::GuiFileTree(tree) => {
+                    check_file_tree(tree)?;
+                    chrome
+                        .open
+                        .insert(SurfaceKind::FileTree, tree.tree_state != TreeState::Hidden);
+                    chrome.file_tree = Some(Arc::new(FileTreeChrome::new(tree)));
+                    chrome.file_tree_selection = None;
+                }
+                Command::GuiFileTreeSelection(selection) => {
+                    if let Some(merged) = chrome
+                        .file_tree
+                        .as_deref()
+                        .and_then(|tree| tree.merging(selection))
+                    {
+                        chrome.file_tree = Some(Arc::new(merged));
+                    }
+                    chrome.file_tree_selection = Some(Arc::new(selection.clone()));
+                }
+                Command::GuiGitStatus(status) => {
+                    chrome.git_status = Some(Arc::new(GitStatusChrome::new(status)));
+                }
+                Command::GuiSidebars(sidebars) => {
+                    check_sidebars(sidebars)?;
+                    if let Some((kind, Some(open))) = SurfaceKind::of(command) {
+                        chrome.open.insert(kind, open);
+                    }
+                    chrome.sidebars = Some(Arc::new(sidebars.clone()));
+                }
+                Command::GuiObservatory(observatory) => {
+                    check_observatory(observatory)?;
+                    chrome.observatory = ObservatoryChrome::new(observatory).map(Arc::new);
+                }
                 Command::GuiExtensionOverlay(overlay) => {
                     chrome.extension_overlay_open = !overlay.entries.is_empty();
                     chrome.open.insert(
@@ -1050,8 +1184,8 @@ fn precheck_frame_limits(
 
 /// The largest `gui_focus_owner` responder: `3`, the inline edit field.
 const MAX_FOCUS_RESPONDER: u8 = 3;
-/// The largest `gui_focus_owner` surface the protocol names (`19`, quickfix).
-const MAX_FOCUS_SURFACE: u8 = 19;
+/// The largest `gui_focus_owner` surface the protocol names (`20`, Show output for an extension install).
+const MAX_FOCUS_SURFACE: u8 = 20;
 /// The first surface (`16`, the act menu) that only the editor view responder may own.
 const FIRST_EDITOR_VIEW_SURFACE: u8 = 16;
 /// The largest `gui_search_state` status: `3`, failed.

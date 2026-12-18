@@ -109,6 +109,10 @@ defmodule MingaEditor.UI.Picker do
     put_candidates(picker, items, Candidate.from_items(items))
   end
 
+  @doc "Replaces the title, as a live source does when what its title counts has changed."
+  @spec retitle(t(), String.t()) :: t()
+  def retitle(%__MODULE__{} = picker, title) when is_binary(title), do: %{picker | title: title}
+
   @doc """
   Installs an already-built candidate cache (and its source items) and refilters
   against the current query.

@@ -66,6 +66,7 @@ defmodule Minga.Extension.ArtifactAdmission do
            sources: %{ContributionCleanup.contribution_source() => source_record()},
            module_sources: %{module() => ContributionCleanup.contribution_source()},
            sealed?: boolean(),
+           reserved: MapSet.t(ContributionCleanup.contribution_source()),
            failed?: boolean(),
            state_owner: GenServer.server()
          }
@@ -175,11 +176,21 @@ defmodule Minga.Extension.ArtifactAdmission do
     safe_call(server, {:abort_attempt, source, token}, :ok)
   end
 
-  @doc "Seals this VM generation against first-time source admission."
+  @doc """
+  Seals this VM generation against first-time source admission.
+
+  `reserve: sources` keeps first admission open for those sources only. Startup reserves the extensions it declared but could not start because they were still installing, so the background install can admit each one once it is built. No source that was not declared at startup can be admitted afterwards.
+  """
   @spec seal(keyword()) :: :ok | {:error, term()}
   def seal(opts \\ []) do
     server = Keyword.get(opts, :server, __MODULE__)
-    safe_call(server, :seal_generation, {:error, {:artifact_admission_unavailable, server}})
+    reserved = Keyword.get(opts, :reserve, [])
+
+    safe_call(
+      server,
+      {:seal_generation, reserved},
+      {:error, {:artifact_admission_unavailable, server}}
+    )
   end
 
   @doc "Returns the exact committed module set admitted for a source."
@@ -233,7 +244,20 @@ defmodule Minga.Extension.ArtifactAdmission do
         existing_claim(state, from, source, modules, fingerprint, source_fingerprint, record)
 
       :error when state.sealed? ->
-        {:reply, {:error, {:generation_sealed, source}}, state}
+        if MapSet.member?(state.reserved, source) do
+          begin_claim(
+            state,
+            from,
+            source,
+            modules,
+            fingerprint,
+            source_fingerprint,
+            trusted_application,
+            exclusive_adoption?
+          )
+        else
+          {:reply, {:error, {:generation_sealed, source}}, state}
+        end
 
       :error ->
         begin_claim(
@@ -287,12 +311,13 @@ defmodule Minga.Extension.ArtifactAdmission do
     end
   end
 
-  def handle_call(:seal_generation, _from, %{failed?: true} = state) do
+  def handle_call({:seal_generation, _reserved}, _from, %{failed?: true} = state) do
     {:reply, {:error, :artifact_generation_failed}, state}
   end
 
-  def handle_call(:seal_generation, _from, state) do
-    {:reply, :ok, persist!(%{state | sealed?: true})}
+  def handle_call({:seal_generation, reserved}, _from, state) do
+    reserved = MapSet.union(state.reserved, MapSet.new(reserved))
+    {:reply, :ok, persist!(%{state | sealed?: true, reserved: reserved})}
   end
 
   def handle_call({:source_modules, source}, _from, state) do
@@ -751,6 +776,7 @@ defmodule Minga.Extension.ArtifactAdmission do
       sources: %{},
       module_sources: %{},
       sealed?: false,
+      reserved: MapSet.new(),
       failed?: false,
       state_owner: owner
     }
@@ -768,6 +794,7 @@ defmodule Minga.Extension.ArtifactAdmission do
       sources: if(interrupted?, do: invalidate_pending_sources(sources), else: sources),
       module_sources: Map.get(stored, :module_sources, %{}),
       sealed?: Map.get(stored, :sealed?, false),
+      reserved: Map.get(stored, :reserved, MapSet.new()),
       failed?: failed?,
       state_owner: owner
     }

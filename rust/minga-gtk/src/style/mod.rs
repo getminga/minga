@@ -7,11 +7,25 @@ pub mod metrics;
 pub mod motion;
 pub mod roles;
 
-use gtk::gdk;
+use gtk::{cairo, gdk};
 use gtk4 as gtk;
 
 pub use motion::{reduce_motion, watch_reduce_motion};
 pub use roles::{BundledTheme, Rgb, RoleColors, bundled_themes};
+
+/// Stroke the circled X from `docs/design/marks/state-failed.svg` in the caller's failure colour.
+pub(crate) fn stroke_failure_mark(cr: &cairo::Context, x: f64, y: f64, half: f64) {
+    let unit = half / 8.0;
+    let arm = 2.1 * unit;
+    cr.set_line_width(1.7 * unit);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.arc(x, y, 6.4 * unit, 0.0, std::f64::consts::TAU);
+    cr.move_to(x - arm, y - arm);
+    cr.line_to(x + arm, y + arm);
+    cr.move_to(x + arm, y - arm);
+    cr.line_to(x - arm, y + arm);
+    let _ = cr.stroke();
+}
 
 /// The sheet, installed for one display at application priority, which is above the desktop theme's.
 pub struct Stylesheet {

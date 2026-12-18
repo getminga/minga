@@ -58,6 +58,7 @@ public final class GUIState {
         editTimelineState: editTimelineState, extensionPanelState: extensionPanelState,
         searchState: searchState, tasksDrawerState: tasksDrawerState,
         diagnosticsDrawerState: diagnosticsDrawerState, quickfixDrawerState: quickfixDrawerState,
+        installOutputDrawerState: installOutputDrawerState,
         pickerState: pickerState
     )
 
@@ -134,6 +135,7 @@ public final class GUIState {
         tasksDrawerState.hide()
         diagnosticsDrawerState.hide()
         quickfixDrawerState.hide()
+        installOutputDrawerState.hide()
         extensionOverlayState.update([])
         extensionPanelState.update([])
         searchState.reset()
@@ -229,6 +231,9 @@ public final class GUIState {
     /// The quickfix drawer's committed list and resident rows.
     public let quickfixDrawerState = QuickfixDrawerState()
 
+    /// The Show output drawer's committed run and resident lines.
+    public let installOutputDrawerState = InstallOutputDrawerState()
+
     /// Extension overlay state (0x9C).
     public let extensionOverlayState = ExtensionOverlayState()
 
@@ -286,6 +291,7 @@ public final class ShellHostInput {
     public let tasksDrawerState: TasksDrawerState
     public let diagnosticsDrawerState: DiagnosticsDrawerState
     public let quickfixDrawerState: QuickfixDrawerState
+    public let installOutputDrawerState: InstallOutputDrawerState
     public let pickerState: PickerState
 
     public var currentTheme: ThemeColors { theme.current }
@@ -302,6 +308,7 @@ public final class ShellHostInput {
         editTimelineState: EditTimelineState, extensionPanelState: ExtensionPanelState,
         searchState: SearchState, tasksDrawerState: TasksDrawerState,
         diagnosticsDrawerState: DiagnosticsDrawerState, quickfixDrawerState: QuickfixDrawerState,
+        installOutputDrawerState: InstallOutputDrawerState,
         pickerState: PickerState
     ) {
         self.theme = theme
@@ -321,6 +328,7 @@ public final class ShellHostInput {
         self.tasksDrawerState = tasksDrawerState
         self.diagnosticsDrawerState = diagnosticsDrawerState
         self.quickfixDrawerState = quickfixDrawerState
+        self.installOutputDrawerState = installOutputDrawerState
         self.pickerState = pickerState
     }
 }

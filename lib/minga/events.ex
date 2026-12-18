@@ -65,6 +65,8 @@ defmodule Minga.Events do
   | `:node_upgrade_required` | `Minga.Distribution.Events.NodeUpgradeRequiredEvent` | `server_name, node, reason` |
   | `:power_thermal_state_changed` | `PowerThermalStateEvent` | `low_power?, thermal_state` |
   | `:extension_deferred_batch_complete` | `Minga.Extension.DeferredBatchCompleteEvent` | `count, failures` |
+  | `:extension_install_changed` | `Minga.Extension.InstallChangedEvent` | `job, jobs`; a background extension install moved to another stage, or (`job: nil`) the installer started and says where every install stands |
+  | `:extension_install_output` | `Minga.Extension.InstallOutputEvent` | `name, attempt, seq, text`; a background extension install printed more output |
 
   ## Why Registry?
 
@@ -572,6 +574,8 @@ defmodule Minga.Events do
           | :extension_updates_available
           | :extension_restart_required
           | :extension_deferred_batch_complete
+          | :extension_install_changed
+          | :extension_install_output
           | :project_rebuild_failed
 
   @typedoc "Typed event payloads. Each topic has a specific struct."
@@ -611,6 +615,8 @@ defmodule Minga.Events do
           | Minga.Distribution.Events.NodeUpgradeRequiredEvent.t()
           | Minga.Extension.UpdatesAvailableEvent.t()
           | Minga.Extension.DeferredBatchCompleteEvent.t()
+          | Minga.Extension.InstallChangedEvent.t()
+          | Minga.Extension.InstallOutputEvent.t()
           | Minga.FileWatcher.ReadyEvent.t()
           | map()
 
@@ -768,6 +774,8 @@ defmodule Minga.Events do
           :extension_deferred_batch_complete,
           Minga.Extension.DeferredBatchCompleteEvent.t()
         ) :: :ok
+  @spec broadcast(:extension_install_changed, Minga.Extension.InstallChangedEvent.t()) :: :ok
+  @spec broadcast(:extension_install_output, Minga.Extension.InstallOutputEvent.t()) :: :ok
   @spec broadcast(:agent_mcp_servers_changed, map()) :: :ok
   @spec broadcast(:agent_tools_changed, AgentToolsChangedEvent.t()) :: :ok
   @spec broadcast(:agent_model_discovery_changed, %{session: pid()}) :: :ok

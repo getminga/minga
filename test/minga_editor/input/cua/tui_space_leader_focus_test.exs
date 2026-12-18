@@ -67,7 +67,8 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeaderFocusTest do
       assert buffer_content(ctx) == "focus"
     end
 
-    for {following, expected} <- [{"!", " !"}, {"<SPC>", "  "}] do
+    # `=` is not a leader key (`!` is: SPC ! acts on the newest error card), so it types after the space.
+    for {following, expected} <- [{"=", " ="}, {"<SPC>", "  "}] do
       test "a second terminal key #{following} follows the space replacement", %{tmp_dir: dir} do
         ctx = cua_tui_editor(dir)
         send_key_sync(ctx, ?a, 2)

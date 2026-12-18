@@ -528,8 +528,8 @@ defmodule MingaEditor.Frontend.ProtocolTest do
 
     test "decodes anchored scroll_batch down" do
       payload =
-        <<0x09, 1::16, 1::8, 5::16-signed, 0::8, 9::32, 40::32, 2::16, 17::64, 3::32, 4::32,
-          8::32>>
+        <<0x09, 1::16, 1::8, 5::16-signed, 0::8, 9::32, 40::32, 2::16, 17::64,
+          0x0000_0001_0000_0003::64, 4::32, 8::32>>
 
       assert {:ok,
               {:scroll_batch,
@@ -542,7 +542,7 @@ defmodule MingaEditor.Frontend.ProtocolTest do
                  anchor_line: 40,
                  anchor_offset: 2,
                  buffer_sequence: 17,
-                 authoritative_scroll_seq: 3,
+                 authoritative_scroll_seq: 0x0000_0001_0000_0003,
                  fold_generation: 4,
                  content_epoch: 8
                }}} = Protocol.decode_event(payload)
@@ -550,7 +550,7 @@ defmodule MingaEditor.Frontend.ProtocolTest do
 
     test "decodes unanchored scroll_batch up with negative delta" do
       payload =
-        <<0x09, 2::16, 0::8, -3::16-signed, 1::8, 12::32, 0::32, 0::16, 0::64, 0::32, 0::32,
+        <<0x09, 2::16, 0::8, -3::16-signed, 1::8, 12::32, 0::32, 0::16, 0::64, 0::64, 0::32,
           0::32>>
 
       assert {:ok,
@@ -585,7 +585,7 @@ defmodule MingaEditor.Frontend.ProtocolTest do
 
     assert {:error, :malformed} =
              Protocol.decode_event(
-               <<0x09, 7::16, 1::8, 3::16-signed, 2::8, 1::32, 0::32, 0::16, 0::64, 0::32, 0::32,
+               <<0x09, 7::16, 1::8, 3::16-signed, 2::8, 1::32, 0::32, 0::16, 0::64, 0::64, 0::32,
                  0::32>>
              )
   end

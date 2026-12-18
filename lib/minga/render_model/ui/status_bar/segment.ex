@@ -48,6 +48,7 @@ defmodule Minga.RenderModel.UI.StatusBar.Segment do
           | :indent
           | :merge_conflict
           | :results
+          | :package
 
   @type target :: atom() | review_target() | {:toggle_agent_conversation, String.t()} | nil
 

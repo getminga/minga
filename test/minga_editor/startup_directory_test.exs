@@ -89,7 +89,7 @@ defmodule MingaEditor.StartupDirectoryTest do
     File.write!(draft, saved_bytes)
 
     ctx = start_editor("original\n", file_path: file, project_root: root, rendering: :disabled)
-    send(ctx.editor, {:minga_input, {:ready, ctx.width, ctx.height}})
+    send(ctx.editor, {:minga_input, {:ready, ctx.width, ctx.height, 0, :new_connection}})
 
     messages = editor_state(ctx).render.message_store.rows |> :gb_trees.values()
 

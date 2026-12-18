@@ -175,6 +175,7 @@ struct ModelineSegmentView: View {
         case "indent": return "increase.indent"
         case "merge_conflict": return "arrow.triangle.merge"
         case "results": return "list.bullet"
+        case "package": return "shippingbox"
         default: return nil
         }
     }
@@ -307,9 +308,11 @@ struct ModelineSegmentView: View {
     }
 }
 
-/// A state's mark, drawn by its token shape in its token role: the orbit, the halo dot, the hollow dot, the diamond or the solid dot (docs/design/marks.md). The orbit turns only while Reduce Motion is off.
+/// Draws a state in its token shape and colour (docs/design/marks.md). The orbit turns only while Reduce Motion is off.
 public struct StateMark: View {
     public let state: SpineState
+    /// Draws the state's shape in another colour, such as the install drawer's orbit in the waiting colour.
+    public let color: Color?
     @Environment(\.themeColors) private var theme
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.motionPaused) private var motionPaused
@@ -317,12 +320,13 @@ public struct StateMark: View {
     /// The orbit stands still under Reduce Motion and while the host captures frames.
     private var reduceMotion: Bool { systemReduceMotion || motionPaused }
 
-    public init(state: SpineState) {
+    public init(state: SpineState, color: Color? = nil) {
         self.state = state
+        self.color = color
     }
 
     public var body: some View {
-        let color = theme.stateColor(state)
+        let color = color ?? theme.stateColor(state)
         Group {
             switch state.shape {
             case .orbit:
@@ -339,13 +343,35 @@ public struct StateMark: View {
                 }
             case .hollowDot:
                 Circle().stroke(color, lineWidth: Spacing.pixel * 1.5)
-            case .diamond:
-                Rectangle().fill(color).rotationEffect(.degrees(45)).padding(Spacing.pixel)
+            case .circledCross:
+                FailureMark(color: color)
             case .solidDot:
                 Circle().fill(color)
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: state)
         .accessibilityLabel(state.accessibilityLabel)
+    }
+}
+
+/// The circled X from `docs/design/marks/state-failed.svg`, scaled to fit its mark box.
+struct FailureMark: View {
+    let color: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let side = min(size.width, size.height)
+            let x = size.width / 2
+            let y = size.height / 2
+            // The SVG's 16-unit geometry expressed as fractions of the mark's side.
+            let radius = side * 0.4
+            let arm = side * 0.13125
+            var mark = Path(ellipseIn: CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius))
+            mark.move(to: CGPoint(x: x - arm, y: y - arm))
+            mark.addLine(to: CGPoint(x: x + arm, y: y + arm))
+            mark.move(to: CGPoint(x: x + arm, y: y - arm))
+            mark.addLine(to: CGPoint(x: x - arm, y: y + arm))
+            context.stroke(mark, with: .color(color), style: StrokeStyle(lineWidth: side * 0.10625, lineCap: .round))
+        }
     }
 }

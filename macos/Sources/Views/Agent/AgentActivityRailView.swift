@@ -5,38 +5,16 @@ import SwiftUI
 /// with a dynamic header, a 5-step rolling active window, and smooth incremental step motion.
 struct AgentActivityRailView: View {
     let entries: [ChatMessageEntry]
+    let state: AgentChatState
     let isActivePhase: Bool
     let followedByProse: Bool
     let animateIncremental: Bool
-    let canStop: Bool
+    var canStop = false
     let sendAction: ViewActionHandler<AgentToolCallCard.Action>?
 
     @Environment(\.themeColors) private var theme
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.motionPaused) private var motionPaused
-
-    @State private var userFoldOverride: Bool?
-    @State private var showAllSteps: Bool
-
-    init(
-        entries: [ChatMessageEntry],
-        isActivePhase: Bool,
-        followedByProse: Bool,
-        animateIncremental: Bool,
-        canStop: Bool = false,
-        sendAction: ViewActionHandler<AgentToolCallCard.Action>?,
-        initialFoldOverride: Bool? = nil,
-        initialShowAllSteps: Bool = false
-    ) {
-        self.entries = entries
-        self.isActivePhase = isActivePhase
-        self.followedByProse = followedByProse
-        self.animateIncremental = animateIncremental
-        self.canStop = canStop
-        self.sendAction = sendAction
-        self._userFoldOverride = State(initialValue: initialFoldOverride)
-        self._showAllSteps = State(initialValue: initialShowAllSteps)
-    }
 
     private var reduceMotion: Bool { systemReduceMotion || motionPaused }
 
@@ -55,14 +33,6 @@ struct AgentActivityRailView: View {
 
     private var hasStopped: Bool {
         toolEntries.contains { Self.spineState(of: $0) == .stopped }
-    }
-
-    private var hasFolderRecovery: Bool {
-        entries.contains { Self.toolStep(of: $0)?.folderRecovery != nil }
-    }
-
-    private var hasFinishedDiffCounts: Bool {
-        entries.contains { Self.toolStep(of: $0)?.diffCounts != nil && Self.spineState(of: $0) == .done }
     }
 
     private var hasSourceOffer: Bool {
@@ -123,13 +93,14 @@ struct AgentActivityRailView: View {
     private var defaultFolded: Bool {
         if entries.isEmpty { return true }
         if isWorking { return false }
-        if hasFailure || hasStopped || hasFolderRecovery || hasFinishedDiffCounts { return false }
+        if Self.keepsOpenWhenFinished(entries) { return false }
         if !followedByProse && (hasSourceOffer || hasExpandedToolOutput) { return false }
         return true
     }
 
-    private var isFolded: Bool {
-        userFoldOverride ?? defaultFolded
+    private var choices: AgentChatState.RailChoices {
+        guard let firstMessageID = entries.first?.id else { return .init() }
+        return state.railChoices(firstMessageID: firstMessageID)
     }
 
     private var headerInfo: AgentActivityRailSummary.Header {
@@ -146,13 +117,15 @@ struct AgentActivityRailView: View {
 
     var body: some View {
         let info = headerInfo
-        let folded = isFolded
+        let choices = choices
+        let folded = choices.foldOverride ?? defaultFolded
+        let showAllSteps = choices.showAllSteps
         let visibleTools: ArraySlice<ChatMessageEntry> = folded || showAllSteps
             ? [] : toolEntries.suffix(ConversationMetrics.railRollingStepLimit)
         let shape = RoundedRectangle(cornerRadius: ConversationMetrics.railCornerRadius)
 
         VStack(alignment: .leading, spacing: 0) {
-            headerBar(info: info, folded: folded, visibleTools: visibleTools)
+            headerBar(info: info, folded: folded, showAllSteps: showAllSteps, visibleTools: visibleTools)
 
             if !folded && !entries.isEmpty {
                 Rectangle()
@@ -172,12 +145,6 @@ struct AgentActivityRailView: View {
                 .allowsHitTesting(false)
         )
         .clipShape(shape)
-        .onChange(of: isWorking) { wasWorking, nowWorking in
-            if wasWorking && !nowWorking && !hasFailure && !hasStopped && !hasFolderRecovery && !hasFinishedDiffCounts {
-                userFoldOverride = nil
-                showAllSteps = false
-            }
-        }
         .animation(animateIncremental ? .easeOut(duration: 0.16) : nil, value: entries.count)
     }
 
@@ -186,12 +153,13 @@ struct AgentActivityRailView: View {
     private func headerBar(
         info: AgentActivityRailSummary.Header,
         folded: Bool,
+        showAllSteps: Bool,
         visibleTools: ArraySlice<ChatMessageEntry>
     ) -> some View {
         HStack(spacing: Spacing.sm) {
             Button {
-                guard !entries.isEmpty else { return }
-                userFoldOverride = !folded
+                guard let firstMessageID = entries.first?.id else { return }
+                state.setRailFolded(!folded, firstMessageID: firstMessageID, isWorking: isWorking)
             } label: {
                 HStack(spacing: ConversationMetrics.stepMarkGap) {
                     headerMark(state: info.state)
@@ -229,9 +197,9 @@ struct AgentActivityRailView: View {
                     .fixedSize()
             }
 
-            if !folded && canToggleRolling {
+            if !folded && canToggleRolling, let firstMessageID = entries.first?.id {
                 Button {
-                    showAllSteps.toggle()
+                    state.setRailShowsAllSteps(!showAllSteps, firstMessageID: firstMessageID, isWorking: isWorking)
                 } label: {
                     Text(showAllSteps ? "Pin to \(ConversationMetrics.railRollingStepLimit)" : (hiddenToolCount > 0 ? "Show all \(toolEntries.count)" : "Show all"))
                         .font(Typography.font(.small, weight: .medium))
@@ -259,11 +227,6 @@ struct AgentActivityRailView: View {
                 Image(systemName: "checkmark")
                     .font(Typography.font(.small, weight: .semibold))
                     .foregroundStyle(theme.roleColor(.done).opacity(0.65))
-                    .accessibilityLabel(state.accessibilityLabel)
-            } else if state == .failed {
-                Image(systemName: "xmark")
-                    .font(Typography.font(.small, weight: .semibold))
-                    .foregroundStyle(theme.roleColor(.failure))
                     .accessibilityLabel(state.accessibilityLabel)
             } else {
                 StateMark(state: state)
@@ -456,6 +419,15 @@ struct AgentActivityRailView: View {
             Spacer(minLength: 0)
         }
         .frame(minHeight: ConversationMetrics.railRowMinHeight)
+    }
+
+    static func keepsOpenWhenFinished(_ entries: some Sequence<ChatMessageEntry>) -> Bool {
+        entries.contains { entry in
+            let state = spineState(of: entry)
+            if state == .failed || state == .stopped { return true }
+            guard let step = toolStep(of: entry) else { return false }
+            return step.folderRecovery != nil || (state == .done && step.diffCounts != nil)
+        }
     }
 
     private static func toolStep(of entry: ChatMessageEntry) -> Wire.ToolStep? {

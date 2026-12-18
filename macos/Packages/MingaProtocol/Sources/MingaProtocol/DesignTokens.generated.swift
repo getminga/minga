@@ -55,7 +55,7 @@ public enum StateShape: String, CaseIterable, Sendable {
     case orbit
     case haloDot = "halo_dot"
     case hollowDot = "hollow_dot"
-    case diamond
+    case circledCross = "circled_cross"
     case solidDot = "solid_dot"
 }
 
@@ -99,7 +99,7 @@ public enum SpineState: String, CaseIterable, Sendable {
         case .needsYou: .haloDot
         case .waiting: .hollowDot
         case .stopped: .hollowDot
-        case .failed: .diamond
+        case .failed: .circledCross
         case .done: .solidDot
         }
     }
@@ -111,7 +111,7 @@ public enum SpineState: String, CaseIterable, Sendable {
         case .needsYou: "◉"
         case .waiting: "○"
         case .stopped: "○"
-        case .failed: "◆"
+        case .failed: "⊗"
         case .done: "●"
         }
     }

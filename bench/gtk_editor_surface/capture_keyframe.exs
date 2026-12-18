@@ -192,7 +192,7 @@ defmodule Minga.Bench.GtkEditorSurface.CaptureKeyframe do
     }
 
     ref = HeadlessPort.prepare_await(port)
-    send(editor, {:minga_input, {:ready, @width, @height}})
+    send(editor, {:minga_input, {:ready, @width, @height, 0, :new_connection}})
     {:ok, _snapshot} = HeadlessPort.collect_frame(ref, 30_000)
     ctx
   end

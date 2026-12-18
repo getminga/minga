@@ -29,6 +29,7 @@ fn apply_frame(model: &mut Model, frame_seq: u32, base_frame_seq: u32, commands:
     assert!(matches!(status, Some(Status::Applied(_))), "{status:?}");
 }
 
+#[allow(clippy::useless_conversion)]
 fn resident_window(
     lines: &[&str],
     anchor_top: u32,
@@ -53,7 +54,8 @@ fn resident_window(
         horizontal_pan_ack: 0,
         horizontal_pan_limit: 0,
         scroll_ack,
-        authoritative_scroll_seq: auth_seq,
+        // A u32 until protocol version 117 and a u64 after it, so this compiles against both.
+        authoritative_scroll_seq: auth_seq.into(),
         fold_generation: 2,
         buffer_sequence: buf_seq,
     });

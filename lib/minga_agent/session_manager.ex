@@ -46,6 +46,8 @@ defmodule MingaAgent.SessionManager do
           background_provider_opts: keyword(),
           identity_reservations: %{String.t() => identity_reservation_entry()},
           identity_reservations_by_owner: %{pid() => String.t()},
+          staged_identity_commits: %{reference() => staged_identity_commit_entry()},
+          pending_stops: %{pid() => [pending_stop_waiter()]},
           next_id: pos_integer(),
           session_supervisor: GenServer.server(),
           artifact_runtime: ArtifactRuntime.t() | nil,
@@ -53,11 +55,23 @@ defmodule MingaAgent.SessionManager do
           drain: drain_state() | nil
         }
   @type identity_reservation :: {String.t(), reference()}
+  @type staged_identity_commit :: {:staged, reference()}
   @typep identity_reservation_entry :: %{
            owner_pid: pid(),
            source_id: String.t(),
            reference: reference(),
            token: String.t()
+         }
+  @typep staged_identity_commit_entry :: %{
+           owner_pid: pid(),
+           source_id: String.t(),
+           target_id: String.t(),
+           reference: reference()
+         }
+  @typep pending_stop_waiter :: %{
+           from: GenServer.from(),
+           caller_pid: pid(),
+           caller_ref: reference()
          }
 
   @typep startup_delivery_phase ::
@@ -190,6 +204,26 @@ defmodule MingaAgent.SessionManager do
           :ok | {:error, :stale_identity_reservation}
   def commit_session_identity(manager, reservation) do
     GenServer.call(manager, {:commit_session_identity, reservation}, :infinity)
+  end
+
+  @doc "Stages the calling Session's reserved ID commit so a pre-commit storage refusal can restore its original identity."
+  @spec begin_session_identity_commit(GenServer.server(), identity_reservation()) ::
+          {:ok, staged_identity_commit()} | {:error, :stale_identity_reservation}
+  def begin_session_identity_commit(manager, reservation) do
+    GenServer.call(manager, {:begin_session_identity_commit, reservation}, :infinity)
+  end
+
+  @doc "Finalizes a staged Session identity commit after replacement storage succeeds."
+  @spec finish_session_identity_commit(GenServer.server(), staged_identity_commit()) ::
+          :ok | {:error, :stale_identity_reservation}
+  def finish_session_identity_commit(manager, staged) do
+    GenServer.call(manager, {:finish_session_identity_commit, staged}, :infinity)
+  end
+
+  @doc "Restores the calling Session's original identity after a staged reload refuses before replacing disk state."
+  @spec rollback_session_identity_commit(GenServer.server(), staged_identity_commit()) :: :ok
+  def rollback_session_identity_commit(manager, staged) do
+    GenServer.call(manager, {:rollback_session_identity_commit, staged}, :infinity)
   end
 
   @doc "Releases the calling Session's exact reservation without changing its ID."
@@ -427,6 +461,8 @@ defmodule MingaAgent.SessionManager do
        background_provider_opts: Keyword.get(opts, :background_provider_opts, []),
        identity_reservations: %{},
        identity_reservations_by_owner: %{},
+       staged_identity_commits: %{},
+       pending_stops: %{},
        next_id: 1,
        session_supervisor: Keyword.get(opts, :session_supervisor, MingaAgent.Supervisor),
        artifact_runtime: Keyword.get(opts, :artifact_runtime),
@@ -511,6 +547,24 @@ defmodule MingaAgent.SessionManager do
     end
   end
 
+  def handle_call({:begin_session_identity_commit, reservation}, {owner_pid, _tag}, state) do
+    case begin_managed_identity_commit(state, owner_pid, reservation) do
+      {:ok, staged, new_state} -> {:reply, {:ok, staged}, new_state}
+      :stale -> {:reply, {:error, :stale_identity_reservation}, state}
+    end
+  end
+
+  def handle_call({:finish_session_identity_commit, staged}, {owner_pid, _tag}, state) do
+    case finish_managed_identity_commit(state, owner_pid, staged) do
+      {:ok, new_state} -> {:reply, :ok, new_state}
+      {:error, new_state} -> {:reply, {:error, :stale_identity_reservation}, new_state}
+    end
+  end
+
+  def handle_call({:rollback_session_identity_commit, staged}, {owner_pid, _tag}, state) do
+    {:reply, :ok, rollback_managed_identity_commit(state, owner_pid, staged)}
+  end
+
   def handle_call({:abort_session_identity, reservation}, {owner_pid, _tag}, state) do
     {:reply, :ok, abort_managed_identity(state, owner_pid, reservation)}
   end
@@ -535,14 +589,11 @@ defmodule MingaAgent.SessionManager do
     {:reply, handles, state}
   end
 
-  def handle_call({:stop_session, session_id}, _from, state) do
+  def handle_call({:stop_session, session_id}, {caller_pid, _tag} = from, state) do
     case Map.fetch(state.sessions, session_id) do
-      {:ok, %{monitor_ref: ref, pid: pid, stop_pending?: false} = entry}
+      {:ok, %{monitor_ref: ref, stop_pending?: false} = entry}
       when is_reference(ref) ->
-        entry = %{entry | restart_state: nil, stop_pending?: true}
-
-        {:reply, {:stop_session, state.session_supervisor, pid},
-         finish_pending_stop(state, session_id, entry)}
+        maybe_defer_stop(state, session_id, entry, from, caller_pid)
 
       {:ok, %{monitor_ref: nil} = entry} ->
         entry = cancel_restart_timer(entry)
@@ -587,13 +638,10 @@ defmodule MingaAgent.SessionManager do
     end
   end
 
-  def handle_call({:stop_session_by_pid, pid}, _from, state) do
+  def handle_call({:stop_session_by_pid, pid}, {caller_pid, _tag} = from, state) do
     case find_session_by_pid(state.sessions, pid) do
       {session_id, %{pid: ^pid, stop_pending?: false} = entry} ->
-        entry = %{entry | restart_state: nil, stop_pending?: true}
-
-        {:reply, {:stop_session, state.session_supervisor, pid},
-         finish_pending_stop(state, session_id, entry)}
+        maybe_defer_stop(state, session_id, entry, from, caller_pid)
 
       {_session_id, %{pid: ^pid, stop_pending?: true}} ->
         {:reply, :ok, state}
@@ -779,20 +827,29 @@ defmodule MingaAgent.SessionManager do
 
   @spec handle_managed_process_down(state(), reference(), pid(), term()) :: {:noreply, state()}
   defp handle_managed_process_down(state, ref, pid, reason) do
-    state = abort_owner_identity_reservation(state, pid)
+    state = drop_pending_stop_caller_ref(state, ref)
+
+    state =
+      state
+      |> abort_owner_identity_reservation(pid)
+      |> drop_owner_staged_identity_commits(pid)
 
     case find_session_by_ref(state.sessions, ref) do
-      {session_id, %{stop_pending?: true} = entry} ->
-        # An explicit stop ends the session as surely as an exit does. Pid
-        # holders such as the Editor's tab bar learn about it only through this
-        # event, so it fires here too.
-        broadcast_session_stopped(session_id, pid, reason)
-        entry = reset_startup_delivery_after_down(entry, ref)
-        entry = %{entry | pid: nil, monitor_ref: nil}
-        {:noreply, finish_pending_stop(state, session_id, entry)}
-
       {session_id, entry} ->
-        handle_session_process_down(state, session_id, entry, ref, pid, reason)
+        {waiters, state} = pop_pending_stops(state, pid)
+        reply_stopped_to_waiters(waiters)
+
+        if entry.stop_pending? or waiters != [] do
+          # An explicit stop ends the session as surely as an exit does. Pid
+          # holders such as the Editor's tab bar learn about it only through this
+          # event, so it fires here too.
+          broadcast_session_stopped(session_id, pid, reason)
+          entry = reset_startup_delivery_after_down(entry, ref)
+          entry = %{entry | pid: nil, monitor_ref: nil, restart_state: nil, stop_pending?: true}
+          {:noreply, finish_pending_stop(state, session_id, entry)}
+        else
+          handle_session_process_down(state, session_id, entry, ref, pid, reason)
+        end
 
       nil ->
         handle_provider_or_effect_worker_down(state, ref, pid)
@@ -1113,7 +1170,11 @@ defmodule MingaAgent.SessionManager do
 
       {source_id, %{monitor_ref: ref, stop_pending?: false} = entry}
       when is_reference(ref) ->
-        reserve_target_identity(state, owner_pid, source_id, target_id, entry)
+        if stop_queued_for_owner?(state, owner_pid) do
+          {:error, :session_not_managed}
+        else
+          reserve_target_identity(state, owner_pid, source_id, target_id, entry)
+        end
 
       _ ->
         {:error, :session_not_managed}
@@ -1161,7 +1222,115 @@ defmodule MingaAgent.SessionManager do
 
   @spec commit_managed_identity(state(), pid(), identity_reservation()) ::
           {:ok, state()} | :stale
-  defp commit_managed_identity(state, owner_pid, {target_id, reservation_ref}) do
+  defp commit_managed_identity(state, owner_pid, reservation) do
+    with {:ok, target_id, new_state} <- rekey_managed_identity(state, owner_pid, reservation) do
+      {:ok, schedule_pending_startup_prompt(new_state, target_id)}
+    end
+  end
+
+  # Validates the reservation while keeping source_id registered and target_id
+  # reserved in `identity_reservations` until disk writes commit or roll back.
+  @spec begin_managed_identity_commit(state(), pid(), identity_reservation()) ::
+          {:ok, staged_identity_commit(), state()} | :stale
+  defp begin_managed_identity_commit(state, owner_pid, {target_id, reservation_ref}) do
+    with false <- stop_queued_for_owner?(state, owner_pid),
+         {:ok, %{owner_pid: ^owner_pid, source_id: source_id, reference: ^reservation_ref}} <-
+           Map.fetch(state.identity_reservations, target_id),
+         {:ok, %{pid: ^owner_pid, stop_pending?: false}} <- Map.fetch(state.sessions, source_id),
+         false <- Map.has_key?(state.sessions, target_id),
+         false <- owner_has_staged_identity_commit?(state, owner_pid) do
+      ref = make_ref()
+
+      staged_entry = %{
+        owner_pid: owner_pid,
+        source_id: source_id,
+        target_id: target_id,
+        reference: reservation_ref
+      }
+
+      staged = Map.put(state.staged_identity_commits, ref, staged_entry)
+      {:ok, {:staged, ref}, %{state | staged_identity_commits: staged}}
+    else
+      _stale -> :stale
+    end
+  end
+
+  @spec finish_managed_identity_commit(state(), pid(), staged_identity_commit()) ::
+          {:ok, state()} | {:error, state()}
+  defp finish_managed_identity_commit(state, owner_pid, {:staged, ref}) do
+    case Map.pop(state.staged_identity_commits, ref) do
+      {%{owner_pid: ^owner_pid, target_id: target_id, reference: reservation_ref}, remaining} ->
+        complete_managed_identity_rekey(
+          %{state | staged_identity_commits: remaining},
+          owner_pid,
+          target_id,
+          reservation_ref
+        )
+
+      {nil, _remaining} ->
+        {:error, flush_pending_stops_if_unstaged(state, owner_pid)}
+
+      {entry, remaining} ->
+        {:error, %{state | staged_identity_commits: Map.put(remaining, ref, entry)}}
+    end
+  end
+
+  @spec complete_managed_identity_rekey(state(), pid(), String.t(), reference()) ::
+          {:ok, state()} | {:error, state()}
+  defp complete_managed_identity_rekey(state, owner_pid, target_id, reservation_ref) do
+    case rekey_managed_identity(state, owner_pid, {target_id, reservation_ref}) do
+      {:ok, ^target_id, committed_state} ->
+        {:ok, finalize_rekeyed_session(committed_state, owner_pid, target_id)}
+
+      :stale ->
+        cleaned = release_identity_reservation(state, target_id, reservation_ref)
+        {:error, flush_pending_stops_if_unstaged(cleaned, owner_pid)}
+    end
+  end
+
+  @spec finalize_rekeyed_session(state(), pid(), String.t()) :: state()
+  defp finalize_rekeyed_session(committed_state, owner_pid, target_id) do
+    if stop_queued_for_owner?(committed_state, owner_pid) do
+      flush_pending_stops(committed_state, owner_pid)
+    else
+      schedule_pending_startup_prompt(committed_state, target_id)
+    end
+  end
+
+  @spec rollback_managed_identity_commit(state(), pid(), staged_identity_commit()) :: state()
+  defp rollback_managed_identity_commit(state, owner_pid, {:staged, ref}) do
+    case Map.pop(state.staged_identity_commits, ref) do
+      {%{owner_pid: ^owner_pid, target_id: target_id, reference: reservation_ref}, remaining} ->
+        next_state =
+          release_identity_reservation(
+            %{state | staged_identity_commits: remaining},
+            target_id,
+            reservation_ref
+          )
+
+        flush_pending_stops_if_unstaged(next_state, owner_pid)
+
+      {nil, _remaining} ->
+        state
+
+      {entry, remaining} ->
+        %{state | staged_identity_commits: Map.put(remaining, ref, entry)}
+    end
+  end
+
+  @spec drop_owner_staged_identity_commits(state(), pid()) :: state()
+  defp drop_owner_staged_identity_commits(state, owner_pid) do
+    staged =
+      Map.reject(state.staged_identity_commits, fn {_ref, entry} ->
+        entry.owner_pid == owner_pid
+      end)
+
+    %{state | staged_identity_commits: staged}
+  end
+
+  @spec rekey_managed_identity(state(), pid(), identity_reservation()) ::
+          {:ok, String.t(), state()} | :stale
+  defp rekey_managed_identity(state, owner_pid, {target_id, reservation_ref}) do
     case Map.fetch(state.identity_reservations, target_id) do
       {:ok,
        %{
@@ -1189,33 +1358,33 @@ defmodule MingaAgent.SessionManager do
           identity_reservation_entry(),
           session_entry(),
           String.t()
-        ) :: {:ok, state()} | :stale
+        ) :: {:ok, String.t(), state()} | :stale
   defp commit_identity_rekey(state, target_id, reservation, entry, token) do
     source_id = reservation.source_id
 
     if Map.has_key?(state.sessions, target_id) do
       :stale
     else
-      entry = %{
+      entry = reset_startup_delivery_after_rekey(entry)
+
+      rekeyed_entry = %{
         entry
         | token: token,
           restart_opts: Keyword.put(entry.restart_opts, :session_id, target_id)
       }
 
-      entry = reset_startup_delivery_after_rekey(entry)
-
-      sessions = state.sessions |> Map.delete(source_id) |> Map.put(target_id, entry)
+      sessions = state.sessions |> Map.delete(source_id) |> Map.put(target_id, rekeyed_entry)
 
       new_state = %{
         state
         | sessions: sessions,
           next_id: next_id_after_start(state, target_id),
+          drain: rekey_drain_pending(state.drain, source_id, target_id),
           background_subagents:
             rekey_background_subagents(state.background_subagents, source_id, target_id)
       }
 
-      new_state = release_identity_reservation(new_state, target_id, reservation.reference)
-      {:ok, schedule_pending_startup_prompt(new_state, target_id)}
+      {:ok, target_id, release_identity_reservation(new_state, target_id, reservation.reference)}
     end
   end
 
@@ -1232,12 +1401,150 @@ defmodule MingaAgent.SessionManager do
 
   @spec abort_managed_identity(state(), pid(), identity_reservation()) :: state()
   defp abort_managed_identity(state, owner_pid, {target_id, reservation_ref}) do
-    case Map.fetch(state.identity_reservations, target_id) do
-      {:ok, %{owner_pid: ^owner_pid, reference: ^reservation_ref}} ->
-        release_identity_reservation(state, target_id, reservation_ref)
+    staged =
+      Map.reject(state.staged_identity_commits, fn {_ref, entry} ->
+        entry.owner_pid == owner_pid and entry.target_id == target_id and
+          entry.reference == reservation_ref
+      end)
 
-      _ ->
-        state
+    state = %{state | staged_identity_commits: staged}
+
+    next_state =
+      case Map.fetch(state.identity_reservations, target_id) do
+        {:ok, %{owner_pid: ^owner_pid, reference: ^reservation_ref}} ->
+          release_identity_reservation(state, target_id, reservation_ref)
+
+        _ ->
+          state
+      end
+
+    flush_pending_stops_if_unstaged(next_state, owner_pid)
+  end
+
+  @spec maybe_defer_stop(state(), String.t(), session_entry(), GenServer.from(), pid()) ::
+          {:noreply, state()}
+          | {:reply, {:stop_session, GenServer.server(), pid()}, state()}
+  defp maybe_defer_stop(state, session_id, %{pid: pid} = entry, from, caller_pid) do
+    if owner_has_staged_identity_commit?(state, pid) do
+      {:noreply, enqueue_pending_stop(state, pid, from, caller_pid)}
+    else
+      entry = %{entry | restart_state: nil, stop_pending?: true}
+
+      {:reply, {:stop_session, state.session_supervisor, pid},
+       finish_pending_stop(state, session_id, entry)}
+    end
+  end
+
+  @spec owner_has_staged_identity_commit?(state(), pid()) :: boolean()
+  defp owner_has_staged_identity_commit?(state, owner_pid) do
+    Enum.any?(state.staged_identity_commits, fn {_ref, entry} ->
+      entry.owner_pid == owner_pid
+    end)
+  end
+
+  @spec stop_queued_for_owner?(state(), pid()) :: boolean()
+  defp stop_queued_for_owner?(state, owner_pid) do
+    Map.has_key?(state.pending_stops, owner_pid)
+  end
+
+  @spec enqueue_pending_stop(state(), pid(), GenServer.from(), pid()) :: state()
+  defp enqueue_pending_stop(state, owner_pid, from, caller_pid) do
+    waiter = %{from: from, caller_pid: caller_pid, caller_ref: Process.monitor(caller_pid)}
+
+    pending_stops =
+      Map.update(state.pending_stops, owner_pid, [waiter], fn existing ->
+        [waiter | existing]
+      end)
+
+    %{state | pending_stops: pending_stops}
+  end
+
+  @spec flush_pending_stops_if_unstaged(state(), pid()) :: state()
+  defp flush_pending_stops_if_unstaged(state, owner_pid) do
+    if owner_has_staged_identity_commit?(state, owner_pid) do
+      state
+    else
+      flush_pending_stops(state, owner_pid)
+    end
+  end
+
+  @spec flush_pending_stops(state(), pid()) :: state()
+  defp flush_pending_stops(state, owner_pid) do
+    {waiters, next_state} = pop_pending_stops(state, owner_pid)
+
+    case waiters |> Enum.reverse() |> demonitor_and_filter_live_waiters() do
+      [] ->
+        next_state
+
+      [first_waiter | rest_waiters] = live_waiters ->
+        case find_session_by_pid(next_state.sessions, owner_pid) do
+          {session_id, %{monitor_ref: ref, pid: ^owner_pid, stop_pending?: false} = entry}
+          when is_reference(ref) ->
+            entry = %{entry | restart_state: nil, stop_pending?: true}
+            updated = finish_pending_stop(next_state, session_id, entry)
+
+            GenServer.reply(
+              first_waiter.from,
+              {:stop_session, updated.session_supervisor, owner_pid}
+            )
+
+            Enum.each(rest_waiters, &GenServer.reply(&1.from, :ok))
+            updated
+
+          _ ->
+            Enum.each(live_waiters, &GenServer.reply(&1.from, :ok))
+            next_state
+        end
+    end
+  end
+
+  @spec pop_pending_stops(state(), pid()) :: {[pending_stop_waiter()], state()}
+  defp pop_pending_stops(state, owner_pid) do
+    case Map.pop(state.pending_stops, owner_pid) do
+      {nil, pending_stops} -> {[], %{state | pending_stops: pending_stops}}
+      {waiters, pending_stops} -> {waiters, %{state | pending_stops: pending_stops}}
+    end
+  end
+
+  @spec drop_pending_stop_caller_ref(state(), reference()) :: state()
+  defp drop_pending_stop_caller_ref(state, _ref) when map_size(state.pending_stops) == 0,
+    do: state
+
+  defp drop_pending_stop_caller_ref(state, ref) do
+    pending_stops =
+      Enum.reduce(state.pending_stops, %{}, fn {owner_pid, waiters}, acc ->
+        case Enum.reject(waiters, &(&1.caller_ref == ref)) do
+          [] -> acc
+          remaining -> Map.put(acc, owner_pid, remaining)
+        end
+      end)
+
+    %{state | pending_stops: pending_stops}
+  end
+
+  @spec demonitor_and_filter_live_waiters([pending_stop_waiter()]) :: [pending_stop_waiter()]
+  defp demonitor_and_filter_live_waiters(waiters) do
+    Enum.filter(waiters, fn %{caller_ref: caller_ref, caller_pid: caller_pid} ->
+      Process.demonitor(caller_ref, [:flush])
+      Process.alive?(caller_pid)
+    end)
+  end
+
+  @spec reply_stopped_to_waiters([pending_stop_waiter()]) :: :ok
+  defp reply_stopped_to_waiters(waiters) do
+    waiters
+    |> demonitor_and_filter_live_waiters()
+    |> Enum.each(&GenServer.reply(&1.from, :ok))
+  end
+
+  @spec rekey_drain_pending(drain_state() | nil, String.t(), String.t()) :: drain_state() | nil
+  defp rekey_drain_pending(nil, _source_id, _target_id), do: nil
+
+  defp rekey_drain_pending(%{pending: pending} = drain, source_id, target_id) do
+    if MapSet.member?(pending, source_id) do
+      %{drain | pending: pending |> MapSet.delete(source_id) |> MapSet.put(target_id)}
+    else
+      drain
     end
   end
 
@@ -1710,6 +2017,11 @@ defmodule MingaAgent.SessionManager do
       :skipped ->
         state
 
+      {:uncertain, reason} ->
+        log_restart_restore_uncertain(session_id, entry.restart_opts, reason)
+        Session.add_system_message(new_pid, restart_restore_uncertain_message(reason), :error)
+        state
+
       {:degraded, reason} ->
         log_restart_restore_failure(session_id, entry.restart_opts, reason)
         Session.add_system_message(new_pid, restart_restore_warning_message(reason), :error)
@@ -1718,12 +2030,15 @@ defmodule MingaAgent.SessionManager do
   end
 
   @spec maybe_restore_persisted_restart(pid(), String.t(), keyword()) ::
-          :restored | :skipped | {:degraded, term()}
+          :restored | :skipped | {:uncertain, term()} | {:degraded, term()}
   defp maybe_restore_persisted_restart(pid, session_id, opts) do
     if Keyword.get(opts, :persist?, true) do
       case Session.load_session(pid, session_id) do
         :ok ->
           :restored
+
+        {:error, {:checkpoint_reconciliation_uncertain, reason}} ->
+          {:uncertain, reason}
 
         {:error, reason} ->
           {:degraded, reason}
@@ -1736,6 +2051,23 @@ defmodule MingaAgent.SessionManager do
 
       :skipped
     end
+  end
+
+  @spec log_restart_restore_uncertain(String.t(), keyword(), term()) :: :ok
+  defp log_restart_restore_uncertain(session_id, opts, reason) do
+    session_store_dir = resolved_session_store_dir(opts)
+
+    Minga.Log.warning(
+      :agent,
+      "[SessionManager] Restarted session #{session_id} from #{inspect(session_store_dir)} restored prior context, but disk durability after checkpoint reconciliation is uncertain: #{inspect(reason)}"
+    )
+
+    :ok
+  end
+
+  @spec restart_restore_uncertain_message(term()) :: String.t()
+  defp restart_restore_uncertain_message(reason) do
+    "Session restarted and restored prior context, but disk durability after checkpoint reconciliation could not be confirmed: #{inspect(reason)}"
   end
 
   @spec log_restart_restore_failure(String.t(), keyword(), term()) :: :ok

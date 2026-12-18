@@ -47,6 +47,24 @@ defmodule MingaEditor.Extension.SidebarTest do
     assert Enum.map(Sidebar.visible(table), & &1.id) == ["bookmarks", "outline"]
   end
 
+  test "rejects a sidebar id that is not valid UTF-8, since frontends refuse a frame carrying one",
+       %{table: table} do
+    assert {:error, {:invalid, :id}} =
+             Sidebar.register(table, {:extension, :alpha}, %{
+               id: <<"outline", 0xFF>>,
+               display_name: "Outline",
+               visible?: true
+             })
+
+    assert Sidebar.visible(table) == []
+
+    assert :ok =
+             Sidebar.register(table, {:extension, :alpha}, %{
+               id: "outline é",
+               display_name: <<"Outline", 0xFF>>
+             })
+  end
+
   test "rejects reserved built-in sidebar ids from extension sources", %{table: table} do
     assert {:error, {:reserved_sidebar_id, "file_tree"}} =
              Sidebar.register(table, {:extension, :alpha}, %{
