@@ -256,9 +256,16 @@ public final class MingaEditorSnapshot: @unchecked Sendable {
     /// `windowID`'s diagnostic overview marks, ascending by line, read in one call.
     public func overviewMarks(windowID: UInt16) -> [MingaOverviewMark] {
         guard let count = gutter(windowID: windowID)?.overviewMarkCount, count > 0 else { return [] }
-        var raw = [CMingaMacosCore.MingaOverviewMark](repeating: .init(), count: count)
-        let written = raw.withUnsafeMutableBufferPointer { minga_editor_snapshot_overview_marks(handle, windowID, $0.baseAddress, count) }
-        return raw.prefix(written).map { MingaOverviewMark(line: $0.line, severity: $0.severity) }
+        // A document's thousands of diagnostics are copied once, from the core's buffer into the marks.
+        return withUnsafeTemporaryAllocation(of: CMingaMacosCore.MingaOverviewMark.self, capacity: count) { raw in
+            let written = minga_editor_snapshot_overview_marks(handle, windowID, raw.baseAddress, count)
+            return Array(unsafeUninitializedCapacity: written) { marks, made in
+                for index in 0..<written {
+                    (marks.baseAddress! + index).initialize(to: MingaOverviewMark(line: raw[index].line, severity: raw[index].severity))
+                }
+                made = written
+            }
+        }
     }
 
     /// `windowID`'s review marks, in the order sent, read in one call.
