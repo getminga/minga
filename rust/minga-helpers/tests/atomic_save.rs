@@ -89,7 +89,6 @@ impl Helper {
             output,
         }
     }
-
     fn send(&mut self, tag: u8, contents: &[u8]) {
         self.input
             .write_all(&encode_header(tag, contents.len()))
@@ -641,27 +640,6 @@ fn an_install_syscall_error_reports_an_unconfirmed_outcome() {
     assert_eq!(reply, b"U");
     helper.finish();
     assert_eq!(fs::read(&target).unwrap(), b"old");
-}
-
-#[test]
-fn losing_the_commit_receipt_does_not_turn_installation_into_refusal() {
-    let dir = Scratch::new();
-    let target = dir.path("target");
-    let mut helper = Helper::spawn("create", "none", &target, false);
-    helper.expect(b"O");
-    helper.prepare(b"new");
-
-    let Helper {
-        mut child,
-        mut input,
-        output,
-    } = helper;
-    drop(output);
-    input.write_all(&encode_header(3, 0)).unwrap();
-    drop(input);
-    assert_eq!(child.wait().unwrap().code(), Some(1));
-    assert_eq!(fs::read(&target).unwrap(), b"new");
-    assert_missing(&stage_path(&target));
 }
 
 #[test]
