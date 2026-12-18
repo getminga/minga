@@ -1344,7 +1344,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.tla_models != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # This is the combined budget for selected models, which run in series.
+    timeout-minutes: 60
     permissions:
       contents: read
       # The reuse check reads the run that recorded a result.
