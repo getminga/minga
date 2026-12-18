@@ -1,4 +1,5 @@
 name: Nightly TLA+ simulation
+# Each model's job also checks its main config and checks/ slices exhaustively. The CI gate skips the slices because checking them for every model takes far longer than the gate may run, so they are checked here, and each violation becomes an issue (docs/agents/protocol-models.md).
 
 on:
   schedule:
@@ -66,13 +67,14 @@ jobs:
     name: Simulate ${{ matrix.model }}
     needs: discover
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The slowest model's exhaustive check takes about 25 minutes on top of the simulation.
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
         model: ${{ fromJson(needs.discover.outputs.models) }}
     outputs:
-      failed: ${{ steps.sim.outputs.failed }}
+      failed: ${{ steps.sim.outputs.failed == 'true' || steps.exhaustive.outputs.failed == 'true' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -112,6 +114,17 @@ jobs:
             echo "failed=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Check the model exhaustively
+        id: exhaustive
+        run: |
+          if scripts/tlc-simulate "${{ matrix.model }}" --exhaustive \
+            --log-dir "$RUNNER_TEMP/tla-sim-logs" \
+            --report "$RUNNER_TEMP/tla-sim-report/${{ matrix.model }}-exhaustive.json"; then
+            echo "failed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Upload simulation artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -123,18 +136,25 @@ jobs:
 
       - name: File GitHub issue on failure
         if: >-
-          steps.sim.outputs.failed == 'true' &&
+          (steps.sim.outputs.failed == 'true' || steps.exhaustive.outputs.failed == 'true') &&
           github.ref == 'refs/heads/main' &&
           (github.event_name == 'schedule' || inputs.open_issues == true)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A step that crashed before writing its report has no file to read.
+          reports=()
+          for report in "$RUNNER_TEMP/tla-sim-report/${{ matrix.model }}.json" "$RUNNER_TEMP/tla-sim-report/${{ matrix.model }}-exhaustive.json"; do
+            if [ -f "$report" ]; then
+              reports+=(--report "$report")
+            fi
+          done
           python3 scripts/tla_simulate_issues.py \
-            --report "$RUNNER_TEMP/tla-sim-report/${{ matrix.model }}.json" \
+            "${reports[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --sha "$GITHUB_SHA" \
             --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
       - name: Fail job when violation occurred
-        if: steps.sim.outputs.failed == 'true'
+        if: steps.sim.outputs.failed == 'true' || steps.exhaustive.outputs.failed == 'true'
         run: exit 1

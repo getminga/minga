@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Run TLC in random simulation mode (-simulate) against specs/ models.
+"""Run TLC in random simulation mode (-simulate) against specs/ models, or exhaustively with --exhaustive.
 
 By default TLC simulation runs unboundedly until a violation or trace limit.
 This runner bounds each protocol by wall-clock seconds, strips temporal
 PROPERTY/PROPERTIES sections (which TLC -simulate rejects), and emits a
 structured JSON report suitable for CI artifact upload and automated issue
 filing.
+
+With --exhaustive it instead runs `scripts/tlc <protocol>`, which checks the
+main config and every checks/ slice exhaustively, and reports each config that
+fails in the same format. The CI gate skips the checks/ slices because checking
+them for every model takes far longer than the gate may run, so the nightly run
+checks them here and files an issue for each violation.
 """
 
 from __future__ import annotations
@@ -53,6 +59,8 @@ CFG_DIRECTIVES = (
     "POSTCONDITION",
 )
 
+TEMPORAL_RE = re.compile(r"^Error:\s+Temporal properties were violated", re.MULTILINE)
+SECTION_RE = re.compile(r"^=== ([a-z0-9-]+): (\S+\.cfg) must pass$", re.MULTILINE)
 SEED_RE = re.compile(r"Running Random Simulation with seed (-?\d+)")
 VIOLATION_RE = re.compile(r"^Error:\s+(Invariant|Action property)\s+([A-Za-z0-9_]+)\s+is violated", re.MULTILINE)
 DEADLOCK_RE = re.compile(r"^Error:\s+Deadlock reached", re.MULTILINE)
@@ -322,6 +330,91 @@ def run_protocol_simulation(
     }
 
 
+def split_config_sections(output: str) -> list[tuple[str, str]]:
+    """Splits `scripts/tlc <protocol>` output into (config name, that config's output) pairs, in order."""
+    matches = list(SECTION_RE.finditer(output))
+    return [
+        (match.group(2), output[match.end() : matches[i + 1].start() if i + 1 < len(matches) else len(output)])
+        for i, match in enumerate(matches)
+    ]
+
+
+def config_result(protocol: str, name: str, section: str) -> tuple[str, float | None]:
+    """Whether scripts/tlc printed PASS or FAIL for this config, with the seconds it took; "fail" when it printed neither."""
+    match = re.search(rf"^(PASS|FAIL) {re.escape(protocol)}/{re.escape(name)} \((\d+) s\)$", section, re.MULTILINE)
+    if not match:
+        return "fail", None
+    return match.group(1).lower(), float(match.group(2))
+
+
+def exhaustive_entries(protocol: str, module: str, output: str, returncode: int) -> list[dict[str, Any]]:
+    """One report entry per config `scripts/tlc <protocol>` checked, plus one for a failure outside every config."""
+    entries: list[dict[str, Any]] = []
+    for name, section in split_config_sections(output):
+        status, seconds = config_result(protocol, name, section)
+        parsed = parse_tlc_output(section)
+        # Simulation strips temporal properties, but an exhaustive check keeps them, and TLC does not name the one it violated.
+        if status == "fail" and parsed["violation"] == "TLCError" and TEMPORAL_RE.search(section):
+            parsed["violation"] = "TemporalProperties"
+        if status == "fail" and not parsed["violation"]:
+            parsed["violation"] = "TLCError"
+            parsed["counterexample"] = extract_counterexample(section)
+        entries.append(
+            {
+                "mode": "exhaustive",
+                "protocol": protocol,
+                "module": module,
+                "config": f"specs/{protocol}/{name}",
+                "status": status,
+                "duration_seconds": seconds,
+                **parsed,
+            }
+        )
+    if returncode != 0 and not any(entry["status"] == "fail" for entry in entries):
+        # A stale PlusCal translation or a missing jar fails before any config runs.
+        entries.append(
+            {
+                "mode": "exhaustive",
+                "protocol": protocol,
+                "module": module,
+                "config": f"specs/{protocol}/{module}.cfg",
+                "status": "fail",
+                "duration_seconds": None,
+                **parse_tlc_output(""),
+                "violation": f"ExitCode{returncode}",
+                "counterexample": extract_counterexample(output),
+            }
+        )
+    return entries
+
+
+def run_protocol_exhaustive(
+    protocol: str,
+    workers: str,
+    log_dir: Path | None = None,
+    specs_dir: Path = SPECS_DIR,
+) -> list[dict[str, Any]]:
+    protocol_dir = specs_dir / protocol
+    if not protocol_dir.is_dir():
+        raise RuntimeError(f"no model at {protocol_dir}")
+    module = resolve_main_module(protocol_dir)
+    env = dict(os.environ, TLC_WORKERS=str(workers))
+    proc = subprocess.run(
+        [str(ROOT / "scripts/tlc"), protocol],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if log_dir is not None:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / f"{protocol}-exhaustive.log").write_text(proc.stdout, encoding="utf-8")
+    return exhaustive_entries(protocol, module, proc.stdout, proc.returncode)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run TLC -simulate across Minga specs/ models.")
     parser.add_argument("protocols", nargs="*", help="Protocol names under specs/ (e.g., modal-fsm agent-turn)")
@@ -333,6 +426,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", default=None, help="Explicit .cfg path (only when running a single protocol)")
     parser.add_argument("--log-dir", default=None, help="Directory to write raw TLC simulation logs")
     parser.add_argument("--report", default=None, help="Write JSON report of all protocol runs to this path")
+    parser.add_argument(
+        "--exhaustive",
+        action="store_true",
+        help="Check the main config and every checks/ slice exhaustively with scripts/tlc instead of simulating",
+    )
     return parser
 
 
@@ -352,32 +450,49 @@ def main(argv: list[str] | None = None) -> int:
         print("No protocols found under specs/", file=sys.stderr)
         return 2
 
+    if args.exhaustive and args.config:
+        parser.error("--config does not apply to --exhaustive, which checks every must-pass config")
+
     jar = ensure_jar()
     log_dir = Path(args.log_dir) if args.log_dir else None
     results: list[dict[str, Any]] = []
     failed = False
 
-    for protocol in protocols:
-        print(f"=== simulate {protocol} (seconds={args.seconds}, depth={args.depth})", flush=True)
-        entry = run_protocol_simulation(
-            protocol=protocol,
-            jar=jar,
-            seconds=args.seconds,
-            depth=args.depth,
-            seed=args.seed,
-            workers=args.workers,
-            explicit_config=args.config,
-            log_dir=log_dir,
-        )
-        results.append(entry)
-        seed_label = entry["seed"] or "unknown"
-        if entry["status"] == "pass":
-            print(f"PASS {protocol} (seed={seed_label}, {entry['duration_seconds']}s)", flush=True)
-        else:
-            failed = True
-            print(f"FAIL {protocol}: {entry['violation']} (seed={seed_label}, {entry['duration_seconds']}s)", flush=True)
-            if entry["counterexample"]:
-                print(entry["counterexample"], flush=True)
+    if args.exhaustive:
+        for protocol in protocols:
+            print(f"=== exhaustive {protocol}", flush=True)
+            for entry in run_protocol_exhaustive(protocol, workers=args.workers, log_dir=log_dir):
+                results.append(entry)
+                label = entry["config"].removeprefix(f"specs/{protocol}/")
+                if entry["status"] == "pass":
+                    print(f"PASS {protocol}/{label} ({entry['duration_seconds']}s)", flush=True)
+                else:
+                    failed = True
+                    print(f"FAIL {protocol}/{label}: {entry['violation']}", flush=True)
+                    if entry["counterexample"]:
+                        print(entry["counterexample"], flush=True)
+    else:
+        for protocol in protocols:
+            print(f"=== simulate {protocol} (seconds={args.seconds}, depth={args.depth})", flush=True)
+            entry = run_protocol_simulation(
+                protocol=protocol,
+                jar=jar,
+                seconds=args.seconds,
+                depth=args.depth,
+                seed=args.seed,
+                workers=args.workers,
+                explicit_config=args.config,
+                log_dir=log_dir,
+            )
+            results.append(entry)
+            seed_label = entry["seed"] or "unknown"
+            if entry["status"] == "pass":
+                print(f"PASS {protocol} (seed={seed_label}, {entry['duration_seconds']}s)", flush=True)
+            else:
+                failed = True
+                print(f"FAIL {protocol}: {entry['violation']} (seed={seed_label}, {entry['duration_seconds']}s)", flush=True)
+                if entry["counterexample"]:
+                    print(entry["counterexample"], flush=True)
 
     if args.report:
         report_path = Path(args.report)
