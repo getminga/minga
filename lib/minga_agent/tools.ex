@@ -1822,8 +1822,9 @@ defmodule MingaAgent.Tools do
         fn args ->
           paths = args["paths"] || []
 
-          with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
-            GitTools.stage(cwd || context.project_root, paths)
+          with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context),
+               {:ok, opts} <- git_mutation_opts(context) do
+            GitTools.stage(cwd || context.project_root, paths, opts)
           end
         end
       end
@@ -1855,13 +1856,25 @@ defmodule MingaAgent.Tools do
       context_requirements: [:tool_context],
       build: fn context ->
         fn args ->
-          with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
-            GitTools.commit(cwd || context.project_root, args["message"])
+          with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context),
+               {:ok, opts} <- git_mutation_opts(context) do
+            GitTools.commit(cwd || context.project_root, args["message"], opts)
           end
         end
       end
     )
   end
+
+  @spec git_mutation_opts(Context.t()) :: {:ok, keyword()} | {:error, :stale_invocation}
+  defp git_mutation_opts(%Context{session_invocation: {session, invocation}}) do
+    case GenServer.call(session, {:git_tool_writer, invocation}) do
+      {:ok, nil} -> {:ok, []}
+      {:ok, register} -> {:ok, [register_group: register]}
+      {:error, :stale_invocation} = error -> error
+    end
+  end
+
+  defp git_mutation_opts(%Context{session_invocation: nil}), do: {:ok, []}
 
   @spec git_file_scope!(Context.t(), String.t() | nil) :: {Context.t(), String.t() | nil}
   defp git_file_scope!(context, nil), do: {context, nil}

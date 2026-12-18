@@ -182,6 +182,11 @@ defmodule Minga.Application do
             {Minga.Services.Supervisor, startup_directory: startup_workspace_directory()},
             MingaAgent.Tools.SandboxPlaceholders,
             MingaAgent.Supervisor,
+            Supervisor.child_spec(
+              {DynamicSupervisor,
+               name: MingaAgent.Subagent.SessionSupervisor, strategy: :one_for_one},
+              id: MingaAgent.Subagent.SessionSupervisor
+            ),
             {DynamicSupervisor,
              name: MingaAgent.Subagent.RunnerSupervisor, strategy: :one_for_one}
           ]

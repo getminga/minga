@@ -7,6 +7,7 @@ defmodule MingaAgent.Subagent.OSWriter do
   alias MingaAgent.Subagent.LaunchCustody
   alias MingaAgent.Tools.SandboxBackend
   alias MingaAgent.Tools.Shell.Operation
+  alias MingaAgent.Tools.Shell.OutputReader
 
   @exit_observation_ms 5_000
 
@@ -19,31 +20,117 @@ defmodule MingaAgent.Subagent.OSWriter do
           status: :running | :gone | :unconfirmed
         }
 
-  @spec git(String.t(), [String.t()], keyword(), pos_integer(), Operation.register_group()) ::
-          {String.t(), non_neg_integer()}
-  def git(executable, args, opts, timeout, register) do
-    deadline = System.monotonic_time(:millisecond) + timeout
-    command = "exec " <> SandboxBackend.shell_join([executable | args])
-    cwd = Keyword.get_lazy(opts, :cd, &File.cwd!/0)
+  @typep git_result :: {String.t(), non_neg_integer()}
+  @git_timeout {"git command timed out", 124}
 
-    case Operation.open([command], cwd, [], [], deadline: deadline, register_group: register) do
+  @spec git(
+          [String.t(), ...],
+          keyword(),
+          integer(),
+          Operation.register_group(),
+          Operation.transport()
+        ) ::
+          git_result()
+  def git(argv, opts, deadline, register, transport) do
+    if remaining(deadline) > 0 do
+      command = "exec " <> SandboxBackend.shell_join(argv)
+      cwd = Keyword.get_lazy(opts, :cd, &File.cwd!/0)
+
+      env =
+        Enum.map(Keyword.get(opts, :env, []), fn {key, value} ->
+          {to_charlist(key), if(value, do: to_charlist(value), else: false)}
+        end)
+
+      run_git(command, cwd, env, deadline, register, transport)
+    else
+      @git_timeout
+    end
+  end
+
+  @spec run_git(
+          String.t(),
+          String.t(),
+          OutputReader.env(),
+          integer(),
+          Operation.register_group(),
+          Operation.transport()
+        ) ::
+          git_result()
+  defp run_git(command, cwd, env, deadline, register, :group) do
+    case Operation.open([command], cwd, env, [], deadline: deadline, register_group: register) do
       {:ok, port} -> collect_git(port, deadline, [])
-      {:error, "timeout"} -> {"git command timed out", 124}
+      {:error, "timeout"} -> @git_timeout
       {:error, message} -> {message, 1}
     end
   end
 
-  @spec collect_git(port(), integer(), [binary()]) :: {String.t(), non_neg_integer()}
-  defp collect_git(port, deadline, chunks) do
-    receive do
-      {^port, {:data, bytes}} -> collect_git(port, deadline, [bytes | chunks])
-      {^port, {:exit_status, status}} -> {IO.iodata_to_binary(Enum.reverse(chunks)), status}
-    after
-      max(deadline - System.monotonic_time(:millisecond), 0) ->
-        Operation.cancel(port)
-        {"git command timed out", 124}
+  defp run_git(command, cwd, env, deadline, register, :bubblewrap) do
+    case OutputReader.open(command, cwd, env, deadline,
+           register_group: register,
+           lifetime_transport: :bubblewrap
+         ) do
+      {:ok, reader} -> collect_sandbox_git(reader, deadline, [])
+      {:error, :timeout} -> @git_timeout
+      {:error, reason} -> {inspect(reason), 1}
     end
   end
+
+  @spec collect_git(port(), integer(), [binary()]) :: git_result()
+  defp collect_git(port, deadline, chunks) do
+    case remaining(deadline) do
+      0 ->
+        cancel_git(port)
+
+      wait ->
+        receive do
+          {^port, {:data, bytes}} -> collect_git(port, deadline, [bytes | chunks])
+          {^port, {:exit_status, status}} -> git_result(chunks, status, deadline)
+        after
+          wait -> cancel_git(port)
+        end
+    end
+  end
+
+  @spec collect_sandbox_git(OutputReader.t(), integer(), [binary()]) :: git_result()
+  defp collect_sandbox_git(reader, deadline, chunks) do
+    case remaining(deadline) do
+      0 ->
+        OutputReader.stop(reader)
+        @git_timeout
+
+      wait ->
+        case OutputReader.next(reader, wait) do
+          {:data, bytes, reader} ->
+            collect_sandbox_git(reader, deadline, [bytes | chunks])
+
+          {:exit_status, status, _reader} ->
+            git_result(chunks, status, deadline)
+
+          {:timeout, reader} ->
+            collect_sandbox_git(reader, deadline, chunks)
+
+          {:error, reason, reader} ->
+            OutputReader.stop(reader)
+            {inspect(reason), 1}
+        end
+    end
+  end
+
+  @spec cancel_git(port()) :: git_result()
+  defp cancel_git(port) do
+    Operation.cancel(port)
+    @git_timeout
+  end
+
+  @spec git_result([binary()], non_neg_integer(), integer()) :: git_result()
+  defp git_result(chunks, status, deadline) do
+    if remaining(deadline) > 0,
+      do: {IO.iodata_to_binary(Enum.reverse(chunks)), status},
+      else: @git_timeout
+  end
+
+  @spec remaining(integer()) :: non_neg_integer()
+  defp remaining(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
 
   @spec observe(port(), target(), pid(), LaunchCustody.launch_key(), reference()) :: observation()
   def observe(port, {_scope, os_id} = target, custodian, key, receipt) do

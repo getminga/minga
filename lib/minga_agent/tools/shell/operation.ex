@@ -31,7 +31,7 @@ defmodule MingaAgent.Tools.Shell.Operation do
   @type transport :: :group | :bubblewrap
   @type namespace_grant :: (pos_integer(), integer() -> :ok | {:error, atom()})
   @type register_group ::
-          (port(), pos_integer(), transport() ->
+          (port(), pos_integer(), transport(), integer() ->
              {:ok, namespace_grant() | nil} | {:error, atom()})
   @type open_result ::
           {:ok, port()} | {:awaiting_namespace, port(), namespace_grant()} | {:error, String.t()}
@@ -44,7 +44,7 @@ defmodule MingaAgent.Tools.Shell.Operation do
   """
 
   @doc "Starts a shell operation with the provided `/bin/sh -c` arguments."
-  @spec open([String.t()], String.t(), [{charlist(), charlist()}], [atom()], keyword()) ::
+  @spec open([String.t()], String.t(), [{charlist(), charlist() | false}], [atom()], keyword()) ::
           open_result()
   def open(args, cwd, env, options \\ [], opts \\ []) do
     path = Path.join(:code.priv_dir(:minga), "minga-hook-runner")
@@ -89,9 +89,14 @@ defmodule MingaAgent.Tools.Shell.Operation do
     receive do
       {^port, {:data, bytes}} when byte_size(prefix) + byte_size(bytes) <= 40 ->
         case :binary.split(prefix <> bytes, "\n") do
-          ["minga-group:" <> group, ""] -> register_group(port, group, register, transport)
-          [partial] -> await_group(port, register, transport, deadline, partial)
-          _invalid -> close_unreleased(port, :invalid_process_group)
+          ["minga-group:" <> group, ""] ->
+            register_group(port, group, register, transport, deadline)
+
+          [partial] ->
+            await_group(port, register, transport, deadline, partial)
+
+          _invalid ->
+            close_unreleased(port, :invalid_process_group)
         end
 
       {^port, _message} ->
@@ -105,11 +110,12 @@ defmodule MingaAgent.Tools.Shell.Operation do
     end
   end
 
-  @spec register_group(port(), binary(), register_group(), transport()) :: open_result()
-  defp register_group(port, group, register, transport) do
+  @spec register_group(port(), binary(), register_group(), transport(), integer()) ::
+          open_result()
+  defp register_group(port, group, register, transport, deadline) do
     case Integer.parse(group) do
       {pgid, ""} when pgid > 1 ->
-        case {transport, register.(port, pgid, transport)} do
+        case {transport, register.(port, pgid, transport, deadline)} do
           {:group, {:ok, nil}} ->
             {:ok, port}
 
@@ -135,13 +141,20 @@ defmodule MingaAgent.Tools.Shell.Operation do
   end
 
   @doc "Releases the next bootstrap gate after the launch owner registers its lifetime receipt."
-  @spec release_gate(port()) :: :ok | {:error, :closed}
-  def release_gate(port) do
+  @spec release_gate(port(), integer()) :: :ok | {:error, :closed | :timeout}
+  def release_gate(port, deadline) do
     release = "minga-release\n"
 
-    if Port.command(port, [@control_input, <<byte_size(release)::32>>, release], [:nosuspend]),
-      do: :ok,
-      else: {:error, :closed}
+    cond do
+      System.monotonic_time(:millisecond) >= deadline ->
+        {:error, :timeout}
+
+      Port.command(port, [@control_input, <<byte_size(release)::32>>, release], [:nosuspend]) ->
+        :ok
+
+      true ->
+        {:error, :closed}
+    end
   rescue
     ArgumentError -> {:error, :closed}
   end

@@ -155,7 +155,7 @@ defmodule Minga.Remote.Bootstrap do
   end
 
   @doc """
-  Stages a new release on a remote host, flips `current`, drains active turns, and restarts the daemon cleanly.
+  Stages a new release, verifies that the old daemon exited, and starts and verifies the replacement.
   """
   @spec upgrade(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def upgrade(target_input, opts \\ []) when is_binary(target_input) and is_list(opts) do
@@ -166,8 +166,9 @@ defmodule Minga.Remote.Bootstrap do
          {:ok, private_ip} <- resolve_upgrade_ip(target, probe, opts),
          {:ok, release} <- ReleaseResolver.resolve(probe, opts),
          {:ok, handshake} <- run_bootstrap(target, probe, release, private_ip, :upgrade, opts),
-         {:ok, drained?} <- drain_before_restart(target, handshake, opts),
+         {:ok, old_pid} <- prove_upgrade_stop(target, handshake, probe.os, opts),
          :ok <- run_ssh_script_ok(target, Script.start_after_upgrade_script(probe.os), opts),
+         :ok <- verify_replacement(handshake, old_pid, opts),
          server_name = target.server_name,
          entry = %{name: server_name, node: handshake.node, cookie: handshake.cookie},
          :ok <- upsert_server_entry(config_path, entry) do
@@ -177,7 +178,7 @@ defmodule Minga.Remote.Bootstrap do
          node: handshake.node,
          version: handshake.version,
          remote_api_version: handshake.remote_api_version,
-         drained?: drained?
+         drained?: is_integer(old_pid)
        }}
     end
   end
@@ -489,9 +490,9 @@ defmodule Minga.Remote.Bootstrap do
   @spec shell_escape(String.t()) :: String.t()
   defp shell_escape(value), do: "'" <> String.replace(value, "'", "'\"'\"'") <> "'"
 
-  @spec drain_before_restart(Target.t(), Script.handshake(), keyword()) ::
-          {:ok, boolean()} | {:error, term()}
-  defp drain_before_restart(target, handshake, opts) do
+  @spec prove_upgrade_stop(Target.t(), Script.handshake(), String.t(), keyword()) ::
+          {:ok, pos_integer() | nil} | {:error, term()}
+  defp prove_upgrade_stop(target, handshake, os, opts) do
     node =
       case target.server_entry do
         %{node: existing_node} -> existing_node
@@ -509,13 +510,13 @@ defmodule Minga.Remote.Bootstrap do
     monitor_fun = Keyword.get(opts, :monitor_fun, &Node.monitor/2)
     receipt = make_ref()
 
-    drain_fun =
-      Keyword.get(opts, :drain_fun, fn node, drain_opts ->
-        default_drain_call(node, Keyword.put(drain_opts, :failure_receipt, {self(), receipt}))
-      end)
+    drain_fun = Keyword.get(opts, :drain_fun, &default_drain_call/2)
 
-    wait_timeout = Keyword.get(opts, :drain_wait_timeout_ms, @default_drain_wait_timeout_ms)
-    now? = Keyword.get(opts, :now?, false)
+    deadline =
+      System.monotonic_time(:millisecond) +
+        Keyword.get(opts, :drain_wait_timeout_ms, @default_drain_wait_timeout_ms)
+
+    drain_opts = [now?: Keyword.get(opts, :now?, false), failure_receipt: {self(), receipt}]
 
     set_cookie_fun.(node, cookie)
 
@@ -523,13 +524,15 @@ defmodule Minga.Remote.Bootstrap do
       true ->
         monitor_fun.(node, true)
 
-        with {:ok, _reply} <- drain_fun.(node, now?: now?),
-             :ok <- await_node_down(node, wait_timeout, receipt, opts) do
-          {:ok, true}
+        try do
+          outcome = drain_fun.(node, drain_opts)
+          confirm_stopped(outcome, target, node, receipt, deadline, os, opts)
+        after
+          monitor_fun.(node, false)
         end
 
-      _not_running ->
-        {:ok, false}
+      _unreachable ->
+        confirm_inactive(target, os, deadline, opts)
     end
   end
 
@@ -543,7 +546,7 @@ defmodule Minga.Remote.Bootstrap do
     end
   rescue
     UndefinedFunctionError ->
-      # An older daemon without RemoteAPI.drain/1 will be stopped by systemd/launchd restart.
+      # An older daemon cannot identify its drain; the SSH service state must prove inactivity.
       {:ok, :legacy_node}
 
     error in ErlangError ->
@@ -555,26 +558,181 @@ defmodule Minga.Remote.Bootstrap do
     :exit, reason -> {:error, reason}
   end
 
-  @spec await_node_down(node(), non_neg_integer(), reference(), keyword()) ::
-          :ok | {:error, term()}
-  defp await_node_down(node, timeout_ms, receipt, opts) do
-    if Keyword.get(opts, :skip_nodedown_wait, false) do
-      :ok
-    else
-      receive do
-        {:nodedown, ^node} ->
-          :ok
-
-        {:nodedown, ^node, _reason} ->
-          :ok
-
-        {:minga_drain_failed, ^receipt, :writer_exit_unconfirmed} ->
-          {:error, {:drain_writer_exit_unconfirmed, node}}
-      after
-        timeout_ms -> {:error, {:drain_timeout, node}}
-      end
+  @spec confirm_stopped(term(), Target.t(), node(), reference(), integer(), String.t(), keyword()) ::
+          {:ok, pos_integer() | nil} | {:error, term()}
+  defp confirm_stopped(
+         {:ok, %{daemon_pid: pid, drain_receipt: receipt}},
+         target,
+         node,
+         receipt,
+         deadline,
+         _os,
+         opts
+       )
+       when is_integer(pid) and pid > 1 do
+    with :ok <- await_node_down(node, receipt, deadline),
+         :ok <- verify_old_pid_exit(target, node, pid, receipt, deadline, opts),
+         :ok <- check_drain_failure(node, receipt) do
+      {:ok, pid}
     end
   end
+
+  defp confirm_stopped({:ok, _legacy}, target, _node, _receipt, deadline, os, opts),
+    do: confirm_inactive(target, os, deadline, opts)
+
+  defp confirm_stopped(
+         {:error, {:erpc, :noconnection}},
+         target,
+         _node,
+         _receipt,
+         deadline,
+         os,
+         opts
+       ),
+       do: confirm_inactive(target, os, deadline, opts)
+
+  defp confirm_stopped({:error, reason}, _target, _node, _receipt, _deadline, _os, _opts),
+    do: {:error, reason}
+
+  @spec await_node_down(node(), reference(), integer()) :: :ok | {:error, term()}
+  defp await_node_down(node, receipt, deadline) do
+    receive do
+      {:nodedown, ^node} ->
+        :ok
+
+      {:nodedown, ^node, _reason} ->
+        :ok
+
+      {:minga_drain_failed, ^receipt, :writer_exit_unconfirmed} ->
+        {:error, {:drain_writer_exit_unconfirmed, node}}
+    after
+      remaining(deadline) -> {:error, {:drain_timeout, node}}
+    end
+  end
+
+  @spec verify_old_pid_exit(Target.t(), node(), pos_integer(), reference(), integer(), keyword()) ::
+          :ok | {:error, term()}
+  defp verify_old_pid_exit(target, node, pid, receipt, deadline, opts) do
+    case ssh_probe(target, Script.daemon_exit_probe(pid), deadline, opts) do
+      {:ok, "gone"} ->
+        :ok
+
+      {:ok, "live"} ->
+        receive do
+          {:minga_drain_failed, ^receipt, :writer_exit_unconfirmed} ->
+            {:error, {:drain_writer_exit_unconfirmed, node}}
+        after
+          min(remaining(deadline), 250) ->
+            if remaining(deadline) == 0,
+              do: {:error, {:daemon_still_running, node}},
+              else: verify_old_pid_exit(target, node, pid, receipt, deadline, opts)
+        end
+
+      _unproven ->
+        {:error, {:daemon_exit_unverified, node}}
+    end
+  end
+
+  @spec check_drain_failure(node(), reference()) ::
+          :ok | {:error, {:drain_writer_exit_unconfirmed, node()}}
+  defp check_drain_failure(node, receipt) do
+    receive do
+      {:minga_drain_failed, ^receipt, :writer_exit_unconfirmed} ->
+        {:error, {:drain_writer_exit_unconfirmed, node}}
+    after
+      0 -> :ok
+    end
+  end
+
+  @spec confirm_inactive(Target.t(), String.t(), integer(), keyword()) ::
+          {:ok, nil} | {:error, term()}
+  defp confirm_inactive(target, os, deadline, opts) do
+    case ssh_probe(target, Script.inactive_service_probe(os), deadline, opts) do
+      {:ok, "inactive"} -> {:ok, nil}
+      _unproven -> {:error, {:daemon_inactivity_unverified, target.server_name}}
+    end
+  end
+
+  @spec ssh_probe(Target.t(), String.t(), integer(), keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  defp ssh_probe(target, script, deadline, opts) do
+    with {:ok, output} <-
+           before_deadline(deadline, fn -> run_ssh_script(target, script, nil, opts) end),
+         do: {:ok, String.trim(output)}
+  end
+
+  @spec verify_replacement(Script.handshake(), pos_integer() | nil, keyword()) ::
+          :ok | {:error, term()}
+  defp verify_replacement(handshake, old_pid, opts) do
+    set_cookie = Keyword.get(opts, :set_cookie_fun, &Node.set_cookie/2)
+    status = Keyword.get(opts, :remote_status_fun, &default_remote_status/1)
+
+    deadline =
+      System.monotonic_time(:millisecond) +
+        Keyword.get(opts, :upgrade_verify_timeout_ms, @default_drain_wait_timeout_ms)
+
+    set_cookie.(handshake.node, handshake.cookie)
+    await_replacement(handshake, old_pid, status, deadline)
+  end
+
+  @spec await_replacement(Script.handshake(), pos_integer() | nil, (node() -> term()), integer()) ::
+          :ok | {:error, term()}
+  defp await_replacement(
+         %{node: node, version: version, remote_api_version: api} = handshake,
+         old_pid,
+         status,
+         deadline
+       ) do
+    case before_deadline(deadline, fn -> status.(node) end) do
+      {:ok, %{version: ^version, remote_api_version: ^api, daemon_pid: pid, draining?: false}}
+      when is_integer(pid) and pid > 1 and pid != old_pid ->
+        :ok
+
+      _not_ready ->
+        if remaining(deadline) > 0 do
+          receive do
+          after
+            min(remaining(deadline), 250) ->
+              await_replacement(handshake, old_pid, status, deadline)
+          end
+        else
+          {:error, {:upgrade_version_unverified, node, version}}
+        end
+    end
+  end
+
+  @spec before_deadline(integer(), (-> result)) :: result | {:error, term()} when result: var
+  defp before_deadline(deadline, fun) do
+    case remaining(deadline) do
+      0 ->
+        {:error, :timeout}
+
+      wait ->
+        task = Task.async(fn -> probe_result(fun) end)
+        finish_probe(Task.yield(task, wait) || Task.shutdown(task, :brutal_kill), deadline)
+    end
+  end
+
+  @spec finish_probe({:ok, result} | {:exit, term()} | nil, integer()) ::
+          result | {:error, term()}
+        when result: var
+  defp finish_probe({:ok, result}, deadline),
+    do: if(remaining(deadline) > 0, do: result, else: {:error, :timeout})
+
+  defp finish_probe({:exit, reason}, _deadline), do: {:error, reason}
+  defp finish_probe(nil, _deadline), do: {:error, :timeout}
+
+  @spec probe_result((-> result)) :: result | {:error, term()} when result: var
+  defp probe_result(fun) do
+    fun.()
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  @spec remaining(integer()) :: non_neg_integer()
+  defp remaining(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
 
   @spec inspect_server_entry(Config.server_entry(), keyword()) :: host_status()
   defp inspect_server_entry(%{name: name, node: node, cookie: cookie}, opts) do

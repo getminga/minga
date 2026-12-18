@@ -100,9 +100,11 @@ defmodule Minga.Git.System do
       {:error, "git worktree remove error: #{Exception.message(e)}"}
   end
 
-  @spec run_worktree_remove(String.t(), [String.t()]) :: :ok | {:error, String.t()}
-  defp run_worktree_remove(git_root, args) do
-    case git_cmd(args, cd: git_root, stderr_to_stdout: true, timeout_ms: 15_000) do
+  @spec run_worktree_remove(String.t(), [String.t()], keyword()) :: :ok | {:error, String.t()}
+  defp run_worktree_remove(git_root, args, opts \\ []) do
+    opts = Keyword.merge(opts, cd: git_root, stderr_to_stdout: true, timeout_ms: 15_000)
+
+    case git_cmd(args, opts) do
       {_output, 0} -> :ok
       {output, _status} -> {:error, "git worktree remove failed: #{String.trim(output)}"}
     end
@@ -141,7 +143,7 @@ defmodule Minga.Git.System do
           Minga.Git.Backend.worktree_removal()
   defp remove_clean_checkout(root, path, "refs/heads/" <> branch) do
     with :ok <- check_checkout_contents(path, branch) do
-      case run_worktree_remove(root, ["worktree", "remove", "--", path]) do
+      case run_worktree_remove(root, ["worktree", "remove", "--", path], env: [{"LC_ALL", "C"}]) do
         :ok ->
           :ok
 
@@ -157,7 +159,7 @@ defmodule Minga.Git.System do
     with {:ok, records} <- read_worktree_records(root),
          {"refs/heads/" <> ^branch, false} <- registered_worktree(records, Path.expand(path)),
          :ok <- check_checkout_contents(path, branch) do
-      error
+      removal_refusal(error)
     else
       {"refs/heads/" <> ^branch, true} -> {:preserved, :locked}
       {:error, _reason} = failure -> failure
@@ -166,6 +168,15 @@ defmodule Minga.Git.System do
       :missing -> error
     end
   end
+
+  @spec removal_refusal({:error, String.t()}) :: Minga.Git.Backend.worktree_removal()
+  defp removal_refusal(
+         {:error,
+          "git worktree remove failed: fatal: working trees containing submodules cannot be moved or removed"}
+       ),
+       do: {:preserved, :submodules}
+
+  defp removal_refusal(error), do: error
 
   @spec check_checkout_contents(String.t(), String.t()) :: Minga.Git.Backend.worktree_removal()
   defp check_checkout_contents(path, branch) do
@@ -185,6 +196,7 @@ defmodule Minga.Git.System do
       classify_worktree_contents(output, "# branch.head " <> branch)
     else
       {:ok, _other_type} -> {:preserved, :not_owned}
+      {:error, :enoent} -> {:preserved, :missing}
       {:error, reason} -> {:error, "git worktree path unavailable: #{:file.format_error(reason)}"}
       {output, _status} -> {:error, "git worktree status failed: #{String.trim(output)}"}
     end

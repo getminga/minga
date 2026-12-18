@@ -12,6 +12,7 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
   alias MingaAgent.Session.{ProviderLifecycle, SubscriberLifecycle}
   alias MingaAgent.SessionStore
   alias MingaAgent.Subagent.{Handle, Launch, LaunchCustody}
+  alias MingaAgent.Tools.Git, as: GitTools
   alias MingaAgent.Tools.SandboxBackend.Bubblewrap
   alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.Shell
@@ -548,6 +549,41 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     refute File.exists?(info.worktree_path)
   end
 
+  test "a missing but still registered checkout does not block drain", %{tmp_dir: dir} do
+    owner = self()
+    repo = init_repo(dir)
+    {_receipt, info} = prepare_real_child(repo, dir)
+    File.rm_rf!(info.worktree_path)
+
+    assert {:ok, %{draining?: true}} =
+             SessionManager.drain(stop_fun: fn -> send(owner, :missing_checkout_drained) end)
+
+    assert_receive :missing_checkout_drained
+    assert git_oid(repo, info.branch) == git_oid(repo, "HEAD")
+  end
+
+  test "a clean checkout with an initialized submodule is preserved without blocking drain", %{
+    tmp_dir: dir
+  } do
+    owner = self()
+    repo = init_repo(dir)
+    library = init_repo(Path.join(dir, "library"))
+    git!(repo, ["-c", "protocol.file.allow=always", "submodule", "add", library, "component"])
+    git!(repo, ["commit", "-qm", "Add submodule"])
+    {_receipt, info} = prepare_real_child(repo, dir)
+
+    git!(info.worktree_path, ["-c", "protocol.file.allow=always", "submodule", "update", "--init"])
+
+    assert git!(info.worktree_path, ["status", "--porcelain", "--ignore-submodules=none"]) == ""
+
+    assert {:ok, %{draining?: true}} =
+             SessionManager.drain(stop_fun: fn -> send(owner, :submodule_checkout_drained) end)
+
+    assert_receive :submodule_checkout_drained
+    assert File.read!(Path.join(info.worktree_path, "component/README.md")) == "hello\n"
+    assert git_oid(repo, info.branch) == git_oid(repo, "HEAD")
+  end
+
   test "a private child neither starts an idle reclaim nor persists an unregister notification",
        %{tmp_dir: dir} do
     launch = Launch.new(self(), "agent-1", 1)
@@ -591,6 +627,7 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     custody = Process.whereis(LaunchCustody)
     tasks = Process.whereis(Minga.Eval.TaskSupervisor)
     sessions = Process.whereis(MingaAgent.Supervisor)
+    hosted = Process.whereis(MingaAgent.Subagent.SessionSupervisor)
     runners = Process.whereis(MingaAgent.Subagent.RunnerSupervisor)
     project = Process.whereis(Minga.Project)
     launch = Launch.new(owner, "agent-1", 1)
@@ -610,6 +647,7 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     assert Process.whereis(LaunchCustody) == custody
     assert Process.whereis(Minga.Eval.TaskSupervisor) == tasks
     assert Process.whereis(MingaAgent.Supervisor) == sessions
+    assert Process.whereis(MingaAgent.Subagent.SessionSupervisor) == hosted
     assert Process.whereis(MingaAgent.Subagent.RunnerSupervisor) == runners
     assert Process.alive?(worker)
     assert {:error, :broker_exited} = Task.await(prepare, wait_timeout())
@@ -634,7 +672,7 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
 
     broker =
       start_supervised!(
-        {SessionManager, name: :private_creation_broker, session_supervisor: proxy},
+        {SessionManager, name: :private_creation_broker, hosted_session_supervisor: proxy},
         restart: :temporary
       )
 
@@ -660,7 +698,7 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
 
       replacement =
         start_supervised!(
-          {SessionManager, name: :replacement_creation_broker, session_supervisor: proxy},
+          {SessionManager, name: :replacement_creation_broker, hosted_session_supervisor: proxy},
           id: :replacement_creation_broker,
           restart: :temporary
         )
@@ -675,7 +713,7 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     refute File.exists?(path)
   end
 
-  test "a broker still serves reads and expires the launch while Session start is held", %{
+  test "held hosted startup does not block ordinary starts, reads, expiry, or drain", %{
     tmp_dir: dir
   } do
     owner = self()
@@ -684,7 +722,7 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
 
     broker =
       start_supervised!(
-        {SessionManager, name: :expiry_creation_broker, session_supervisor: proxy}
+        {SessionManager, name: :expiry_creation_broker, hosted_session_supervisor: proxy}
       )
 
     launch = Launch.new(self(), "agent-1", 1)
@@ -701,6 +739,8 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     child_ref = Process.monitor(child)
 
     try do
+      assert {:ok, ordinary_id, ordinary} = SessionManager.start_session(broker, child_opts(dir))
+      assert {:ok, ^ordinary} = SessionManager.get_session(broker, ordinary_id)
       assert [] = SessionManager.list_background_subagents(broker, nil)
       assert {:error, :child_not_active} = Session.send_prompt(child, "too early")
 
@@ -716,20 +756,31 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
       send(broker, {:runner_prepare_expired, launch.ref, token})
       assert {:error, :retired_child} = Task.await(prepare, wait_timeout())
       assert {:error, :child_not_active} = Session.send_prompt(child, "too late")
+
+      assert {:ok, %{draining?: true}} =
+               SessionManager.drain(broker, stop_fun: fn -> send(owner, :held_start_drained) end)
+
+      assert SessionManager.draining?(broker)
+      refute_received :held_start_drained
     after
       send(proxy, :return_child)
     end
 
     assert_receive {:DOWN, ^child_ref, :process, ^child, _}
     assert_receive {:discarded_checkout, ^path, ^branch}
+    assert_receive :held_start_drained
   end
 
-  test "drain waits for the actual writer group after its BEAM task is killed", %{tmp_dir: dir} do
+  test "after a writer settles, retry can change another pending Session's drain mode", %{
+    tmp_dir: dir
+  } do
     owner = self()
     repo = init_repo(dir)
     {_receipt, info} = published_real_child(repo, dir)
     child_ref = Process.monitor(info.pid)
     register = shell_writer(info.pid)
+    manager = Process.whereis(SessionManager)
+    assert {:ok, other_id, other} = SessionManager.start_session(child_opts(dir))
 
     worker =
       Task.Supervisor.async_nolink(Minga.Eval.TaskSupervisor, fn ->
@@ -752,6 +803,12 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     assert_receive {:writer_ready, helper_pid}
     # Hold this test's exact helper so logical cancellation and the real group exit
     # are separate observations even on a heavily loaded runner.
+    :ok = :sys.suspend(other)
+
+    on_exit(fn ->
+      if Process.alive?(other), do: :sys.resume(other)
+    end)
+
     signal_helper!("STOP", helper_pid)
 
     try do
@@ -776,11 +833,14 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     end
 
     HandledObserver.await(SessionManager, fn state ->
-      if MapSet.size(state.drain.pending) == 0, do: :old_group_settled
+      if state.drain.pending == MapSet.new([other_id]), do: :old_group_settled
     end)
 
     refute_received :shell_writer_drained
-    assert {:ok, %{draining?: true}} = SessionManager.drain()
+    assert {:ok, %{draining?: true, mode: :now}} = SessionManager.drain(now?: true)
+    assert {:messages, messages} = Process.info(other, :messages)
+    assert {:session_drain, :now, manager} in messages
+    :ok = :sys.resume(other)
     assert_receive :shell_writer_drained
     assert File.dir?(info.worktree_path)
   end
@@ -801,9 +861,9 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
       Task.async(fn ->
         Operation.open(["printf started > marker"], info.worktree_path, [], [],
           deadline: System.monotonic_time(:millisecond) + wait_timeout(),
-          register_group: fn port, pgid, transport ->
+          register_group: fn port, pgid, transport, deadline ->
             send(owner, {:writer_held, self()})
-            receive do: (:release -> register.(port, pgid, transport))
+            receive do: (:release -> register.(port, pgid, transport, deadline))
           end
         )
       end)
@@ -817,6 +877,24 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     send(worker, :release)
     assert {:error, "retired_child"} = Task.await(writer)
     refute File.exists?(Path.join(info.worktree_path, "marker"))
+  end
+
+  test "a bootstrap receipt that reaches custody after its deadline cannot release a writer", %{
+    tmp_dir: dir
+  } do
+    {_receipt, info} = published_real_child(init_repo(dir), dir)
+    register = shell_writer(info.pid)
+    deadline = System.monotonic_time(:millisecond) + wait_timeout()
+
+    assert {:error, "timeout"} =
+             Operation.open(["printf started > expired_marker"], info.worktree_path, [], [],
+               deadline: deadline,
+               register_group: fn port, pgid, transport, _deadline ->
+                 register.(port, pgid, transport, System.monotonic_time(:millisecond) - 1)
+               end
+             )
+
+    refute File.exists?(Path.join(info.worktree_path, "expired_marker"))
   end
 
   @tag :sandbox_os
@@ -898,6 +976,16 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     child_ref = Process.monitor(child)
     register = shell_writer(child)
     marker = Path.join(info.worktree_path, "ran")
+    Minga.Test.RealGit.use!()
+    File.write!(Path.join(info.worktree_path, "stage_me"), "staged under Bubblewrap")
+
+    assert {:ok, "Staged 1 file(s): stage_me"} =
+             GitTools.stage(info.worktree_path, ["stage_me"],
+               sandbox_backend: Bubblewrap,
+               register_group: register
+             )
+
+    assert git!(info.worktree_path, ["diff", "--cached", "--name-only"]) == "stage_me\n"
 
     assert {:ok, "stdin-eof"} =
              bubblewrap_shell(
@@ -910,8 +998,9 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
       Task.async(fn ->
         bubblewrap_shell(info.worktree_path, "printf executed > ran", fn port,
                                                                          pgid,
-                                                                         :bubblewrap ->
-          with {:ok, grant} <- register.(port, pgid, :bubblewrap) do
+                                                                         :bubblewrap,
+                                                                         outer_deadline ->
+          with {:ok, grant} <- register.(port, pgid, :bubblewrap, outer_deadline) do
             {:ok,
              fn pid, deadline ->
                send(owner, {:sandbox_before_grant, pid})
@@ -1082,8 +1171,10 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
   end
 
   test "custody binding is one-shot for the live owner" do
-    assert {:ok, _table, _token} = LaunchCustody.bind(:binding_test_group)
-    assert {:error, :already_bound} = LaunchCustody.bind(:binding_test_group)
+    assert {:ok, _table, _token} = LaunchCustody.bind(:binding_test_group, :binding_test_hosted)
+
+    assert {:error, :already_bound} =
+             LaunchCustody.bind(:binding_test_group, :binding_test_hosted)
   end
 
   test "broker drain waits for a private checkout still being provisioned", %{tmp_dir: dir} do

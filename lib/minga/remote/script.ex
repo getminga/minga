@@ -453,13 +453,13 @@ defmodule Minga.Remote.Script do
     """
   end
 
-  @doc "Returns the POSIX `sh` command to start/restart the newly flipped release after an upgrade drain."
+  @doc "Returns the non-destructive service start command for an upgrade."
   @spec start_after_upgrade_script(String.t()) :: String.t()
   def start_after_upgrade_script("linux") do
     """
     set -eu
     systemctl --user daemon-reload
-    systemctl --user restart minga-headless.service
+    systemctl --user start minga-headless.service
     """
   end
 
@@ -468,12 +468,58 @@ defmodule Minga.Remote.Script do
     set -eu
     uid=$(id -u)
     plist="$HOME/Library/LaunchAgents/com.minga.headless.plist"
-    if launchctl print "gui/$uid/com.minga.headless" >/dev/null 2>&1; then
-      launchctl kickstart -k "gui/$uid/com.minga.headless"
-    else
+    service="gui/$uid/com.minga.headless"
+    if ! launchctl print "$service" >/dev/null 2>&1; then
       launchctl bootstrap "gui/$uid" "$plist"
-      launchctl enable "gui/$uid/com.minga.headless" >/dev/null 2>&1 || true
-      launchctl kickstart -k "gui/$uid/com.minga.headless"
+      launchctl enable "$service" >/dev/null 2>&1 || true
+    fi
+    launchctl kickstart "$service" || launchctl print "$service" >/dev/null
+    """
+  end
+
+  @doc "Reports only verified absence of the daemon PID on the SSH host."
+  @spec daemon_exit_probe(pos_integer()) :: String.t()
+  def daemon_exit_probe(pid) when is_integer(pid) and pid > 1 do
+    """
+    pid=#{pid}
+    if result=$(LC_ALL=C /bin/kill -0 -- "$pid" 2>&1); then
+      printf 'live\\n'
+    else
+      case "$result" in
+        "kill: sending signal to $pid failed: No such process"|"kill: $pid: No such process"|"kill: ($pid): No such process"|"/bin/kill: ($pid): No such process")
+          printf 'gone\\n' ;;
+        *)
+          printf 'unknown\\n' ;;
+      esac
+    fi
+    """
+  end
+
+  @doc "Reports whether the service manager positively identifies an inactive service."
+  @spec inactive_service_probe(String.t()) :: String.t()
+  def inactive_service_probe("linux") do
+    """
+    set -eu
+    state=$(systemctl --user show --property=ActiveState --value minga-headless.service)
+    if [ "$state" = inactive ]; then printf 'inactive\\n'; else printf 'unknown\\n'; fi
+    """
+  end
+
+  def inactive_service_probe("macos") do
+    """
+    set -eu
+    uid=$(id -u)
+    if report=$(LC_ALL=C launchctl print "gui/$uid/com.minga.headless" 2>&1); then
+      if printf '%s\\n' "$report" | grep -Eq '^\tstate = (not running|waiting)$' &&
+         ! printf '%s\\n' "$report" | grep -Eq '^\tpid = '; then
+        printf 'inactive\\n'
+      else
+        printf 'unknown\\n'
+      fi
+    elif [ "$report" = "Could not find service \\"com.minga.headless\\" in domain for user gui: $uid" ]; then
+      printf 'inactive\\n'
+    else
+      printf 'unknown\\n'
     fi
     """
   end

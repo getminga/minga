@@ -36,7 +36,7 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
           | {:exit_status, non_neg_integer(), t()}
           | {:timeout, t()}
           | {:error, term(), t()}
-  @type env :: [{charlist(), charlist()}]
+  @type env :: [{charlist(), charlist() | false}]
   @typep bootstrap_phase ::
            :producer
            | {:bubblewrap, Operation.namespace_grant()}

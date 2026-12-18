@@ -3878,6 +3878,27 @@ defmodule MingaAgent.Session do
     start_tool_invocation(state, invocation, worker)
   end
 
+  defp session_call({:git_tool_writer, %Invocation{name: name} = invocation}, {worker, _}, state)
+       when name in ["git_stage", "git_commit"] do
+    with :ok <- live_admitted_invocation(state, invocation, worker),
+         {:ok, declaration} <- invocation_declaration(state, invocation, :admitted),
+         {:ok, %ToolSpec{source: :builtin}, _registration, ^declaration} <-
+           resolve_invocation(state, declaration, name) do
+      writer =
+        if state.runner_child_admission do
+          LaunchCustody.git_tool_writer(
+            state.runner_child_admission,
+            state.runner_custody_writer,
+            worker
+          )
+        end
+
+      {:reply, {:ok, writer}, state}
+    else
+      _stale -> {:reply, {:error, :stale_invocation}, state}
+    end
+  end
+
   defp session_call(:tool_worktree, _from, state), do: {:reply, state.tool_worktree, state}
 
   defp session_call(

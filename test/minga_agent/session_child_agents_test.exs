@@ -3,8 +3,10 @@ defmodule MingaAgent.SessionChildAgentsTest do
   use ExUnit.Case, async: false
 
   alias Minga.Config.Options
+  alias Minga.Test.AgentSessionStart
   alias Minga.Test.HandledObserver
   alias Minga.Test.ReceiveTrace
+  alias Minga.Test.ScopedInputHelpers
   alias MingaAgent.ArtifactSupervisor
   alias MingaAgent.Credentials
   alias MingaAgent.Event
@@ -21,6 +23,8 @@ defmodule MingaAgent.SessionChildAgentsTest do
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.Tools
+  alias MingaEditor.Agent.SlashCommand
+  alias MingaEditor.State.{AgentConnection, Conversations}
   alias ReqLLM.StreamChunk
   alias ReqLLM.StreamResponse.MetadataHandle
 
@@ -43,7 +47,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
     start_supervised!({ToolRegistry, name: tools})
 
     for spec <- Tools.specs(),
-        spec.name in ~w(task task_wait task_inspect task_message task_stop read_file) do
+        spec.name in ~w(task task_wait task_inspect task_message task_stop read_file git_stage git_commit) do
       assert :ok = ToolRegistry.register(tools, spec)
     end
 
@@ -98,6 +102,12 @@ defmodule MingaAgent.SessionChildAgentsTest do
         id: :sessions
       )
 
+    hosted =
+      start_supervised!(
+        {DynamicSupervisor, name: :"child_agent_hosted_#{suffix}", strategy: :one_for_one},
+        id: :hosted
+      )
+
     runners =
       start_supervised!(
         {DynamicSupervisor, name: :"child_agent_runners_#{suffix}", strategy: :one_for_one},
@@ -119,6 +129,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
         {SessionManager,
          name: :"child_agent_manager_#{suffix}",
          session_supervisor: sessions,
+         hosted_session_supervisor: hosted,
          background_provider_opts:
            Keyword.merge(provider_opts, llm_client: child_client, project_root: root)}
       )
@@ -353,7 +364,72 @@ defmodule MingaAgent.SessionChildAgentsTest do
              Session.child(parent, "agent-1")
   end
 
-  test "/new retires running children and their waiters even when the next child reuses the id and run sequence",
+  test "/clear opens a separate conversation while the old child reports only to its own parent",
+       ctx do
+    parent = start_parent(ctx, spawn_call([{"keep working", nil}]))
+    parent_id = Session.session_id(parent)
+    assert :ok = Session.send_prompt(parent, "old conversation")
+    %{"keep working" => turn} = await_children(["keep working"])
+    assert_receive {:parent_request, _after_spawn}
+    await_idle(parent)
+    %Record{id: id, session_id: child_id} = await_started_child(parent, "agent-1")
+    assert {:ok, child} = SessionManager.get_session(ctx.manager, child_id)
+
+    owner = self()
+
+    fresh_client = fn model, messages, _opts ->
+      send(owner, {:fresh_request, messages})
+      stream(model, [StreamChunk.text("unexpected turn in the fresh conversation")], :stop)
+    end
+
+    assert {:ok, @model} = Options.set(ctx.options, :agent_model, @model)
+
+    connection =
+      AgentConnection.new(Native, Keyword.put(ctx.provider_opts, :llm_client, fresh_client))
+
+    state =
+      []
+      |> ScopedInputHelpers.base_state()
+      |> ScopedInputHelpers.mount_conversation(parent, parent_id)
+      |> put_in([Access.key!(:interaction), Access.key!(:options_server)], ctx.options)
+      |> Map.put(:agent_connection, %{connection | session_manager: ctx.manager})
+
+    assert Conversations.session(state) == parent
+
+    assert {:ok, opened} = SlashCommand.execute(state, "/clear")
+    opened = AgentSessionStart.settle(opened, wait_timeout())
+    fresh = Conversations.session(opened)
+    assert is_pid(fresh) and fresh != parent
+    assert is_pid(Session.get_provider(fresh))
+    fresh_id = Session.session_id(fresh)
+    assert Conversations.focused_id(opened) == fresh_id
+    refute fresh_id == parent_id
+    assert Session.session_id(parent) == parent_id
+    assert {:ok, ^child} = SessionManager.get_session(ctx.manager, child_id)
+    assert {:ok, %Record{status: :running}} = Session.child(parent, id)
+    fresh_transcript = Session.messages(fresh)
+
+    send(turn, {:answer, "only for the old conversation"})
+
+    assert_receive {:agent_event, ^parent,
+                    {:child_agent_settled, ^child_id, :completed, "only for the old conversation"}}
+
+    assert_receive {:parent_request, messages}
+    assert [notice] = Enum.filter(messages, &JobNotice.notice?/1)
+    assert notice_text(notice) =~ "only for the old conversation"
+    await_idle(parent)
+
+    assert {:ok, %Record{status: {:ended, :completed}, output: "only for the old conversation"}} =
+             Session.child(parent, id)
+
+    assert Session.status(fresh) == :idle
+    assert Session.children(fresh) == []
+    assert Session.messages(fresh) == fresh_transcript
+    refute_received {:agent_event, ^fresh, {:child_agent_settled, _, _, _}}
+    refute_received {:fresh_request, _messages}
+  end
+
+  test "new_session retires running children and their waiters even when the next child reuses the id and run sequence",
        ctx do
     Minga.Events.subscribe(:agent_session_stopped)
     parent = start_parent(ctx, spawn_call([{"old work", nil}]))
@@ -495,7 +571,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
     refute_received {:child_request, _worker, _prompt}
   end
 
-  test "/new makes the late provider response to an old child notice inert", ctx do
+  test "new_session makes the late provider response to an old child notice inert", ctx do
     parent = start_parent(ctx, spawn_call([{"wake the parent", nil}]), hold_notices?: true)
     assert :ok = Session.send_prompt(parent, "delegate")
     %{"wake the parent" => turn} = await_children(["wake the parent"])
@@ -542,13 +618,20 @@ defmodule MingaAgent.SessionChildAgentsTest do
 
     processes = Enum.map([finished, working], &monitor_child(ctx.manager, &1))
     old_run_key = child_run_key(parent, working.runner)
+    waiter = :gen_server.send_request(parent, {:await_children, [working.id], 60_000})
+    await_waiter(parent)
 
-    # The target is still open. A rejected load must not retire the source's children.
+    # The target is still open. A rejected load must not retire the source's children or wait.
     assert {:error, :session_id_in_use} = Session.load_session(parent, saved_id)
     assert [^finished, ^working] = Session.children(parent)
+    assert :timeout = :gen_server.wait_response(waiter, 0)
     assert :ok = SessionManager.stop_session(ctx.manager, saved_id)
 
     assert :ok = Session.load_session(parent, saved_id)
+
+    assert {:reply, {:error, :conversation_replaced}} =
+             :gen_server.wait_response(waiter, wait_timeout())
+
     assert {:user, "saved conversation"} in Session.messages(parent)
     refute {:user, "old conversation"} in Session.messages(parent)
     assert [] = Session.children(parent)
@@ -563,6 +646,94 @@ defmodule MingaAgent.SessionChildAgentsTest do
     refute_received {:parent_request, _messages}
   end
 
+  test "approved child Git mutations hold custody through actual tool dispatch", ctx do
+    Minga.Test.RealGit.use!()
+    Minga.Test.SandboxEnabled.use!()
+    git!(ctx.root, ["init", "-q", "--template="])
+    git!(ctx.root, ["config", "core.hooksPath", ".git/hooks"])
+    git!(ctx.root, ["config", "user.email", "tool-test@example.invalid"])
+    git!(ctx.root, ["config", "user.name", "Tool Test"])
+    git!(ctx.root, ["config", "commit.gpgsign", "false"])
+    git!(ctx.root, ["commit", "-qm", "Initial", "--allow-empty"])
+    base = git!(ctx.root, ["rev-parse", "HEAD"])
+    File.write!(Path.join(ctx.root, "change"), "staged by the agent")
+    gate = Path.join(ctx.root, "commit_wait")
+    assert {"", 0} = System.cmd("mkfifo", [gate])
+    hook = Path.join(ctx.root, ".git/hooks/pre-commit")
+    File.mkdir_p!(Path.dirname(hook))
+    File.write!(hook, "#!/bin/sh\nIFS= read -r token < commit_wait\n")
+    File.chmod!(hook, 0o700)
+
+    %{session_id: child_id, pid: child} = published_native_child(ctx, "stage and commit")
+    assert Session.source_project_root(child) == ctx.root
+    assert :ok = Session.send_prompt(child, "stage and commit")
+    assert_receive {:child_request, tool_turn, "stage and commit"}
+
+    send(tool_turn, {:git_tool, "git_stage", %{"paths" => ["change"]}})
+    assert_receive {:child_request, commit_turn, _}
+
+    assert Enum.find_value(Session.messages(child), fn
+             {:tool_call, %{name: "git_stage", result: result}} -> result
+             _message -> nil
+           end) == "Staged 1 file(s): change"
+
+    assert git!(ctx.root, ["diff", "--cached", "--name-only"]) == "change\n"
+
+    send(commit_turn, {:git_tool, "git_commit", %{"message" => "Authorized child commit"}})
+
+    assert observer =
+             HandledObserver.await(LaunchCustody, fn state ->
+               state.launches
+               |> Map.values()
+               |> Enum.find_value(fn
+                 %{child: {^child, _}, os_writers: writers} ->
+                   Enum.find_value(writers, fn
+                     {_receipt, %{source: {:git_tool, _, _}, group: %{observer: observer}}} ->
+                       observer
+
+                     _unrelated ->
+                       nil
+                   end)
+
+                 _other ->
+                   nil
+               end)
+             end)
+
+    assert :erlang.suspend_process(observer)
+    ordinary_stop = Process.monitor(child)
+
+    try do
+      assert :ok = SessionManager.stop_session(ctx.manager, child_id)
+      assert_receive {:DOWN, ^ordinary_stop, :process, ^child, _reason}
+      owner = self()
+
+      assert {:ok, %{draining?: true}} =
+               SessionManager.drain(ctx.manager,
+                 stop_fun: fn -> send(owner, :git_cleanup_settled) end
+               )
+
+      refute_received :git_cleanup_settled
+      assert git!(ctx.root, ["rev-parse", "HEAD"]) == base
+    after
+      :erlang.resume_process(observer)
+    end
+
+    assert_receive :git_cleanup_settled
+    assert git!(ctx.root, ["diff", "--cached", "--name-only"]) == "change\n"
+  end
+
+  defp git!(dir, args) do
+    assert {output, 0} =
+             System.cmd("git", ["-c", "commit.gpgsign=false" | args],
+               cd: dir,
+               stderr_to_stdout: true,
+               env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_SYSTEM", "/dev/null"}]
+             )
+
+    output
+  end
+
   test "saved load installs the effect authority of the staged Native child provider", ctx do
     saved = start_parent(ctx, nil, persist?: true)
     saved_id = Session.session_id(saved)
@@ -571,36 +742,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
     await_idle(saved)
     assert :ok = SessionManager.stop_session(ctx.manager, saved_id)
 
-    assert {:ok, receipt, info} =
-             RemoteAPI.prepare_remote_subagent(Launch.new(self(), "agent-1", 1),
-               session_manager: ctx.manager,
-               task: "restore saved model",
-               worktree?: false,
-               session_opts: [
-                 provider: Native,
-                 model_name: @model,
-                 session_store_dir: ctx.store_dir,
-                 artifact_runtime: ctx.artifact_runtime
-               ]
-             )
-
-    child = info.pid
-
-    handle =
-      Handle.new(
-        session_id: info.session_id,
-        pid: child,
-        parent_pid: self(),
-        task: "restore saved model",
-        child_id: "agent-1"
-      )
-
-    tag = make_ref()
-    assert :ok = SessionManager.ready_runner_child(receipt, handle, tag)
-    assert_receive {:runner_child_ready, ^receipt, ^tag, {:ok, authority}}
-    assert :ok = SessionManager.finalize_runner_child(receipt, handle, authority, tag)
-    assert_receive {:runner_child_finalized, ^receipt, ^authority, ^tag, :ok}
-    assert :ok = SessionManager.acknowledge_runner_child(receipt, authority, tag)
+    %{pid: child} = published_native_child(ctx, "restore saved model")
 
     # Enter the detached lifecycle without scheduling a retry that could race the staged start.
     previous = Session.get_provider(child)
@@ -645,6 +787,39 @@ defmodule MingaAgent.SessionChildAgentsTest do
     end
   end
 
+  defp published_native_child(ctx, task) do
+    assert {:ok, receipt, info} =
+             RemoteAPI.prepare_remote_subagent(Launch.new(self(), "agent-1", 1),
+               session_manager: ctx.manager,
+               task: task,
+               worktree?: false,
+               session_opts: [
+                 provider: Native,
+                 model_name: @model,
+                 session_store_dir: ctx.store_dir,
+                 options_server: ctx.options,
+                 artifact_runtime: ctx.artifact_runtime
+               ]
+             )
+
+    handle =
+      Handle.new(
+        session_id: info.session_id,
+        pid: info.pid,
+        parent_pid: self(),
+        task: task,
+        child_id: "agent-1"
+      )
+
+    tag = make_ref()
+    assert :ok = SessionManager.ready_runner_child(receipt, handle, tag)
+    assert_receive {:runner_child_ready, ^receipt, ^tag, {:ok, authority}}
+    assert :ok = SessionManager.finalize_runner_child(receipt, handle, authority, tag)
+    assert_receive {:runner_child_finalized, ^receipt, ^authority, ^tag, :ok}
+    assert :ok = SessionManager.acknowledge_runner_child(receipt, authority, tag)
+    info
+  end
+
   test "MCP Clear keeps children on a failed write and retires them once history clears", ctx do
     fail_write = :atomics.new(1, [])
 
@@ -669,6 +844,8 @@ defmodule MingaAgent.SessionChildAgentsTest do
     await_idle(parent)
     child = await_started_child(parent, "agent-1")
     processes = monitor_child(ctx.manager, child)
+    waiter = :gen_server.send_request(parent, {:await_children, [child.id], 60_000})
+    await_waiter(parent)
 
     :atomics.put(fail_write, 1, 1)
     request = Session.request_clear_mcp_session(parent, id)
@@ -678,10 +855,14 @@ defmodule MingaAgent.SessionChildAgentsTest do
 
     assert [^child] = Session.children(parent)
     assert {:user, "keep until clear commits"} in Session.messages(parent)
+    assert :timeout = :gen_server.wait_response(waiter, 0)
 
     :atomics.put(fail_write, 1, 0)
     request = Session.request_clear_mcp_session(parent, id)
     assert {:reply, :ok} = :gen_server.wait_response(request, wait_timeout())
+
+    assert {:reply, {:error, :conversation_replaced}} =
+             :gen_server.wait_response(waiter, wait_timeout())
 
     assert Session.session_id(parent) == id
     assert [] = Session.children(parent)
@@ -689,7 +870,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
     assert_child_stopped(processes)
   end
 
-  test "an admitted task tool queued behind /new cannot launch in the replacement", ctx do
+  test "an admitted task tool queued behind new_session cannot launch in the replacement", ctx do
     hold_task_tool(ctx.tools)
     parent = start_parent(ctx, spawn_call([{"held work", nil}]))
     assert :ok = Session.send_prompt(parent, "delegate old work")
@@ -717,7 +898,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
     refute_received {:child_request, _, _}
   end
 
-  test "/new rejects a runner that has not yet obtained its starting context, even after id reuse",
+  test "new_session rejects a runner that has not yet obtained its starting context, even after id reuse",
        ctx do
     Minga.Events.subscribe(:background_subagent_started)
     parent = start_parent(ctx, nil)
@@ -1160,7 +1341,11 @@ defmodule MingaAgent.SessionChildAgentsTest do
     send(owner, {:child_request, self(), prompt})
 
     receive do
-      {:answer, answer} -> stream(model, [StreamChunk.text(answer)], :stop)
+      {:answer, answer} ->
+        stream(model, [StreamChunk.text(answer)], :stop)
+
+      {:git_tool, name, args} ->
+        stream(model, [StreamChunk.tool_call(name, args, %{id: name})], :tool_use)
     after
       wait_timeout() -> raise "test did not release child transport"
     end

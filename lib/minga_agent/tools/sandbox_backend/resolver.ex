@@ -100,6 +100,14 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
     end
   end
 
+  @doc "Confines an argument vector for a custody-tracked command without opening user stdin."
+  @spec wrap_tracked_argv(SandboxPolicy.t(), [String.t(), ...], [option()]) :: launcher()
+  def wrap_tracked_argv(%SandboxPolicy{} = policy, [_ | _] = argv, opts) do
+    if enabled?(opts),
+      do: confine_argv(policy, argv, opts, {:tracked, false}),
+      else: {:ok, {argv, :group}}
+  end
+
   @spec confine_argv(SandboxPolicy.t(), [String.t(), ...], [option()], shell_tracking()) ::
           launcher()
   defp confine_argv(policy, argv, opts, tracking) do

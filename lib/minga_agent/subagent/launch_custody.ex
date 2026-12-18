@@ -18,19 +18,23 @@ defmodule MingaAgent.Subagent.LaunchCustody do
   @type admission :: {:ets.tid(), pid(), reference()}
   @typep broker :: %{
            group: GenServer.server(),
+           hosted: GenServer.server(),
            monitor: reference(),
            token: reference(),
            draining?: boolean()
          }
   @typep effect :: :prepare | :start | :stop | :discard
+  @typep writer_source :: :git | {:shell, reference()} | {:git_tool, reference(), pid()}
   @typep os_writer :: %{
            port: port(),
            caller: pid(),
+           source: writer_source(),
            group: OSWriter.observation(),
            namespace: OSWriter.observation() | :awaiting | nil
          }
   @typep launch :: %{
            group: GenServer.server(),
+           hosted: GenServer.server(),
            task_supervisor: GenServer.server(),
            checkout: checkout() | nil,
            child: {pid(), reference()} | nil,
@@ -58,15 +62,15 @@ defmodule MingaAgent.Subagent.LaunchCustody do
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
-  @spec bind(GenServer.server()) ::
+  @spec bind(GenServer.server(), GenServer.server()) ::
           {:ok, :ets.tid(), reference()} | {:error, :already_bound | :invalid_binding}
-  def bind(group) do
+  def bind(group, hosted) do
     request = make_ref()
     GenServer.cast(__MODULE__, {:request_binding, self(), request})
 
     receive do
       {:launch_custody_binding, ^request, proof} ->
-        GenServer.call(__MODULE__, {:bind, request, proof, group})
+        GenServer.call(__MODULE__, {:bind, request, proof, group, hosted})
     after
       5_000 -> exit(:launch_custody_binding_timeout)
     end
@@ -121,19 +125,24 @@ defmodule MingaAgent.Subagent.LaunchCustody do
 
   @spec shell_writer(admission(), reference()) :: Operation.register_group()
   def shell_writer({_table, broker, ref}, writer_key),
-    do: &register_group({broker, ref}, {:shell, writer_key}, &1, &2, &3)
+    do: &register_group({broker, ref}, {:shell, writer_key}, &1, &2, &3, &4)
+
+  @spec git_tool_writer(admission(), reference(), pid()) :: Operation.register_group()
+  def git_tool_writer({_table, broker, ref}, writer_key, worker),
+    do: &register_group({broker, ref}, {:git_tool, writer_key, worker}, &1, &2, &3, &4)
 
   @spec register_group(
           launch_key(),
-          :git | {:shell, reference()},
+          writer_source(),
           port(),
           pos_integer(),
-          Operation.transport()
+          Operation.transport(),
+          integer()
         ) ::
           {:ok, Operation.namespace_grant() | nil} | {:error, atom()}
-  defp register_group(key, writer, port, pgid, transport) do
+  defp register_group(key, writer, port, pgid, transport, deadline) do
     with {:ok, receipt} <-
-           GenServer.call(__MODULE__, {:os_writer, key, writer, port, pgid, transport}) do
+           GenServer.call(__MODULE__, {:os_writer, key, writer, port, pgid, transport, deadline}) do
       {:ok, namespace_grant(transport, key, receipt, port)}
     end
   end
@@ -184,7 +193,7 @@ defmodule MingaAgent.Subagent.LaunchCustody do
   def handle_cast(_message, state), do: {:noreply, state}
 
   @impl GenServer
-  def handle_call({:bind, request, proof, group}, {broker, _}, state)
+  def handle_call({:bind, request, proof, group, hosted}, {broker, _}, state)
       when is_pid(broker) and node(broker) == node() and is_reference(request) and
              is_binary(proof) do
     cond do
@@ -192,7 +201,7 @@ defmodule MingaAgent.Subagent.LaunchCustody do
         {:reply, {:error, :already_bound}, state}
 
       proof == binding_proof(state, broker, request) and Process.alive?(broker) ->
-        bind_broker(state, broker, group)
+        bind_broker(state, broker, group, hosted)
 
       true ->
         {:reply, {:error, :invalid_binding}, state}
@@ -221,14 +230,19 @@ defmodule MingaAgent.Subagent.LaunchCustody do
     end
   end
 
-  def handle_call({:os_writer, key, source, port, pgid, transport}, {caller, _}, state)
+  def handle_call({:os_writer, key, source, port, pgid, transport, deadline}, {caller, _}, state)
       when is_port(port) and is_integer(pgid) and pgid > 1 and transport in [:group, :bubblewrap] do
     with %{} = launch <- Map.get(state.launches, key),
          {:connected, ^caller} <- Port.info(port, :connected) do
-      if admit_os_writer?(state, launch, key, source, caller) do
-        admit_group(state, key, launch, port, caller, pgid, transport)
-      else
-        {:reply, {:error, :retired_child}, state}
+      cond do
+        System.monotonic_time(:millisecond) >= deadline ->
+          {:reply, {:error, :timeout}, state}
+
+        admit_os_writer?(state, launch, key, source, caller) ->
+          admit_group(state, key, launch, {port, caller, source}, {pgid, transport, deadline})
+
+        true ->
+          {:reply, {:error, :retired_child}, state}
       end
     else
       _stale -> {:reply, {:error, :retired_child}, state}
@@ -300,11 +314,12 @@ defmodule MingaAgent.Subagent.LaunchCustody do
     do:
       :crypto.mac(:hmac, :sha256, state.bootstrap_key, :erlang.term_to_binary({broker, request}))
 
-  @spec bind_broker(state(), pid(), GenServer.server()) ::
+  @spec bind_broker(state(), pid(), GenServer.server(), GenServer.server()) ::
           {:reply, {:ok, :ets.tid(), reference()}, state()}
-  defp bind_broker(state, broker, group) do
+  defp bind_broker(state, broker, group, hosted) do
     binding = %{
       group: group,
+      hosted: hosted,
       monitor: Process.monitor(broker),
       token: make_ref(),
       draining?: false
@@ -330,9 +345,10 @@ defmodule MingaAgent.Subagent.LaunchCustody do
       _binding when is_map_key(state.launches, key) ->
         {:reply, {:error, :duplicate_launch}, state}
 
-      %{group: group} ->
+      %{group: group, hosted: hosted} ->
         launch = %{
           group: group,
+          hosted: hosted,
           task_supervisor: supervisor,
           checkout: checkout,
           child: nil,
@@ -358,7 +374,7 @@ defmodule MingaAgent.Subagent.LaunchCustody do
     key = {broker, ref}
 
     case Map.get(state.launches, key) do
-      %{child: nil, effect: nil, retiring?: false, group: supervisor} = launch ->
+      %{child: nil, effect: nil, retiring?: false, hosted: supervisor} = launch ->
         launch = %{launch | session_id: Keyword.fetch!(opts, :session_id)}
         opts = Keyword.put(opts, :runner_custody_writer, launch.writer_key)
         work = fn -> Sessions.start_session(supervisor, opts) end
@@ -521,24 +537,23 @@ defmodule MingaAgent.Subagent.LaunchCustody do
           state(),
           launch_key(),
           launch(),
-          port(),
-          pid(),
-          pos_integer(),
-          Operation.transport()
+          {port(), pid(), writer_source()},
+          {pos_integer(), Operation.transport(), integer()}
         ) ::
-          {:reply, {:ok, reference()} | {:error, :closed}, state()}
-  defp admit_group(state, key, launch, port, caller, pgid, transport) do
+          {:reply, {:ok, reference()} | {:error, :closed | :timeout}, state()}
+  defp admit_group(state, key, launch, {port, caller, source}, {pgid, transport, deadline}) do
     receipt = make_ref()
 
     writer = %{
       port: port,
       caller: caller,
+      source: source,
       group: OSWriter.observe(port, {:group, pgid}, self(), key, receipt),
       namespace: if(transport == :bubblewrap, do: :awaiting)
     }
 
     launch = put_in(launch.os_writers[receipt], writer)
-    reply = with :ok <- Operation.release_gate(port), do: {:ok, receipt}
+    reply = with :ok <- Operation.release_gate(port, deadline), do: {:ok, receipt}
     {:reply, reply, store(state, key, launch)}
   end
 
@@ -557,17 +572,17 @@ defmodule MingaAgent.Subagent.LaunchCustody do
       System.monotonic_time(:millisecond) >= deadline ->
         {:reply, {:error, :timeout}, state}
 
-      admit_os_writer?(state, launch, key, {:shell, launch.writer_key}, writer.caller) ->
+      admit_os_writer?(state, launch, key, writer.source, writer.caller) ->
         namespace = OSWriter.observe(writer.port, {:namespace, pid}, self(), key, receipt)
         launch = put_in(launch.os_writers[receipt], %{writer | namespace: namespace})
-        {:reply, Operation.release_gate(writer.port), store(state, key, launch)}
+        {:reply, Operation.release_gate(writer.port, deadline), store(state, key, launch)}
 
       true ->
         {:reply, {:error, :retired_child}, state}
     end
   end
 
-  @spec admit_os_writer?(state(), launch(), launch_key(), :git | {:shell, reference()}, pid()) ::
+  @spec admit_os_writer?(state(), launch(), launch_key(), writer_source(), pid()) ::
           boolean()
   defp admit_os_writer?(_state, %{effect: {:discard, _, caller}}, _key, :git, caller), do: true
 
@@ -589,6 +604,16 @@ defmodule MingaAgent.Subagent.LaunchCustody do
          {:shell, key},
          _caller
        ),
+       do: active?({state.table, broker, ref}, child)
+
+  defp admit_os_writer?(
+         state,
+         %{child: {child, _}, writer_key: key, retiring?: false, writers: writers},
+         {broker, ref},
+         {:git_tool, key, caller},
+         caller
+       )
+       when is_map_key(writers, caller),
        do: active?({state.table, broker, ref}, child)
 
   defp admit_os_writer?(_state, _launch, _key, _writer, _caller), do: false
@@ -685,7 +710,7 @@ defmodule MingaAgent.Subagent.LaunchCustody do
         retry: nil,
         stop_complete?: false,
         child: {pid, _},
-        group: supervisor
+        hosted: supervisor
       } = launch ->
         start_effect(state, key, launch, :stop, fn -> Sessions.stop_session(supervisor, pid) end)
 
@@ -729,7 +754,15 @@ defmodule MingaAgent.Subagent.LaunchCustody do
   @spec run_effect(launch_key(), effect(), (-> term())) :: term()
   defp run_effect(key, effect, work) when effect in [:prepare, :discard] do
     runner = fn executable, args, opts, timeout ->
-      OSWriter.git(executable, args, opts, timeout, &register_group(key, :git, &1, &2, &3))
+      deadline = System.monotonic_time(:millisecond) + timeout
+
+      OSWriter.git(
+        [executable | args],
+        opts,
+        deadline,
+        &register_group(key, :git, &1, &2, &3, &4),
+        :group
+      )
     end
 
     Minga.Git.System.with_command_runner(runner, work)

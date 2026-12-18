@@ -38,6 +38,7 @@ defmodule MingaAgent.RemoteAPI do
           version: String.t(),
           remote_api_version: pos_integer(),
           node: node(),
+          daemon_pid: pos_integer(),
           active_tasks: non_neg_integer(),
           session_count: non_neg_integer(),
           draining?: boolean(),
@@ -87,6 +88,7 @@ defmodule MingaAgent.RemoteAPI do
       version: Minga.version(),
       remote_api_version: @remote_api_version,
       node: Node.self(),
+      daemon_pid: String.to_integer(System.pid()),
       active_tasks: manager_status.active_tasks,
       session_count: manager_status.session_count,
       draining?: manager_status.draining?,
@@ -121,9 +123,25 @@ defmodule MingaAgent.RemoteAPI do
   Pass `now?: true` to pause active multi-round turns at the next tool boundary.
   """
   @spec drain(keyword()) ::
-          {:ok, %{draining?: boolean(), mode: SessionManager.drain_mode()}} | {:error, term()}
+          {:ok,
+           %{
+             draining?: boolean(),
+             mode: SessionManager.drain_mode(),
+             daemon_pid: pos_integer(),
+             drain_receipt: reference() | nil
+           }}
+          | {:error, term()}
   def drain(opts \\ []) when is_list(opts) do
-    SessionManager.drain(opts)
+    with {:ok, info} <- SessionManager.drain(opts) do
+      receipt =
+        case Keyword.get(opts, :failure_receipt) do
+          {pid, ref} when is_pid(pid) and is_reference(ref) -> ref
+          _none -> nil
+        end
+
+      {:ok,
+       Map.merge(info, %{daemon_pid: String.to_integer(System.pid()), drain_receipt: receipt})}
+    end
   catch
     :exit, reason -> {:error, {:session_manager_unavailable, reason}}
   end

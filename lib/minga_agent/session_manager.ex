@@ -38,7 +38,8 @@ defmodule MingaAgent.SessionManager do
           pending: MapSet.t(String.t() | LaunchCustody.launch_key()),
           stop_fun: (-> term()),
           stopped?: boolean(),
-          writer_failure?: boolean(),
+          writer_failures: MapSet.t(LaunchCustody.launch_key()),
+          attempt_failed?: boolean(),
           failure_receipts: MapSet.t({pid(), reference()})
         }
 
@@ -578,7 +579,8 @@ defmodule MingaAgent.SessionManager do
   def init(opts) do
     :ok = :net_kernel.monitor_nodes(true)
     session_supervisor = Keyword.get(opts, :session_supervisor, MingaAgent.Supervisor)
-    {:ok, runner_admission, custody_token} = LaunchCustody.bind(session_supervisor)
+    hosted = Keyword.get(opts, :hosted_session_supervisor, MingaAgent.Subagent.SessionSupervisor)
+    {:ok, runner_admission, custody_token} = LaunchCustody.bind(session_supervisor, hosted)
 
     {:ok,
      %{
@@ -885,10 +887,10 @@ defmodule MingaAgent.SessionManager do
 
   def handle_info(
         {:launch_custody, token, {:writer_exit_unconfirmed, key}},
-        %{custody_token: token, drain: %{pending: pending, writer_failure?: false} = drain} =
+        %{custody_token: token, drain: %{pending: pending, writer_failures: failures} = drain} =
           state
       ) do
-    if MapSet.member?(pending, key) do
+    if MapSet.member?(pending, key) and not MapSet.member?(failures, key) do
       Minga.Log.error(
         :agent,
         "[SessionManager] Drain failed: writer exit unconfirmed; preserving checkout"
@@ -901,8 +903,14 @@ defmodule MingaAgent.SessionManager do
         ])
       end)
 
-      {:noreply,
-       %{state | drain: %{drain | writer_failure?: true, failure_receipts: MapSet.new()}}}
+      drain = %{
+        drain
+        | writer_failures: MapSet.put(failures, key),
+          attempt_failed?: true,
+          failure_receipts: MapSet.new()
+      }
+
+      {:noreply, %{state | drain: drain}}
     else
       {:noreply, state}
     end
@@ -3378,22 +3386,30 @@ defmodule MingaAgent.SessionManager do
   @spec begin_drain(state(), keyword()) ::
           {{:ok, %{draining?: boolean(), mode: drain_mode()}}
            | {:error, :writer_exit_unconfirmed}, state()}
-  defp begin_drain(%{drain: %{writer_failure?: true, pending: pending} = failed} = state, opts) do
-    if MapSet.size(pending) == 0,
-      do: begin_drain(%{state | drain: %{failed | writer_failure?: false}}, opts),
+  defp begin_drain(%{drain: %{writer_failures: failures} = existing} = state, opts) do
+    if MapSet.size(failures) == 0,
+      do: continue_drain(state, existing, opts),
       else: {{:error, :writer_exit_unconfirmed}, state}
   end
 
-  defp begin_drain(%{drain: %{} = existing} = state, opts) do
+  defp begin_drain(state, opts) do
+    start_drain(state, opts)
+  end
+
+  @spec continue_drain(state(), drain_state(), keyword()) ::
+          {{:ok, %{draining?: boolean(), mode: drain_mode()}}, state()}
+  defp continue_drain(state, existing, opts) do
     requested_mode = if Keyword.get(opts, :now?, false), do: :now, else: :settle
     strategy = if existing.strategy == :now or requested_mode == :now, do: :now, else: :settle
-    drain = add_drain_receipt(%{existing | strategy: strategy}, opts)
+    drain = add_drain_receipt(%{existing | strategy: strategy, attempt_failed?: false}, opts)
     notify_sessions_drain(state.sessions, strategy)
     send(self(), :check_drain_complete)
     {{:ok, %{draining?: true, mode: strategy}}, %{state | drain: drain}}
   end
 
-  defp begin_drain(state, opts) do
+  @spec start_drain(state(), keyword()) ::
+          {{:ok, %{draining?: boolean(), mode: drain_mode()}}, state()}
+  defp start_drain(state, opts) do
     strategy = if Keyword.get(opts, :now?, false), do: :now, else: :settle
     stop_fun = Keyword.get(opts, :stop_fun, fn -> System.stop(0) end)
 
@@ -3414,7 +3430,8 @@ defmodule MingaAgent.SessionManager do
       pending: pending,
       stop_fun: stop_fun,
       stopped?: false,
-      writer_failure?: false,
+      writer_failures: MapSet.new(),
+      attempt_failed?: false,
       failure_receipts: MapSet.new()
     }
 
@@ -3453,14 +3470,19 @@ defmodule MingaAgent.SessionManager do
   @spec drop_drain_pending(state(), String.t() | LaunchCustody.launch_key()) :: state()
   defp drop_drain_pending(%{drain: nil} = state, _session_id), do: state
 
-  defp drop_drain_pending(%{drain: %{} = drain} = state, session_id) do
-    drain = %{drain | pending: MapSet.delete(drain.pending, session_id)}
+  defp drop_drain_pending(%{drain: %{} = drain} = state, key) do
+    drain = %{
+      drain
+      | pending: MapSet.delete(drain.pending, key),
+        writer_failures: MapSet.delete(drain.writer_failures, key)
+    }
+
     maybe_complete_drain(%{state | drain: drain})
   end
 
   @spec maybe_complete_drain(state()) :: state()
   defp maybe_complete_drain(
-         %{drain: %{stopped?: false, writer_failure?: false, pending: pending} = drain} = state
+         %{drain: %{stopped?: false, attempt_failed?: false, pending: pending} = drain} = state
        ) do
     if MapSet.size(pending) == 0 do
       Minga.Log.info(:agent, "[SessionManager] Drain settled; stopping daemon")

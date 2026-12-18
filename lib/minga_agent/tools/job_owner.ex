@@ -353,14 +353,14 @@ defmodule MingaAgent.Tools.JobOwner do
     streaming = if placement == :foreground, do: :atomics.new(1, []), else: nil
     if streaming, do: :atomics.put(streaming, 1, 1)
 
-    opts = job_opts(record, opts, streaming)
+    backend_opts = job_opts(record, opts, streaming)
 
-    opts =
+    backend_opts =
       if state.register_group,
-        do: Keyword.put(opts, :register_group, state.register_group),
-        else: opts
+        do: Keyword.put(backend_opts, :register_group, state.register_group),
+        else: backend_opts
 
-    {state, entry} = spawn_job(state, record, opts, streaming)
+    {state, entry} = spawn_job(state, record, backend_opts, streaming)
     send(state.session, {:job_started, record.id, record.epoch})
 
     case placement do
