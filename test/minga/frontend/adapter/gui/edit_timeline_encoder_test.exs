@@ -48,6 +48,24 @@ defmodule Minga.Frontend.Adapter.GUI.EditTimelineEncoderTest do
                "a:tc1", 5::16, "a:tc2">> = rest
     end
 
+    test "carries multi-byte entry ids in display order, after the generation" do
+      model = %EditTimeline{
+        visible?: true,
+        generation: 0xFFFFFFFD,
+        entries: [
+          %Entry{entry_id: "file-a/tool-α/0", index: 0, tool_name: "edit", timestamp_delta: 0},
+          %Entry{entry_id: "file-a/tool-β/1", index: 1, tool_name: "write", timestamp_delta: 25}
+        ]
+      }
+
+      <<_opcode, payload_len::16, payload::binary-size(payload_len)>> = encode(model)
+
+      assert <<1, 0xFFFF::16, 2, 0, 4, "edit", 0::32, 1, 5, "write", 25::32, 0, 0xFFFFFFFD::32,
+               a_len::16, a::binary-size(a_len), b_len::16, b::binary-size(b_len)>> = payload
+
+      assert {a, b} == {"file-a/tool-α/0", "file-a/tool-β/1"}
+    end
+
     test "encodes file summary rows after active entries" do
       model = %EditTimeline{
         visible?: true,

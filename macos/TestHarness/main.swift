@@ -131,17 +131,6 @@ func windowRowsDeltaResult(type: String, delta: GUIWindowRowsDelta) -> [String: 
 
 func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
     switch command {
-    case .guiTheme(let slots):
-        let slotArray = slots.map { ["slot": Int($0.slotId), "r": Int($0.r), "g": Int($0.g), "b": Int($0.b)] }
-        return ["type": "gui_theme", "slots": slotArray]
-
-    case .guiMenuBar(let items):
-        let decoded = items.map { item -> [String: Any] in
-            ["path": item.path, "label": item.label, "section": item.section, "kind": Int(item.kind),
-             "command": item.command, "platform_key": item.platformKey]
-        }
-        return ["type": "gui_menu_bar", "items": decoded]
-
     case .guiFileLocationAction(let action):
         return ["type": "gui_file_location_action", "kind": Int(action.kind.rawValue), "path": action.path]
 
@@ -441,31 +430,6 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
 
     case .guiWindowRowsDelta(let delta):
         return windowRowsDeltaResult(type: "gui_window_rows_delta", delta: delta)
-
-    case .guiEditTimeline(let visible, let viewingIndex, let entries, let files, let generation):
-        return [
-            "type": "gui_edit_timeline",
-            "visible": visible,
-            "viewing_index": Int(viewingIndex),
-            "generation": Int(generation),
-            "entries": entries.map { entry in
-                [
-                    "entry_id": entry.entryID,
-                    "index": Int(entry.index),
-                    "tool_name": entry.toolName,
-                    "timestamp_delta": Int(entry.timestampDelta)
-                ] as [String: Any]
-            },
-            "files": files.map { file in
-                [
-                    "path": file.path,
-                    "entry_count": Int(file.entryCount),
-                    "lines_added": Int(file.linesAdded),
-                    "lines_removed": Int(file.linesRemoved),
-                    "review_status": Int(file.reviewStatus)
-                ] as [String: Any]
-            }
-        ]
 
     default:
         return nil

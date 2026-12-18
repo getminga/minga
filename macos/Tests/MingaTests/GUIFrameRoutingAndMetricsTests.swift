@@ -66,7 +66,6 @@ struct GUIFrameRoutingTests {
             documentHighlights: []
         )
         let cases: [(String, RenderCommand, GUIFrameImpact)] = [
-            ("theme", .guiTheme(slots: []), .all),
             ("resident rows and geometry", .guiWindowContent(data: content), [.editor, .editorOverlay]),
             ("line spacing", .guiLineSpacing(spacing: 1.2), [.editor, .editorOverlay]),
             ("extension overlay", .guiExtensionOverlay([]), .editorOverlay),

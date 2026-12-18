@@ -373,7 +373,7 @@ private func commitKeyframe(
     gutter: Wire.WindowGutter
 ) {
     dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-    dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+    dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
     dispatcher.dispatch(.guiWindowContent(data: content))
     dispatcher.dispatch(.guiGutter(data: gutter))
     dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -441,7 +441,7 @@ private func measureTranscriptAccounting(
         applicationEffectSink: { _ in }
     )
     dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-    dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+    dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
     dispatcher.dispatch(.guiAgentTranscript(
         mode: 0, epoch: 1, truncated: false, trimFront: 0, baseCount: 0,
         messages: transcriptMessages(for: fixture)

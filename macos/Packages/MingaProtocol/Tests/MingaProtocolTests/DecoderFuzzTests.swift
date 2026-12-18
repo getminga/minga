@@ -161,13 +161,13 @@ struct DecoderFuzzFixedSizeTests {
 @Suite("Decoder Fuzz: Variable-Length Commands")
 struct DecoderFuzzVariableLengthTests {
 
-    @Test("gui_theme with random slots never crashes")
+    @Test("gui_theme with random slots is stepped over by its slot count, never crashes")
     func fuzzGuiTheme() throws {
         for _ in 0..<fuzzIterations {
             let data = randomGuiTheme()
             let (cmd, size) = try decodeCommand(data: data, offset: 0)
             #expect(size == data.count)
-            guard case .guiTheme = cmd else { Issue.record("Expected .guiTheme"); return }
+            #expect(cmd == nil, "the shared Rust core decodes gui_theme; Swift only steps over it")
         }
     }
 

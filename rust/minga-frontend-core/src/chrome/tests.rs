@@ -5132,3 +5132,239 @@ mod drawers {
         }
     }
 }
+
+mod shell {
+    use minga_wire::generated::enums::NotificationLevel;
+    use minga_wire::generated::messages::{GuiNotifications, NotificationCard};
+    use minga_wire::hand::gui_config_state::{ConfigOption, GuiConfigState, OptionValue};
+    use minga_wire::hand::gui_edit_timeline::{GuiEditTimeline, TimelineVisibility};
+    use minga_wire::hand::gui_empty_state::{EmptyStateHome, GuiEmptyState};
+    use minga_wire::hand::gui_menu_bar::{GuiMenuBar, MenuBarItem, MenuItemKind};
+
+    use super::*;
+
+    fn notifications(version: u8, ids: &[&[u8]]) -> Command {
+        Command::GuiNotifications(GuiNotifications {
+            version,
+            notifications: ids
+                .iter()
+                .map(|id| NotificationCard {
+                    id: id.to_vec(),
+                    level: NotificationLevel::Error,
+                    // Bodies are not refused when they are not UTF-8.
+                    body: b"bad \xFF text".to_vec(),
+                    ..NotificationCard::default()
+                })
+                .collect(),
+        })
+    }
+
+    fn timeline(visible: bool) -> Command {
+        Command::GuiEditTimeline(GuiEditTimeline {
+            viewing_index: 0xFFFF,
+            visibility: if visible {
+                TimelineVisibility::Visible {
+                    generation: 3,
+                    entry_ids: Vec::new(),
+                }
+            } else {
+                TimelineVisibility::Hidden
+            },
+            ..GuiEditTimeline::default()
+        })
+    }
+
+    fn empty_state(visible: bool) -> Command {
+        Command::GuiEmptyState(if visible {
+            GuiEmptyState::Visible(EmptyStateHome {
+                title: b"minga".to_vec(),
+                ..EmptyStateHome::default()
+            })
+        } else {
+            GuiEmptyState::Hidden
+        })
+    }
+
+    fn config(tab_width: i32) -> Command {
+        Command::GuiConfigState(GuiConfigState {
+            options: vec![ConfigOption {
+                name: b"tab_width".to_vec(),
+                value: OptionValue::Integer(tab_width),
+            }],
+            theme_previews: Vec::new(),
+            keybindings: Vec::new(),
+        })
+    }
+
+    fn menu(label: &[u8]) -> Command {
+        Command::GuiMenuBar(GuiMenuBar {
+            items: vec![MenuBarItem {
+                path: b"f".to_vec(),
+                label: label.to_vec(),
+                section: Vec::new(),
+                kind: MenuItemKind::Group,
+                command: Vec::new(),
+                platform_key: Vec::new(),
+            }],
+        })
+    }
+
+    #[test]
+    fn each_shell_surface_is_one_command_until_the_next_and_settings_outlive_a_keyframe() {
+        let mut model = Model::new();
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    notifications(2, &[b"n-1"]),
+                    timeline(true),
+                    empty_state(true),
+                    config(4),
+                    menu(b"File"),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(first.notification_list().unwrap().len(), 1);
+        assert!(matches!(
+            first.edit_timeline().unwrap().visibility,
+            TimelineVisibility::Visible { generation: 3, .. }
+        ));
+        assert!(matches!(
+            first.empty_state(),
+            Some(GuiEmptyState::Visible(_))
+        ));
+        assert_eq!(first.config_state().unwrap().options.len(), 1);
+        assert_eq!(first.menu_bar().unwrap().items[0].label, b"File");
+        for kind in [
+            SurfaceKind::Notifications,
+            SurfaceKind::EditTimeline,
+            SurfaceKind::EmptyState,
+        ] {
+            assert!(first.is_open(kind), "{kind:?} open");
+        }
+        let empty = Chrome::default();
+        assert!(!first.same_notifications_command(&empty));
+        assert!(!first.same_edit_timeline_command(&empty));
+        assert!(!first.same_empty_state_command(&empty));
+        assert!(!first.same_config_state_command(&empty));
+        assert!(!first.same_menu_bar_command(&empty));
+
+        // A frame that sends none keeps the very commands.
+        let kept = stage(&mut model, &first, &delta(2, Vec::new()))
+            .unwrap()
+            .chrome;
+        assert!(kept.same_notifications_command(&first));
+        assert!(kept.same_edit_timeline_command(&first));
+        assert!(kept.same_empty_state_command(&first));
+        assert!(kept.same_config_state_command(&first));
+        assert!(kept.same_menu_bar_command(&first));
+
+        // Sent again, even unchanged, each is a new command; the last of a frame wins; hidden ones close their surface.
+        let resent = stage(
+            &mut model,
+            &kept,
+            &delta(
+                3,
+                vec![
+                    notifications(2, &[b"n-1"]),
+                    notifications(2, &[]),
+                    timeline(false),
+                    empty_state(false),
+                    config(4),
+                    config(8),
+                    menu(b"File"),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!resent.same_notifications_command(&kept));
+        assert!(resent.notification_list().unwrap().is_empty());
+        assert!(!resent.same_config_state_command(&kept));
+        assert_eq!(
+            resent.config_state().unwrap().options[0].value,
+            OptionValue::Integer(8)
+        );
+        assert!(!resent.same_menu_bar_command(&kept));
+        assert!(matches!(
+            resent.edit_timeline().unwrap().visibility,
+            TimelineVisibility::Hidden
+        ));
+        assert!(matches!(resent.empty_state(), Some(GuiEmptyState::Hidden)));
+        for kind in [
+            SurfaceKind::Notifications,
+            SurfaceKind::EditTimeline,
+            SurfaceKind::EmptyState,
+        ] {
+            assert!(!resent.is_open(kind), "{kind:?} closed");
+        }
+
+        // A keyframe that sends none clears the frame state and keeps the settings.
+        let cleared = stage(&mut model, &resent, &keyframe(4, Vec::new()))
+            .unwrap()
+            .chrome;
+        assert!(cleared.notification_list().is_none());
+        assert!(cleared.edit_timeline().is_none());
+        assert!(cleared.empty_state().is_none());
+        assert!(cleared.same_config_state_command(&resent));
+        assert!(cleared.same_menu_bar_command(&resent));
+    }
+
+    #[test]
+    fn notifications_refuse_a_payload_version_the_protocol_does_not_name() {
+        let mut model = Model::new();
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![notifications(2, &[b"n-1"])]),
+        )
+        .unwrap()
+        .chrome;
+        for version in [0, 1, 3] {
+            assert_eq!(
+                stage(
+                    &mut model,
+                    &first,
+                    &delta(2, vec![notifications(version, &[])])
+                )
+                .err(),
+                Some(FrameRejectionReason::DecodeFailure),
+                "version {version}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_theme_is_the_committed_models_and_keeps_its_identity_until_a_frame_sends_one() {
+        let mut model = Model::new();
+        let first = stage(&mut model, &Chrome::default(), &keyframe(1, Vec::new()))
+            .unwrap()
+            .chrome;
+        assert_eq!(first.theme(), model.committed().theme());
+        assert!(!first.theme().colors().is_empty());
+        assert!(!first.same_theme(&Chrome::default()));
+        assert!(Chrome::default().same_theme(&Chrome::default()));
+
+        let kept = stage(&mut model, &first, &delta(2, Vec::new()))
+            .unwrap()
+            .chrome;
+        assert!(kept.same_theme(&first));
+
+        // The same colours sent again are a new theme, which the shell applies again, as it applied every gui_theme.
+        let resent = stage(&mut model, &kept, &delta(3, vec![theme(1)]))
+            .unwrap()
+            .chrome;
+        assert!(!resent.same_theme(&kept));
+        assert_eq!(resent.theme(), kept.theme());
+
+        let changed = stage(&mut model, &resent, &delta(4, vec![theme(9)]))
+            .unwrap()
+            .chrome;
+        assert_eq!(changed.theme(), model.committed().theme());
+        assert_ne!(changed.theme(), resent.theme());
+    }
+}

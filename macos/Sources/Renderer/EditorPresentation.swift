@@ -634,6 +634,16 @@ package struct CommittedEditorSnapshot {
         )
     }
 
+    /// This snapshot drawn with the theme the core committed alongside it, and the gutter colours that theme names.
+    func withTheme(_ themeColors: ThemeColors, gutterColors: GutterThemeColors) -> CommittedEditorSnapshot {
+        var state = frameState
+        state.gutterColors = gutterColors
+        return CommittedEditorSnapshot(
+            generation: generation, frameSeq: frameSeq, frameState: state, themeColors: themeColors,
+            surfaces: surfaces, activeWindowId: activeWindowId, metadata: metadata
+        )
+    }
+
     /// This snapshot with what the core chrome its frame committed holds for its panes: the gutter authorship, and the open task review (`review`, built from that chrome) on the pane of its window. A review whose window this snapshot does not hold matches no pane.
     package func withChrome(_ chrome: MingaChromeSnapshot?, review: Wire.TaskReviewDocument?) -> CommittedEditorSnapshot {
         CommittedEditorSnapshot(

@@ -13,9 +13,6 @@ package extension GUIFrameImpact {
     /// Exhaustive semantic dependency graph from protocol commands to consumer regions.
     static func impact(for command: RenderCommand) -> GUIFrameImpact {
         switch command {
-        case .guiTheme:
-            return .all
-
         case .guiWindowContent, .guiWindowOverlayDelta, .guiWindowViewportDelta,
              .guiWindowRowsDelta, .guiResidentSemantics, .guiLineSpacing, .setFont, .setFontFallback,
              .registerFont:
@@ -33,20 +30,20 @@ package extension GUIFrameImpact {
         case .guiExtensionOverlay:
             return .editorOverlay
 
-        case .guiNotifications, .guiExtensionRuntime, .protocolError:
+        case .guiExtensionRuntime, .protocolError:
             return .windowOverlay
 
-        case .guiEditTimeline, .guiInstallOutputDrawer:
+        case .guiInstallOutputDrawer:
             return .shell
 
-        case .guiAgentChat, .guiEmptyState:
+        case .guiAgentChat:
             return [.shell, .editor]
 
         case .guiExtensionPanel:
             return [.shell, .windowOverlay]
 
         case .beginFrame, .commitFrame, .presentationOperation, .setTitle, .setWindowBg,
-             .clipboardWrite, .guiConfigState, .guiMenuBar:
+             .clipboardWrite:
             return []
 
         case .applicationQuitResponse, .agentDesktopNotification, .guiRequest, .guiFileLocationAction, .guiDropResult, .resetProbe:
@@ -87,8 +84,6 @@ package enum FrameTransactionResult: Sendable, Equatable {
 
 /// Swift's content-only verdict on a staged frame, complete and stable before any observable state is changed. Frame identity (truncation, commit sequence, ordering, base) is the shared Rust core's alone, so it has no case here; the verdict is passed to the core as its wire reason.
 package enum PreparedFrameRejection: Error, Sendable, Equatable {
-    case missingTheme
-    case incompleteTheme(missingSlots: [UInt8])
     case missingWindowReference(windowId: UInt16)
     case missingWindowGeometry(windowId: UInt16)
     case missingWindowGutter(windowId: UInt16)
@@ -108,8 +103,6 @@ package enum PreparedFrameRejection: Error, Sendable, Equatable {
     /// Stable wire value generated from docs/protocol_schema.toml: the reason the core rejects with when its own checks pass.
     package var wireCode: UInt8 {
         switch self {
-        case .missingTheme: return GeneratedProtocol.FrameRejectionReason.missingTheme.rawValue
-        case .incompleteTheme: return GeneratedProtocol.FrameRejectionReason.incompleteTheme.rawValue
         case .missingWindowReference, .missingWindowGeometry, .missingWindowGutter,
              .incompatibleWindowGeometry, .invalidActiveWindow:
             return GeneratedProtocol.FrameRejectionReason.missingWindowReference.rawValue
@@ -126,11 +119,6 @@ package enum PreparedFrameRejection: Error, Sendable, Equatable {
 
     package var logDescription: String {
         switch self {
-        case .missingTheme:
-            return "missing gui_theme in keyframe"
-        case .incompleteTheme(let slots):
-            let formatted = slots.map { String(format: "0x%02X", $0) }.joined(separator: ", ")
-            return "missing gui_theme slots: \(formatted)"
         case .missingWindowReference(let windowId):
             return "missing live window reference \(windowId)"
         case .missingWindowGeometry(let windowId):
@@ -196,6 +184,7 @@ package struct PreparedFrameOperationCounts: Sendable, Equatable {
     package var total: Int { theme + windows + chrome + overlays + resources + focus + metadata }
 }
 
+/// The theme the shared Rust core committed with a frame, joined to the frame's transaction once the core applied it.
 struct PreparedThemeUpdate: Sendable {
     let slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)]
 }
@@ -246,6 +235,21 @@ struct PreparedFrameTransaction {
             theme: theme, chrome: self.chrome, overlays: overlays, resources: resources, focus: focus,
             metadata: metadata, editorSnapshot: editorSnapshot.withChrome(chrome, review: review),
             residentProjectionWindowIds: residentProjectionWindowIds, operationCounts: operationCounts,
+            transcriptAccountingCounters: transcriptAccountingCounters
+        )
+    }
+
+    /// This transaction with the theme the core committed in the same frame. A theme repaints everything, so the frame's impact is all of it.
+    func withTheme(_ slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)]) -> PreparedFrameTransaction {
+        PreparedFrameTransaction(
+            frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation, impact: impact.union(.all),
+            theme: PreparedThemeUpdate(slots: slots), chrome: chrome, overlays: overlays, resources: resources, focus: focus,
+            metadata: metadata, editorSnapshot: editorSnapshot,
+            residentProjectionWindowIds: residentProjectionWindowIds,
+            operationCounts: PreparedFrameOperationCounts(
+                theme: 1, windows: operationCounts.windows, chrome: operationCounts.chrome, overlays: operationCounts.overlays,
+                resources: operationCounts.resources, focus: operationCounts.focus, metadata: operationCounts.metadata
+            ),
             transcriptAccountingCounters: transcriptAccountingCounters
         )
     }
@@ -326,7 +330,6 @@ struct PreparedFrameTransactionBuilder {
     let baseFrameSeq: UInt32
     let generation: UInt32
 
-    private var theme: PreparedThemeUpdate?
     private var semanticImpact: GUIFrameImpact = []
     private var workingWindows: [UInt16: GUIWindowContent]
     private var workingResidentSemantics: [UInt16: ResidentSemanticStore]
@@ -361,7 +364,6 @@ struct PreparedFrameTransactionBuilder {
     private var changedPeek: Wire.SubagentPeek?
     private var changedPeekTranscript: AgentTranscriptSnapshot?
     private var peekMetadataWeight = FrameResourceWeight()
-    private var themeWeight = FrameResourceWeight()
     private var transcriptWeight = FrameResourceWeight()
     private var transcriptAccountingCounters = AgentTranscriptAccountingCounters()
     private var stagingWeight = FrameResourceWeight()
@@ -440,11 +442,6 @@ struct PreparedFrameTransactionBuilder {
         guard rejection == nil else { return }
         semanticImpact.formUnion(GUIFrameImpact.impact(for: command))
         switch command {
-        case .guiTheme(let slots):
-            guard replaceStagingWeight(removing: themeWeight, adding: resourceWeight) else { return }
-            themeWeight = resourceWeight
-            theme = PreparedThemeUpdate(slots: slots)
-
         case .guiWindowContent(let content):
             guard content.rowStore.validateInvariants() else {
                 rejection = .invalidRetainedRows(
@@ -547,7 +544,7 @@ struct PreparedFrameTransactionBuilder {
                 weight: resourceWeight, domain: .window
             )
 
-        case .setFont, .setFontFallback, .guiConfigState, .guiMenuBar:
+        case .setFont, .setFontFallback:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .resource
@@ -563,8 +560,7 @@ struct PreparedFrameTransactionBuilder {
                 weight: resourceWeight, domain: .focus
             )
 
-        case .guiAgentChat, .guiExtensionOverlay,
-             .guiEmptyState, .protocolError:
+        case .guiAgentChat, .guiExtensionOverlay, .protocolError:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .overlay
@@ -618,7 +614,7 @@ struct PreparedFrameTransactionBuilder {
             // Each runtime message is delivered in wire order, so none replaces an earlier one.
             stageAppending(command, weight: resourceWeight, domain: .chrome)
 
-        case .guiNotifications, .guiEditTimeline, .guiExtensionPanel:
+        case .guiExtensionPanel:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .chrome
@@ -630,15 +626,9 @@ struct PreparedFrameTransactionBuilder {
         }
     }
 
-    func freeze(requiredThemeSlots: [UInt8], frameState: FrameState, themeColors: ThemeColors?) -> Result<PreparedFrameTransaction, PreparedFrameRejection> {
+    /// Freezes the staged frame against the committed theme. A theme the frame carries is the core's to check and commit; it joins the transaction once the core applied the frame (`withTheme`).
+    func freeze(frameState: FrameState, themeColors: ThemeColors?) -> Result<PreparedFrameTransaction, PreparedFrameRejection> {
         if let rejection { return .failure(rejection) }
-
-        if baseFrameSeq == 0, theme == nil { return .failure(.missingTheme) }
-        if let theme {
-            let present = Set(theme.slots.map(\.slotId))
-            let missing = requiredThemeSlots.filter { !present.contains($0) }
-            if !missing.isEmpty { return .failure(.incompleteTheme(missingSlots: missing)) }
-        }
 
         let liveWindowIds = Set(workingWindows.keys)
         if let missingReference = referencedWindowIds.subtracting(liveWindowIds).min() {
@@ -673,7 +663,7 @@ struct PreparedFrameTransactionBuilder {
             // local AppKit scroll-presentation discard performed during promotion.
             finalImpact.formUnion([.editor, .editorOverlay])
         }
-        let preparedThemeColors = preparedThemeColors(from: themeColors)
+        let preparedThemeColors = themeColors
         let editorSnapshot: CommittedEditorSnapshot?
         if finalImpact.contains(.editor) || baseFrameSeq == 0 {
             let snapshotFrameState = preparedFrameState(
@@ -709,7 +699,7 @@ struct PreparedFrameTransactionBuilder {
             baseFrameSeq: baseFrameSeq,
             generation: generation,
             impact: finalImpact,
-            theme: theme,
+            theme: nil,
             chrome: hasChrome ? PreparedChromeUpdates(
                 commands: chromeCommands.commands,
                 transcript: changedTranscript,
@@ -724,7 +714,7 @@ struct PreparedFrameTransactionBuilder {
                 ? liveWindowIds
                 : (changedWindows.isEmpty ? nil : Set(changedWindows.keys)),
             operationCounts: PreparedFrameOperationCounts(
-                theme: theme == nil ? 0 : 1,
+                theme: 0,
                 windows: windowsChanged ? 1 : 0,
                 chrome: hasChrome ? 1 : 0,
                 overlays: overlayCommands.isEmpty ? 0 : 1,
@@ -735,13 +725,6 @@ struct PreparedFrameTransactionBuilder {
             transcriptAccountingCounters: transcriptAccountingCounters
         )
         return .success(transaction)
-    }
-
-    private func preparedThemeColors(from themeColors: ThemeColors?) -> ThemeColors? {
-        guard let theme else { return themeColors }
-        let replacement = ThemeColors()
-        replacement.applySlots(theme.slots)
-        return replacement
     }
 
     /// Freezes the chrome/theme render metadata that persists inside the
@@ -1103,7 +1086,6 @@ private extension RenderCommand {
         case .setFont: 8
         case .setFontFallback: 9
         case .registerFont: 10
-        case .guiTheme: 11
         case .guiAgentChat: 22
         case .guiAgentTranscript: 23
         case .guiGutterSeparator: 24
@@ -1119,20 +1101,15 @@ private extension RenderCommand {
         case .guiLineSpacing: 40
         case .guiCursorAnimation: 41
         case .guiSplitSeparators: 42
-        case .guiConfigState: 47
-        case .guiNotifications: 48
-        case .guiEditTimeline: 49
         case .guiExtensionOverlay: 50
         case .guiExtensionPanel: 51
         case .guiExtensionRuntime: 52
-        case .guiEmptyState: 55
         case .applicationQuitResponse: 56
         case .presentationTarget: 57
         case .presentationOperation: 58
         case .guiRequest: 59
         case .guiTextPresentation: 62
         case .agentDesktopNotification: 66
-        case .guiMenuBar: 68
         case .guiSubagentPeek: 70
         case .guiSubagentPeekTranscript: 71
         case .guiFileLocationAction: 73

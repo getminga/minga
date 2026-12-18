@@ -45,6 +45,8 @@ mod sidebar;
 pub use sidebar::*;
 mod drawers;
 pub use drawers::*;
+mod shell;
+pub use shell::*;
 
 /// Opaque FFI handle wrapping `MingaCore`.
 pub struct MingaCoreHandle(MingaCore);

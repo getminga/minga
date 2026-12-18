@@ -115,9 +115,9 @@ struct AgentPromptPresentationTests {
 
     private func commit(_ content: GUIWindowContent, dispatcher: CommandDispatcher, frame: UInt32 = 1, alongside source: GUIWindowContent? = nil, gutter: Wire.WindowGutter? = nil, conversationRect: GUICellRect? = nil, through harness: CoreFrameHarness? = nil) throws -> CommittedEditorSnapshot {
         var commands: [RenderCommand] = [.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1)]
-        if frame == 1 {
-            commands.append(.guiTheme(slots: PreviewFixtures.themeSlots))
-        }
+        // The first frame carries the preview theme: as bytes the core commits, or installed directly where no core decides the frame.
+        let theme = frame == 1 ? CoreFrameHarness.theme(PreviewFixtures.themeSlots) : nil
+        if frame == 1, harness == nil { dispatcher.guiState.replaceTheme(slots: PreviewFixtures.themeSlots) }
         commands.append(.guiLineSpacing(spacing: 1.25))
         if let source {
             commands.append(.guiWindowContent(data: source))
@@ -135,7 +135,7 @@ struct AgentPromptPresentationTests {
         commands.append(.commitFrame(frameSeq: frame, seq: 0))
         if let harness {
             // The shared Rust core owns the surface layout, so the conversation's placement goes to it as bytes.
-            harness.send(commands, to: dispatcher, coreOnly: conversationRect.map { CoreFrameHarness.surfaceLayout(conversation: $0) } ?? Data())
+            harness.send(commands, to: dispatcher, coreOnly: conversationRect.map { CoreFrameHarness.surfaceLayout(conversation: $0) } ?? Data(), theme: theme)
         } else {
             precondition(conversationRect == nil, "a conversation placement needs the core harness")
             for command in commands { dispatcher.dispatch(command) }

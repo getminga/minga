@@ -288,7 +288,7 @@ struct ContentViewTests {
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy, reduceMotionEnabled: true)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(paneCols: 40, anchorLeft: 5)))
         dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(windowID: 2, paneCol: 40, paneCols: 40)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -352,7 +352,7 @@ struct ContentViewTests {
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         func commit(_ frame: UInt32, leftA: UInt16, ackA: UInt32, leftB: UInt16, ackB: UInt32) throws -> CommittedEditorSnapshot {
             dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
-            if frame == 1 { dispatcher.dispatch(.guiTheme(slots: completeThemeSlots())) }
+            if frame == 1 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
             dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(
                 paneCols: 40, anchorLeft: leftA, horizontalPanAck: ackA
             )))
@@ -413,7 +413,7 @@ struct ContentViewTests {
         resetHandler = { [weak editor] in editor?.resetScrollPresentation(windowId: $0) }
         func commit(_ seq: UInt32, left: UInt16, ack: UInt32, scrollSeq: UInt32 = 0, layoutGeneration: UInt32 = 1, authoritativeScrollSeq: UInt64 = 1) throws -> CommittedEditorSnapshot {
             dispatcher.dispatch(.beginFrame(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1))
-            if seq == 1 { dispatcher.dispatch(.guiTheme(slots: completeThemeSlots())) }
+            if seq == 1 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
             dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(
                 anchorTop: seq == 1 ? 10 : 11, scrollSeq: scrollSeq, anchorLeft: left,
                 layoutGeneration: layoutGeneration, horizontalPanAck: ack,
@@ -482,7 +482,7 @@ struct ContentViewTests {
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         let limit: UInt16 = 12
         let left = alreadyBeyondLimit ? limit + 4 : limit - 1
         dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(
@@ -521,7 +521,7 @@ struct ContentViewTests {
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(horizontalPanLimit: 0)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
@@ -549,7 +549,7 @@ struct ContentViewTests {
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 300)
         let fixture = WrappedScrollFixture()
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 1, continuation: 0)))
         dispatcher.dispatch(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -581,7 +581,7 @@ struct ContentViewTests {
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(canPanHorizontally: false)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
@@ -608,7 +608,7 @@ struct ContentViewTests {
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         func commit(_ frame: UInt32, left: UInt16, ack: UInt32) throws -> CommittedEditorSnapshot {
             dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
-            if frame == 1 { dispatcher.dispatch(.guiTheme(slots: completeThemeSlots())) }
+            if frame == 1 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
             dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(anchorLeft: left, horizontalPanAck: ack)))
             dispatcher.dispatch(.commitFrame(frameSeq: frame, seq: 0))
             let snapshot = try #require(dispatcher.committedEditorSnapshot)
@@ -665,7 +665,7 @@ struct ContentViewTests {
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent()))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         let initial = try #require(dispatcher.committedEditorSnapshot)
@@ -760,7 +760,7 @@ struct ContentViewTests {
             editor?.resetScrollPresentation(windowId: windowId)
         }
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         // Line 2, the last line of text, has four rows, more than the pane shows, so the last top is rank 5, where its last
         // row is on the bottom row (`Viewport.last_scroll_top/3`). The view starts two or one rows above it.
         dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: returnsToCommittedRank ? 2 : 1, continuation: 0)))
@@ -873,7 +873,7 @@ struct ContentViewTests {
             editor?.resetScrollPresentation(windowId: windowId)
         }
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 0, continuation: 0)))
         dispatcher.dispatch(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -958,7 +958,7 @@ struct ContentViewTests {
 
         let fixture = WrappedScrollFixture()
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 0, continuation: 0)))
         dispatcher.dispatch(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -1034,7 +1034,7 @@ struct ContentViewTests {
         func commit(_ sequence: UInt32, continuation: UInt16, lease: UInt64) throws -> CommittedEditorSnapshot {
             dispatcher.dispatch(.beginFrame(frameSeq: sequence, baseFrameSeq: sequence - 1, generation: 1))
             if sequence == 1 {
-                dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+                dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
                 dispatcher.dispatch(.setWindowBg(r: 0x10, g: 0x10, b: 0x10))
                 dispatcher.dispatch(.guiGutterSeparator(col: 0, r: 0xEE, g: 0xEE, b: 0xEE))
                 dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 0, continuation: continuation)))
@@ -1140,7 +1140,7 @@ struct ContentViewTests {
             cursorLine: 2, lineNumberStyle: .hybrid, lineNumberWidth: 4, signColWidth: 3, entries: entries
         )
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: content))
         dispatcher.dispatch(.guiResidentSemantics(data: fixture.semantics(rows: rows)))
         dispatcher.dispatch(.guiGutter(data: gutter))
@@ -1182,7 +1182,7 @@ struct ContentViewTests {
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 300)
         let fixture = WrappedScrollFixture()
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 2, continuation: 0, resident: false)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         let start = try #require(dispatcher.committedEditorSnapshot)
@@ -1224,7 +1224,7 @@ struct ContentViewTests {
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent()))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         let initial = try #require(dispatcher.committedEditorSnapshot)
@@ -1279,7 +1279,7 @@ struct ContentViewTests {
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy, reduceMotionEnabled: true)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent()))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         let initial = try #require(dispatcher.committedEditorSnapshot)
@@ -1318,7 +1318,7 @@ struct ContentViewTests {
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: SpyEncoder())
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(resident: false, extraRows: extraRows)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
@@ -1517,7 +1517,7 @@ struct ContentViewTests {
     ) throws -> CommittedEditorSnapshot {
         dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
         if frameSeq == 1 {
-            dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+            dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         }
         dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(anchorTop: anchorTop, cursorCol: cursorCol)))
         dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: inputSeq))
@@ -1988,7 +1988,7 @@ struct ContentViewTests {
         )
         let previous = try closed.content(anchorTop: 0)
         fixture.dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        fixture.dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        fixture.dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         fixture.dispatcher.dispatch(.guiWindowContent(data: previous))
         fixture.dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         fixture.view.draw(fixture.view.bounds)
@@ -2079,7 +2079,7 @@ struct ContentViewTests {
     private func putFoldSlideOnScreen(_ fixture: NativeSaturationFixture, folds: FoldedResidentFixture, stillHidden: HiddenRowRanges) throws {
         let previous = try folds.content(anchorTop: 0)
         fixture.dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        fixture.dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        fixture.dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         fixture.dispatcher.dispatch(.guiWindowContent(data: previous))
         fixture.dispatcher.dispatch(.guiGutter(data: try folds.gutter()))
         // Each frame names the text presentation it draws, so the draw publishes the rows a press is hit-tested against.
@@ -2146,7 +2146,6 @@ struct ContentViewTests {
         )
         harness.send([
             .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
-            .guiTheme(slots: completeThemeSlots()),
             .guiWindowContent(data: try GUIWindowContent(
                 windowId: 2, fullRefresh: true, cursorVisible: false, cursorRow: 0, cursorCol: 0, cursorShape: .block,
                 rows: [.init(kind: .normal, rowId: 20, bufLine: 0, contentHash: 1, text: "call(arg)", spans: [])],
@@ -2432,7 +2431,7 @@ struct ContentViewTests {
         }
 
         begin(1)
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try plain.content(anchorTop: 30)))
         let start = try commit(1)
         dispatcher.promoteVisibleEditorSnapshot(start)
@@ -2479,7 +2478,7 @@ struct ContentViewTests {
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: ClosureOutboundActionEncoder { _ in .accepted })
         func commit(_ frameSeq: UInt32, anchorTop: UInt32) throws -> CommittedEditorSnapshot {
             dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
-            if frameSeq == 1 { dispatcher.dispatch(.guiTheme(slots: completeThemeSlots())) }
+            if frameSeq == 1 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
             dispatcher.dispatch(.guiWindowContent(data: try FoldedResidentFixture.middle.content(anchorTop: anchorTop)))
             dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
             return try #require(dispatcher.committedEditorSnapshot)
@@ -2511,7 +2510,7 @@ struct ContentViewTests {
         let plain = FoldedResidentFixture.plain
         let folded = FoldedResidentFixture(plan: Array(repeating: .line, count: 18) + [.fold(13)] + Array(repeating: .line, count: 19))
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try plain.content(anchorTop: 20)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         let start = try #require(dispatcher.committedEditorSnapshot)
@@ -2548,7 +2547,7 @@ struct ContentViewTests {
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: ClosureOutboundActionEncoder { _ in .accepted })
         func commit(_ frameSeq: UInt32, anchorTop: UInt32) throws -> CommittedEditorSnapshot {
             dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
-            if frameSeq == 1 { dispatcher.dispatch(.guiTheme(slots: completeThemeSlots())) }
+            if frameSeq == 1 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
             dispatcher.dispatch(.guiWindowContent(data: try FoldedResidentFixture.plain.content(anchorTop: anchorTop)))
             dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
             return try #require(dispatcher.committedEditorSnapshot)
@@ -2578,7 +2577,7 @@ struct ContentViewTests {
             rows: base.rows, selection: nil, searchMatches: [],
             diagnosticUnderlines: [], documentHighlights: [], paneGeometry: base.paneGeometry)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiLineSpacing(spacing: spacing))
         dispatcher.dispatch(.guiWindowContent(data: content))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -2689,7 +2688,7 @@ struct ContentViewTests {
         let view = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: encoder)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent()))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         #expect(!dispatcher.drawsGutterMargins)
@@ -2713,7 +2712,7 @@ struct ContentViewTests {
 
     private func commitSpacedGutterFrame(_ dispatcher: CommandDispatcher, spacing: Float, frameSeq: UInt32 = 1) throws {
         dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiLineSpacing(spacing: spacing))
         dispatcher.dispatch(.guiGutterSeparator(col: 5, r: 0x33, g: 0x33, b: 0x33))
         dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent()))
@@ -2819,7 +2818,7 @@ struct ContentViewTests {
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "visible", foldLine: 101, contentEpoch: 1, totalLines: 100)))
         dispatcher.dispatch(.guiGutter(data: nativeFoldGutter(foldLine: 101)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -2928,7 +2927,7 @@ struct ContentViewTests {
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "pane A", foldLine: 10, contentEpoch: 1, windowId: 1, paneCol: 0, paneWidth: 40, cursorRow: 0)))
         dispatcher.dispatch(.guiGutter(data: nativeFoldGutter(foldLine: 10, windowId: 1, paneCol: 0, paneWidth: 40)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -2961,7 +2960,7 @@ struct ContentViewTests {
         #expect(paneA.accessibilityInsertionPointLineNumber() == 0)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "pane B successor", foldLine: 20, contentEpoch: 2, windowId: 2, paneCol: 40, paneWidth: 40, cursorRow: 2, cursorCol: 4)))
         dispatcher.dispatch(.guiGutter(data: nativeFoldGutter(foldLine: 20, windowId: 2, paneCol: 40, paneWidth: 40)))
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
@@ -3001,7 +3000,7 @@ struct ContentViewTests {
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(
             prefix: "original", foldLine: 10, contentEpoch: 1, windowId: 1
         )))
@@ -3014,7 +3013,7 @@ struct ContentViewTests {
         )
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(
             prefix: "replacement", foldLine: 20, contentEpoch: 2, windowId: 2
         )))
@@ -3044,7 +3043,7 @@ struct ContentViewTests {
         let rightGutter: Wire.WindowGutter = nativeFoldGutter(foldLine: 20, windowId: 2, paneCol: 40, paneWidth: 40, isActive: false)
         let slots: [(UInt8, UInt8, UInt8, UInt8)] = completeThemeSlots()
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: slots))
+        dispatcher.guiState.replaceTheme(slots: slots)
         dispatcher.dispatch(.guiWindowContent(data: leftContent))
         dispatcher.dispatch(.guiGutter(data: leftGutter))
         dispatcher.dispatch(.guiWindowContent(data: rightContent))
@@ -3121,7 +3120,7 @@ struct ContentViewTests {
         #expect(sameFrameChildren[1] === initialChildren[1])
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "left", foldLine: 10, contentEpoch: 1, windowId: 1, paneCol: 0, paneWidth: 40)))
         dispatcher.dispatch(.guiGutter(data: nativeFoldGutter(foldLine: 10, windowId: 1, paneCol: 0, paneWidth: 40, isActive: false)))
         dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "right", foldLine: 20, contentEpoch: 2, windowId: 2, paneCol: 40, paneWidth: 40)))
@@ -3139,7 +3138,7 @@ struct ContentViewTests {
         }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeFoldInteractionContent(prefix: "replacement", foldLine: 30, contentEpoch: 3, windowId: 2, paneCol: 0, paneWidth: 80)))
         dispatcher.dispatch(.guiGutter(data: nativeFoldGutter(foldLine: 30, windowId: 2, paneCol: 0, paneWidth: 80, isActive: true)))
         dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
@@ -3184,7 +3183,7 @@ struct ContentViewTests {
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent()))
         dispatcher.dispatch(.shellWitness(["before.ex"]))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -3388,7 +3387,7 @@ struct ContentViewTests {
         let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
         dispatcher.replaceConnection(with: 1)
         dispatcher.dispatch(.beginFrame(frameSeq: 90, baseFrameSeq: 0, generation: 40))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.commitFrame(frameSeq: 90, seq: 0))
         #expect(dispatcher.lastCommittedFrameSeq == 90)
 
@@ -3459,7 +3458,7 @@ struct ContentViewTests {
         let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
         dispatcher.replaceConnection(with: 1)
         dispatcher.dispatch(.beginFrame(frameSeq: 90, baseFrameSeq: 0, generation: 40))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.commitFrame(frameSeq: 90, seq: 0))
         let oldSnapshot = try #require(dispatcher.committedEditorSnapshot)
 
@@ -3538,7 +3537,7 @@ struct ContentViewTests {
         let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: SpyEncoder())
         let root = VStack {
-            Text(gui.menuBarState.shellWitnessLabels.first ?? "no path")
+            Text(gui.extensionPanelState.shellWitnessLabels.first ?? "no path")
             EditorView(editorNSView: editorView)
         }
         let frame = NSRect(x: 0, y: 0, width: 800, height: 600)
@@ -3570,7 +3569,7 @@ struct ContentViewTests {
         let selectedRange = fieldEditor.selectedRange()
         let markedRange = fieldEditor.markedRange()
 
-        gui.menuBarState.update(RenderCommand.shellWitnessItems(["updated.ex"]))
+        gui.extensionPanelState.update(RenderCommand.shellWitnessPanels(["updated.ex"]))
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
         await Task.yield()
@@ -3653,7 +3652,7 @@ struct ContentViewTests {
 
         let baseRows = makeRows(count: 100)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try makeContent(frameRows: baseRows, anchorTop: 20)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         let start = try #require(dispatcher.committedEditorSnapshot)
@@ -3797,7 +3796,7 @@ struct ContentViewTests {
         }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try makeContent(rows: baseRows, anchorTop: 20, scrollAck: 0, bufSeq: 10)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
@@ -3883,7 +3882,7 @@ struct ContentViewTests {
         }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try makeContent(rows: baseRows, anchorTop: 20, scrollAck: 0, bufSeq: 10)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
@@ -3977,7 +3976,7 @@ struct ContentViewTests {
         }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try makeWindowedContent(anchorTop: 10, scrollAck: 0, bufSeq: 1)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
@@ -4097,7 +4096,7 @@ struct ContentViewTests {
         }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try makeBufferContent(5, 10, 1, false, 1)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))

@@ -175,7 +175,7 @@ struct MouseInputTests {
     ) throws -> CommittedEditorSnapshot {
         let dispatcher = view.dispatcher
         dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: committedThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: committedThemeSlots())
         if let cursorShape {
             dispatcher.dispatch(.setCursorShape(cursorShape))
         }
@@ -1210,7 +1210,7 @@ struct MouseInputTests {
         let content = try windowContent(for: gutter, rows: [visual])
         let dispatcher = view.dispatcher
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: committedThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: committedThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: content))
         dispatcher.dispatch(.guiGutter(data: gutter))
         dispatcher.dispatch(.guiTextPresentation(windowID: 7, presentationID: 44))

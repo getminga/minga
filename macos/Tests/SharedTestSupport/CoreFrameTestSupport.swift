@@ -5,7 +5,8 @@ import MingaRustCore
 import MingaUI
 
 /// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. Only the commands the core reads for identity, theme and shell effects are encoded; Swift-only content (menus, windows) reaches Swift alone, which the core accepts because it does not judge that content.
-/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory and the diagnostics, quickfix and output drawers) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
+/// Every keyframe carries the complete theme the core requires, as bytes after its `begin_frame`. `theme` replaces that for the packet's first frame (`Data()` for none); a delta carries a theme only through it.
+/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory the diagnostics, quickfix and output drawers, notifications, the edit timeline, the project home, settings and the menu bar) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
 @MainActor
 final class CoreFrameHarness {
     let core: EditorCoreSession
@@ -39,9 +40,9 @@ final class CoreFrameHarness {
     /// Delivers one packet through the dispatcher's production entry point. `rawTail` appends bytes only the core reads (for example an unknown opcode); `swiftFailure` makes Swift's decode of the packet fail; `connectionID` delivers it as from that connection.
     func send(
         _ commands: [RenderCommand], to dispatcher: CommandDispatcher,
-        coreOnly: Data = Data(), rawTail: Data = Data(), swiftFailure: DecodedFrameFailure? = nil, connectionID: UInt64? = nil
+        coreOnly: Data = Data(), theme: Data? = nil, rawTail: Data = Data(), swiftFailure: DecodedFrameFailure? = nil, connectionID: UInt64? = nil
     ) {
-        let packet = packet(commands, coreOnly: coreOnly, rawTail: rawTail, swiftFailure: swiftFailure)
+        let packet = packet(commands, coreOnly: coreOnly, theme: theme, rawTail: rawTail, swiftFailure: swiftFailure)
         if let connectionID {
             dispatcher.dispatch(packet, connectionID: connectionID)
         } else {
@@ -70,13 +71,8 @@ final class CoreFrameHarness {
     }
 
     /// The packet the reader thread would deliver for `commands`.
-    func packet(_ commands: [RenderCommand], coreOnly: Data = Data(), rawTail: Data = Data(), swiftFailure: DecodedFrameFailure? = nil) -> InboundPacket {
-        var payload = Data()
-        for command in commands {
-            if case .commitFrame = command { payload.append(coreOnly) }
-            payload.append(Self.wire(command))
-        }
-        payload.append(rawTail)
+    func packet(_ commands: [RenderCommand], coreOnly: Data = Data(), theme: Data? = nil, rawTail: Data = Data(), swiftFailure: DecodedFrameFailure? = nil) -> InboundPacket {
+        let payload = Self.payload(commands, coreOnly: coreOnly, theme: theme) + rawTail
         var framed = Data()
         Self.appendU32(UInt32(payload.count), to: &framed)
         framed.append(payload)
@@ -100,10 +96,36 @@ final class CoreFrameHarness {
         return InboundPacket(deliveries: deliveries, decoded: .frame(frame))
     }
 
-    /// A packet holding a complete keyframe with the required theme.
+    /// A packet holding a complete keyframe; the packet adds the required theme.
     static func keyframe(frameSeq: UInt32, generation: UInt32 = 1, _ content: [RenderCommand] = []) -> [RenderCommand] {
-        [.beginFrame(frameSeq: frameSeq, baseFrameSeq: 0, generation: generation), .guiTheme(slots: completeTheme())]
+        [.beginFrame(frameSeq: frameSeq, baseFrameSeq: 0, generation: generation)]
             + content + [.commitFrame(frameSeq: frameSeq, seq: 0)]
+    }
+
+    /// The wire bytes of `commands`: `coreOnly` before each `commit_frame`, and after each `begin_frame` the complete theme when it opens a keyframe, or `theme` instead for the first one.
+    private static func payload(_ commands: [RenderCommand], coreOnly: Data, theme: Data?) -> Data {
+        var payload = Data()
+        var first = true
+        for command in commands {
+            if case .commitFrame = command { payload.append(coreOnly) }
+            payload.append(wire(command))
+            if case .beginFrame(_, let base, _) = command {
+                if first, let theme {
+                    payload.append(theme)
+                } else if base == 0 {
+                    payload.append(Self.theme(completeTheme()))
+                }
+                first = false
+            }
+        }
+        return payload
+    }
+
+    /// `gui_theme` as the BEAM encodes it.
+    static func theme(_ slots: [(UInt8, UInt8, UInt8, UInt8)]) -> Data {
+        var data = Data([OP_GUI_THEME, UInt8(slots.count)])
+        for slot in slots { data.append(contentsOf: [slot.0, slot.1, slot.2, slot.3]) }
+        return data
     }
 
     /// A packet holding a complete delta against `base`.
@@ -129,10 +151,6 @@ final class CoreFrameHarness {
             data.append(OP_COMMIT_FRAME)
             appendU32(frameSeq, to: &data)
             appendU32(seq, to: &data)
-        case .guiTheme(let slots):
-            data.append(OP_GUI_THEME)
-            data.append(UInt8(slots.count))
-            for slot in slots { data.append(contentsOf: [slot.slotId, slot.r, slot.g, slot.b]) }
         case .setTitle(let title):
             let bytes = Data(title.utf8)
             data.append(OP_SET_TITLE)
@@ -1262,11 +1280,7 @@ final class CoreFrameHarness {
 
     /// The chrome a fresh core commits for one keyframe holding `coreOnly`, for renderer tests that draw a hand-built snapshot.
     static func committedChrome(_ coreOnly: Data) -> MingaChromeSnapshot {
-        var payload = Data()
-        for command in keyframe(frameSeq: 1) {
-            if case .commitFrame = command { payload.append(coreOnly) }
-            payload.append(wire(command))
-        }
+        let payload = payload(keyframe(frameSeq: 1), coreOnly: coreOnly, theme: nil)
         var framed = Data()
         appendU32(UInt32(payload.count), to: &framed)
         framed.append(payload)
@@ -1274,6 +1288,145 @@ final class CoreFrameHarness {
         let status = session.feedData(framed)
         precondition(status.ok && status.framesCommitted == 1, "the core refused the chrome fixture")
         return session.chromeSnapshot()
+    }
+
+    // MARK: - Shell chrome
+
+    /// `gui_notifications` (payload version 2) as the BEAM encodes it. A card with no auto-dismiss sends `UInt32.max`.
+    static func notifications(_ cards: [Wire.EditorNotification]) -> Data {
+        var body = Data([2])
+        appendU16(UInt16(cards.count), to: &body)
+        for card in cards {
+            appendString16(card.id, to: &body)
+            body.append(contentsOf: [notificationLevelWire(card.level), card.flags])
+            appendU64(card.createdAt, to: &body)
+            appendU64(card.updatedAt, to: &body)
+            appendU32(card.autoDismissMs ?? UInt32.max, to: &body)
+            appendString16(card.title, to: &body)
+            appendString16(card.body, to: &body)
+            appendString16(card.source, to: &body)
+            appendU16(card.repeatCount, to: &body)
+            body.append(UInt8(card.actions.count))
+            for action in card.actions {
+                appendString16(action.id, to: &body)
+                appendString16(action.label, to: &body)
+                appendString16(action.key, to: &body)
+            }
+        }
+        return length16(OP_GUI_NOTIFICATIONS, body)
+    }
+
+    private static func notificationLevelWire(_ level: NotificationLevel) -> UInt8 {
+        switch level {
+        case .info: 0
+        case .warning: 1
+        case .error: 2
+        case .success: 3
+        case .progress: 4
+        case .unknown(let raw): raw
+        }
+    }
+
+    /// `gui_edit_timeline` as the BEAM encodes it. A hidden timeline sends no generation and no entry ids.
+    static func editTimeline(
+        visible: Bool, viewingIndex: UInt16 = 0xFFFF, entries: [Wire.TimelineEntry] = [], files: [Wire.TimelineFile] = [], generation: UInt32 = 0
+    ) -> Data {
+        var body = Data([visible ? 1 : 0])
+        appendU16(viewingIndex, to: &body)
+        body.append(UInt8(entries.count))
+        for entry in entries {
+            body.append(entry.index)
+            appendString8(entry.toolName, to: &body)
+            appendU32(entry.timestampDelta, to: &body)
+        }
+        body.append(UInt8(files.count))
+        for file in files {
+            appendString16(file.path, to: &body)
+            body.append(file.entryCount)
+            appendU32(file.linesAdded, to: &body)
+            appendU32(file.linesRemoved, to: &body)
+            body.append(file.reviewStatus)
+        }
+        if visible {
+            appendU32(generation, to: &body)
+            for entry in entries { appendString16(entry.entryID, to: &body) }
+        }
+        return length16(OP_GUI_EDIT_TIMELINE, body)
+    }
+
+    /// `gui_empty_state` (payload version 2) as the BEAM encodes it; `nil` is the hidden home.
+    static func emptyState(_ header: Wire.EmptyStateHeader?, focusedId: String = "", sections: [Wire.EmptyStateSection] = []) -> Data {
+        guard let header else { return length16(OP_GUI_EMPTY_STATE, Data([0])) }
+        var body = Data([2])
+        for text in [header.title, header.path, header.status, header.note] { appendString16(text, to: &body) }
+        appendString8(focusedId, to: &body)
+        body.append(UInt8(sections.count))
+        for section in sections {
+            body.append(section.sectionId)
+            appendString8(section.title, to: &body)
+            appendString16(section.empty, to: &body)
+            body.append(UInt8(section.items.count))
+            for item in section.items {
+                body.append(item.kind)
+                appendString8(item.id, to: &body)
+                for text in [item.label, item.detail, item.meta] { appendString16(text, to: &body) }
+                for text in [item.jumpKey, item.chord, item.icon] { appendString8(text, to: &body) }
+                appendU32(item.iconColorRGB, to: &body)
+                appendString8(item.state, to: &body)
+            }
+        }
+        return length16(OP_GUI_EMPTY_STATE, body)
+    }
+
+    /// `gui_config_state` as the BEAM encodes it, with the options in `options`' order.
+    static func configState(options: [(String, SettingValue)], themePreviews: [Wire.ThemePreview] = [], keybindings: [Wire.KeybindingEntry] = []) -> Data {
+        var body = Data()
+        appendU16(UInt16(options.count), to: &body)
+        for (name, value) in options {
+            appendString8(name, to: &body)
+            switch value {
+            case .bool(let enabled): body.append(contentsOf: [SETTING_VALUE_BOOL, enabled ? 1 : 0])
+            case .int(let number):
+                body.append(SETTING_VALUE_INT)
+                appendU32(UInt32(bitPattern: Int32(number)), to: &body)
+            case .string(let text):
+                body.append(SETTING_VALUE_STRING)
+                appendString16(text, to: &body)
+            case .atom(let text):
+                body.append(SETTING_VALUE_ATOM)
+                appendString16(text, to: &body)
+            case .float(let number):
+                body.append(SETTING_VALUE_FLOAT)
+                appendU64(number.bitPattern, to: &body)
+            }
+        }
+        appendU16(UInt16(themePreviews.count), to: &body)
+        for preview in themePreviews {
+            appendString8(preview.name, to: &body)
+            appendString8(preview.atom, to: &body)
+            for rgb in [preview.editorBg, preview.editorFg, preview.accent] {
+                body.append(contentsOf: [UInt8((rgb >> 16) & 0xFF), UInt8((rgb >> 8) & 0xFF), UInt8(rgb & 0xFF)])
+            }
+        }
+        appendU16(UInt16(keybindings.count), to: &body)
+        for binding in keybindings {
+            appendString8(binding.mode, to: &body)
+            for text in [binding.key, binding.command, binding.description] { appendString16(text, to: &body) }
+        }
+        return length16(OP_GUI_CONFIG_STATE, body)
+    }
+
+    /// `gui_menu_bar` as the BEAM encodes it.
+    static func menuBar(_ items: [Wire.MenuBarItem]) -> Data {
+        var body = Data()
+        appendU16(UInt16(items.count), to: &body)
+        for item in items {
+            for text in [item.path, item.label, item.section] { appendString16(text, to: &body) }
+            body.append(item.kind)
+            appendString16(item.command, to: &body)
+            appendString8(item.platformKey, to: &body)
+        }
+        return length16(OP_GUI_MENU_BAR, body)
     }
 
     static func appendU16(_ value: UInt16, to data: inout Data) {

@@ -66,11 +66,12 @@ struct DecodedFrameTests {
 
     @Test("array reservation rejects before payload-proportional allocation")
     func arrayPreallocationLimit() {
+        // set_font_fallback reserves an array entry per family before it keeps the family.
         let packet = Data([
-            OP_GUI_THEME, 3,
-            1, 1, 2, 3,
-            2, 4, 5, 6,
-            3, 7, 8, 9
+            OP_SET_FONT_FALLBACK, 3,
+            0, 1, 0x61,
+            0, 1, 0x62,
+            0, 1, 0x63
         ])
         let defaults = FrameResourcePolicy.default
         let policy = FrameResourcePolicy(
@@ -96,9 +97,9 @@ struct DecodedFrameTests {
     @Test("reservation probe runs before array materialization")
     func reservationProbeOrder() throws {
         let packet = Data([
-            OP_GUI_THEME, 2,
-            1, 1, 2, 3,
-            2, 4, 5, 6
+            OP_SET_FONT_FALLBACK, 2,
+            0, 1, 0x61,
+            0, 1, 0x62
         ])
         let capture = ReservationCapture()
         _ = try decodeFrame(from: packet, reservationProbe: { dimension, resulting in

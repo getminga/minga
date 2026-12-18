@@ -12,11 +12,9 @@ defmodule Minga.Integration.GUIProtocolTest do
 
   alias Minga.Frontend.Adapter.GUI
   alias Minga.Frontend.Adapter.GUI.Caches
-  alias Minga.Frontend.Adapter.GUI.ThemeEncoder
   alias Minga.Frontend.Adapter.GUI.WindowEncoder
   alias Minga.Protocol.Opcodes
   alias Minga.Test.GUIHarness
-  alias MingaEditor.RenderModel.UI.ThemeBuilder
 
   @harness_path Path.join(:code.priv_dir(:minga), "minga-test-harness")
 
@@ -33,39 +31,6 @@ defmodule Minga.Integration.GUIProtocolTest do
 
   defp round_trip(harness, command, expected_type) do
     GUIHarness.round_trip!(harness, command, expected_type)
-  end
-
-  test "timeline round-trips path-bound identities independently of display indices", %{
-    harness: harness
-  } do
-    alias Minga.Frontend.Adapter.GUI.EditTimelineEncoder
-    alias Minga.RenderModel.UI.EditTimeline
-
-    model = %EditTimeline{
-      visible?: true,
-      generation: 0xFFFFFFFD,
-      entries: [
-        %EditTimeline.Entry{
-          entry_id: "file-a/tool-α/0",
-          index: 0,
-          tool_name: "edit",
-          timestamp_delta: 0
-        },
-        %EditTimeline.Entry{
-          entry_id: "file-a/tool-β/1",
-          index: 1,
-          tool_name: "write",
-          timestamp_delta: 25
-        }
-      ]
-    }
-
-    {encoded, _caches} = EditTimelineEncoder.encode(model, %Caches{})
-    decoded = round_trip(harness, encoded, "gui_edit_timeline")
-    assert decoded["generation"] == model.generation
-
-    assert Enum.map(decoded["entries"], & &1["entry_id"]) ==
-             Enum.map(model.entries, & &1.entry_id)
   end
 
   test "local timestamps and a completed reply footer reach the exact Swift rows", %{
@@ -688,29 +653,6 @@ defmodule Minga.Integration.GUIProtocolTest do
       assert %{"stop_request_id" => "turn-b", "stop_key_hint" => ""} =
                round_trip(harness, encode_gui_agent_chat(working), "gui_agent_chat")
     end
-
-    test "gui_theme encodes and decodes correctly", %{harness: harness} do
-      model =
-        :catppuccin_frappe
-        |> MingaEditor.UI.Theme.get!()
-        |> ThemeBuilder.build()
-
-      {cmd, _caches} = ThemeEncoder.encode(model, Caches.new())
-      assert cmd != nil
-
-      decoded = round_trip(harness, cmd, "gui_theme")
-
-      assert decoded["type"] == "gui_theme"
-      assert is_list(decoded["slots"])
-      assert Enum.count(decoded["slots"]) > 20
-
-      # Verify a specific slot (editor_bg = slot 0x01)
-      editor_bg_slot = Enum.find(decoded["slots"], fn s -> s["slot"] == 1 end)
-      assert editor_bg_slot != nil
-      assert is_integer(editor_bg_slot["r"])
-      assert is_integer(editor_bg_slot["g"])
-      assert is_integer(editor_bg_slot["b"])
-    end
   end
 
   describe "gui_gutter_separator" do
@@ -884,39 +826,6 @@ defmodule Minga.Integration.GUIProtocolTest do
       assert decoded["line_count"] == 7_000
       assert decoded["retain_overrides"] == false
       assert Enum.map(decoded["entries"], & &1["buf_line"]) == Enum.to_list(0..6_999)
-    end
-  end
-
-  describe "gui_menu_bar" do
-    test "round-trips the whole default leader keymap, with the Search, Code and Git groups", %{
-      harness: harness
-    } do
-      alias Minga.Frontend.Adapter.GUI.MenuBarEncoder
-      alias Minga.RenderModel.UI.ConfigState
-
-      items =
-        MingaEditor.RenderModel.UI.LeaderMenuBuilder.build(Minga.Keymap.Defaults.leader_trie())
-
-      assert Enum.count_until(items, 51) == 51
-
-      {cmd, _caches} =
-        MenuBarEncoder.encode(%ConfigState{options: [], leader_menu: items}, Caches.new())
-
-      decoded = round_trip(harness, cmd, "gui_menu_bar")
-
-      assert decoded["type"] == "gui_menu_bar"
-      assert length(decoded["items"]) == length(items)
-
-      groups =
-        for %{"kind" => 1, "path" => path, "label" => label} <- decoded["items"],
-            into: %{},
-            do: {path, label}
-
-      assert groups["s"] == "Search"
-      assert groups["c"] == "Code"
-
-      assert %{"command" => "save", "platform_key" => "⌘S"} =
-               Enum.find(decoded["items"], &(&1["path"] == "f s"))
     end
   end
 

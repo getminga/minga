@@ -139,7 +139,6 @@ public enum RenderCommand: Sendable {
     case setFont(family: String, size: UInt16, ligatures: Bool, weight: UInt8)
     case setFontFallback(families: [String])
     case registerFont(id: UInt8, family: String)
-    case guiTheme(slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)])
     case guiAgentChat(visible: Bool, status: AgentStatus, model: String, thinkingLevel: String, prompt: String, promptLineCount: UInt8, promptCursorLine: UInt16, promptCursorCol: UInt16, promptMode: EditorMode, promptVisibleRows: UInt8, promptCompletion: Wire.PromptCompletion?, pendingToolName: String?, pendingToolSummary: String, draftAttachmentCount: UInt8 = 0, draftAttachmentOffer: UInt64 = 0, question: AgentQuestionOffer? = nil, stopTarget: AgentStopTarget? = nil, promptPresentation: UInt64 = 0, queueTarget: AgentQueueTarget? = nil, lifecycle: AgentChatLifecycle = .conversation, composerHints: [AgentComposerHint] = [], continueTarget: AgentStopTarget? = nil, promptFocused: Bool = false, title: String = "", contextUsage: AgentContextUsage? = nil, pendingModelChange: String = "", thinkingOptions: [AgentThinkingOption] = [], paneLabel: AgentPaneLabel = .none, modelPill: String = "", paneTarget: AgentPaneTarget? = nil, replyChrome: AgentChatReplyChrome? = nil)
     case guiInstallOutputDrawer(Wire.InstallOutputDrawer)
     /// Resident agent-chat transcript stream (0x86, #2654). `mode` is 0=full_replace, 1=append.
@@ -166,18 +165,9 @@ public enum RenderCommand: Sendable {
     case guiLineSpacing(spacing: Float)
     case guiCursorAnimation(enabled: Bool)
     case guiSplitSeparators(borderColor: UInt32, verticals: [Wire.VerticalSeparator], horizontals: [Wire.HorizontalSeparator])
-    case guiConfigState(Wire.ConfigState)
-    case guiMenuBar([Wire.MenuBarItem])
-    case guiNotifications([Wire.EditorNotification])
-    case guiEditTimeline(visible: Bool, viewingIndex: UInt16, entries: [Wire.TimelineEntry], files: [Wire.TimelineFile], generation: UInt32)
     case guiExtensionOverlay([Wire.ExtensionOverlayEntry])
     case guiExtensionPanel([Wire.ExtensionPanelEntry])
     case guiExtensionRuntime(FrontendExtensionRuntimeMessage)
-    /// gui_empty_state (0xA5, payload version 2): the project home, shown while no tab is active.
-    /// `visible` false means the home is hidden (payload is a single byte).
-    /// The header names the project, path, repository status and a note; the sections (recent files or recent projects,
-    /// Minga's tasks, next actions) carry semantic rows the frontend lays out.
-    case guiEmptyState(visible: Bool, header: Wire.EmptyStateHeader, focusedId: String, sections: [Wire.EmptyStateSection])
 }
 
 public extension RenderCommand {
@@ -529,11 +519,6 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         let nameData = data[(rest + 3)..<(rest + 3 + nameLen)]
         let family = try decodeUTF8(nameData) ?? "Menlo"
         return (.registerFont(id: fontId, family: family), 1 + 3 + nameLen)
-    case .guiConfigState: return try decodeGUIConfigStateCommand(data: data, rest: rest)
-    case .guiMenuBar: return try decodeGUIMenuBarCommand(data: data, rest: rest)
-    case .guiNotifications: return try decodeGUINotificationsCommand(data: data, rest: rest)
-    case .guiEmptyState: return try decodeGUIEmptyStateCommand(data: data, rest: rest)
-    case .guiTheme: return try decodeGUIThemeCommand(data: data, rest: rest)
     case .guiCompletion: return (nil, try coreOwnedCompletionCommandSize(data: data, rest: rest))
     case .guiWhichKey: return (nil, try coreOwnedWhichKeyCommandSize(data: data, rest: rest))
     case .guiStatusBar: return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
@@ -584,11 +569,12 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiPickerSelection, .guiActMenu, .guiWhichKeyPanel, .guiPicker: return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
     case .guiTasksDrawer, .guiTaskReview, .guiAgentQueue, .guiAgentHelp, .guiSurfaceLayout,
          .guiFileTree, .guiObservatory, .guiSidebars,
-         .guiDiagnosticsDrawer, .guiQuickfixDrawer, .guiOutputDrawer:
+         .guiDiagnosticsDrawer, .guiQuickfixDrawer, .guiOutputDrawer,
+         .guiNotifications, .guiEditTimeline, .guiEmptyState, .guiConfigState, .guiMenuBar:
         return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
+    case .guiTheme: return (nil, try coreOwnedThemeCommandSize(data: data, rest: rest))
     case .guiGitStatus: return (nil, try coreOwnedGitStatusCommandSize(data: data, rest: rest))
     case .guiInstallOutputDrawer: return try decodeGUIInstallOutputDrawerCommand(data: data, rest: rest)
-    case .guiEditTimeline: return try decodeGUIEditTimelineCommand(data: data, rest: rest)
     case .guiExtensionOverlay: return try decodeGUIExtensionOverlayCommand(data: data, rest: rest)
     case .guiExtensionPanel: return try decodeGUIExtensionPanelCommand(data: data, rest: rest)
     case .guiExtensionRuntime: return try decodeGUIExtensionRuntimeCommand(data: data, rest: rest)

@@ -84,6 +84,14 @@ func coreOwnedLength16CommandSize(data: Data, rest: Int) throws -> Int {
     return 3 + payloadLength
 }
 
+/// The size of a `gui_theme` command, which the shared Rust core owns: `opcode(1) + count(1)` and `count` four-byte slots, checked against the packet without reading them.
+func coreOwnedThemeCommandSize(data: Data, rest: Int) throws -> Int {
+    var cursor = try ByteCursor(data, range: rest..<data.endIndex)
+    let count = Int(try cursor.readUInt8())
+    try cursor.advance(by: count * 4)
+    return 2 + count * 4
+}
+
 /// The size of a command the shared Rust core owns whose framing the schema declares, from the generated `commandSize`, so its framing has one source.
 func coreOwnedSchemaCommandSize(data: Data, offset: Int) throws -> Int {
     switch commandSize(data[offset...]) {

@@ -306,7 +306,7 @@ struct DriverHandlerTests {
     private func commit(_ editor: EditorNSView, frame: UInt32, inputSeq: UInt32 = 0) throws {
         let dispatcher = editor.dispatcher
         dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) }))
+        dispatcher.guiState.replaceTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) })
         dispatcher.dispatch(.guiWindowContent(data: try content(anchorTop: 50)))
         dispatcher.dispatch(.commitFrame(frameSeq: frame, seq: inputSeq))
         let snapshot = try #require(dispatcher.committedEditorSnapshot)

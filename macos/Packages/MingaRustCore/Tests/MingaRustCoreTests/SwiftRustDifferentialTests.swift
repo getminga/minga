@@ -492,9 +492,15 @@ struct SwiftRustDifferentialTests {
                 return false
             }
 
+            // Swift steps over gui_theme, which the core commits, so the reference reads the theme's slots from the bytes itself.
+            guard let themes = SwiftRustDifferentialTests.themeCommands(in: data) else { return false }
+
             // Stage candidate state atomically.
             var nextTheme = themeSlots
-            var sawTheme = false
+            let sawTheme = !themes.isEmpty
+            for slots in themes {
+                nextTheme = Dictionary(slots, uniquingKeysWith: { _, last in last })
+            }
             var nextWindowBg = windowBg
             var nextFontIDs = registeredFontIDs
             var nextWindows = isKeyframe ? [:] : windows
@@ -513,12 +519,6 @@ struct SwiftRustDifferentialTests {
                 switch item.command {
                 case .beginFrame, .commitFrame:
                     return false
-                case .guiTheme(let slots):
-                    sawTheme = true
-                    nextTheme.removeAll(keepingCapacity: true)
-                    for slot in slots {
-                        nextTheme[slot.slotId] = (UInt32(slot.r) << 16) | (UInt32(slot.g) << 8) | UInt32(slot.b)
-                    }
                 case .registerFont(let id, _):
                     nextFontIDs.insert(id)
                 case .setWindowBg(let r, let g, let b):
@@ -580,12 +580,6 @@ struct SwiftRustDifferentialTests {
                 case .guiExtensionPanel(let panels):
                     nextExtPanel = !panels.isEmpty
                     setSurface(&nextMask, .extension, open: nextExtOverlay || nextExtPanel)
-                case .guiNotifications(let list):
-                    setSurface(&nextMask, .notifications, open: !list.isEmpty)
-                case .guiEditTimeline(let visible, _, _, _, _):
-                    setSurface(&nextMask, .editTimeline, open: visible)
-                case .guiEmptyState(let visible, _, _, _):
-                    setSurface(&nextMask, .emptyState, open: visible)
                 case .guiInstallOutputDrawer(let drawer):
                     setSurface(&nextMask, .installOutputDrawer, open: drawer.offer != 0)
                 case .guiAgentChat(let visible, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
@@ -667,6 +661,24 @@ struct SwiftRustDifferentialTests {
                 mask &= ~surface.bitMask
             }
         }
+    }
+
+    /// The slots of each `gui_theme` in a decodable packet, in wire order (`opcode, count, count × (slot, r, g, b)`), or nil when a command does not frame. Swift's decoder steps over the theme, which the shared Rust core commits.
+    static func themeCommands(in data: Data) -> [[(UInt8, UInt32)]]? {
+        var themes: [[(UInt8, UInt32)]] = []
+        var offset = data.startIndex
+        while offset < data.endIndex {
+            guard let (_, size) = try? decodeCommand(data: data, offset: offset), size > 0 else { return nil }
+            if data[offset] == OP_GUI_THEME {
+                let count = Int(data[offset + 1])
+                themes.append((0..<count).map { index in
+                    let slot = offset + 2 + index * 4
+                    return (data[slot], (UInt32(data[slot + 1]) << 16) | (UInt32(data[slot + 2]) << 8) | UInt32(data[slot + 3]))
+                })
+            }
+            offset += size
+        }
+        return themes
     }
 
     // MARK: - Parity assertion helper
@@ -784,7 +796,7 @@ struct SwiftRustDifferentialTests {
         let chrome = rust.chromeSummary
         // The snapshot the shell reads and the session's own summary describe the same committed owner.
         #expect(chromeSnapshot.focusOwner == chrome.focusOwner, "\(context): snapshot focus owner")
-        // Swift no longer decodes which-key, the minibuffer, the picker, the act menu, the tasks drawer, the agent queue, agent help, task review, completion, hover, signature help, the float popup, the file tree, the sidebar host or the list drawers, so their bits come from what the snapshot the shell reads holds.
+        // Swift no longer decodes which-key, the minibuffer, the picker, the act menu, the tasks drawer, the agent queue, agent help, task review, completion, hover, signature help, the float popup, the file tree, the sidebar host, the list drawers, notifications, the edit timeline or the project home, so their bits come from what the snapshot the shell reads holds.
         var expectedMask = swift.openSurfacesMask
         for (surface, open) in [
             (MingaSurfaceKind.whichKey, chromeSnapshot.whichKey != nil),
@@ -804,6 +816,9 @@ struct SwiftRustDifferentialTests {
             (.diagnosticsDrawer, (chromeSnapshot.diagnosticsDrawer?.offer ?? 0) != 0),
             (.quickfixDrawer, (chromeSnapshot.quickfixDrawer?.offer ?? 0) != 0),
             (.outputDrawer, chromeSnapshot.outputDrawer != nil),
+            (.notifications, !(chromeSnapshot.notifications ?? []).isEmpty),
+            (.editTimeline, chromeSnapshot.editTimeline?.visible ?? false),
+            (.emptyState, chromeSnapshot.emptyState != nil),
         ] {
             expectedMask = open ? expectedMask | surface.bitMask : expectedMask & ~surface.bitMask
         }
@@ -4193,5 +4208,280 @@ extension SwiftRustDifferentialTests {
         #expect(cleared.diagnosticsDrawer == nil && cleared.quickfixDrawer == nil && cleared.outputDrawer == nil)
         rust = MingaCoreSession()
         #expect(ids(first) == [1, 3, 5] && first.diagnosticsDrawerRows.count == 2 && ids(anchored) == [3, 5, 6])
+    }
+}
+
+// MARK: - Suite 3i: Notifications, the edit timeline, the project home, settings, the menu bar and the theme from the chrome snapshot
+
+extension SwiftRustDifferentialTests {
+    private static let shellMessages: Set<String> = [
+        "gui_notifications", "gui_edit_timeline", "gui_empty_state", "gui_config_state", "gui_menu_bar", "gui_theme",
+    ]
+
+    /// The BEAM's golden fixtures for the shell chrome, with the values the BEAM gave its encoder.
+    private static func loadShellGoldens() throws -> [OverlayGolden] {
+        let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
+        let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        return fixtures.compactMap { fixture in
+            guard let message = fixture["message"] as? String, shellMessages.contains(message),
+                  let name = fixture["name"] as? String,
+                  let payload = (fixture["payload"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  let expected = fixture["expected"] as? [String: Any] else { return nil }
+            return OverlayGolden(name: name, message: message, payload: payload, expected: expected)
+        }
+    }
+
+    private static func expectNotifications(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
+        guard let cards = snapshot.notifications else { Issue.record("\(label): notifications missing"); return }
+        let want = list(expected["Notifications"])
+        #expect(cards.count == want.count, "\(label) count")
+        for (card, item) in zip(cards, want) {
+            #expect([UInt64(card.level), UInt64(card.flags), card.createdAt, card.updatedAt, UInt64(card.autoDismissMs), UInt64(card.repeatCount)]
+                == ["Level", "Flags", "CreatedAt", "UpdatedAt", "AutoDismissMs", "RepeatCount"].map { number(item[$0]) }, "\(label) scalars")
+            for (actual, key) in [(card.id, "ID"), (card.title, "Title"), (card.body, "Body"), (card.source, "Source")] { expectText(actual, item[key], "\(label) \(key)") }
+            let actions = list(item["Actions"])
+            #expect(card.actions.count == actions.count, "\(label) action count")
+            for (action, wantAction) in zip(card.actions, actions) {
+                for (actual, key) in [(action.id, "ID"), (action.label, "Label"), (action.key, "Key")] { expectText(actual, wantAction[key], "\(label) action \(key)") }
+            }
+        }
+    }
+
+    private static func expectEditTimeline(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
+        guard let timeline = snapshot.editTimeline else { Issue.record("\(label): timeline missing"); return }
+        let visible = number(expected["Visible"]) == 1
+        #expect(timeline.visible == visible && UInt64(timeline.viewingIndex) == number(expected["ViewingIndex"]), "\(label) visibility")
+        #expect(UInt64(timeline.generation) == (visible ? number(expected["Generation"]) : 0), "\(label) generation")
+        let entries = list(expected["Entries"])
+        let ids = expected["EntryIds"] as? [Any] ?? []
+        #expect(timeline.entries.count == entries.count, "\(label) entry count")
+        for (index, (entry, want)) in zip(timeline.entries, entries).enumerated() {
+            #expect([UInt64(entry.index), UInt64(entry.timestampDelta)] == [number(want["Index"]), number(want["TimestampDelta"])], "\(label) entry scalars")
+            expectText(entry.toolName, want["ToolName"], "\(label) tool name")
+            expectText(entry.entryID, visible && index < ids.count ? ids[index] : "", "\(label) entry id")
+        }
+        let files = list(expected["Files"])
+        #expect(timeline.files.count == files.count, "\(label) file count")
+        for (file, want) in zip(timeline.files, files) {
+            #expect([UInt64(file.entryCount), UInt64(file.linesAdded), UInt64(file.linesRemoved), UInt64(file.reviewStatus)]
+                == ["EntryCount", "LinesAdded", "LinesRemoved", "ReviewStatus"].map { number(want[$0]) }, "\(label) file scalars")
+            expectText(file.path, want["Path"], "\(label) file path")
+        }
+    }
+
+    private static func expectEmptyState(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
+        guard number(expected["Version"]) != 0 else {
+            #expect(snapshot.emptyState == nil, "\(label): hidden"); return
+        }
+        guard let home = snapshot.emptyState else { Issue.record("\(label): home missing"); return }
+        for (actual, key) in [(home.title, "Title"), (home.path, "Path"), (home.status, "Status"), (home.note, "Note"), (home.focusedID, "FocusedID")] { expectText(actual, expected[key], "\(label) \(key)") }
+        let sections = list(expected["Sections"])
+        #expect(home.sections.count == sections.count, "\(label) section count")
+        for (section, want) in zip(home.sections, sections) {
+            #expect(UInt64(section.sectionID) == number(want["SectionID"]), "\(label) section id")
+            expectText(section.title, want["Title"], "\(label) section title")
+            expectText(section.empty, want["Empty"], "\(label) section empty")
+            let items = list(want["Items"])
+            #expect(section.items.count == items.count, "\(label) item count")
+            for (item, wantItem) in zip(section.items, items) {
+                #expect([UInt64(item.kind), UInt64(item.iconColor)] == [number(wantItem["Kind"]), number(wantItem["IconColor"])], "\(label) item scalars")
+                for (actual, key) in [(item.id, "ID"), (item.label, "Label"), (item.detail, "Detail"), (item.meta, "Meta"), (item.jumpKey, "JumpKey"), (item.chord, "Chord"), (item.icon, "Icon"), (item.state, "State")] {
+                    expectText(actual, wantItem[key], "\(label) item \(key)")
+                }
+            }
+        }
+    }
+
+    private static func expectConfigState(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
+        guard let config = snapshot.configState else { Issue.record("\(label): config state missing"); return }
+        let options = list(expected["Options"])
+        #expect(config.options.count == options.count, "\(label) option count")
+        for (option, want) in zip(config.options, options) {
+            expectText(option.name, want["Name"], "\(label) option name")
+            switch (option.value, number(want["TypeTag"])) {
+            case (.bool(let value), 1): #expect((value ? 1 : 0) == number(want["Value"]), "\(label) bool")
+            case (.int(let value), 2): #expect(Int64(value) == (want["Value"] as? NSNumber)?.int64Value, "\(label) int")
+            case (.string(let value), 3), (.atom(let value), 4): expectText(value, want["Value"], "\(label) text")
+            case (.float(let value), 5): #expect(value == (want["Value"] as? NSNumber)?.doubleValue, "\(label) float")
+            default: Issue.record("\(label): option \(option.name) has the wrong type")
+            }
+        }
+        let previews = list(expected["ThemePreviews"])
+        #expect(config.themePreviews.count == previews.count, "\(label) preview count")
+        for (preview, want) in zip(config.themePreviews, previews) {
+            #expect([UInt64(preview.editorBg), UInt64(preview.editorFg), UInt64(preview.accent)] == ["EditorBG", "EditorFG", "Accent"].map { number(want[$0]) }, "\(label) preview colours")
+            expectText(preview.name, want["DisplayName"], "\(label) preview name")
+            expectText(preview.atom, want["Atom"], "\(label) preview atom")
+        }
+        let bindings = list(expected["Keybindings"])
+        #expect(config.keybindings.count == bindings.count, "\(label) keybinding count")
+        for (binding, want) in zip(config.keybindings, bindings) {
+            for (actual, key) in [(binding.mode, "Mode"), (binding.key, "Key"), (binding.command, "Command"), (binding.description, "Description")] { expectText(actual, want[key], "\(label) keybinding \(key)") }
+        }
+    }
+
+    private static func expectMenuBar(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
+        guard let items = snapshot.menuBar else { Issue.record("\(label): menu bar missing"); return }
+        let want = list(expected["Items"])
+        #expect(items.count == want.count, "\(label) item count")
+        for (item, wantItem) in zip(items, want) {
+            #expect(UInt64(item.kind) == number(wantItem["Kind"]), "\(label) kind")
+            for (actual, key) in [(item.path, "Path"), (item.label, "Label"), (item.section, "Section"), (item.command, "Command"), (item.platformKey, "PlatformKey")] { expectText(actual, wantItem[key], "\(label) \(key)") }
+        }
+    }
+
+    /// A golden theme replaces the keyframe's complete one: the core commits it only when it carries every required slot.
+    private static func expectTheme(_ golden: OverlayGolden, committed: Bool, _ snapshot: MingaChromeSnapshot) {
+        let slots = list(golden.expected["Slots"]).map { (UInt8(number($0["SlotID"])), UInt32(number($0["R"]) << 16 | number($0["G"]) << 8 | number($0["B"]))) }
+        let complete = Set(requiredThemeSlots).isSubset(of: Set(slots.map(\.0)))
+        #expect(committed == complete, "\(golden.name): a theme commits only when complete")
+        guard committed else { return }
+        let held = snapshot.theme ?? []
+        let byID = Dictionary(slots, uniquingKeysWith: { _, last in last })
+        #expect(held.map(\.slot) == byID.keys.sorted(), "\(golden.name): slots in ascending order")
+        #expect(held.allSatisfy { byID[$0.slot] == $0.rgb }, "\(golden.name): colours")
+    }
+
+    @Test("Suite 3i: notifications, the edit timeline, the project home, settings, the menu bar and the theme come from the snapshot byte for byte as the BEAM encoded them")
+    func shellGoldenParity() throws {
+        let goldens = try Self.loadShellGoldens()
+        #expect(Set(goldens.map(\.message)) == Self.shellMessages, "every shell message has golden fixtures")
+        for golden in goldens {
+            var rust = MingaCoreSession()
+            let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+            let snapshot = rust.chromeSnapshot()
+            if golden.message == "gui_theme" {
+                Self.expectTheme(golden, committed: status.framesCommitted == 1, snapshot)
+                continue
+            }
+            #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
+            switch golden.message {
+            case "gui_notifications": Self.expectNotifications(snapshot, golden.expected, golden.name)
+            case "gui_edit_timeline": Self.expectEditTimeline(snapshot, golden.expected, golden.name)
+            case "gui_empty_state": Self.expectEmptyState(snapshot, golden.expected, golden.name)
+            case "gui_config_state": Self.expectConfigState(snapshot, golden.expected, golden.name)
+            default: Self.expectMenuBar(snapshot, golden.expected, golden.name)
+            }
+        }
+    }
+
+    @Test("Suite 3i: Swift steps over every shell message the BEAM encodes by its framing, landing on the next command")
+    func shellGoldensStepOverExactly() throws {
+        for golden in try Self.loadShellGoldens() {
+            var data = golden.payload
+            data.append(contentsOf: [OP_SET_CURSOR_SHAPE, CURSOR_BEAM])
+            let (command, size) = try decodeCommand(data: data, offset: 0)
+            #expect(command == nil && size == golden.payload.count, "\(golden.name): stepped over by its framing")
+            let (next, nextSize) = try decodeCommand(data: data, offset: size)
+            guard case .setCursorShape(.beam) = next else {
+                Issue.record("\(golden.name): the sentinel after the command did not decode"); continue
+            }
+            #expect(nextSize == 2, "\(golden.name): sentinel size")
+        }
+    }
+
+    /// A `gui_notifications` of one info card, in payload `version`, at `level`.
+    private static func notificationCmd(version: UInt8 = 2, level: UInt8 = 0) -> Data {
+        var body = Data([version])
+        appendU16(&body, 1)
+        appendString16(&body, "n1")
+        body.append(contentsOf: [level, 0])
+        appendU64(&body, 100)
+        appendU64(&body, 100)
+        appendU32(&body, UInt32.max)
+        for text in ["Saved", "Wrote file", "editor"] { appendString16(&body, text) }
+        appendU16(&body, 1)
+        body.append(0)
+        return len16Command(OP_GUI_NOTIFICATIONS, body)
+    }
+
+    /// A `gui_config_state` with one option `name` of value type `tag` (1 boolean, 2 integer) holding `value`.
+    private static func configCmd(_ name: String = "wrap", tag: UInt8 = 1, value: UInt8 = 1) -> Data {
+        var body = Data()
+        appendU16(&body, 1)
+        appendString8(&body, name)
+        body.append(tag)
+        if tag == 2 { appendU32(&body, UInt32(value)) } else { body.append(value) }
+        appendU16(&body, 0)
+        appendU16(&body, 0)
+        return len16Command(OP_GUI_CONFIG_STATE, body)
+    }
+
+    /// A `gui_menu_bar` of one item of `kind`.
+    private static func menuCmd(_ label: String = "Save", kind: UInt8 = 0) -> Data {
+        var body = Data()
+        appendU16(&body, 1)
+        for text in ["f s", label, ""] { appendString16(&body, text) }
+        body.append(kind)
+        appendString16(&body, "save")
+        appendString8(&body, "")
+        return len16Command(OP_GUI_MENU_BAR, body)
+    }
+
+    @Test("Suite 3i: each shell surface keeps its identity until a frame sends it again; a keyframe clears notifications, the timeline and the home but keeps settings and the menu; the theme is the committed one; malformed commands are refused")
+    func shellIdentityKeyframesAndRefusals() throws {
+        var rust = MingaCoreSession()
+        func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+
+        let empty = rust.chromeSnapshot()
+        #expect(empty.notifications == nil && empty.editTimeline == nil && empty.emptyState == nil && empty.configState == nil && empty.menuBar == nil && empty.theme == nil)
+        #expect(empty.hasSameTheme(as: nil))
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([
+            Self.notificationCmd(), Self.guiEditTimelineCmd(visible: true), Self.guiEmptyStateCmd(visible: true), Self.configCmd(), Self.menuCmd(),
+        ]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let first = rust.chromeSnapshot()
+        #expect(first.notifications?.first?.title == "Saved" && first.editTimeline?.generation == 5 && first.emptyState?.title == "minga")
+        #expect(first.configState?.options.map(\.name) == ["wrap"] && first.configState?.options.first?.value == .bool(true) && first.menuBar?.first?.label == "Save")
+        #expect(first.theme?.count == Self.requiredThemeSlots.count)
+        #expect(!first.hasSameNotifications(as: empty) && !first.hasSameTheme(as: empty) && !first.hasSameMenuBar(as: nil))
+
+        // A frame that sends none keeps every surface and the theme.
+        #expect(delta(2, []).framesCommitted == 1)
+        let retained = rust.chromeSnapshot()
+        #expect(retained.hasSameNotifications(as: first) && retained.hasSameEditTimeline(as: first) && retained.hasSameEmptyState(as: first))
+        #expect(retained.hasSameConfigState(as: first) && retained.hasSameMenuBar(as: first) && retained.hasSameTheme(as: first))
+
+        // A surface sent again, even unchanged, is a new command; the others keep their identity.
+        #expect(delta(3, [Self.notificationCmd(), Self.menuCmd(), Self.guiEmptyStateCmd(visible: false)]).framesCommitted == 1)
+        let resent = rust.chromeSnapshot()
+        #expect(!resent.hasSameNotifications(as: retained) && !resent.hasSameMenuBar(as: retained) && !resent.hasSameEmptyState(as: retained))
+        #expect(resent.hasSameEditTimeline(as: retained) && resent.hasSameConfigState(as: retained) && resent.hasSameTheme(as: retained))
+        #expect(resent.emptyState == nil && !rust.chromeSummary.isOpen(.emptyState) && rust.chromeSummary.isOpen(.notifications))
+
+        // A theme in a delta replaces the committed one.
+        #expect(delta(4, [Self.fullThemeCmd()]).framesCommitted == 1)
+        #expect(!rust.chromeSnapshot().hasSameTheme(as: resent))
+
+        // A keyframe that sends none clears notifications, the timeline and the home, and keeps the very settings and menu.
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 5))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let cleared = rust.chromeSnapshot()
+        #expect(cleared.notifications == nil && cleared.editTimeline == nil && cleared.emptyState == nil)
+        #expect(cleared.hasSameConfigState(as: resent) && cleared.hasSameMenuBar(as: resent) && cleared.menuBar?.first?.label == "Save")
+        #expect(!rust.chromeSummary.isOpen(.notifications) && !rust.chromeSummary.isOpen(.editTimeline))
+
+        // Commands Swift's retired decoders refused, or that hold a value the protocol does not name: the core refuses each frame and changes nothing.
+        for (label, bad) in [
+            ("notifications version 1", Self.notificationCmd(version: 1)),
+            ("notification level 5", Self.notificationCmd(level: 5)),
+            ("config value type 6", Self.configCmd(tag: 6)),
+            ("menu item kind 2", Self.menuCmd(kind: 2)),
+        ] {
+            let status = delta(6, [bad])
+            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
+            let after = rust.chromeSnapshot()
+            #expect(after.hasSameNotifications(as: cleared) && after.hasSameConfigState(as: cleared) && after.hasSameMenuBar(as: cleared), "\(label): unchanged")
+        }
+
+        // Earlier snapshots keep what they held.
+        rust = MingaCoreSession()
+        #expect(first.notifications?.count == 1 && first.emptyState?.title == "minga" && retained.editTimeline?.visible == true)
     }
 }

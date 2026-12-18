@@ -223,8 +223,8 @@ struct CommandDispatcherRoutingTests {
 
         // An incomplete theme refuses the frame, so it never publishes.
         harness.send(
-            CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiTheme(slots: [])]),
-            to: dispatcher, coreOnly: CoreFrameHarness.agentHelp(visible: false)
+            CoreFrameHarness.delta(frameSeq: 2, base: 1),
+            to: dispatcher, coreOnly: CoreFrameHarness.agentHelp(visible: false), theme: CoreFrameHarness.theme([])
         )
         #expect(gui.agentHelpState.visible)
         #expect(gui.agentHelpState.groups.count == 1)
@@ -312,8 +312,8 @@ struct CommandDispatcherRoutingTests {
 
         // An incomplete theme refuses the frame, so its owner never reaches the shell.
         harness.send(
-            CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiTheme(slots: [])]),
-            to: dispatcher, coreOnly: CoreFrameHarness.focusOwner(rejected)
+            CoreFrameHarness.delta(frameSeq: 2, base: 1),
+            to: dispatcher, coreOnly: CoreFrameHarness.focusOwner(rejected), theme: CoreFrameHarness.theme([])
         )
         #expect(deliveredOwners == [original])
         #expect(gui.focusOwnerState.decodedOwner?.responderKind == .pickerQuery)
@@ -350,7 +350,7 @@ struct CommandDispatcherRoutingTests {
         // committed snapshot is the sole authority the next transaction seeds from.
         let geometry = editorGeometry(windowId: 1, lineNumberWidth: 4, signColWidth: 3)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 1, geometry: geometry)))
         dispatcher.dispatch(.guiGutter(data: Wire.WindowGutter(
             windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 24,
@@ -370,7 +370,7 @@ struct CommandDispatcherRoutingTests {
         #expect(seeded.windowIndentGuides[1] != nil)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
 
         #expect(gui.windowContents.isEmpty)
@@ -388,7 +388,7 @@ struct CommandDispatcherRoutingTests {
 
         // Establish split separator metadata through a committed keyframe.
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 1, geometry: geometry)))
         dispatcher.dispatch(.guiGutter(data: editorGutter(windowId: 1, geometry: geometry)))
         dispatcher.dispatch(.guiSplitSeparators(
@@ -404,7 +404,7 @@ struct CommandDispatcherRoutingTests {
         #expect(!seeded.metadata.horizontalSeparators.isEmpty)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 1, geometry: geometry)))
         dispatcher.dispatch(.guiGutter(data: editorGutter(windowId: 1, geometry: geometry)))
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
@@ -422,7 +422,7 @@ struct CommandDispatcherRoutingTests {
 
         // Establish stale window 2 through a committed keyframe.
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 2, geometry: staleGeometry)))
         dispatcher.dispatch(.guiGutter(data: editorGutter(windowId: 2, geometry: staleGeometry)))
         dispatcher.dispatch(.guiIndentGuides(data: IndentGuideData(
@@ -433,7 +433,7 @@ struct CommandDispatcherRoutingTests {
         #expect(dispatcher.committedEditorSnapshot?.windowIds == [2])
 
         dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         let geometry = editorGeometry(windowId: 1, lineNumberWidth: 4, signColWidth: 3)
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 1, geometry: geometry)))
         dispatcher.dispatch(.guiGutter(data: editorGutter(windowId: 1, geometry: geometry)))
@@ -458,7 +458,7 @@ struct CommandDispatcherRoutingTests {
         let (dispatcher, _) = makeDispatcher()
         let geometry = editorGeometry()
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(geometry: geometry)))
         dispatcher.dispatch(.guiGutter(data: editorGutter(geometry: geometry)))
         dispatcher.dispatch(.setCursorShape(.beam))
@@ -2187,7 +2187,7 @@ struct CommandDispatcherRoutingTests {
     @MainActor func guiGutterSepRouting() throws {
         let (dispatcher, _) = makeDispatcher()
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiGutterSeparator(col: 4, r: 0x3F, g: 0x44, b: 0x4A))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
@@ -2213,7 +2213,7 @@ struct CommandDispatcherRoutingTests {
         let (dispatcher, _) = makeDispatcher()
         let geometry = editorGeometry(windowId: 1, lineNumberWidth: 4, signColWidth: 1)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 1, geometry: geometry)))
         dispatcher.dispatch(.guiGutter(data: editorGutter(windowId: 1, geometry: geometry)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -2362,61 +2362,106 @@ struct CommandDispatcherRoutingTests {
 
         // Two well-formed keyframe transactions; onFirstRender fires only once.
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         #expect(callCount == 1)
         #expect(dispatcher.onFirstRender == nil)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         #expect(callCount == 1)
 
         dispatcher.replaceConnection(with: 2)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 2))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         #expect(callCount == 1)
     }
 
     // MARK: - Theme
 
-    @Test("guiTheme updates themeColors and syncs to frameState")
-    @MainActor func guiThemeRouting() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        let slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)] = [
-            (GUI_COLOR_GUTTER_FG, 0xAA, 0xBB, 0xCC)
-        ]
-        dispatcher.applyForTesting(.guiTheme(slots: slots))
+    @Test("a theme the core commits reaches themeColors, the gutter colours and the editor snapshot, and a theme-only delta redraws the panes with it")
+    @MainActor func committedThemeReachesEditorSnapshot() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        let geometry = editorGeometry(windowId: 1, lineNumberWidth: 4, signColWidth: 3)
+        func theme(gutterFg rgb: (UInt8, UInt8, UInt8)) -> Data {
+            CoreFrameHarness.theme(completeThemeSlots().map { slot, r, g, b in
+                slot == GUI_COLOR_GUTTER_FG ? (slot, rgb.0, rgb.1, rgb.2) : (slot, r, g, b)
+            })
+        }
 
-        // Check frameState got the RGB value synced
-        let expected: UInt32 = (0xAA << 16) | (0xBB << 8) | 0xCC
-        #expect(dispatcher.frameState.gutterColors.fgRGB == expected)
-        #expect(gui.themeColors.gutterFgRGB == expected)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 4, [
+            .guiWindowContent(data: try editorContent(windowId: 1, geometry: geometry)),
+            .guiGutter(data: editorGutter(windowId: 1, geometry: geometry)),
+        ]), to: dispatcher, theme: theme(gutterFg: (0x12, 0x34, 0x56)))
+        let first: UInt32 = 0x123456
+        #expect(gui.themeColors.gutterFgRGB == first)
         #expect(gui.themeColors.hasAppliedTheme)
+        #expect(dispatcher.committedEditorSnapshot?.frameState.gutterColors.fgRGB == first)
+        #expect(dispatcher.committedEditorSnapshot?.themeColors === gui.themeColors)
+        #expect(dispatcher.frameState.gutterColors.fgRGB == first)
+        #expect(dispatcher.lastPublicationOperationCounts?.theme == 1)
+
+        // A delta that sends nothing else keeps the theme.
+        harness.send(CoreFrameHarness.delta(frameSeq: 5, base: 4, [.setTitle("kept")]), to: dispatcher)
+        #expect(dispatcher.committedEditorSnapshot?.frameState.gutterColors.fgRGB == first)
+        #expect(dispatcher.lastPublicationOperationCounts?.theme == 0)
+
+        // A delta that sends only a theme republishes the committed panes drawn with it.
+        let panes = try #require(dispatcher.committedEditorSnapshot).surfaces.map(\.windowId)
+        dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
+        harness.send(CoreFrameHarness.delta(frameSeq: 6, base: 5), to: dispatcher, theme: theme(gutterFg: (0xAB, 0xCD, 0xEF)))
+        let second: UInt32 = 0xABCDEF
+        let snapshot = try #require(dispatcher.committedEditorSnapshot)
+        #expect(snapshot.frameSeq == 6)
+        #expect(snapshot.surfaces.map(\.windowId) == panes)
+        #expect(snapshot.frameState.gutterColors.fgRGB == second)
+        #expect(snapshot.themeColors === gui.themeColors)
+        #expect(gui.themeColors.gutterFgRGB == second)
+        #expect(dispatcher.frameState.gutterColors.fgRGB == second)
+        #expect(dispatcher.pendingPresentationFrame() == GUICommittedFrame(generation: 1, frameSeq: 6))
     }
 
-    @Test("staged theme colors are frozen into the committed editor snapshot")
-    @MainActor func stagedThemeColorsFreezeIntoCommittedEditorSnapshot() throws {
-        let (dispatcher, _) = makeDispatcher()
-        let expected: UInt32 = (0x12 << 16) | (0x34 << 8) | 0x56
-        let slots = completeThemeSlots().map { slot, r, g, b in
-            slot == GUI_COLOR_GUTTER_FG ? (slot, 0x12, 0x34, 0x56) : (slot, r, g, b)
+    @Test("the core refuses a keyframe with no theme and a frame with an incomplete one, so nothing it carries publishes")
+    @MainActor func coreRefusesMissingAndIncompleteThemes() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+        func refused(_ frameSeq: UInt32, last: UInt32, _ reason: GeneratedProtocol.FrameRejectionReason) -> FrameTransactionResult {
+            .rejected(
+                generation: 1, frameSeq: frameSeq, lastAppliedFrameSeq: last, reason: reason.rawValue,
+                disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
+            )
         }
-        let geometry = editorGeometry(windowId: 1, lineNumberWidth: 4, signColWidth: 3)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 4, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: slots))
-        dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 1, geometry: geometry)))
-        dispatcher.dispatch(.guiGutter(data: editorGutter(windowId: 1, geometry: geometry)))
-        dispatcher.dispatch(.guiIndentGuides(data: IndentGuideData(
-            windowId: 1, tabWidth: 4, activeGuideCol: 0xFFFF,
-            guideCols: [], lineIndentLevels: []
-        )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 4, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.shellWitness(["unthemed.ex"])]), to: dispatcher, theme: Data())
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 2, [.shellWitness(["empty.ex"])]), to: dispatcher, theme: CoreFrameHarness.theme([]))
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 3, [.shellWitness(["partial.ex"])]), to: dispatcher,
+            theme: CoreFrameHarness.theme([(GUI_COLOR_EDITOR_BG, 0, 0, 0)])
+        )
+        #expect(results == [refused(1, last: 0, .missingTheme), refused(2, last: 0, .incompleteTheme), refused(3, last: 0, .incompleteTheme)])
+        #expect(gui.themeColors.hasAppliedTheme == false)
+        #expect(gui.extensionPanelState.shellWitnessLabels.isEmpty)
+        #expect(gui.protocolErrorState.isPresented == false)
 
-        #expect(dispatcher.committedEditorSnapshot?.frameState.gutterColors.fgRGB == expected)
-        #expect(dispatcher.frameState.gutterColors.fgRGB == expected)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 5, [.shellWitness(["base.ex"])]), to: dispatcher)
+        let baselineThemeBg = gui.themeColors.editorBg
+        harness.send(CoreFrameHarness.delta(frameSeq: 6, base: 5, [.shellWitness(["empty-delta.ex"])]), to: dispatcher, theme: CoreFrameHarness.theme([]))
+        #expect(results.last == refused(6, last: 5, .incompleteTheme))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 7, [.shellWitness(["recovered.ex"])]), to: dispatcher)
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 8, base: 7, [.shellWitness(["partial-delta.ex"])]), to: dispatcher,
+            theme: CoreFrameHarness.theme([(GUI_COLOR_EDITOR_BG, 0, 0, 0)])
+        )
+        #expect(results.last == refused(8, last: 7, .incompleteTheme))
+        #expect(gui.themeColors.editorBg == baselineThemeBg)
+        #expect(gui.extensionPanelState.shellWitnessLabels == ["recovered.ex"])
     }
 
     @Test("a window background in a frame is frozen into that frame's committed editor snapshot")
@@ -2483,7 +2528,7 @@ struct CommandDispatcherRoutingTests {
         let activeGeometry = editorGeometry(windowId: 2, lineNumberWidth: 0, signColWidth: 0)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 6, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 1, geometry: inactiveGeometry, cursorVisible: false)))
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 2, geometry: activeGeometry, cursorVisible: true)))
         dispatcher.dispatch(.commitFrame(frameSeq: 6, seq: 0))
@@ -2495,61 +2540,6 @@ struct CommandDispatcherRoutingTests {
             Issue.record("expected gutterless active surface")
             return
         }
-    }
-
-    @Test("keyframe with content but no guiTheme returns a typed rejection")
-    @MainActor func keyframeWithoutThemeErrors() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        var results: [FrameTransactionResult] = []
-        dispatcher.onTransactionResult = { results.append($0) }
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.shellWitness(["unthemed.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-
-        #expect(gui.protocolErrorState.isPresented == false)
-        #expect(results == [.rejected(generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0, reason: .missingTheme)])
-    }
-
-    @Test("keyframe with empty guiTheme rejects promotion")
-    @MainActor func keyframeWithEmptyThemeErrors() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        var results: [FrameTransactionResult] = []
-        dispatcher.onTransactionResult = { results.append($0) }
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: []))
-        dispatcher.dispatch(.shellWitness(["empty.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
-
-        #expect(gui.protocolErrorState.isPresented == false)
-        #expect(gui.themeColors.hasAppliedTheme == false)
-        guard case .rejected(generation: 1, frameSeq: 2, lastAppliedFrameSeq: _, reason: _, disposition: _) = results.first, case .incompleteTheme(let missing) = dispatcher.lastStagingRefusal else {
-            Issue.record("expected incomplete-theme rejection")
-            return
-        }
-        #expect(missing.contains(0x01))
-    }
-
-    @Test("keyframe with partial guiTheme rejects promotion")
-    @MainActor func keyframeWithPartialThemeErrors() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        var results: [FrameTransactionResult] = []
-        dispatcher.onTransactionResult = { results.append($0) }
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: [(GUI_COLOR_EDITOR_BG, 0x00, 0x00, 0x00)]))
-        dispatcher.dispatch(.shellWitness(["partial.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
-
-        #expect(gui.protocolErrorState.isPresented == false)
-        #expect(gui.themeColors.hasAppliedTheme == false)
-        guard case .rejected(generation: 1, frameSeq: 3, lastAppliedFrameSeq: _, reason: _, disposition: _) = results.first, case .incompleteTheme(let missing) = dispatcher.lastStagingRefusal else {
-            Issue.record("expected incomplete-theme rejection")
-            return
-        }
-        #expect(missing.contains(0x02))
-        #expect(missing.contains(0xA0))
     }
 }
 
@@ -2782,15 +2772,9 @@ struct CommandDispatcherStagingTests {
         )
     }
 
-    private func config(cursorBlink: Bool, fontSize: Int = 13) -> Wire.ConfigState {
-        Wire.ConfigState(
-            options: [
-                "cursor_blink": .bool(cursorBlink),
-                "font_size": .int(fontSize),
-            ],
-            themePreviews: [],
-            keybindings: []
-        )
+    /// `gui_config_state` naming the cursor blink and the font size, as the core reads it.
+    @MainActor private func config(cursorBlink: Bool, fontSize: Int = 13) -> Data {
+        CoreFrameHarness.configState(options: [("cursor_blink", .bool(cursorBlink)), ("font_size", .int(fontSize))])
     }
 
     @Test("replacement connection clears frame authority and accepts a lower keyframe")
@@ -2806,14 +2790,12 @@ struct CommandDispatcherStagingTests {
         harness.send(CoreFrameHarness.keyframe(frameSeq: 90, generation: 40, [
             .shellWitness(["old.ex"]),
             .guiWindowContent(data: try windowContent()),
-            .guiEditTimeline(
-                visible: true,
-                viewingIndex: 0,
-                entries: [Wire.TimelineEntry(entryID: "old-entry", index: 0, toolName: "edit", timestampDelta: 0)],
-                files: [],
-                generation: 41
-            ),
-        ]), to: dispatcher, connectionID: 1)
+        ]), to: dispatcher, coreOnly: CoreFrameHarness.editTimeline(
+            visible: true,
+            viewingIndex: 0,
+            entries: [Wire.TimelineEntry(entryID: "old-entry", index: 0, toolName: "edit", timestampDelta: 0)],
+            generation: 41
+        ), connectionID: 1)
         harness.send([.protocolError(message: "old handshake failed")], to: dispatcher, connectionID: 1)
         #expect(gui.protocolErrorState.isPresented)
         #expect(gui.editTimelineState.generation == 41)
@@ -2827,7 +2809,6 @@ struct CommandDispatcherStagingTests {
         #expect(gui.resyncState.pending)
         harness.send([
             .beginFrame(frameSeq: 92, baseFrameSeq: 0, generation: 40),
-            .guiTheme(slots: completeThemeSlots()),
             .shellWitness(["staged-old.ex"]),
         ], to: dispatcher, connectionID: 1)
         #expect(dispatcher.openFrameSeq == 92)
@@ -2882,7 +2863,7 @@ struct CommandDispatcherStagingTests {
     @MainActor func fullSnapshotPromotesResidentMode() throws {
         let (dispatcher, _) = makeDispatcher()
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try residentWindowContent(epoch: 42, mode: .windowed)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         #expect(dispatcher.lastCommittedFrameSeq == 1)
@@ -2900,7 +2881,7 @@ struct CommandDispatcherStagingTests {
         let (dispatcher, _) = makeDispatcher()
         let fixture = WrappedScrollFixture()
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 0, continuation: 2, resident: false)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         #expect(dispatcher.committedEditorSnapshot?.content(for: 1)?.rowStore.mode == .windowed)
@@ -2959,7 +2940,7 @@ struct CommandDispatcherStagingTests {
         let fixture = WrappedScrollFixture()
         let before = try fixture.content(top: 0, continuation: 0)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: before))
         dispatcher.dispatch(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
         dispatcher.dispatch(.guiTextPresentation(windowID: 1, presentationID: 88))
@@ -3047,7 +3028,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
         let fixture = WrappedScrollFixture()
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 0, continuation: 0)))
         dispatcher.dispatch(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -3081,7 +3062,7 @@ struct CommandDispatcherStagingTests {
 
         for frameSeq in UInt32(2)...UInt32(3) {
             dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: 0, generation: frameSeq))
-            dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+            dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
             dispatcher.dispatch(.guiWindowContent(data: review))
             dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
             #expect(dispatcher.lastCommittedFrameSeq == frameSeq)
@@ -3097,7 +3078,7 @@ struct CommandDispatcherStagingTests {
     @MainActor func residentGutterRejectsWindowedStore() throws {
         let (dispatcher, _) = makeDispatcher()
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try residentWindowContent(epoch: 42, mode: .windowed)))
         dispatcher.dispatch(.guiGutter(data: try residentGutter(epoch: 42, overrides: [])))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -3108,7 +3089,7 @@ struct CommandDispatcherStagingTests {
     @MainActor func incompleteResidentStoreWithoutGutterRejects() throws {
         let (dispatcher, _) = makeDispatcher()
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try residentWindowContent(epoch: 42, rowCount: 12, totalLines: 300)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         #expect(dispatcher.lastCommittedFrameSeq == 0)
@@ -3178,7 +3159,7 @@ struct CommandDispatcherStagingTests {
         }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: content))
         if content.rowStore.mode == .residentWrapped {
             // A wrapped keyframe needs its semantics hydration, so only the store can cause a rejection.
@@ -3202,7 +3183,7 @@ struct CommandDispatcherStagingTests {
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try residentWindowContent(epoch: 42)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         #expect(dispatcher.lastCommittedFrameSeq == 1)
@@ -3236,7 +3217,7 @@ struct CommandDispatcherStagingTests {
         let (dispatcher, _) = makeDispatcher()
         let fixture = WrappedScrollFixture()
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 0, continuation: 0)))
         dispatcher.dispatch(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -3394,7 +3375,7 @@ struct CommandDispatcherStagingTests {
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: content))
         dispatcher.dispatch(.guiGutter(data: Wire.WindowGutterUpdate(
             windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 2, isActive: true, contentWidth: 80,
@@ -3416,7 +3397,7 @@ struct CommandDispatcherStagingTests {
         )
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try residentWindowContent(epoch: 42)))
         dispatcher.dispatch(.guiGutter(data: try residentGutter(
             epoch: 42, overrides: [warning]
@@ -3451,7 +3432,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try residentWindowContent(epoch: 42)))
         dispatcher.dispatch(.guiGutter(data: try residentGutter(
             epoch: 42,
@@ -3498,7 +3479,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try residentWindowContent(
             epoch: 42, rowCount: 12, totalLines: 12
         )))
@@ -3521,7 +3502,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try residentWindowContent(epoch: 42)))
         dispatcher.dispatch(.guiGutter(data: retainedGutterUpdate(
             epoch: 42, cursorLine: 0
@@ -3540,7 +3521,7 @@ struct CommandDispatcherStagingTests {
         let (dispatcher, _) = makeDispatcher()
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try residentWindowContent(
             epoch: 42, rowCount: 300, totalLines: 300
         )))
@@ -3628,7 +3609,7 @@ struct CommandDispatcherStagingTests {
         }
         func commitSpacing(_ spacing: Float, frameSeq: UInt32) {
             dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: 0, generation: 1))
-            dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+            dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
             dispatcher.dispatch(.guiLineSpacing(spacing: spacing))
             dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
         }
@@ -3697,7 +3678,6 @@ struct CommandDispatcherStagingTests {
         dispatcher.replaceConnection(with: 2)
         harness.send([
             .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
-            .guiTheme(slots: completeThemeSlots()),
             .guiWindowContent(data: try windowContent()),
         ], to: dispatcher, connectionID: 2)
 
@@ -3750,7 +3730,7 @@ struct CommandDispatcherStagingTests {
         let geometry = editorGeometry()
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(geometry: geometry)))
         dispatcher.dispatch(.guiGutter(data: editorGutter(geometry: geometry)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -3822,7 +3802,7 @@ struct CommandDispatcherStagingTests {
         )
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try windowContent(scrollPresentation: resetPresentation)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         #expect(resetCount == 1)
@@ -3855,7 +3835,7 @@ struct CommandDispatcherStagingTests {
         let geometry = editorGeometry()
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(geometry: geometry)))
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
 
@@ -3873,7 +3853,7 @@ struct CommandDispatcherStagingTests {
         let geometry = editorGeometry(lineNumberWidth: 0, signColWidth: 0)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(geometry: geometry)))
         dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
 
@@ -3898,7 +3878,7 @@ struct CommandDispatcherStagingTests {
         )
 
         dispatcher.dispatch(.beginFrame(frameSeq: 4, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(geometry: geometry)))
         dispatcher.dispatch(.guiGutter(data: gutter))
         dispatcher.dispatch(.commitFrame(frameSeq: 4, seq: 0))
@@ -3920,7 +3900,7 @@ struct CommandDispatcherStagingTests {
         let secondGeometry = editorGeometry(windowId: 2)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 1, geometry: firstGeometry)))
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 2, geometry: secondGeometry)))
         dispatcher.dispatch(.guiGutter(data: editorGutter(windowId: 1, geometry: firstGeometry)))
@@ -3941,7 +3921,7 @@ struct CommandDispatcherStagingTests {
         let geometry = editorGeometry(lineNumberWidth: 0, signColWidth: 0)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(geometry: geometry)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         let firstSnapshot = try #require(dispatcher.committedEditorSnapshot)
@@ -3982,7 +3962,7 @@ struct CommandDispatcherStagingTests {
         let geometry = editorGeometry(lineNumberWidth: 0, signColWidth: 0)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(geometry: geometry)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         let visibleBase = try #require(dispatcher.committedEditorSnapshot)
@@ -4010,7 +3990,7 @@ struct CommandDispatcherStagingTests {
         let (dispatcher, _) = makeDispatcher()
         let geometry = editorGeometry(lineNumberWidth: 0, signColWidth: 0)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(geometry: geometry)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
@@ -4030,7 +4010,7 @@ struct CommandDispatcherStagingTests {
 
         // Establish a committed baseline so we have a "presented" tab bar.
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.shellWitness(["old.ex"]))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
@@ -4046,7 +4026,7 @@ struct CommandDispatcherStagingTests {
         let (dispatcher, _) = makeDispatcher()
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.setCursorShape(.block))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         #expect(dispatcher.committedEditorSnapshot?.metadata.cursorShape == .block)
@@ -4064,7 +4044,7 @@ struct CommandDispatcherStagingTests {
         let (dispatcher, gui) = makeDispatcher()
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.shellWitness(["a.ex"]))
         dispatcher.dispatch(.setCursorShape(.beam))
         // Nothing promoted yet.
@@ -4084,7 +4064,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onFrameReady = { readyCount += 1 }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.shellWitness(["a.ex"]))
         #expect(readyCount == 0)
 
@@ -4099,7 +4079,7 @@ struct CommandDispatcherStagingTests {
         let (dispatcher, gui) = makeDispatcher()
 
         dispatcher.dispatch(.beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.shellWitness(["base.ex"]))
         dispatcher.dispatch(.commitFrame(frameSeq: 5, seq: 0))
 
@@ -4109,62 +4089,6 @@ struct CommandDispatcherStagingTests {
         dispatcher.dispatch(.commitFrame(frameSeq: 6, seq: 0))
 
         #expect(dispatcher.lastCommittedFrameSeq == 6)
-    }
-
-    @Test("delta frame with empty guiTheme rejects promotion")
-    @MainActor func deltaFrameWithEmptyThemeErrors() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        var results: [FrameTransactionResult] = []
-        dispatcher.onTransactionResult = { results.append($0) }
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["base.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 5, seq: 0))
-        let baselineThemeBg = gui.themeColors.editorBg
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 6, baseFrameSeq: 5, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: []))
-        dispatcher.dispatch(.shellWitness(["empty-delta.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 6, seq: 0))
-
-        #expect(gui.protocolErrorState.isPresented == false)
-        #expect(gui.themeColors.editorBg == baselineThemeBg)
-        #expect(results.count == 2)
-        guard case .rejected(generation: 1, frameSeq: 6, lastAppliedFrameSeq: _, reason: _, disposition: _) = results.last, case .incompleteTheme(let missing) = dispatcher.lastStagingRefusal else {
-            Issue.record("expected incomplete-theme rejection")
-            return
-        }
-        #expect(missing.contains(0x01))
-        #expect(missing.contains(0xA0))
-    }
-
-    @Test("delta frame with partial guiTheme rejects promotion")
-    @MainActor func deltaFrameWithPartialThemeErrors() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        var results: [FrameTransactionResult] = []
-        dispatcher.onTransactionResult = { results.append($0) }
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["base.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 5, seq: 0))
-        let baselineThemeBg = gui.themeColors.editorBg
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 6, baseFrameSeq: 5, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: [(GUI_COLOR_EDITOR_BG, 0x00, 0x00, 0x00)]))
-        dispatcher.dispatch(.shellWitness(["partial-delta.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 6, seq: 0))
-
-        #expect(gui.protocolErrorState.isPresented == false)
-        #expect(gui.themeColors.editorBg == baselineThemeBg)
-        #expect(results.count == 2)
-        guard case .rejected(generation: 1, frameSeq: 6, lastAppliedFrameSeq: _, reason: _, disposition: _) = results.last, case .incompleteTheme(let missing) = dispatcher.lastStagingRefusal else {
-            Issue.record("expected incomplete-theme rejection")
-            return
-        }
-        #expect(missing.contains(0x02))
-        #expect(missing.contains(0xA0))
     }
 
     // MARK: - Invalidation requests a keyframe with no partial promotion
@@ -4188,7 +4112,7 @@ struct CommandDispatcherStagingTests {
             .commitFrame(frameSeq: 99, seq: 0),
         ], to: dispatcher)
 
-        #expect(gui.menuBarState.shellWitnessLabels == ["good.ex"])
+        #expect(gui.extensionPanelState.shellWitnessLabels == ["good.ex"])
         #expect(requested == [3])
         #expect(gui.resyncState.pending == true)
         #expect(gui.resyncState.lastGoodFrameSeq == 3)
@@ -4215,7 +4139,7 @@ struct CommandDispatcherStagingTests {
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 10, [.shellWitness(["fresh.ex"])]), to: dispatcher)
         #expect(gui.resyncState.pending == false)
-        #expect(gui.menuBarState.shellWitnessLabels == ["fresh.ex"])
+        #expect(gui.extensionPanelState.shellWitnessLabels == ["fresh.ex"])
         #expect(harness.statusOpcodes == [OP_FRAME_APPLIED, OP_FRAME_REJECTED, OP_FRAME_REJECTED, OP_FRAME_APPLIED])
     }
 
@@ -4255,9 +4179,8 @@ struct CommandDispatcherStagingTests {
         // A base-0 frame answers the request but fails its content check. It must reopen the request window instead of hanging forever.
         harness.send([
             .beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1),
-            .guiTheme(slots: []),
             .commitFrame(frameSeq: 2, seq: 0),
-        ], to: dispatcher)
+        ], to: dispatcher, theme: CoreFrameHarness.theme([]))
         #expect(requested == [0, 0])
         #expect(gui.resyncState.pending == true)
 
@@ -4277,10 +4200,8 @@ struct CommandDispatcherStagingTests {
 
         harness.send([
             .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
-            .guiTheme(slots: CoreFrameHarness.completeTheme()),
             .shellWitness(["staged.ex"]),
             .beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1),
-            .guiTheme(slots: CoreFrameHarness.completeTheme()),
             .shellWitness(["second.ex"]),
             .commitFrame(frameSeq: 2, seq: 0),
         ], to: dispatcher)
@@ -4294,7 +4215,7 @@ struct CommandDispatcherStagingTests {
             .applied(generation: 1, frameSeq: 2),
         ])
         #expect(requested == [0])
-        #expect(gui.menuBarState.shellWitnessLabels == ["second.ex"])
+        #expect(gui.extensionPanelState.shellWitnessLabels == ["second.ex"])
         #expect(gui.resyncState.pending == false)
     }
 
@@ -4310,7 +4231,7 @@ struct CommandDispatcherStagingTests {
         // A delta whose base names a frame this client never committed (7, not 10).
         harness.send(CoreFrameHarness.delta(frameSeq: 11, base: 7, [.shellWitness(["orphan.ex"])]), to: dispatcher)
 
-        #expect(gui.menuBarState.shellWitnessLabels == ["base.ex"])
+        #expect(gui.extensionPanelState.shellWitnessLabels == ["base.ex"])
         #expect(requested == [10])
         #expect(gui.resyncState.pending == true)
         #expect(gui.resyncState.lastGoodFrameSeq == 10)
@@ -4325,7 +4246,6 @@ struct CommandDispatcherStagingTests {
 
         let mismatched: [RenderCommand] = [
             .beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1),
-            .guiTheme(slots: CoreFrameHarness.completeTheme()),
             .commitFrame(frameSeq: 6, seq: 0),
         ]
         harness.send(mismatched + CoreFrameHarness.keyframe(frameSeq: 7), to: dispatcher)
@@ -4447,15 +4367,15 @@ struct CommandDispatcherStagingTests {
         #expect(dispatcher.publicationCount == 1)
         #expect(dispatcher.lastCommittedGeneration == 4)
         #expect(dispatcher.lastCommittedFrameSeq == 10)
-        #expect(gui.menuBarState.shellWitnessLabels == ["last-good.ex"])
+        #expect(gui.extensionPanelState.shellWitnessLabels == ["last-good.ex"])
 
         harness.send(CoreFrameHarness.delta(frameSeq: 13, base: 10, generation: 4, [.shellWitness(["same-generation.ex"])]), to: dispatcher)
         #expect(results.last == .applied(generation: 4, frameSeq: 13))
-        #expect(gui.menuBarState.shellWitnessLabels == ["same-generation.ex"])
+        #expect(gui.extensionPanelState.shellWitnessLabels == ["same-generation.ex"])
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 14, generation: 5, [.shellWitness(["recovered.ex"])]), to: dispatcher)
         #expect(results.last == .applied(generation: 5, frameSeq: 14))
-        #expect(gui.menuBarState.shellWitnessLabels == ["recovered.ex"])
+        #expect(gui.extensionPanelState.shellWitnessLabels == ["recovered.ex"])
         #expect(!gui.resyncState.pending)
         #expect(dispatcher.lastCommittedGeneration == 5)
     }
@@ -4513,7 +4433,7 @@ struct CommandDispatcherStagingTests {
         #expect(dispatcher.publicationCount == 1)
         #expect(dispatcher.committedEditorSnapshot?.frameSeq == baseline.frameSeq)
         #expect(dispatcher.visibleEditorSnapshot?.frameSeq == baseline.frameSeq)
-        #expect(gui.menuBarState.shellWitnessLabels == ["last-good.ex"])
+        #expect(gui.extensionPanelState.shellWitnessLabels == ["last-good.ex"])
         #expect(gui.resyncState.pending)
 
         // A decode failure outside a transaction gets no answer.
@@ -4556,7 +4476,7 @@ struct CommandDispatcherStagingTests {
             reason: GeneratedProtocol.FrameRejectionReason.resourcePolicy.rawValue,
             disposition: GeneratedProtocol.FrameRejectionDisposition.terminalFrontendFailure.rawValue
         ))
-        #expect(gui.menuBarState.shellWitnessLabels == ["last-good.ex"])
+        #expect(gui.extensionPanelState.shellWitnessLabels == ["last-good.ex"])
         #expect(!gui.resyncState.pending)
         #expect(harness.statusOpcodes == [OP_FRAME_APPLIED, OP_FRAME_REJECTED])
     }
@@ -4603,11 +4523,12 @@ struct CommandDispatcherStagingTests {
         let (prepared, preparedGUI) = makeDispatcher()
         let content = try windowContent()
         let commands: [RenderCommand] = [
-            .guiTheme(slots: completeThemeSlots()),
             .guiWindowContent(data: content),
             .shellWitness(["equivalent.ex"]),
             .setCursorShape(.beam),
         ]
+        direct.guiState.replaceTheme(slots: completeThemeSlots())
+        prepared.guiState.replaceTheme(slots: completeThemeSlots())
 
         for command in commands { direct.applyForTesting(command) }
         prepared.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
@@ -4616,7 +4537,7 @@ struct CommandDispatcherStagingTests {
 
         #expect(preparedGUI.themeColors.editorBg == directGUI.themeColors.editorBg)
         #expect(preparedGUI.windowContents[7]?.rows.map(\.text) == directGUI.windowContents[7]?.rows.map(\.text))
-        #expect(preparedGUI.menuBarState.shellWitnessLabels == directGUI.menuBarState.shellWitnessLabels)
+        #expect(preparedGUI.extensionPanelState.shellWitnessLabels == directGUI.extensionPanelState.shellWitnessLabels)
         // The editor-global cursor shape is authoritative only on the committed
         // snapshot's metadata after the prepared publication (#2999 AC6).
         #expect(prepared.committedEditorSnapshot?.metadata.cursorShape == .beam)
@@ -4629,7 +4550,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try windowContent()))
         dispatcher.dispatch(.shellWitness(["prepared.ex"]))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -4648,11 +4569,11 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { result in
             guard case .applied(generation: 4, frameSeq: 8) = result else { return }
             publicationSeenByApplied = dispatcher.publicationCount == 1 &&
-                gui.menuBarState.shellWitnessLabels.first == "semantic.ex" && readyCount == 0
+                gui.extensionPanelState.shellWitnessLabels.first == "semantic.ex" && readyCount == 0
         }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 8, baseFrameSeq: 0, generation: 4))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.shellWitness(["semantic.ex"]))
         dispatcher.dispatch(.commitFrame(frameSeq: 8, seq: 0))
 
@@ -4668,7 +4589,7 @@ struct CommandDispatcherStagingTests {
         )
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.presentationTarget(target))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         #expect(dispatcher.committedEditorSnapshot?.metadata.presentationTarget == target)
@@ -4686,13 +4607,13 @@ struct CommandDispatcherStagingTests {
         let notificationCount = Mutex(0)
 
         withObservationTracking {
-            _ = gui.menuBarState.shellWitnessLabels
+            _ = gui.extensionPanelState.shellWitnessLabels
         } onChange: {
             notificationCount.withLock { $0 += 1 }
         }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.shellWitness(["atomic.ex"]))
         dispatcher.dispatch(.guiAgentChat(
             visible: true, status: .idle, model: "prepared-model", thinkingLevel: "medium",
@@ -4731,7 +4652,6 @@ struct CommandDispatcherStagingTests {
         harness.send([
             .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
             .setFont(family: "Menlo", size: 14, ligatures: true, weight: 1),
-            .guiTheme(slots: completeThemeSlots()),
             .guiWindowContent(data: try windowContent()),
             .commitFrame(frameSeq: 1, seq: 0),
         ], to: dispatcher, coreOnly: CoreFrameHarness.statusBar(status()) + CoreFrameHarness.completion(
@@ -4809,7 +4729,6 @@ struct CommandDispatcherStagingTests {
             .setTitle("Committed"),
             .guiWindowContent(data: try windowContent(scrollPresentation: reset)),
             .setFont(family: "Menlo", size: 14, ligatures: true, weight: 1),
-            .guiTheme(slots: completeThemeSlots()),
             .commitFrame(frameSeq: 1, seq: 0),
         ], to: dispatcher, coreOnly: CoreFrameHarness.statusBar(status()))
 
@@ -4843,7 +4762,7 @@ struct CommandDispatcherStagingTests {
         )
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 1001, geometry: gutterGeometry)))
         dispatcher.dispatch(.guiWindowContent(data: try windowContent(windowId: 1)))
         dispatcher.dispatch(.guiGutter(data: gutter))
@@ -4872,7 +4791,7 @@ struct CommandDispatcherStagingTests {
         )
 
         #expect(dispatcher.lastCommittedFrameSeq == 1)
-        #expect(gui.menuBarState.shellWitnessLabels == ["committed.ex"])
+        #expect(gui.extensionPanelState.shellWitnessLabels == ["committed.ex"])
         #expect(gui.resyncState.pending == false)
         #expect(requested.isEmpty)
         #expect(results == [
@@ -4905,7 +4824,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.shellWitness(["first.ex"]))
         dispatcher.dispatch(.shellWitness(["replacement.ex"]))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -4916,7 +4835,7 @@ struct CommandDispatcherStagingTests {
     @Test("semantic staging bounds append-only chrome across packets")
     @MainActor func stagingBoundsAppendOnlyChrome() throws {
         let staging = FrameResourceWeight(
-            commands: 2, ownedUTF8Bytes: .max, arrayEntries: .max,
+            commands: 1, ownedUTF8Bytes: .max, arrayEntries: .max,
             rows: .max, spans: .max, overlays: .max,
             spliceEntries: .max, locatorEntries: .max
         )
@@ -4929,7 +4848,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         let runtime = FrontendExtensionRuntimeMessage(extensionID: "staging-test", channel: "commit", payload: Data([1]))
         dispatcher.dispatch(.guiExtensionRuntime(runtime))
         dispatcher.dispatch(.guiExtensionRuntime(runtime))
@@ -4958,7 +4877,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiAgentTranscript(
             mode: 0, epoch: 1, truncated: false, trimFront: 0, baseCount: 0,
             messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "seed"))]
@@ -5012,7 +4931,7 @@ struct CommandDispatcherStagingTests {
             }
 
             dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-            dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+            dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
             dispatcher.dispatch(.guiAgentTranscript(
                 mode: 0, epoch: 1, truncated: false, trimFront: 0,
                 baseCount: 0, messages: messages
@@ -5084,7 +5003,7 @@ struct CommandDispatcherStagingTests {
         )
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: content))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
@@ -5102,7 +5021,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.shellWitness(["must-not-publish.ex"]))
         dispatcher.dispatch(.guiWindowOverlayDelta(data: overlayDelta(windowId: 99)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -5206,7 +5125,7 @@ struct CommandDispatcherStagingTests {
         incompleteHarness.send([
             .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1), .setTitle("incomplete"), font,
             .commitFrame(frameSeq: 1, seq: 0),
-        ], to: incomplete)
+        ], to: incomplete, theme: CoreFrameHarness.theme([]))
 
         let resourceHarness = CoreFrameHarness()
         let resourceRejected = resourceHarness.makeDispatcher(guiState: GUIState(), applicationEffectSink: countRelevantEffects)
@@ -5228,51 +5147,44 @@ struct CommandDispatcherStagingTests {
 
     @Test("settings from a frame missing its required theme remain unpublished")
     @MainActor func rejectedConfigStatePreservesLastGoodSettings() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var cursorBlinkChanges: [Bool] = []
         var results: [FrameTransactionResult] = []
         gui.settingsState.onCursorBlinkChanged = { cursorBlinkChanges.append($0) }
         dispatcher.onTransactionResult = { results.append($0) }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiConfigState(config(cursorBlink: false, fontSize: 14)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiConfigState(config(cursorBlink: true, fontSize: 18)))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: config(cursorBlink: false, fontSize: 14))
+        harness.send([.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1)], to: dispatcher, theme: Data(), rawTail: config(cursorBlink: true, fontSize: 18))
 
         #expect(gui.settingsState.cursorBlink == false)
         #expect(gui.settingsState.fontSize == 14)
         #expect(cursorBlinkChanges == [false])
 
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        harness.send([.commitFrame(frameSeq: 2, seq: 0)], to: dispatcher)
 
         #expect(gui.settingsState.cursorBlink == false)
         #expect(gui.settingsState.fontSize == 14)
         #expect(cursorBlinkChanges == [false])
         #expect(results.last == .rejected(
             generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
-            reason: .missingTheme
+            reason: GeneratedProtocol.FrameRejectionReason.missingTheme.rawValue,
+            disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
         ))
     }
 
-    @Test("settings from an abandoned frame never publish")
+    @Test("settings from an abandoned frame never publish, and a keyframe without settings keeps the last ones")
     @MainActor func abandonedConfigStatePreservesLastGoodSettings() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var cursorBlinkChanges: [Bool] = []
         gui.settingsState.onCursorBlinkChanged = { cursorBlinkChanges.append($0) }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiConfigState(config(cursorBlink: false, fontSize: 14)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiConfigState(config(cursorBlink: true, fontSize: 18)))
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: config(cursorBlink: false, fontSize: 14))
+        harness.send([.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1)], to: dispatcher, rawTail: config(cursorBlink: true, fontSize: 18))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher)
 
         #expect(gui.settingsState.cursorBlink == false)
         #expect(gui.settingsState.fontSize == 14)
@@ -5281,48 +5193,44 @@ struct CommandDispatcherStagingTests {
 
     @Test("settings publish once when their complete frame commits")
     @MainActor func committedConfigStatePublishesOnce() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var cursorBlinkChanges: [Bool] = []
         gui.settingsState.onCursorBlinkChanged = { cursorBlinkChanges.append($0) }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiConfigState(config(cursorBlink: false, fontSize: 18)))
+        harness.send([.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1)], to: dispatcher, rawTail: config(cursorBlink: false, fontSize: 18))
 
         #expect(gui.settingsState.isLoading)
         #expect(gui.settingsState.cursorBlink)
         #expect(cursorBlinkChanges.isEmpty)
 
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send([.commitFrame(frameSeq: 1, seq: 0)], to: dispatcher)
 
         #expect(gui.settingsState.isLoading == false)
         #expect(gui.settingsState.cursorBlink == false)
         #expect(gui.settingsState.fontSize == 18)
         #expect(cursorBlinkChanges == [false])
+
+        // A later frame that does not send settings again does not apply them again.
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1, [.setTitle("kept")]), to: dispatcher)
+        #expect(cursorBlinkChanges == [false])
     }
 
-    @Test("repeated settings replace in place under the staging resource limit")
-    @MainActor func repeatedConfigStateUsesLastUpdateAndReplacementWeight() throws {
-        let staging = FrameResourceWeight(
-            commands: 2, ownedUTF8Bytes: .max, arrayEntries: .max,
-            rows: .max, spans: .max, overlays: .max,
-            spliceEntries: .max, locatorEntries: .max
-        )
+    @Test("repeated settings in one frame publish the last")
+    @MainActor func repeatedConfigStateUsesLastUpdate() throws {
+        let harness = CoreFrameHarness()
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(
-            cols: 80, rows: 24, guiState: gui,
-            resourcePolicy: policy(stagingWeight: staging)
-        )
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var cursorBlinkChanges: [Bool] = []
         var results: [FrameTransactionResult] = []
         gui.settingsState.onCursorBlinkChanged = { cursorBlinkChanges.append($0) }
         dispatcher.onTransactionResult = { results.append($0) }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiConfigState(config(cursorBlink: true, fontSize: 14)))
-        dispatcher.dispatch(.guiConfigState(config(cursorBlink: false, fontSize: 18)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+            coreOnly: config(cursorBlink: true, fontSize: 14) + config(cursorBlink: false, fontSize: 18)
+        )
 
         #expect(gui.settingsState.cursorBlink == false)
         #expect(gui.settingsState.fontSize == 18)
@@ -5332,31 +5240,21 @@ struct CommandDispatcherStagingTests {
 
     @Test("settings remain last-good when another staged command exceeds the resource limit")
     @MainActor func resourceRejectedConfigStatePreservesLastGoodSettings() throws {
-        let staging = FrameResourceWeight(
-            commands: 2, ownedUTF8Bytes: .max, arrayEntries: .max,
-            rows: .max, spans: .max, overlays: .max,
-            spliceEntries: .max, locatorEntries: .max
-        )
+        let harness = CoreFrameHarness()
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(
-            cols: 80, rows: 24, guiState: gui,
-            resourcePolicy: policy(stagingWeight: staging)
-        )
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var cursorBlinkChanges: [Bool] = []
         var results: [FrameTransactionResult] = []
         gui.settingsState.onCursorBlinkChanged = { cursorBlinkChanges.append($0) }
         dispatcher.onTransactionResult = { results.append($0) }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiConfigState(config(cursorBlink: false, fontSize: 14)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiConfigState(config(cursorBlink: true, fontSize: 18)))
-        dispatcher.dispatch(.setCursorShape(.beam))
-        dispatcher.dispatch(.guiCursorline(row: 0, r: 0, g: 0, b: 0))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: config(cursorBlink: false, fontSize: 14))
+        // The core accepts the settings, but Swift's reader refused another command in the frame for its size, so the frame is rejected whole.
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1, [.setCursorShape(.beam)]),
+            to: dispatcher, coreOnly: config(cursorBlink: true, fontSize: 18),
+            swiftFailure: DecodedFrameFailure(error: .resource(.limitExceeded(dimension: .commands, used: 2, requested: 1, limit: 2)), envelope: nil)
+        )
 
         #expect(gui.settingsState.cursorBlink == false)
         #expect(gui.settingsState.fontSize == 14)
@@ -5391,7 +5289,7 @@ struct CommandDispatcherStagingTests {
 
             if index > 0 {
                 dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-                dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+                dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
                 dispatcher.dispatch(.guiAgentTranscript(
                     mode: 0, epoch: 1, truncated: false, trimFront: 0, baseCount: 0,
                     messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "seed"))]
@@ -5411,7 +5309,7 @@ struct CommandDispatcherStagingTests {
             let frameSeq = UInt32(index > 0 ? 2 : 1)
             let baseSeq = UInt32(index > 0 ? 1 : 0)
             dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseSeq, generation: 1))
-            if baseSeq == 0 { dispatcher.dispatch(.guiTheme(slots: completeThemeSlots())) }
+            if baseSeq == 0 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
             dispatcher.dispatch(.shellWitness(["must-not-publish.ex"]))
             dispatcher.dispatch(.guiAgentChat(
                 visible: true, status: .thinking, model: "would-publish", thinkingLevel: "high",
@@ -5456,7 +5354,7 @@ struct CommandDispatcherStagingTests {
 
         let (dispatcher, gui) = makeDispatcher()
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiAgentTranscript(
             mode: 0, epoch: 7, truncated: false, trimFront: 0, baseCount: 0,
             messages: [.init(beamId: 11, content: .user(text: "Parent seed"))]
@@ -5516,7 +5414,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try windowContent()))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
@@ -5554,7 +5452,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try windowContent()))
         dispatcher.dispatch(.shellWitness(["baseline.ex"]))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -5649,7 +5547,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try windowContent(fontId: 3)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
@@ -5664,7 +5562,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try windowContent()))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
@@ -5702,7 +5600,7 @@ struct CommandDispatcherStagingTests {
     @MainActor func changedDomainOperationCount() throws {
         let (dispatcher, gui) = makeDispatcher()
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
@@ -5712,11 +5610,11 @@ struct CommandDispatcherStagingTests {
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
 
         #expect(dispatcher.lastPublicationOperationCounts == PreparedFrameOperationCounts(
-            theme: 0, windows: 0, chrome: 0, overlays: 0,
-            resources: 1, focus: 0, metadata: 0
+            theme: 0, windows: 0, chrome: 1, overlays: 0,
+            resources: 0, focus: 0, metadata: 0
         ))
         #expect(dispatcher.publicationCount == 2)
-        #expect(gui.menuBarState.shellWitnessLabels == ["99.ex"])
+        #expect(gui.extensionPanelState.shellWitnessLabels == ["99.ex"])
     }
 
     // MARK: - Negative-guard dispatch (#2634)
@@ -5828,21 +5726,23 @@ struct CommandDispatcherStagingTests {
         #expect(requested.isEmpty)
     }
 
-    @Test("a committed gui_menu_bar reaches the menu bar state, which builds the Search menu")
+    @Test("a committed gui_menu_bar reaches the menu bar state, which builds the Search menu, and a keyframe without one keeps it")
     @MainActor func guiMenuBarReachesMenuBarState() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         let items = [
             Wire.MenuBarItem(path: "s", label: "Search", kind: 1),
             Wire.MenuBarItem(path: "s s", label: "Search buffer", kind: 0, command: "search_buffer"),
         ]
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiMenuBar(items))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.menuBar(items))
 
         #expect(gui.menuBarState.items == items)
         #expect(gui.menuBarState.nodes(.search).map(\.title) == ["Search buffer"])
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 2), to: dispatcher)
+        #expect(gui.menuBarState.items == items)
     }
 
     @Test("gui_config_state outside a transaction is dropped without a status or recovery")
@@ -5855,12 +5755,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onRequestKeyframe = { requested.append($0) }
         gui.settingsState.onCursorBlinkChanged = { cursorBlinkChanges.append($0) }
 
-        let configState = Wire.ConfigState(
-            options: ["cursor_blink": .bool(false)],
-            themePreviews: [],
-            keybindings: []
-        )
-        harness.send([.guiConfigState(configState)], to: dispatcher)
+        harness.send([], to: dispatcher, rawTail: config(cursorBlink: false))
 
         #expect(gui.settingsState.isLoading)
         #expect(gui.settingsState.cursorBlink)
@@ -5919,7 +5814,7 @@ struct CommandDispatcherStagingTests {
     @MainActor func chromeOutOfBandIsDropped() throws {
         let (_, gui, harness, requested) = outOfBand([.shellWitness(["rogue.ex"])])
 
-        #expect(gui.menuBarState.shellWitnessLabels.isEmpty)
+        #expect(gui.extensionPanelState.shellWitnessLabels.isEmpty)
         #expect(requested().isEmpty)
         #expect(gui.resyncState.pending == false)
         #expect(harness.statusOpcodes.isEmpty)
@@ -5985,7 +5880,7 @@ struct CommandDispatcherPresentationSampleTests {
                         baseFrameSeq: UInt32, inputSeq: UInt32) {
         dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: 1))
         if frameSeq == 1 {
-            dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+            dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         }
         dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: inputSeq))
     }
