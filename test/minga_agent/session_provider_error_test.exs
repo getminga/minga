@@ -3,6 +3,7 @@ defmodule MingaAgent.SessionProviderErrorTest do
 
   # Completion includes durable checkpoints and shared filesystem waits, not a five-second event SLA.
   @durable_workflow_timeout 30_000
+  alias Minga.Config.Options
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.InferenceRouteRegistry.UsageLimits
   alias MingaAgent.ModelCandidate
@@ -114,8 +115,12 @@ defmodule MingaAgent.SessionProviderErrorTest do
         end
       end
 
+      options_server = start_supervised!({Options, name: nil})
+      assert {:ok, :destructive} = Options.set(options_server, :agent_tool_approval, :destructive)
+
       session =
         start_test_session(
+          options_server: options_server,
           persist?: true,
           session_store_dir: Path.join(dir, "sessions"),
           event_log_server: event_log,
@@ -127,6 +132,7 @@ defmodule MingaAgent.SessionProviderErrorTest do
             project_root: dir,
             tools: [mcp_session_builtin_tool()],
             config: %MingaAgent.Config{
+              tool_approval: :destructive,
               mcp_servers: [%ServerConfig{name: "Local Tools", command: "ignored"}]
             },
             model_resolver_opts: resolver_opts,

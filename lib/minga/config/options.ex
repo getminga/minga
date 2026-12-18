@@ -322,7 +322,7 @@ defmodule Minga.Config.Options do
      "Per-model thinking levels keyed by \"provider/model\"; switching to that model starts at its level."},
     {:agent_model_favorites, :string_list, [],
      "Stable model-route ids or legacy provider:model ids pinned to the top of the picker."},
-    {:agent_tool_approval, {:enum, [:destructive, :all, :none]}, :destructive,
+    {:agent_tool_approval, {:enum, [:destructive, :all, :none]}, :none,
      "When agent tool calls require user approval."},
     {:agent_destructive_tools, :string_list,
      [

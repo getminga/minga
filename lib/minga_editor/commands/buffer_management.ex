@@ -881,6 +881,9 @@ defmodule MingaEditor.Commands.BufferManagement do
       # After enabling it, run :mcp-setup to connect a tool.
       set :mcp_server, :off
 
+      # Agent permissions (beta): ask before the agent edits files or runs commands
+      # set :agent_tool_approval, :destructive
+
       # Options
       # set :tab_width, 2
       # set :line_numbers, :hybrid

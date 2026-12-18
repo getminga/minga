@@ -6,8 +6,8 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
 
     * **Sandbox off** (`:agent_sandbox_enabled`, the default, like Claude Code's `sandbox.enabled`): nothing is wrapped. Commands run exactly as they did before the sandbox existed, with no warning.
     * **Confined**: the command runs under the backend. A backend counts as available only when `Availability` has run a real confined command under it, so a binary that exists but cannot start a sandbox is unavailable.
-    * **Excluded**: a shell command that matches `:agent_sandbox_excluded_commands` runs outside the sandbox. The Session still asks for approval first.
-    * **Unavailable** (an OS without a backend, or one that cannot confine): by default the command is wrapped for unconfined execution with the same environment filtering, and the Session warns once (see `unavailable_reason/1`) and has the command approved, unless the user has explicitly allowed that tool without asking (Claude Code behaves the same: an explicit `allow` rule skips the prompt, the fallback warning still shows). With `:agent_sandbox_fail_if_unavailable` set, `wrap/3` and `wrap_argv/3` return the refusal "Command not run: ...".
+    * **Excluded**: a shell command that matches `:agent_sandbox_excluded_commands` runs outside the sandbox. It follows the current `:agent_tool_approval` setting, which defaults to no prompts.
+    * **Unavailable** (an OS without a backend, or one that cannot confine): by default the command is wrapped for unconfined execution with the same environment filtering, and the Session warns once (see `unavailable_reason/1`). The command follows `:agent_tool_approval`, which defaults to no prompts. With `:agent_sandbox_fail_if_unavailable` set, `wrap/3` and `wrap_argv/3` return the refusal "Command not run: ...".
 
   In every outcome that sets `TMPDIR` (confined, excluded or fallback) the per-user temporary directory is created and checked first (`SandboxTemp`), so compilers and `mktemp` work and a directory someone else planted is refused.
 
@@ -137,7 +137,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   @doc """
   Why commands cannot be confined right now, or `nil` when a backend is available.
 
-  The Session asks this before it authorizes a command-backed tool, so a fallback asks first unless the user has explicitly allowed the tool or set approval to `:none`, and uses the message in its once-per-session warning. It does not look at `:agent_sandbox_fail_if_unavailable`: with that option set the command is refused instead, and the caller decides what that means for approval.
+  The Session checks this before it authorizes a command-backed tool and uses the message in its once-per-session warning. The command follows `:agent_tool_approval`, which defaults to no prompts. It does not look at `:agent_sandbox_fail_if_unavailable`: with that option set the command is refused instead, and the caller decides what that means for approval.
   """
   @spec unavailable_reason([option()]) :: String.t() | nil
   def unavailable_reason(opts \\ []) do
