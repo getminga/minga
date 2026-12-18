@@ -1050,6 +1050,8 @@ struct SwiftRustDifferentialTests {
             }
 
             let swiftChrome = swift.windowChrome[id] ?? SwiftWindowChromeState()
+            // The core-backed projection the renderer will read answers every query as Swift's row store does.
+            WindowProjectionParity.assertParity(content: content, gutter: swiftChrome.gutter, snapshot: snapshot, context: label)
             let gutter = snapshot.gutter(windowID: id)
             #expect((gutter == nil) == (swiftChrome.gutter == nil), "\(label) gutter presence")
             if let gutter, let swiftGutter = swiftChrome.gutter {
