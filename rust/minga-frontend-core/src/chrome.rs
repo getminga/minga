@@ -89,8 +89,10 @@ pub struct Gutter {
     /// The source line of the cursor, from the config section; `None` when the gutter sent no config.
     pub cursor_line: Option<u32>,
     pub number_style: LineNumberStyle,
-    /// The dense entries or the resident exceptions, by source line.
+    /// The dense entries or the resident exceptions, by source line. A dense gutter keeps its first entry for each line here.
     pub entries: Arc<HashMap<u32, GutterEntry>>,
+    /// A dense gutter's entries in the order sent, one for each of the window's rows, including the blank entries of wrap continuations, virtual lines and blocks; empty for a resident gutter.
+    pub dense_entries: Arc<[GutterEntry]>,
     /// `(content_epoch, line_count)` of a resident gutter.
     pub resident: Option<(u32, u32)>,
     pub authorship: Option<Arc<Authorship>>,
@@ -1676,7 +1678,7 @@ fn stage_gutter(
         ),
         None => (GutterLayout::default(), None, LineNumberStyle::Hybrid),
     };
-    let (entries, resident) = match &gutter.resident {
+    let (entries, dense_entries, resident) = match &gutter.resident {
         None => {
             if gutter.resident_overrides.is_some() {
                 return Err(INVALID_ROWS);
@@ -1687,7 +1689,8 @@ fn stage_gutter(
                     .entry(entry.buf_line)
                     .or_insert_with(|| entry.clone());
             }
-            (Arc::new(entries), None)
+            let dense: Arc<[GutterEntry]> = gutter.entries.as_deref().unwrap_or_default().into();
+            (Arc::new(entries), dense, None)
         }
         Some(resident) => {
             if gutter.entries.is_some() {
@@ -1726,7 +1729,7 @@ fn stage_gutter(
                 }
                 Arc::new(entries)
             };
-            (entries, Some(identity))
+            (entries, Arc::from([]), Some(identity))
         }
     };
     let authorship = Authorship::resolve(previous.and_then(|p| p.authorship.as_deref()), gutter)
@@ -1768,6 +1771,7 @@ fn stage_gutter(
         cursor_line,
         number_style,
         entries,
+        dense_entries,
         resident,
         authorship,
         overview_revision,

@@ -14,7 +14,7 @@ use minga_model::pure::rows::StoreMode;
 use minga_model::semantics::ResidentSemantics;
 use minga_model::store::Row;
 use minga_model::window::Window;
-use minga_wire::generated::messages::Rect;
+use minga_wire::generated::messages::{GutterEntry, Rect};
 
 use super::overlays::{NO_BYTES, bytes};
 use super::{MingaBytes, MingaCoreHandle, MingaRect, MingaRowSpan, MingaWindowRowView};
@@ -330,7 +330,7 @@ pub unsafe extern "C" fn minga_editor_snapshot_horizontal_separator(
 
 // --- One window ---
 
-/// A committed window's scalars and the counts of its lists. `store_mode` is 0 windowed, 1 resident, 2 wrapped resident; `cursor_shape` the wire byte. A `has_*` flag false means the window holds no such section. The anchor is where a resident window's committed top resolved.
+/// A committed window's scalars and the counts of its lists. `store_mode` is 0 windowed, 1 resident, 2 wrapped resident; `cursor_shape` the wire byte. A `has_*` flag false means the window holds no such section. The anchor is where a resident window's committed top resolved, and `last_text_line` the document's last line of text, which a scroll may bring to the top.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MingaEditorWindow {
@@ -361,6 +361,7 @@ pub struct MingaEditorWindow {
     pub has_anchor: bool,
     pub anchor_row: u64,
     pub anchor_line: u64,
+    pub last_text_line: u32,
     pub source_line_shift_count: usize,
     pub source_line_shifts_known: bool,
     pub has_semantics: bool,
@@ -509,6 +510,7 @@ pub unsafe extern "C" fn minga_editor_snapshot_window(
                 diagnostic_count: window.diagnostic_ranges().len(),
                 document_highlight_count: window.document_highlights().len(),
                 annotation_count: window.annotations().len(),
+                last_text_line: window.last_text_line(),
                 source_line_shift_count: window.source_line_shifts().len(),
                 source_line_shifts_known: window.source_line_shifts_known(),
                 has_semantics: window.semantics().is_some(),
@@ -896,6 +898,162 @@ pub unsafe extern "C" fn minga_editor_snapshot_row_inline_object(
                 label: bytes(o.label.as_bytes()),
                 accessibility_label: bytes(o.accessibility_label.as_bytes()),
             })
+        })
+    }
+}
+
+// --- Line index ---
+
+/// The rows source line `first_line`'s group spans in a window's row store: the row that carries the group's count (`count_row`, standing for `line_count` lines from `first_line`) and the rows after it that stand for none. `first_row` is where the group starts: the counting row, or row 0 for the group of line 0, which also holds the rows before its counting row.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaLineGroup {
+    pub first_row: u64,
+    pub count_row: u64,
+    pub first_line: u64,
+    pub line_count: u32,
+}
+
+/// The number of source lines in the rows of window `window_id` before store row `index`, or the window's line total for an index at or past the end; 0 for a window the snapshot does not hold. Logarithmic in the row count.
+///
+/// # Safety
+/// `snapshot` must be NULL or live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_editor_snapshot_lines_before(
+    snapshot: *const MingaEditorSnapshot,
+    window_id: u16,
+    index: u64,
+) -> u64 {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        with(snapshot, 0, |s| {
+            s.window(window_id)
+                .map_or(0, |window| window.store().lines_before(index))
+        })
+    }
+}
+
+/// Writes the group that holds source line `line` of window `window_id`. Returns false when the store holds no more than `line` lines. Logarithmic in the row count.
+///
+/// # Safety
+/// `snapshot` must be NULL or live; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_editor_snapshot_line_group(
+    snapshot: *const MingaEditorSnapshot,
+    window_id: u16,
+    line: u64,
+    out: *mut MingaLineGroup,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |s| {
+            let store = s.window(window_id)?.store();
+            let group = store.group_of_line(line)?;
+            let count = store
+                .row(usize::try_from(group.index).ok()?)?
+                .source_lines();
+            Some(MingaLineGroup {
+                first_row: if group.lines_before == 0 {
+                    0
+                } else {
+                    group.index
+                },
+                count_row: group.index,
+                first_line: group.lines_before,
+                line_count: count,
+            })
+        })
+    }
+}
+
+/// Writes the store row the resident anchor (`line`, `offset`) names in window `window_id`: the first row of the line's group plus `offset` rows, while that row is still on the group's first line (`RowStore::resolve_anchor`). Returns false when the store has no such line or the offset leaves it. Logarithmic in the row count, plus the rows of the line's group up to `offset`.
+///
+/// # Safety
+/// `snapshot` must be NULL or live; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_editor_snapshot_resolve_anchor(
+    snapshot: *const MingaEditorSnapshot,
+    window_id: u16,
+    line: u32,
+    offset: u32,
+    out: *mut u64,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |s| {
+            s.window(window_id)?
+                .store()
+                .resolve_anchor(line, offset)
+                .map(|resolved| resolved.row)
+        })
+    }
+}
+
+/// Writes the source line store row `index` of window `window_id` is on now: in a windowed store the line it was sent with; in a resident store the first line of its group, so a row that stands for no line (a wrap continuation, a virtual line, a block) is on the line of the counting row before it, and a row before every counting row is on line 0. Returns false for a row the store does not hold. Logarithmic in the row count.
+///
+/// # Safety
+/// `snapshot` must be NULL or live; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_editor_snapshot_row_line(
+    snapshot: *const MingaEditorSnapshot,
+    window_id: u16,
+    index: u64,
+    out: *mut u64,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |s| {
+            let window = s.window(window_id)?;
+            let store = window.store();
+            let row = store.row(usize::try_from(index).ok()?)?;
+            if window.mode() == StoreMode::Windowed {
+                return Some(u64::from(row.sent_buf_line()));
+            }
+            let before = store.lines_before(index);
+            if row.source_lines() > 0 || before == 0 {
+                return Some(before);
+            }
+            store
+                .group_of_line(before - 1)
+                .map(|group| group.lines_before)
+        })
+    }
+}
+
+/// The first store row of source line `line` in window `window_id`, or the window's row count when no row has it. A windowed store searches the lines its rows were sent with, which never go down; a resident store returns the first row of the line's group, which a closed fold may hide. Returns 0 for a window the snapshot does not hold. Logarithmic in the row count (squared, for a windowed store's binary search over its persistent rows).
+///
+/// # Safety
+/// `snapshot` must be NULL or live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_editor_snapshot_first_row_of_line(
+    snapshot: *const MingaEditorSnapshot,
+    window_id: u16,
+    line: u32,
+) -> u64 {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        with(snapshot, 0, |s| {
+            let Some(window) = s.window(window_id) else {
+                return 0;
+            };
+            let store = window.store();
+            let count = store.len() as u64;
+            if window.mode() != StoreMode::Windowed {
+                return match store.group_of_line(u64::from(line)) {
+                    Some(group) if group.lines_before == 0 => 0,
+                    Some(group) => group.index,
+                    None => count,
+                };
+            }
+            let (mut low, mut high) = (0usize, store.len());
+            while low < high {
+                let middle = low + (high - low) / 2;
+                match store.row(middle) {
+                    Some(row) if row.sent_buf_line() < line => low = middle + 1,
+                    _ => high = middle,
+                }
+            }
+            low as u64
         })
     }
 }
@@ -1310,6 +1468,7 @@ pub struct MingaEditorGutter {
     pub line_number_width: u16,
     pub sign_col_width: u16,
     pub entry_count: usize,
+    pub dense_entry_count: usize,
     pub is_resident: bool,
     pub resident_content_epoch: u32,
     pub resident_line_count: u32,
@@ -1382,6 +1541,7 @@ pub unsafe extern "C" fn minga_editor_snapshot_gutter(
                 line_number_width: g.layout.line_number_width,
                 sign_col_width: g.layout.sign_col_width,
                 entry_count: g.entries.len(),
+                dense_entry_count: g.dense_entries.len(),
                 is_resident,
                 resident_content_epoch,
                 resident_line_count,
@@ -1394,6 +1554,17 @@ pub unsafe extern "C" fn minga_editor_snapshot_gutter(
                 has_authorship: g.authorship.is_some(),
             })
         })
+    }
+}
+
+fn gutter_entry(e: &GutterEntry) -> MingaGutterEntry {
+    MingaGutterEntry {
+        buf_line: e.buf_line,
+        display_type: e.display_type,
+        sign_type: e.sign_type,
+        fold_end_line: e.fold_end_line,
+        sign_rgb: e.sign_fg,
+        sign_text: bytes(&e.sign_text),
     }
 }
 
@@ -1411,15 +1582,29 @@ pub unsafe extern "C" fn minga_editor_snapshot_gutter_entry(
     // SAFETY: forwarded from the caller.
     unsafe {
         read_into(snapshot, out, |s| {
-            let e = s.gutter(window_id)?.entries.get(&line)?;
-            Some(MingaGutterEntry {
-                buf_line: e.buf_line,
-                display_type: e.display_type,
-                sign_type: e.sign_type,
-                fold_end_line: e.fold_end_line,
-                sign_rgb: e.sign_fg,
-                sign_text: bytes(&e.sign_text),
-            })
+            s.gutter(window_id)?.entries.get(&line).map(gutter_entry)
+        })
+    }
+}
+
+/// Writes entry `index` of window `window_id`'s dense gutter, in the order sent: the entry for store row `index` of its windowed rows. Returns false for a resident gutter, which has no dense entries.
+///
+/// # Safety
+/// `snapshot` must be NULL or live; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_editor_snapshot_gutter_dense_entry(
+    snapshot: *const MingaEditorSnapshot,
+    window_id: u16,
+    index: usize,
+    out: *mut MingaGutterEntry,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |s| {
+            s.gutter(window_id)?
+                .dense_entries
+                .get(index)
+                .map(gutter_entry)
         })
     }
 }

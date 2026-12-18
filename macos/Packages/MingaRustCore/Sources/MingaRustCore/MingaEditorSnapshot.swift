@@ -144,6 +144,37 @@ public final class MingaEditorSnapshot: @unchecked Sendable {
         }
     }
 
+    // MARK: Line index
+
+    /// The number of source lines in `windowID`'s store rows before row `index`, or the line total for an index at or past the end. Logarithmic in the row count.
+    public func linesBefore(windowID: UInt16, index: Int) -> Int {
+        Int(clamping: minga_editor_snapshot_lines_before(handle, windowID, UInt64(max(index, 0))))
+    }
+
+    /// The group that holds source line `line` of `windowID`, or nil when its store holds no more than `line` lines. Logarithmic in the row count.
+    public func lineGroup(windowID: UInt16, line: Int) -> MingaLineGroup? {
+        guard line >= 0 else { return nil }
+        return read(CMingaMacosCore.MingaLineGroup()) { minga_editor_snapshot_line_group(handle, windowID, UInt64(line), &$0) }.map {
+            MingaLineGroup(firstRow: Int($0.first_row), countRow: Int($0.count_row), firstLine: Int($0.first_line), lineCount: Int($0.line_count))
+        }
+    }
+
+    /// The store row the resident anchor (`line`, `offset`) names in `windowID`: the first row of the line's group plus `offset` rows, while still on the group's first line. Nil when the store has no such line or the offset leaves it.
+    public func resolveAnchor(windowID: UInt16, line: UInt32, offset: UInt32) -> Int? {
+        read(UInt64(0)) { minga_editor_snapshot_resolve_anchor(handle, windowID, line, offset, &$0) }.map { Int($0) }
+    }
+
+    /// The source line store row `index` of `windowID` is on now: the line it was sent with in a windowed store, the first line of its group in a resident one. Logarithmic in the row count.
+    public func rowLine(windowID: UInt16, index: Int) -> UInt32? {
+        guard index >= 0 else { return nil }
+        return read(UInt64(0)) { minga_editor_snapshot_row_line(handle, windowID, UInt64(index), &$0) }.map { UInt32(clamping: $0) }
+    }
+
+    /// The first store row of source line `line` in `windowID`, or the row count when no row has it. A resident store answers the first row of the line's group, which a closed fold may hide.
+    public func firstRowOfLine(windowID: UInt16, line: UInt32) -> Int {
+        Int(clamping: minga_editor_snapshot_first_row_of_line(handle, windowID, line))
+    }
+
     // MARK: Resident semantics
 
     /// What the last `gui_resident_semantics` left for `windowID`, or `nil` when it holds none.
@@ -209,12 +240,13 @@ public final class MingaEditorSnapshot: @unchecked Sendable {
 
     /// The gutter entry `windowID`'s gutter holds for source line `line`: a resident gutter's exception to its defaults, or a dense gutter's first entry for the line.
     public func gutterEntry(windowID: UInt16, line: UInt32) -> MingaGutterEntry? {
-        read(CMingaMacosCore.MingaGutterEntry()) { minga_editor_snapshot_gutter_entry(handle, windowID, line, &$0) }.map {
-            MingaGutterEntry(
-                bufLine: $0.buf_line, displayType: $0.display_type, signType: $0.sign_type,
-                foldEndLine: $0.fold_end_line, signRGB: $0.sign_rgb, signText: MingaText.display($0.sign_text)
-            )
-        }
+        read(CMingaMacosCore.MingaGutterEntry()) { minga_editor_snapshot_gutter_entry(handle, windowID, line, &$0) }.map(MingaGutterEntry.init)
+    }
+
+    /// Entry `index` of `windowID`'s dense gutter, in the order sent: the entry for store row `index` of its windowed rows. Nil for a resident gutter.
+    public func gutterDenseEntry(windowID: UInt16, index: Int) -> MingaGutterEntry? {
+        guard index >= 0 else { return nil }
+        return read(CMingaMacosCore.MingaGutterEntry()) { minga_editor_snapshot_gutter_dense_entry(handle, windowID, index, &$0) }.map(MingaGutterEntry.init)
     }
 
     /// `windowID`'s committed authorship, or `nil` when its gutter carries none.
@@ -258,7 +290,7 @@ extension MingaText {
 
 // MARK: - Values
 
-/// A committed window's scalars and the counts of its lists. `storeMode` is 0 windowed, 1 resident, 2 wrapped resident; `cursorShape` the wire byte. `anchor` is where a resident window's committed top resolved.
+/// A committed window's scalars and the counts of its lists. `storeMode` is 0 windowed, 1 resident, 2 wrapped resident; `cursorShape` the wire byte. `anchor` is where a resident window's committed top resolved, and `lastTextLine` the document's last line of text, which a scroll may bring to the top: in a resident store its last source line, or the line before it when the last line's row is empty; in a windowed store the viewport's last line.
 public struct MingaEditorWindow: Sendable, Equatable {
     public struct Selection: Sendable, Equatable {
         public let type: UInt8
@@ -291,6 +323,7 @@ public struct MingaEditorWindow: Sendable, Equatable {
     public let selection: Selection?
     public let cursorline: Cursorline?
     public let anchor: Anchor?
+    public let lastTextLine: UInt32
     public let sourceLineShiftsKnown: Bool
     public let hasSemantics: Bool
     public let hiddenRangeCount: Int
@@ -316,6 +349,7 @@ public struct MingaEditorWindow: Sendable, Equatable {
             : nil
         cursorline = raw.has_cursorline ? Cursorline(row: raw.cursorline_row, rgb: raw.cursorline_rgb) : nil
         anchor = raw.has_anchor ? Anchor(row: raw.anchor_row, line: raw.anchor_line) : nil
+        lastTextLine = raw.last_text_line
         sourceLineShiftsKnown = raw.source_line_shifts_known
         hasSemantics = raw.has_semantics
         hiddenRangeCount = raw.hidden_range_count
@@ -414,6 +448,14 @@ public struct MingaScrollPresentation: Sendable, Equatable {
         foldGeneration = raw.fold_generation
         bufferSequence = raw.buffer_sequence
     }
+}
+
+/// The rows one source line resolves to in a window's row store: the row that carries the group's count (`countRow`, standing for `lineCount` lines from `firstLine`) and the rows after it that stand for none. `firstRow` is the counting row, or row 0 for the group of line 0, which also holds the rows before its counting row. A line inside a closed fold resolves to the fold's group.
+public struct MingaLineGroup: Sendable, Equatable {
+    public let firstRow: Int
+    public let countRow: Int
+    public let firstLine: Int
+    public let lineCount: Int
 }
 
 /// One range of store rows a closed fold hides.
@@ -618,7 +660,7 @@ public struct MingaReviewMark: Sendable, Equatable {
     public let kind: UInt8
 }
 
-/// One gutter entry.
+/// One gutter entry. `displayType` and `signType` are the wire bytes; `foldEndLine` is `UInt32.max` when the line starts no fold.
 public struct MingaGutterEntry: Sendable, Equatable {
     public let bufLine: UInt32
     public let displayType: UInt8
@@ -626,6 +668,30 @@ public struct MingaGutterEntry: Sendable, Equatable {
     public let foldEndLine: UInt32
     public let signRGB: UInt32
     public let signText: String
+
+    /// The inclusive last line of the fold this line starts, or nil.
+    public var foldEnd: UInt32? { foldEndLine == .max ? nil : foldEndLine }
+
+    /// What a resident gutter draws for a line it holds no exception for: a normal line number with no sign and no fold.
+    static func residentDefault(line: UInt32) -> MingaGutterEntry {
+        MingaGutterEntry(bufLine: line, displayType: 0, signType: 0, foldEndLine: .max, signRGB: 0, signText: "")
+    }
+
+    init(bufLine: UInt32, displayType: UInt8, signType: UInt8, foldEndLine: UInt32, signRGB: UInt32, signText: String) {
+        self.bufLine = bufLine
+        self.displayType = displayType
+        self.signType = signType
+        self.foldEndLine = foldEndLine
+        self.signRGB = signRGB
+        self.signText = signText
+    }
+
+    init(_ raw: CMingaMacosCore.MingaGutterEntry) {
+        self.init(
+            bufLine: raw.buf_line, displayType: raw.display_type, signType: raw.sign_type,
+            foldEndLine: raw.fold_end_line, signRGB: raw.sign_rgb, signText: MingaText.display(raw.sign_text)
+        )
+    }
 }
 
 /// A window's committed gutter. `lineNumberStyle` is the wire byte. Read entries by source line with `gutterEntry(windowID:line:)`.
@@ -640,6 +706,8 @@ public struct MingaEditorGutter: Sendable, Equatable {
     public let lineNumberWidth: UInt16
     public let signColWidth: UInt16
     public let entryCount: Int
+    /// A dense gutter's entries in the order sent, one for each windowed row; 0 for a resident gutter. Read them with `gutterDenseEntry(windowID:index:)`.
+    public let denseEntryCount: Int
     /// A resident gutter's content epoch and line count; `nil` for a dense gutter.
     public let resident: (contentEpoch: UInt32, lineCount: UInt32)?
     public let cursorDiagnostic: String?
@@ -659,6 +727,7 @@ public struct MingaEditorGutter: Sendable, Equatable {
         lineNumberWidth = raw.line_number_width
         signColWidth = raw.sign_col_width
         entryCount = raw.entry_count
+        denseEntryCount = raw.dense_entry_count
         resident = raw.is_resident ? (raw.resident_content_epoch, raw.resident_line_count) : nil
         cursorDiagnostic = raw.has_cursor_diagnostic ? MingaText.display(raw.cursor_diagnostic) : nil
         overviewRevision = raw.has_overview ? raw.overview_revision : nil
@@ -672,7 +741,7 @@ public struct MingaEditorGutter: Sendable, Equatable {
             && lhs.contentHeight == rhs.contentHeight && lhs.contentWidth == rhs.contentWidth
             && lhs.isActive == rhs.isActive && lhs.cursorLine == rhs.cursorLine
             && lhs.lineNumberStyle == rhs.lineNumberStyle && lhs.lineNumberWidth == rhs.lineNumberWidth
-            && lhs.signColWidth == rhs.signColWidth && lhs.entryCount == rhs.entryCount
+            && lhs.signColWidth == rhs.signColWidth && lhs.entryCount == rhs.entryCount && lhs.denseEntryCount == rhs.denseEntryCount
             && lhs.resident?.contentEpoch == rhs.resident?.contentEpoch && lhs.resident?.lineCount == rhs.resident?.lineCount
             && lhs.cursorDiagnostic == rhs.cursorDiagnostic && lhs.overviewRevision == rhs.overviewRevision
             && lhs.overviewMarks == rhs.overviewMarks && lhs.reviewMarks == rhs.reviewMarks
