@@ -23,6 +23,7 @@ use minga_wire::generated::enums::{FrameRejectionDisposition, FrameRejectionReas
 use minga_wire::outbound::{Outbound, WindowRefMiss};
 
 use crate::encode::encode_packet4;
+use crate::facts::{FrameFacts, FrameTarget, presentation_target};
 use crate::stream::PacketAssembler;
 
 /// Window ID reserved for the agent prompt composer, excluded from active editor-window selection.
@@ -105,6 +106,8 @@ pub struct Settlement {
     pub swift_verdict: Option<Option<FrameRejectionReason>>,
     /// Swift refused, other than under its resource policy, a frame whose content the core accepted. The frame was rejected.
     pub disagreement: bool,
+    /// The `presentation_target` the settled frame sent, whether or not it committed, so the shell can fail an operation waiting on a target that will not be presented. `None` for a failed transaction, whose commands the core could not read.
+    pub presentation_target: Option<FrameTarget>,
 }
 
 /// What one [`MingaCore::settle_step`] did.
@@ -133,6 +136,8 @@ pub struct MingaCore {
     revision: u64,
     outbound: VecDeque<Vec<u8>>,
     effects: VecDeque<Effect>,
+    /// What the last published frame changed. Each publication replaces it whole, so a snapshot handed to the shell never changes under it.
+    facts: Arc<FrameFacts>,
 }
 
 /// A delivery waiting to be settled. The refusal reason the framer decided travels with the delivery it belongs to, so replacing the connection drops both together.
@@ -346,6 +351,7 @@ impl MingaCore {
                     last_applied,
                     paired,
                     (core_verdict, swift_verdict, disagreement),
+                    None,
                 );
                 SettleStep::Settled(settlement)
             }
@@ -399,6 +405,7 @@ impl MingaCore {
                     _ => false,
                 };
                 if let Some(staged) = kept {
+                    self.facts = Arc::new(FrameFacts::of(base_frame_seq == 0, &frame.commands));
                     self.chrome = Arc::new(staged.chrome);
                     self.revision = self.revision.saturating_add(1);
                     for effect in staged.effects {
@@ -411,6 +418,7 @@ impl MingaCore {
                     last_applied,
                     paired,
                     (core_verdict, swift_verdict, disagreement),
+                    presentation_target(&frame.commands),
                 );
                 SettleStep::Settled(settlement)
             }
@@ -429,6 +437,7 @@ impl MingaCore {
             Option<Option<FrameRejectionReason>>,
             bool,
         ),
+        presentation_target: Option<FrameTarget>,
     ) -> Settlement {
         let settled = match status {
             Some(Outbound::FrameApplied(_)) => SettledStatus::Applied,
@@ -454,6 +463,7 @@ impl MingaCore {
             core_verdict,
             swift_verdict,
             disagreement,
+            presentation_target,
         }
     }
 
@@ -466,6 +476,7 @@ impl MingaCore {
         self.sidecar = SidecarState::default();
         self.outbound.clear();
         self.effects.clear();
+        self.facts = Arc::default();
     }
 
     fn apply_effect(&mut self, effect: Effect) {
@@ -526,6 +537,11 @@ impl MingaCore {
     /// The chrome committed with [`Self::committed`], shared: the shell holds it as the immutable snapshot of the frame it publishes, while later frames replace the session's own.
     pub fn chrome_snapshot(&self) -> Arc<Chrome> {
         Arc::clone(&self.chrome)
+    }
+
+    /// What the frame committed as [`Self::committed`] changed, shared: take it at the same settlement as [`Self::chrome_snapshot`] so both describe one frame.
+    pub fn facts_snapshot(&self) -> Arc<FrameFacts> {
+        Arc::clone(&self.facts)
     }
 
     /// The agent conversation of [`Self::committed`], cloned in constant time: the clone shares the chat, the transcript messages and the peek token with the committed model, so the shell holds it as the immutable snapshot of the frame it publishes. Take it at the same settlement as [`Self::chrome_snapshot`] so both describe one frame.

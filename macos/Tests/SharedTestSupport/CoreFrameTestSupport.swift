@@ -303,9 +303,53 @@ final class CoreFrameHarness {
             data = length16(OP_GUI_CURSOR_ANIMATION, Data([enabled ? 1 : 0]))
         case .guiGutter(let update):
             data = WindowWire.gutter(update)
+        case .presentationOperation(let operation):
+            data.append(OP_PRESENTATION_OPERATION)
+            appendU64(operation.operationID, to: &data)
+            appendU64(operation.targetToken, to: &data)
+            appendU16(operation.windowID, to: &data)
+            appendU32(operation.applicationRevision, to: &data)
+            data.append(1)
+        case .guiRequest(let request):
+            data = fileDialogRequest(requestID: request.requestID, kind: request.kind.rawValue, suggestedPath: Data(request.suggestedPath.utf8))
+        case .guiFileLocationAction(let action):
+            data = fileLocationAction(kind: action.kind.rawValue, path: Data(action.path.utf8))
+        case .guiDropResult(let result):
+            data = dropResult(dropID: result.dropID, outcome: result.outcome.rawValue, announcement: Data(result.announcement.utf8))
         default:
             break
         }
+        return data
+    }
+
+    /// `gui_request` as the BEAM encodes it, with the suggested path's bytes as sent.
+    static func fileDialogRequest(requestID: UInt32, kind: UInt8, suggestedPath: Data) -> Data {
+        var body = Data()
+        appendU32(requestID, to: &body)
+        body.append(kind)
+        appendU16(UInt16(suggestedPath.count), to: &body)
+        body.append(suggestedPath)
+        return length16(OP_GUI_REQUEST, body)
+    }
+
+    /// `gui_file_location_action` as the BEAM encodes it, with the path's bytes as sent.
+    static func fileLocationAction(kind: UInt8, path: Data) -> Data {
+        var body = Data([kind])
+        appendU16(UInt16(path.count), to: &body)
+        body.append(path)
+        return length16(OP_GUI_FILE_LOCATION_ACTION, body)
+    }
+
+    /// `gui_drop_result` as the BEAM encodes it, with the announcement's bytes as sent.
+    static func dropResult(dropID: UInt32, outcome: UInt8, announcement: Data) -> Data {
+        var body = Data()
+        appendU32(dropID, to: &body)
+        body.append(outcome)
+        appendU16(UInt16(announcement.count), to: &body)
+        body.append(announcement)
+        var data = Data([OP_GUI_DROP_RESULT])
+        appendU32(UInt32(body.count), to: &data)
+        data.append(body)
         return data
     }
 

@@ -242,7 +242,15 @@ typedef struct MingaAuthorshipStrand {
  * Release buffers with `minga_core_free_effect`.
  */
 typedef struct MingaCoreEffect {
-    /** 0=Title, 1=WindowBackground, 2=Clipboard, 3=Font, 4=FontFallback, 5=ProtocolError, 6=QuitResponse, 7=AgentDesktopNotification, 8=Shutdown, 9=NeedsYouCount, 10=ResetProbe, 11=ExtensionRuntime. */
+    /**
+     * 0=Title, 1=WindowBackground, 2=Clipboard, 3=Font, 4=FontFallback, 5=ProtocolError, 6=QuitResponse, 7=AgentDesktopNotification, 8=Shutdown, 9=NeedsYouCount, 10=ResetProbe, 11=ExtensionRuntime,
+     * 12=LinkCursor (`u32_arg` 1 when active),
+     * 13=RegisterFont (`u32_arg` the font id, `text_buf` the family the committed model holds; empty means the primary font),
+     * 14=PresentationOperation (`u64_arg` the operation id, `u64_aux` the target token, `u32_arg` the application revision, `u32_aux` the window id in its low 16 bits and the postcondition wire byte above them),
+     * 15=FileDialog (`u32_arg` the request id, `u32_aux` the request type wire byte, with 0x100 set when `text_buf`, the suggested path, is exactly what the BEAM sent rather than shown with U+FFFD),
+     * 16=FileLocation (`u32_arg` the kind wire byte, `u32_aux` 1 when `text_buf` is a path the shell may act on, 0 when it is only display text: not UTF-8, not absolute, or holding a NUL),
+     * 17=DropResult (`u32_arg` the drop id, `u32_aux` the outcome wire byte, `text_buf` the announcement, with U+FFFD where it was not UTF-8).
+     */
     uint8_t kind;
     uint32_t u32_arg;
     uint32_t u32_aux;
@@ -250,6 +258,9 @@ typedef struct MingaCoreEffect {
     MingaByteBuffer detail_buf;
     /** ExtensionRuntime only: the payload as sent; `text_buf` is the extension id and `detail_buf` the channel. */
     MingaByteBuffer payload_buf;
+    /** PresentationOperation only. */
+    uint64_t u64_arg;
+    uint64_t u64_aux;
 } MingaCoreEffect;
 
 /**
@@ -361,6 +372,12 @@ typedef struct MingaSettlement {
     bool has_swift_verdict;
     /** 0 accepted, otherwise a FrameRejectionReason wire byte. */
     uint8_t swift_verdict;
+    /** The presentation_target the settled frame sent, whether or not it committed; false for a failed transaction. */
+    bool has_presentation_target;
+    uint64_t presentation_target_token;
+    uint16_t presentation_target_window_id;
+    uint32_t presentation_target_revision;
+    bool presentation_target_focus_required;
 } MingaSettlement;
 
 /** Creates a framer refusing packets longer than `max_packet_bytes` (capped at the wire maximum). */
@@ -2559,6 +2576,41 @@ bool minga_editor_snapshot_vertical_separator(const MingaEditorSnapshot *snapsho
 
 /** Writes horizontal split separator `index`. */
 bool minga_editor_snapshot_horizontal_separator(const MingaEditorSnapshot *snapshot, size_t index, MingaHorizontalSeparator *out);
+
+/** A list of window ids, ascending, borrowed from the snapshot until `minga_editor_snapshot_free`. `ptr` is NULL when `len` is 0. */
+typedef struct MingaWindowIds {
+    const uint16_t *ptr;
+    size_t len;
+} MingaWindowIds;
+
+/**
+ * What the frame the snapshot publishes changed. On a keyframe every window counts as changed whatever the lists hold.
+ * `content_changed`: windows whose content (rows, overlays, viewport or resident semantics) the frame changed.
+ * `chrome_changed`: windows whose gutter, indent guides or text presentation the frame sent.
+ * `full_refresh`: windows the frame last sent whole with `full_refresh` set and no later delta changed.
+ * `rows_changed`: windows whose rows the frame replaced, spliced or changed.
+ * `state_changed`: windows whose rows, overlays or viewport the frame changed.
+ * `editor_changed`: the frame sent an editor-wide command (cursor shape, link cursor, presentation target, gutter separator, cursorline, split separators, cursor animation, line spacing, registered font).
+ * `text_metrics_changed`: the frame sent line spacing or a registered font.
+ * `has_line_spacing` and `has_cursor_animation`: the frame sent the command; the value is the last one it sent.
+ */
+typedef struct MingaFrameFacts {
+    bool keyframe;
+    bool editor_changed;
+    bool text_metrics_changed;
+    bool has_line_spacing;
+    uint16_t line_spacing_x100;
+    bool has_cursor_animation;
+    bool cursor_animation_enabled;
+    MingaWindowIds content_changed;
+    MingaWindowIds chrome_changed;
+    MingaWindowIds full_refresh;
+    MingaWindowIds rows_changed;
+    MingaWindowIds state_changed;
+} MingaFrameFacts;
+
+/** Writes what the snapshot's frame changed. Returns false only for NULL. */
+bool minga_editor_snapshot_frame_facts(const MingaEditorSnapshot *snapshot, MingaFrameFacts *out);
 
 /** Writes window `window_id`'s scalars and list counts. */
 bool minga_editor_snapshot_window(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaEditorWindow *out);

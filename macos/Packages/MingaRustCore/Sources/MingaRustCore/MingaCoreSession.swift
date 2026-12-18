@@ -342,6 +342,29 @@ public struct MingaCoreSession: ~Copyable {
                 channel: String(data: Self.copyBuffer(raw.detail_buf), encoding: .utf8) ?? "",
                 payload: Self.copyBuffer(raw.payload_buf)
             )
+        case 12:
+            return .linkCursor(raw.u32_arg != 0)
+        case 13:
+            return .registerFont(id: UInt8(truncatingIfNeeded: raw.u32_arg), family: primaryText)
+        case 14:
+            return .presentationOperation(
+                operationID: raw.u64_arg,
+                targetToken: raw.u64_aux,
+                windowID: UInt16(truncatingIfNeeded: raw.u32_aux & 0xFFFF),
+                applicationRevision: raw.u32_arg,
+                postcondition: UInt8(truncatingIfNeeded: raw.u32_aux >> 16)
+            )
+        case 15:
+            return .fileDialog(
+                requestID: raw.u32_arg,
+                kind: UInt8(truncatingIfNeeded: raw.u32_aux & 0xFF),
+                suggestedPath: primaryText,
+                suggestedPathIsExact: (raw.u32_aux & 0x100) != 0
+            )
+        case 16:
+            return .fileLocation(kind: UInt8(truncatingIfNeeded: raw.u32_arg), path: primaryText, openable: raw.u32_aux == 1)
+        case 17:
+            return .dropResult(dropID: raw.u32_arg, outcome: UInt8(truncatingIfNeeded: raw.u32_aux), announcement: primaryText)
         default:
             return nil
         }

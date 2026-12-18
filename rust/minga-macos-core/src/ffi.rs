@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use minga_frontend_core::authorship::Authorship;
 use minga_frontend_core::columns::checked_text;
+use minga_frontend_core::effects::{file_location_path, suggested_path};
 use minga_frontend_core::{Chrome, CommitOwner, Effect, QuitPhase};
 use minga_model::pure::rows::StoreMode;
 use minga_model::window::Window;
@@ -287,7 +288,7 @@ pub struct MingaAuthorshipStrand {
     pub shared_with_user: bool,
 }
 
-/// Queued post-frame or out-of-band effect returned by `minga_core_take_effect`. `payload_buf` is used only by an extension runtime message (kind 11), whose extension id and channel are `text_buf` and `detail_buf`.
+/// Queued post-frame or out-of-band effect returned by `minga_core_take_effect`. `payload_buf` is used only by an extension runtime message (kind 11), whose extension id and channel are `text_buf` and `detail_buf`; `u64_arg` and `u64_aux` only by a presentation operation (kind 14), as its operation id and target token. The header documents what each kind puts in each field.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MingaCoreEffect {
@@ -297,6 +298,8 @@ pub struct MingaCoreEffect {
     pub text_buf: MingaByteBuffer,
     pub detail_buf: MingaByteBuffer,
     pub payload_buf: MingaByteBuffer,
+    pub u64_arg: u64,
+    pub u64_aux: u64,
 }
 
 /// Frontend capabilities sent in `ready`.
@@ -636,6 +639,12 @@ pub struct MingaSettlement {
     pub has_swift_verdict: bool,
     /// 0 accepted, otherwise a `FrameRejectionReason` wire byte.
     pub swift_verdict: u8,
+    /// The `presentation_target` the settled frame sent, whether or not it committed; false for a failed transaction.
+    pub has_presentation_target: bool,
+    pub presentation_target_token: u64,
+    pub presentation_target_window_id: u16,
+    pub presentation_target_revision: u32,
+    pub presentation_target_focus_required: bool,
 }
 
 fn verdict_byte(verdict: Option<Option<FrameRejectionReason>>) -> (bool, u8) {
@@ -659,6 +668,7 @@ impl From<Settlement> for MingaSettlement {
         };
         let (has_core_verdict, core_verdict) = verdict_byte(settlement.core_verdict);
         let (has_swift_verdict, swift_verdict) = verdict_byte(settlement.swift_verdict);
+        let target = settlement.presentation_target;
         Self {
             status,
             paired: settlement.paired,
@@ -674,6 +684,11 @@ impl From<Settlement> for MingaSettlement {
             core_verdict,
             has_swift_verdict,
             swift_verdict,
+            has_presentation_target: target.is_some(),
+            presentation_target_token: target.map_or(0, |t| t.token),
+            presentation_target_window_id: target.map_or(0, |t| t.window_id),
+            presentation_target_revision: target.map_or(0, |t| t.revision),
+            presentation_target_focus_required: target.is_some_and(|t| t.focus_required),
         }
     }
 }
@@ -1916,6 +1931,62 @@ pub unsafe extern "C" fn minga_core_take_effect(
                 text_buf: into_byte_buffer(message.extension_id),
                 detail_buf: into_byte_buffer(message.channel),
                 payload_buf: into_byte_buffer(message.payload),
+                ..MingaCoreEffect::default()
+            },
+            Effect::LinkCursor(active) => MingaCoreEffect {
+                kind: 12,
+                u32_arg: u32::from(active),
+                ..MingaCoreEffect::default()
+            },
+            // The family the committed model registers: empty means the primary font.
+            Effect::RegisterFont(font) => MingaCoreEffect {
+                kind: 13,
+                u32_arg: u32::from(font.id),
+                text_buf: into_byte_buffer(font.family.as_bytes().to_vec()),
+                ..MingaCoreEffect::default()
+            },
+            Effect::PresentationOperation(operation) => MingaCoreEffect {
+                kind: 14,
+                u32_arg: operation.application_revision,
+                u32_aux: u32::from(operation.window_id)
+                    | (u32::from(operation.postcondition.to_wire()) << 16),
+                u64_arg: operation.operation_id,
+                u64_aux: operation.target_token,
+                ..MingaCoreEffect::default()
+            },
+            // The suggestion as display text, and whether it is exactly the path the BEAM sent.
+            Effect::FileDialog(request) => {
+                let (path, exact) = suggested_path(&request);
+                MingaCoreEffect {
+                    kind: 15,
+                    u32_arg: request.request_id,
+                    u32_aux: u32::from(request.request_type.to_wire())
+                        | if exact { 0x100 } else { 0 },
+                    text_buf: into_byte_buffer(path.into_owned().into_bytes()),
+                    ..MingaCoreEffect::default()
+                }
+            }
+            // The path the shell may act on, or the path as display text with `u32_aux` 0 when it may not.
+            Effect::FileLocation(action) => {
+                let (path, openable) = match file_location_path(&action) {
+                    Some(path) => (path.to_owned(), true),
+                    None => (checked_text(&action.path).into_owned(), false),
+                };
+                MingaCoreEffect {
+                    kind: 16,
+                    u32_arg: u32::from(action.kind.to_wire()),
+                    u32_aux: u32::from(openable),
+                    text_buf: into_byte_buffer(path.into_bytes()),
+                    ..MingaCoreEffect::default()
+                }
+            }
+            Effect::DropResult(result) => MingaCoreEffect {
+                kind: 17,
+                u32_arg: result.drop_id,
+                u32_aux: u32::from(result.outcome.to_wire()),
+                text_buf: into_byte_buffer(
+                    checked_text(&result.announcement).into_owned().into_bytes(),
+                ),
                 ..MingaCoreEffect::default()
             },
         };

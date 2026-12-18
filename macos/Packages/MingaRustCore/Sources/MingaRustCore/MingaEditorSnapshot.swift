@@ -316,6 +316,12 @@ public final class MingaEditorSnapshot: @unchecked Sendable {
         }
         return MingaEditorChrome(raw, verticals: verticals, horizontals: horizontals)
     }
+
+    /// What the frame this snapshot publishes changed: the windows whose content, chrome, rows or render state it changed, and the editor-wide commands it sent.
+    public var frameFacts: MingaFrameFacts {
+        let raw = read(CMingaMacosCore.MingaFrameFacts()) { minga_editor_snapshot_frame_facts(handle, &$0) } ?? CMingaMacosCore.MingaFrameFacts()
+        return MingaFrameFacts(raw)
+    }
 }
 
 extension MingaText {
@@ -800,6 +806,64 @@ public struct MingaIndentGuides: Sendable, Equatable {
     public let activeGuideCol: UInt16
     public let guideCols: [UInt16]
     public let indentLevels: [UInt8]?
+}
+
+/// What one published frame changed, read from its commands by the core. On a keyframe every window counts as changed whatever the sets hold.
+public struct MingaFrameFacts: Sendable, Equatable {
+    /// The frame replaced every window (`base_frame_seq` 0).
+    public let keyframe: Bool
+    /// Windows whose content (rows, overlays, viewport or resident semantics) the frame changed.
+    public let contentChanged: Set<UInt16>
+    /// Windows whose gutter, indent guides or text presentation the frame sent.
+    public let chromeChanged: Set<UInt16>
+    /// Windows the frame last sent whole with `full_refresh` set and no later delta changed.
+    public let fullRefresh: Set<UInt16>
+    /// Windows whose rows the frame replaced, spliced or changed; any other window keeps its rows' identity.
+    public let rowsChanged: Set<UInt16>
+    /// Windows whose rows, overlays or viewport the frame changed; a window whose resident semantics alone changed keeps its render identity.
+    public let stateChanged: Set<UInt16>
+    /// The frame sent an editor-wide command: cursor shape, link cursor, presentation target, gutter separator, cursorline, split separators, cursor animation, line spacing or a registered font.
+    public let editorChanged: Bool
+    /// The frame sent line spacing or a registered font, which change how the editor's text lays out.
+    public let textMetricsChanged: Bool
+    /// The last `gui_line_spacing` the frame sent, in hundredths.
+    public let lineSpacingX100: UInt16?
+    /// The last `gui_cursor_animation` the frame sent.
+    public let cursorAnimationEnabled: Bool?
+
+    public init(
+        keyframe: Bool = false, contentChanged: Set<UInt16> = [], chromeChanged: Set<UInt16> = [], fullRefresh: Set<UInt16> = [],
+        rowsChanged: Set<UInt16> = [], stateChanged: Set<UInt16> = [], editorChanged: Bool = false, textMetricsChanged: Bool = false,
+        lineSpacingX100: UInt16? = nil, cursorAnimationEnabled: Bool? = nil
+    ) {
+        self.keyframe = keyframe
+        self.contentChanged = contentChanged
+        self.chromeChanged = chromeChanged
+        self.fullRefresh = fullRefresh
+        self.rowsChanged = rowsChanged
+        self.stateChanged = stateChanged
+        self.editorChanged = editorChanged
+        self.textMetricsChanged = textMetricsChanged
+        self.lineSpacingX100 = lineSpacingX100
+        self.cursorAnimationEnabled = cursorAnimationEnabled
+    }
+
+    init(_ raw: CMingaMacosCore.MingaFrameFacts) {
+        func ids(_ list: CMingaMacosCore.MingaWindowIds) -> Set<UInt16> {
+            guard list.len > 0, let pointer = list.ptr else { return [] }
+            return Set(UnsafeBufferPointer(start: pointer, count: list.len))
+        }
+        self.init(
+            keyframe: raw.keyframe, contentChanged: ids(raw.content_changed), chromeChanged: ids(raw.chrome_changed),
+            fullRefresh: ids(raw.full_refresh), rowsChanged: ids(raw.rows_changed), stateChanged: ids(raw.state_changed),
+            editorChanged: raw.editor_changed, textMetricsChanged: raw.text_metrics_changed,
+            lineSpacingX100: raw.has_line_spacing ? raw.line_spacing_x100 : nil,
+            cursorAnimationEnabled: raw.has_cursor_animation ? raw.cursor_animation_enabled : nil
+        )
+    }
+
+    /// Whether the frame changed any window, or replaced them all.
+    public var windowsChanged: Bool { keyframe || !contentChanged.isEmpty || !chromeChanged.isEmpty }
 }
 
 /// One vertical split line at `col`, from `startRow` to `endRow`.

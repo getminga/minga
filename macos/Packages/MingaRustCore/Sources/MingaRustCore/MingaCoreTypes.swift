@@ -529,6 +529,18 @@ public enum MingaCoreEffect: Sendable, Equatable {
     case resetProbe(epoch: UInt32)
     /// A `gui_extension_runtime` message from a published frame, in the frame's wire order, delivered once. The extension id and channel read as empty when they are not UTF-8; the payload is the bytes the BEAM sent.
     case extensionRuntime(extensionID: String, channel: String, payload: Data)
+    /// `set_link_cursor`: whether a navigable symbol is under the pointer.
+    case linkCursor(Bool)
+    /// `register_font`: the secondary font family under `id`, as the committed model holds it; empty means the primary font.
+    case registerFont(id: UInt8, family: String)
+    /// `presentation_operation`: an operation that waits until the shell has presented its target. `postcondition` is the wire byte.
+    case presentationOperation(operationID: UInt64, targetToken: UInt64, windowID: UInt16, applicationRevision: UInt32, postcondition: UInt8)
+    /// `gui_request`: open the native file dialog. `kind` is the wire byte (0 open, 1 save as). The suggested path reads with U+FFFD where the BEAM's bytes were not UTF-8, and `suggestedPathIsExact` is false then: it only prefills the dialog, and the user chooses the path it returns.
+    case fileDialog(requestID: UInt32, kind: UInt8, suggestedPath: String, suggestedPathIsExact: Bool)
+    /// `gui_file_location_action`: reveal `path` in the file manager (kind 0) or open a terminal there (kind 1). `openable` is false when the shell must not act on the path (not UTF-8, not absolute, or holding a NUL); `path` is then only display text.
+    case fileLocation(kind: UInt8, path: String, openable: Bool)
+    /// `gui_drop_result`: the BEAM's answer to a `drop_files` action. `outcome` is the wire byte; the announcement reads with U+FFFD where it was not UTF-8.
+    case dropResult(dropID: UInt32, outcome: UInt8, announcement: String)
 }
 
 /// What the end of the core's life means for a pending application quit.

@@ -7,20 +7,23 @@
 /// ## Frame transactions (#2747)
 ///
 /// Every BEAM frame is bracketed by `begin_frame` and `commit_frame`. Between
-/// the two, commands compile into typed domain updates in a value-semantic
-/// `PreparedFrameTransactionBuilder`; presented state remains untouched.
-/// Window deltas and resource references resolve while staging. At commit the
-/// builder freezes, and its content-only verdict goes to the `FrameCommitAuthority`
+/// the two, Swift's `PreparedFrameTransactionBuilder` charges each decoded
+/// command's weight to its resource policy; presented state remains untouched.
+/// At commit the builder freezes, and its verdict goes to the `FrameCommitAuthority`
 /// (the shared Rust core, `EditorCoreSession`), which alone decides whether the
-/// frame commits, checks its identity, and answers the BEAM. The frozen
-/// transaction publishes in one focused GUI publication boundary only when the
-/// core applied the frame, so an invalid frame cannot partially publish.
+/// frame commits, checks its identity, and answers the BEAM. The transaction
+/// publishes in one focused GUI publication boundary only when the core applied
+/// the frame, so an invalid frame cannot partially publish. What it publishes is
+/// the core's: the committed editor, chrome and conversation, and what the frame
+/// changed (`MingaFrameFacts`), so Swift's decoded commands drive nothing.
 ///
 /// A rejection from the core discards the transaction and, when the core asks
 /// for recovery, raises a subtle resync-pending hint (`GUIState.resyncState`)
 /// until a keyframe commits. Shell effects (title, window background,
-/// clipboard, fonts, protocol errors, quit responses, desktop notifications)
-/// come only from the core's effect queue, drained once after each settlement.
+/// clipboard, fonts and registered fonts, protocol errors, quit responses,
+/// desktop notifications, the link cursor, presentation operations, the file
+/// dialog, file location actions and drop results) come only from the core's
+/// effect queue, drained once after each settlement.
 /// Extension runtime messages are effects of the frame that carried them too:
 /// each reaches `GUIState.frontendExtensions` once, in wire order, right after
 /// the frame publishes.
@@ -256,7 +259,6 @@ package final class CommandDispatcher {
 
     /// The committed editor frame identity awaiting Metal presentation, owned by the editor lifecycle rather than telemetry.
     private var pendingEditorPresentationFrame: GUICommittedFrame?
-    private var openPresentationTarget: PresentationTarget?
 
     package var onOperationNativeResult: ((NativeOperationResult) -> Void)? {
         get { operationReadiness.onResult }
@@ -498,7 +500,6 @@ package final class CommandDispatcher {
         guiState.actMenuState.keyboardPresentation.reset()
         guiState.actMenuState.requestPresentation.reset()
         pendingEditorPresentationFrame = nil
-        openPresentationTarget = nil
         operationReadiness.replaceConnection()
 
         openFrameSeq = nil
@@ -604,35 +605,21 @@ package final class CommandDispatcher {
         case .commitFrame(let frameSeq, let seq):
             commitTransaction(frameSeq: frameSeq, inputSeq: seq)
 
-        // Out-of-band commands the core has no effect for: Swift acts on its own
-        // decoded copy. Inside an open transaction they stage for atomic
-        // publication; outside one they apply at once. None is ever answered with
-        // a status.
-        case .setLinkCursor, .registerFont:
-            if openFrameSeq != nil {
-                stageInOpenTransaction(command, resourceWeight: resourceWeight)
-            } else {
-                applyLocal(command)
-            }
-
         case .resetProbe:
             // The core abandons an open transaction at a reset probe, so Swift drops its builder too: the frame's commit is no longer a frame either side can settle.
             discardOpenTransaction()
-            applyLocal(command)
 
-        case .guiFileLocationAction, .guiDropResult:
-            applyLocal(command)
-
-        case .guiRequest(let request):
-            onFileDialogRequest?(request)
-
-        case .presentationOperation(let operation):
-            let focusReady = requestPresentationFocus?() ?? false
-            operationReadiness.register(operation, currentFocusReady: focusReady)
-
-        case .presentationTarget(let target):
+        // Sanctioned out-of-band commands: the core's effects carry them, inside a frame or outside one, so Swift's decoded copies drive nothing. Inside a frame the link cursor and a registered font still count toward Swift's staging weight.
+        case .setLinkCursor, .registerFont:
             if openFrameSeq != nil {
-                openPresentationTarget = target
+                stageInOpenTransaction(command, resourceWeight: resourceWeight)
+            }
+
+        case .guiFileLocationAction, .guiDropResult, .guiRequest, .presentationOperation:
+            break
+
+        case .presentationTarget:
+            if openFrameSeq != nil {
                 stageInOpenTransaction(command, resourceWeight: resourceWeight)
             } else {
                 PortLogger.warn("presentation_target outside a transaction was ignored")
@@ -687,7 +674,6 @@ package final class CommandDispatcher {
         openFrameSeq = frameSeq
         openBaseFrameSeq = baseFrameSeq
         openGeneration = generation
-        openPresentationTarget = nil
         // The core holds the editor and applies the frame to it; Swift stages only what it applies itself.
         beginStageInterval(frameSeq: frameSeq)
         transactionBuilder = PreparedFrameTransactionBuilder(
@@ -698,16 +684,12 @@ package final class CommandDispatcher {
         )
     }
 
-    /// Drops the open transaction without publishing anything. The core decides and answers the frame.
+    /// Drops the open transaction without publishing anything. The core decides and answers the frame, and its settlement fails an operation waiting on the frame's presentation target.
     private func discardOpenTransaction() {
         endStageInterval()
-        if openFrameSeq != nil {
-            operationReadiness.reject(target: openPresentationTarget)
-        }
         openFrameSeq = nil
         openBaseFrameSeq = 0
         transactionBuilder = nil
-        openPresentationTarget = nil
     }
 
     /// Freezes the open transaction and has the core settle the frame with Swift's refusal, if any. The frozen transaction publishes only when the core applied the frame. A `commit_frame` with no open transaction is the core's to ignore.
@@ -720,10 +702,8 @@ package final class CommandDispatcher {
             return
         }
         let staged = StagedFrameIdentity(generation: openGeneration, frameSeq: open, baseFrameSeq: openBaseFrameSeq)
-        let target = openPresentationTarget
         openFrameSeq = nil
         self.transactionBuilder = nil
-        openPresentationTarget = nil
 
         let freezeInterval = frameTransactionSignposter.beginInterval("FrameFreeze", id: .exclusive, "frame=\(open, privacy: .public)")
         let frozen = transactionBuilder.freeze()
@@ -731,9 +711,9 @@ package final class CommandDispatcher {
         let pending: PendingFrame
         switch frozen {
         case .success(let transaction):
-            pending = PendingFrame(staged: staged, inputSeq: inputSeq, target: target, transaction: transaction, refusal: nil)
+            pending = PendingFrame(staged: staged, inputSeq: inputSeq, transaction: transaction, refusal: nil)
         case .failure(let rejection):
-            pending = PendingFrame(staged: staged, inputSeq: inputSeq, target: target, transaction: nil, refusal: rejection)
+            pending = PendingFrame(staged: staged, inputSeq: inputSeq, transaction: nil, refusal: rejection)
         }
         lastStagingRefusal = pending.refusal
         settle(.staged(generation: staged.generation, frameSeq: open, refusal: pending.refusal?.wireCode), staged: pending)
@@ -743,7 +723,6 @@ package final class CommandDispatcher {
     private struct PendingFrame {
         let staged: StagedFrameIdentity
         let inputSeq: UInt32
-        let target: PresentationTarget?
         let transaction: PreparedFrameTransaction?
         let refusal: PreparedFrameRejection?
     }
@@ -758,7 +737,6 @@ package final class CommandDispatcher {
             case .exhausted, .unmatched:
                 if let pending {
                     PortLogger.error("The core had no frame for staged frame \(pending.staged.frameSeq); it was discarded")
-                    operationReadiness.reject(target: pending.target)
                 }
                 return
             case .outOfBand:
@@ -784,6 +762,10 @@ package final class CommandDispatcher {
                     if let rgb = effects.lastWindowBackground {
                         frameState.defaultBg = rgb
                     }
+                    // So are the fonts it registered, which its rows' spans name: they are registered before the frame publishes, as its staged resources were, and not again with its other effects.
+                    for effect in effects where effect.isRegisteredFont {
+                        apply(effect)
+                    }
                     // The editor the core committed with the frame, read once it applied it.
                     transaction = transaction.committing(
                         editor: frameAuthority.editorSnapshot(), prior: committedEditorSnapshot,
@@ -806,7 +788,8 @@ package final class CommandDispatcher {
                     settled(settlement, frame: mine)
                 }
                 guard deliveryEpoch == connection else { return }
-                for effect in effects {
+                let published = settlement.status == .applied && mine?.transaction != nil
+                for effect in effects where !(published && effect.isRegisteredFont) {
                     apply(effect)
                     guard deliveryEpoch == connection else { return }
                 }
@@ -872,9 +855,6 @@ package final class CommandDispatcher {
             guiState.replaceTheme(slots: theme.slots)
             frameState.gutterColors = GutterThemeColors(theme: guiState.themeColors)
         }
-        if let resources = transaction.resources {
-            for command in resources.commands { apply(command, effects: &effects) }
-        }
         // Install the committed editor snapshot — the sole editor authority — before
         // any derived projection. Editor window content/gutter/geometry/cursor/
         // split/active-window state is never mirrored back into FrameState; the
@@ -921,22 +901,18 @@ package final class CommandDispatcher {
                 pendingEditorPresentationFrame = committed
             }
             // The resident-window backing is a read-only projection of the snapshot consumed by extension overlays (chrome-only GUI state); it is never the seed for the next transaction. Metadata-only snapshots do not rewrite an identical observable projection.
-            if let editor = transaction.editor, transaction.editorSnapshot != nil {
-                // A keyframe projects every window; a delta only when it changed a window.
-                let changed = editor.contentChangedWindowIds.map { $0.union(editor.chromeChangedWindowIds) } ?? snapshot.windowIds
-                if editor.contentChangedWindowIds == nil || !changed.isEmpty {
-                    // Only a frame that sent a window's content or one of its deltas can move its scroll presentation; a gutter, text presentation or resident-semantics change leaves it, so it neither resets nor re-fires a retained reset.
-                    projectResidentWindows(
-                        from: snapshot,
-                        priorSnapshot: priorSnapshot,
-                        scrollChangedWindowIds: editor.contentChangedWindowIds == nil ? snapshot.windowIds : editor.stateChangedWindowIds,
-                        effects: &effects
-                    )
-                }
+            if let facts = transaction.facts, transaction.editorSnapshot != nil, facts.windowsChanged {
+                // A keyframe projects every window; a delta only when it changed a window. Only a frame that sent a window's content or one of its deltas can move its scroll presentation; a gutter, text presentation or resident-semantics change leaves it, so it neither resets nor re-fires a retained reset.
+                projectResidentWindows(
+                    from: snapshot,
+                    priorSnapshot: priorSnapshot,
+                    scrollChangedWindowIds: facts.keyframe ? snapshot.windowIds : facts.stateChanged,
+                    effects: &effects
+                )
             }
         }
-        if let metadata = transaction.metadata {
-            for command in metadata.commands { apply(command, effects: &effects) }
+        if let facts = transaction.facts {
+            applyEditorSettings(facts, effects: &effects)
         }
         if let chrome, !chrome.hasSameStatusBar(as: committedChrome) {
             apply(StatusBarUpdate(chrome.statusBar), effects: &effects)
@@ -952,9 +928,6 @@ package final class CommandDispatcher {
         }
         // The chat applies after the transcript it may hide, as the staged chat command did.
         if let conversation { applyAgentChat(from: conversation, chrome: chrome, impact: &finalImpact, effects: &effects) }
-        if let overlays = transaction.overlays {
-            for command in overlays.commands { apply(command, effects: &effects) }
-        }
         if let chrome { applyKeyboardOverlays(from: chrome, impact: &finalImpact) }
         if let chrome { applyAgentSurfaces(from: chrome, impact: &finalImpact) }
         if let chrome { applyEditorPopups(from: chrome, impact: &finalImpact) }
@@ -969,9 +942,6 @@ package final class CommandDispatcher {
                 acknowledgedEditSeq: search.acknowledgedEditSeq, status: search.status
             )
             finalImpact.formUnion(.shell)
-        }
-        if let focus = transaction.focus {
-            for command in focus.commands { apply(command, effects: &effects) }
         }
         if let chrome, !chrome.hasSameFocusOwner(as: committedChrome), let owner = chrome.focusOwner {
             // The policy owns the observable mirror as well as the native effect.
@@ -991,6 +961,20 @@ package final class CommandDispatcher {
         lastPublicationOperationCounts = transaction.operationCounts
     }
 
+    /// Applies the line spacing and cursor animation the frame sent, as the core reports them: line spacing goes into the frame state and announces itself only when it changed, and cursor animation announces each value the frame sent.
+    private func applyEditorSettings(_ facts: MingaFrameFacts, effects: inout [CommitEffect]) {
+        if let spacing = facts.lineSpacing {
+            frameState.lineSpacing = spacing
+            if lastLineSpacing != spacing {
+                lastLineSpacing = spacing
+                effects.append(.application(.lineSpacingChanged(spacing)))
+            }
+        }
+        if let enabled = facts.cursorAnimationEnabled {
+            effects.append(.application(.cursorAnimationChanged(enabled)))
+        }
+    }
+
     /// Project the accepted pane layout using the current native font metrics.
     /// Commits call this after effects, and the native font/scale owner calls
     /// it after metric changes even if the fitted grid did not change.
@@ -1004,10 +988,6 @@ package final class CommandDispatcher {
             verticalSeparators: snapshot.metadata.verticalSeparators,
             horizontalSeparators: snapshot.metadata.horizontalSeparators
         ))
-    }
-
-    private func applyLocal(_ command: RenderCommand) {
-        applyImmediately(command)
     }
 
     private func applyImmediately(_ command: RenderCommand) {
@@ -1064,9 +1044,10 @@ package final class CommandDispatcher {
 
     /// Carries out a settlement that published nothing: a rejection, a reference miss, or a frame the core dropped. The last-good publication stays; the core has already queued the status.
     private func settled(_ settlement: MingaFrameSettlement, frame: PendingFrame?) {
-        if let frame {
-            operationReadiness.reject(target: frame.target)
-        }
+        // An operation waiting on the presentation target of a frame that will not publish fails at once.
+        operationReadiness.reject(target: settlement.presentationTarget.map {
+            PresentationTarget(token: $0.token, windowID: $0.windowID, applicationRevision: $0.revision, focusRequired: $0.focusRequired)
+        })
         let lastGood = settlement.lastAppliedFrameSeq
         switch settlement.status {
         case .applied:
@@ -1166,6 +1147,30 @@ package final class CommandDispatcher {
                 guiState.resyncState.clear()
             }
             onResetProbe?(epoch)
+        case .linkCursor(let active):
+            applicationEffectSink(.linkCursorChanged(active))
+        case .registerFont(let id, let family):
+            fontManager?.registerFont(id: id, name: family)
+        case .presentationOperation(let operationID, let targetToken, let windowID, let applicationRevision, _):
+            // The one postcondition the protocol has, which the core's decoder holds every operation to, is a visible, focused editor.
+            let operation = PresentationOperation(
+                operationID: operationID, targetToken: targetToken, windowID: windowID,
+                applicationRevision: applicationRevision, focusRequired: true
+            )
+            operationReadiness.register(operation, currentFocusReady: requestPresentationFocus?() ?? false)
+        case .fileDialog(let requestID, let kind, let suggestedPath, _):
+            // A suggestion that is not exactly the BEAM's path only prefills the dialog; the user chooses the path it returns.
+            guard let kind = NativeFileDialogRequest.Kind(rawValue: kind) else { return }
+            onFileDialogRequest?(NativeFileDialogRequest(requestID: requestID, kind: kind, suggestedPath: suggestedPath))
+        case .fileLocation(let kind, let path, let openable):
+            guard openable, let kind = NativeFileLocationAction.Kind(rawValue: kind) else {
+                PortLogger.warn("A file location action for a path the frontend cannot open exactly was ignored: \(path)")
+                return
+            }
+            applicationEffectSink(.nativeFileLocationAction(NativeFileLocationAction(kind: kind, path: path)))
+        case .dropResult(let dropID, let outcome, let announcement):
+            guard let outcome = DropResult.Outcome(rawValue: outcome) else { return }
+            applicationEffectSink(.dropResult(DropResult(dropID: dropID, outcome: outcome, announcement: announcement)))
         }
     }
 
@@ -1277,20 +1282,9 @@ package final class CommandDispatcher {
             // Shell effects come only from the core's effect queue (`apply(_: MingaCoreEffect)`); they are never staged.
             break
 
-        case .setLinkCursor(let active):
-            effects.append(.application(.linkCursorChanged(active)))
-
-        case .guiFileLocationAction(let action):
-            effects.append(.application(.nativeFileLocationAction(action)))
-
-        case .guiDropResult(let result):
-            effects.append(.application(.dropResult(result)))
-
-        case .guiRequest:
+        case .setLinkCursor, .guiFileLocationAction, .guiDropResult, .guiRequest, .registerFont:
+            // The core's effects carry these (`apply(_: MingaCoreEffect)`).
             break
-
-        case .registerFont(let id, let family):
-            fontManager?.registerFont(id: id, name: family)
 
         case .guiIndentGuides:
             // Indent guides are owned by the committed snapshot's surfaces; the
@@ -1298,16 +1292,9 @@ package final class CommandDispatcher {
             // them into FrameState (#2999 AC6).
             break
 
-        case .guiLineSpacing(let spacing):
-            let newSpacing = max(spacing, 1.0)
-            frameState.lineSpacing = newSpacing
-            if lastLineSpacing != newSpacing {
-                lastLineSpacing = newSpacing
-                effects.append(.application(.lineSpacingChanged(newSpacing)))
-            }
-
-        case .guiCursorAnimation(let enabled):
-            effects.append(.application(.cursorAnimationChanged(enabled)))
+        case .guiLineSpacing, .guiCursorAnimation:
+            // The core reports what a frame sent (`applyEditorSettings`).
+            break
 
         case .guiGutterSeparator, .guiCursorline, .guiGutter, .guiTextPresentation, .guiResidentSemantics,
              .guiWindowContent, .guiWindowOverlayDelta, .guiWindowViewportDelta, .guiWindowRowsDelta:
@@ -1380,6 +1367,11 @@ package final class CommandDispatcher {
 private extension MingaCoreEffect {
     var isExtensionRuntime: Bool {
         if case .extensionRuntime = self { return true }
+        return false
+    }
+
+    var isRegisteredFont: Bool {
+        if case .registerFont = self { return true }
         return false
     }
 }

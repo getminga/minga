@@ -51,11 +51,6 @@ final class CoreEditorFrames {
         let seq = frameSeq + 1
         var payload = CoreFrameHarness.wire(.beginFrame(frameSeq: seq, baseFrameSeq: base, generation: 1))
         if keyframe { payload.append(CoreFrameHarness.theme(CoreFrameHarness.completeTheme())) }
-        var contentChanged: Set<UInt16> = []
-        var chromeChanged: Set<UInt16> = []
-        var fullRefresh: Set<UInt16> = []
-        var rowsChanged: Set<UInt16> = []
-        var stateChanged: Set<UInt16> = []
         var semanticWindows: Set<UInt16> = []
         for case .guiResidentSemantics(let update) in commands { semanticWindows.insert(update.windowId) }
         for command in commands {
@@ -65,35 +60,10 @@ final class CoreEditorFrames {
                     payload.append(CoreFrameHarness.wire(.registerFont(id: font, family: "Menlo")))
                     registeredFonts.insert(font)
                 }
-                contentChanged.insert(content.windowId)
-                rowsChanged.insert(content.windowId)
-                stateChanged.insert(content.windowId)
-                if content.fullRefresh { fullRefresh.insert(content.windowId) }
                 payload.append(CoreFrameHarness.bytes([command]))
                 if content.rowStoreMode == .residentWrapped, !semanticWindows.contains(content.windowId) {
                     payload.append(CoreWindowCheck.hydration(for: content))
                 }
-            case .guiWindowRowsDelta(let delta), .guiWindowViewportDelta(let delta):
-                contentChanged.insert(delta.windowId)
-                stateChanged.insert(delta.windowId)
-                if !delta.rows.isEmpty || !(delta.rowSplices ?? []).isEmpty { rowsChanged.insert(delta.windowId) }
-                payload.append(CoreFrameHarness.bytes([command]))
-            case .guiWindowOverlayDelta(let delta):
-                contentChanged.insert(delta.windowId)
-                stateChanged.insert(delta.windowId)
-                payload.append(CoreFrameHarness.bytes([command]))
-            case .guiResidentSemantics(let update):
-                contentChanged.insert(update.windowId)
-                payload.append(CoreFrameHarness.bytes([command]))
-            case .guiGutter(let update):
-                chromeChanged.insert(update.windowId)
-                payload.append(CoreFrameHarness.bytes([command]))
-            case .guiIndentGuides(let guides):
-                chromeChanged.insert(guides.windowId)
-                payload.append(CoreFrameHarness.bytes([command]))
-            case .guiTextPresentation(let windowID, _):
-                chromeChanged.insert(windowID)
-                payload.append(CoreFrameHarness.bytes([command]))
             default:
                 payload.append(CoreFrameHarness.bytes([command]))
             }
@@ -107,13 +77,15 @@ final class CoreEditorFrames {
             return nil
         }
         frameSeq = seq
+        // The windows the frame changed are the ones the core reports, as the dispatcher reads them.
+        let editor = core.editorSnapshot()
+        let facts = editor.frameFacts
         let next = CommittedEditorSnapshot.make(
             generation: 1, frameSeq: seq, frameState: frameState, themeColors: themeColors,
-            editor: core.editorSnapshot(), reusing: snapshot,
-            contentChangedWindowIds: keyframe ? nil : contentChanged,
-            chromeChangedWindowIds: chromeChanged.union(contentChanged),
-            fullRefreshWindowIds: fullRefresh, rowsChangedWindowIds: keyframe ? nil : rowsChanged,
-            stateChangedWindowIds: keyframe ? nil : stateChanged
+            editor: editor, reusing: snapshot,
+            contentChangedWindowIds: facts.keyframe ? nil : facts.contentChanged,
+            chromeChangedWindowIds: facts.chromeChanged, fullRefreshWindowIds: facts.fullRefresh,
+            rowsChangedWindowIds: facts.rowsChanged, stateChangedWindowIds: facts.stateChanged
         )
         snapshot = next
         return next

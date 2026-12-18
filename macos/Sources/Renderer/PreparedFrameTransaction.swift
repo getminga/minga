@@ -1,6 +1,6 @@
 /// Value-semantic frame preparation.
 ///
-/// Commands are classified while a frame is staged, so publication never has to scan the command stream. The shared Rust core decides whether the frame commits and holds every editor window it commits; Swift stages only what it applies itself and notes which windows the frame changed, and the editor snapshot is read from the core once it applied the frame.
+/// The shared Rust core decides whether a frame commits, holds every editor window it commits, and reports what each published frame changed (`MingaFrameFacts`): the windows it changed and the editor-wide commands it sent. Swift's staging only charges each decoded command's weight against its resource policy, so that its refusal can join the core's verdict; the editor snapshot, the windows to read again and the regions to redraw all come from the core once it applied the frame.
 
 import Foundation
 import MingaProtocol
@@ -8,31 +8,18 @@ import MingaRustCore
 import MingaUI
 
 package extension GUIFrameImpact {
-    /// Exhaustive semantic dependency graph from protocol commands to consumer regions.
-    static func impact(for command: RenderCommand) -> GUIFrameImpact {
-        switch command {
-        case .guiWindowContent, .guiWindowOverlayDelta, .guiWindowViewportDelta,
-             .guiWindowRowsDelta, .guiResidentSemantics, .guiLineSpacing, .setFont, .setFontFallback,
-             .registerFont:
-            return [.editor, .editorOverlay]
-
-        case .setCursorShape, .setLinkCursor, .presentationTarget, .guiTextPresentation,
-             .guiGutterSeparator, .guiCursorline,
-             .guiGutter, .guiIndentGuides, .guiCursorAnimation,
-             .guiSplitSeparators:
-            return .editor
-
-        case .protocolError:
-            return .windowOverlay
-
-        case .beginFrame, .commitFrame, .presentationOperation, .setTitle, .setWindowBg,
-             .clipboardWrite:
-            return []
-
-        case .applicationQuitResponse, .agentDesktopNotification, .guiRequest, .guiFileLocationAction, .guiDropResult, .resetProbe:
-            return []
-        }
+    /// The regions a published frame changes, from what the core reports it changed: an editor-wide command redraws the editor, and a changed window, line spacing or a registered font also lays out the overlays drawn over its text again.
+    nonisolated static func impact(for facts: MingaFrameFacts) -> GUIFrameImpact {
+        var impact: GUIFrameImpact = []
+        if facts.editorChanged { impact.formUnion(.editor) }
+        if facts.windowsChanged || facts.textMetricsChanged { impact.formUnion([.editor, .editorOverlay]) }
+        return impact
     }
+}
+
+extension MingaFrameFacts {
+    /// The line spacing the frame sent, as the editor draws it: never below single spacing.
+    nonisolated var lineSpacing: Float? { lineSpacingX100.map { max(Float($0) / 100.0, 1.0) } }
 }
 
 /// How the shared Rust core settled one frame, as it answered the BEAM. The dispatcher reports it after publishing or rejecting; it never sends it.
@@ -92,28 +79,16 @@ package enum PreparedFrameRejection: Error, Sendable, Equatable {
 package struct PreparedFrameOperationCounts: Sendable, Equatable {
     package let theme: Int
     package let windows: Int
-    package let overlays: Int
-    package let resources: Int
-    package let focus: Int
+    /// The frame sent line spacing or cursor animation, which publication applies.
     package let metadata: Int
 
-    package init(
-        theme: Int,
-        windows: Int,
-        overlays: Int,
-        resources: Int,
-        focus: Int,
-        metadata: Int
-    ) {
+    package init(theme: Int, windows: Int, metadata: Int) {
         self.theme = theme
         self.windows = windows
-        self.overlays = overlays
-        self.resources = resources
-        self.focus = focus
         self.metadata = metadata
     }
 
-    package var total: Int { theme + windows + overlays + resources + focus + metadata }
+    package var total: Int { theme + windows + metadata }
 }
 
 /// The theme the shared Rust core committed with a frame, joined to the frame's transaction once the core applied it.
@@ -121,70 +96,72 @@ struct PreparedThemeUpdate: Sendable {
     let slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)]
 }
 
-struct PreparedOverlayUpdates: Sendable { let commands: [RenderCommand] }
-struct PreparedResourceUpdates: Sendable { let commands: [RenderCommand] }
-struct PreparedFocusUpdates: Sendable { let commands: [RenderCommand] }
-struct PreparedMetadataUpdates: Sendable { let commands: [RenderCommand] }
-
-/// What a staged frame changes in the editor. The editor itself is read from the core once it applied the frame.
-struct PreparedEditorUpdate: Sendable {
-    /// Windows whose content (rows, overlays or resident semantics) the frame changed, or nil when a keyframe replaced every window.
-    let contentChangedWindowIds: Set<UInt16>?
-    /// Windows whose gutter, indent guides or text presentation alone the frame changed.
-    let chromeChangedWindowIds: Set<UInt16>
-    /// Windows the frame sent whole with `full_refresh` set.
-    let fullRefreshWindowIds: Set<UInt16>
-    /// Windows whose rows the frame replaced, spliced or changed; a window the frame changed otherwise keeps its rows' identity.
-    let rowsChangedWindowIds: Set<UInt16>
-    /// Windows whose rows, overlays or viewport the frame changed; a window whose resident semantics alone changed keeps its render identity.
-    let stateChangedWindowIds: Set<UInt16>
-    /// Line spacing the frame set, which the snapshot draws with.
-    let lineSpacing: Float?
-}
-
 /// Frozen transaction, waiting for the core to settle its frame.
 struct PreparedFrameTransaction {
     let frameSeq: UInt32
     let baseFrameSeq: UInt32
     let generation: UInt32
-    /// Final consumer impact, including effects introduced while freezing the transaction.
+    /// The regions the frame changes, known once the core applied it (`committing`, `withTheme`).
     let impact: GUIFrameImpact
     let theme: PreparedThemeUpdate?
-    let overlays: PreparedOverlayUpdates?
-    let resources: PreparedResourceUpdates?
-    let focus: PreparedFocusUpdates?
-    let metadata: PreparedMetadataUpdates?
-    /// What the frame changes in the editor, or nil when it leaves the editor alone.
-    let editor: PreparedEditorUpdate?
-    /// The editor the core committed with the frame, read once the core applied it (`committing`).
+    /// What the core reports the frame changed, read with its editor (`committing`); nil until then, and for an authority without a core.
+    let facts: MingaFrameFacts?
+    /// The editor the core committed with the frame, read once the core applied it (`committing`); nil when the frame changed nothing the editor draws.
     let editorSnapshot: CommittedEditorSnapshot?
     let operationCounts: PreparedFrameOperationCounts
 
+    init(frameSeq: UInt32, baseFrameSeq: UInt32, generation: UInt32) {
+        self.init(
+            frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation, impact: [], theme: nil, facts: nil,
+            editorSnapshot: nil, operationCounts: PreparedFrameOperationCounts(theme: 0, windows: 0, metadata: 0)
+        )
+    }
+
+    private init(
+        frameSeq: UInt32, baseFrameSeq: UInt32, generation: UInt32, impact: GUIFrameImpact, theme: PreparedThemeUpdate?,
+        facts: MingaFrameFacts?, editorSnapshot: CommittedEditorSnapshot?, operationCounts: PreparedFrameOperationCounts
+    ) {
+        self.frameSeq = frameSeq
+        self.baseFrameSeq = baseFrameSeq
+        self.generation = generation
+        self.impact = impact
+        self.theme = theme
+        self.facts = facts
+        self.editorSnapshot = editorSnapshot
+        self.operationCounts = operationCounts
+    }
+
     private func with(
-        impact: GUIFrameImpact? = nil, theme: PreparedThemeUpdate?? = nil,
+        impact: GUIFrameImpact? = nil, theme: PreparedThemeUpdate?? = nil, facts: MingaFrameFacts?? = nil,
         editorSnapshot: CommittedEditorSnapshot?? = nil, operationCounts: PreparedFrameOperationCounts? = nil
     ) -> PreparedFrameTransaction {
         PreparedFrameTransaction(
             frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation, impact: impact ?? self.impact,
-            theme: theme ?? self.theme, overlays: overlays, resources: resources, focus: focus,
-            metadata: metadata, editor: editor, editorSnapshot: editorSnapshot ?? self.editorSnapshot,
+            theme: theme ?? self.theme, facts: facts ?? self.facts, editorSnapshot: editorSnapshot ?? self.editorSnapshot,
             operationCounts: operationCounts ?? self.operationCounts
         )
     }
 
-    /// This transaction with the editor the core committed for its frame: the windows the frame changed are read from `editor`, and every other window keeps its surface from `prior`.
+    /// This transaction with the editor the core committed for its frame and what the core reports the frame changed: the windows the frame changed are read from `editor`, and every other window keeps its surface from `prior`. A frame that changed nothing the editor draws keeps the committed snapshot, so none is built.
     func committing(
         editor coreEditor: MingaEditorSnapshot?, prior: CommittedEditorSnapshot?, frameState: FrameState, themeColors: ThemeColors?
     ) -> PreparedFrameTransaction {
-        guard let editor, let coreEditor else { return self }
+        guard let coreEditor else { return self }
+        let facts = coreEditor.frameFacts
+        let impact = impact.union(.impact(for: facts))
+        let counts = PreparedFrameOperationCounts(
+            theme: operationCounts.theme, windows: facts.windowsChanged ? 1 : 0,
+            metadata: facts.lineSpacingX100 != nil || facts.cursorAnimationEnabled != nil ? 1 : 0
+        )
+        guard impact.contains(.editor) else { return with(impact: impact, facts: .some(facts), operationCounts: counts) }
         var state = frameState
-        if let lineSpacing = editor.lineSpacing { state.lineSpacing = lineSpacing }
-        return with(editorSnapshot: .some(CommittedEditorSnapshot.make(
+        if let lineSpacing = facts.lineSpacing { state.lineSpacing = lineSpacing }
+        return with(impact: impact, facts: .some(facts), editorSnapshot: .some(CommittedEditorSnapshot.make(
             generation: generation, frameSeq: frameSeq, frameState: state, themeColors: themeColors,
-            editor: coreEditor, reusing: prior, contentChangedWindowIds: editor.contentChangedWindowIds,
-            chromeChangedWindowIds: editor.chromeChangedWindowIds, fullRefreshWindowIds: editor.fullRefreshWindowIds,
-            rowsChangedWindowIds: editor.rowsChangedWindowIds, stateChangedWindowIds: editor.stateChangedWindowIds
-        )))
+            editor: coreEditor, reusing: prior, contentChangedWindowIds: facts.keyframe ? nil : facts.contentChanged,
+            chromeChangedWindowIds: facts.chromeChanged, fullRefreshWindowIds: facts.fullRefresh,
+            rowsChangedWindowIds: facts.rowsChanged, stateChangedWindowIds: facts.stateChanged
+        )), operationCounts: counts)
     }
 
     /// This transaction with the core chrome its frame committed, so its editor snapshot draws the core's gutter authorship and its open task review (`review`, built from that chrome).
@@ -199,70 +176,28 @@ struct PreparedFrameTransaction {
         with(
             impact: impact.union(.all), theme: .some(PreparedThemeUpdate(slots: slots)),
             operationCounts: PreparedFrameOperationCounts(
-                theme: 1, windows: operationCounts.windows, overlays: operationCounts.overlays,
-                resources: operationCounts.resources, focus: operationCounts.focus, metadata: operationCounts.metadata
+                theme: 1, windows: operationCounts.windows, metadata: operationCounts.metadata
             )
         )
     }
 }
 
-/// Coalesces repeated updates to the same semantic state during staging. This is
-/// what makes commit independent of decoded command count: each affected state
-/// appears at most once in its prepared domain (per resource where keyed).
+/// The key under which repeated commands for the same state replace each other's weight while staging, so a frame that sends one setting many times is charged for it once.
 private enum PreparedCoalescingKey: Hashable {
     case command(Int)
     case font(UInt8)
 }
 
-private enum PreparedDomain {
-    case overlay
-    case resource
-    case focus
-    case metadata
-}
-
-private struct PreparedDomainBuffer {
-    private var order: [PreparedCoalescingKey] = []
-    private var commandsByKey: [PreparedCoalescingKey: RenderCommand] = [:]
-    private var weightsByKey: [PreparedCoalescingKey: FrameResourceWeight] = [:]
-
-    var isEmpty: Bool { order.isEmpty }
-    var commands: [RenderCommand] { order.compactMap { commandsByKey[$0] } }
-
-    func weight(for key: PreparedCoalescingKey) -> FrameResourceWeight {
-        weightsByKey[key] ?? FrameResourceWeight()
-    }
-
-    mutating func replace(
-        _ command: RenderCommand, key: PreparedCoalescingKey,
-        weight: FrameResourceWeight
-    ) {
-        if commandsByKey[key] == nil { order.append(key) }
-        commandsByKey[key] = command
-        weightsByKey[key] = weight
-    }
-}
-
 /// Mutable value builder owned only by CommandDispatcher while a frame is open.
 ///
-/// Editor commands are the core's to apply: the builder records only which windows they change and charges their decoded weight to the staging limit.
+/// It charges each decoded command's weight to Swift's staging limit, with repeated settings charged once, and refuses the frame under the resource policy when the limit is reached. Everything the frame changes is the core's to apply and report.
 @MainActor
 struct PreparedFrameTransactionBuilder {
     let frameSeq: UInt32
     let baseFrameSeq: UInt32
     let generation: UInt32
 
-    private var semanticImpact: GUIFrameImpact = []
-    private var contentChangedWindowIds: Set<UInt16> = []
-    private var chromeChangedWindowIds: Set<UInt16> = []
-    private var fullRefreshWindowIds: Set<UInt16> = []
-    private var rowsChangedWindowIds: Set<UInt16> = []
-    private var stateChangedWindowIds: Set<UInt16> = []
-    private var lineSpacing: Float?
-    private var overlayCommands = PreparedDomainBuffer()
-    private var resourceCommands = PreparedDomainBuffer()
-    private var focusCommands = PreparedDomainBuffer()
-    private var metadataCommands = PreparedDomainBuffer()
+    private var coalescedWeights: [PreparedCoalescingKey: FrameResourceWeight] = [:]
     private var stagingWeight = FrameResourceWeight()
     private var rejection: PreparedFrameRejection?
     private let stagingLimit: FrameResourceWeight
@@ -284,69 +219,18 @@ struct PreparedFrameTransactionBuilder {
         resourceWeight: FrameResourceWeight = FrameResourceWeight(commands: 1)
     ) {
         guard rejection == nil else { return }
-        semanticImpact.formUnion(GUIFrameImpact.impact(for: command))
         switch command {
-        case .guiWindowContent(let content):
-            changeWindow(content.windowId, content: true, weight: resourceWeight)
-            rowsChangedWindowIds.insert(content.windowId)
-            stateChangedWindowIds.insert(content.windowId)
-            if content.fullRefresh {
-                fullRefreshWindowIds.insert(content.windowId)
-            } else {
-                fullRefreshWindowIds.remove(content.windowId)
-            }
-        case .guiWindowOverlayDelta(let delta):
-            changeWindow(delta.windowId, content: true, weight: resourceWeight)
-            stateChangedWindowIds.insert(delta.windowId)
-            fullRefreshWindowIds.remove(delta.windowId)
-        case .guiWindowViewportDelta(let delta), .guiWindowRowsDelta(let delta):
-            changeWindow(delta.windowId, content: true, weight: resourceWeight)
-            stateChangedWindowIds.insert(delta.windowId)
-            fullRefreshWindowIds.remove(delta.windowId)
-            // An echo that moves only the viewport splices nothing, so the rows, and caches keyed on them, stay.
-            if !delta.rows.isEmpty || !(delta.rowSplices ?? []).isEmpty { rowsChangedWindowIds.insert(delta.windowId) }
-        case .guiResidentSemantics(let update):
-            changeWindow(update.windowId, content: true, weight: resourceWeight)
-        case .guiGutter(let data):
-            changeWindow(data.windowId, content: false, weight: resourceWeight)
-        case .guiIndentGuides(let data):
-            changeWindow(data.windowId, content: false, weight: resourceWeight)
-        case .guiTextPresentation(let windowID, _):
-            changeWindow(windowID, content: false, weight: resourceWeight)
-        case .setCursorShape, .guiGutterSeparator, .guiCursorline, .guiSplitSeparators, .presentationTarget:
-            // The core keeps these with the editor; the snapshot reads them from its editor chrome.
+        case .guiWindowContent, .guiWindowOverlayDelta, .guiWindowViewportDelta, .guiWindowRowsDelta,
+             .guiResidentSemantics, .guiGutter, .guiIndentGuides, .guiTextPresentation,
+             .setCursorShape, .guiGutterSeparator, .guiCursorline, .guiSplitSeparators, .presentationTarget:
             _ = replaceStagingWeight(removing: .init(), adding: resourceWeight)
 
-        case .setFont, .setFontFallback:
-            stageReplacing(
-                command, key: .command(command.preparedUpdateKey),
-                weight: resourceWeight, domain: .resource
-            )
-
         case .registerFont(let id, _):
-            stageReplacing(command, key: .font(id), weight: resourceWeight, domain: .resource)
+            stageReplacing(key: .font(id), weight: resourceWeight)
 
-        case .setLinkCursor:
-            stageReplacing(
-                command, key: .command(command.preparedUpdateKey),
-                weight: resourceWeight, domain: .focus
-            )
-
-        case .protocolError:
-            stageReplacing(
-                command, key: .command(command.preparedUpdateKey),
-                weight: resourceWeight, domain: .overlay
-            )
-
-        case .guiLineSpacing(let spacing):
-            lineSpacing = max(spacing, 1.0)
-            stageReplacing(command, key: .command(command.preparedUpdateKey), weight: resourceWeight, domain: .metadata)
-
-        case .setTitle, .setWindowBg, .guiCursorAnimation, .clipboardWrite:
-            stageReplacing(
-                command, key: .command(command.preparedUpdateKey),
-                weight: resourceWeight, domain: .metadata
-            )
+        case .setFont, .setFontFallback, .setLinkCursor, .protocolError, .guiLineSpacing,
+             .setTitle, .setWindowBg, .guiCursorAnimation, .clipboardWrite:
+            stageReplacing(key: .command(command.preparedUpdateKey), weight: resourceWeight)
 
         case .beginFrame, .commitFrame, .presentationOperation, .resetProbe, .applicationQuitResponse,
              .agentDesktopNotification, .guiRequest, .guiFileLocationAction, .guiDropResult:
@@ -354,88 +238,16 @@ struct PreparedFrameTransactionBuilder {
         }
     }
 
-    /// Freezes the staged frame. A theme the frame carries is the core's to check and commit; it joins the transaction once the core applied the frame (`withTheme`), as the editor does (`committing`).
+    /// Freezes the staged frame: its identity, or Swift's refusal of it. What it changes joins the transaction once the core applied it (`committing`, `withTheme`).
     func freeze() -> Result<PreparedFrameTransaction, PreparedFrameRejection> {
         if let rejection { return .failure(rejection) }
-
-        let windowsChanged = !contentChangedWindowIds.isEmpty || !chromeChangedWindowIds.isEmpty || baseFrameSeq == 0
-        var finalImpact = semanticImpact
-        if windowsChanged {
-            // Includes authoritative pruning, pane geometry, scroll reset, and
-            // local AppKit scroll-presentation discard performed during promotion.
-            finalImpact.formUnion([.editor, .editorOverlay])
-        }
-        let editor: PreparedEditorUpdate? = finalImpact.contains(.editor) || baseFrameSeq == 0
-            ? PreparedEditorUpdate(
-                contentChangedWindowIds: baseFrameSeq == 0 ? nil : contentChangedWindowIds,
-                chromeChangedWindowIds: chromeChangedWindowIds, fullRefreshWindowIds: fullRefreshWindowIds,
-                rowsChangedWindowIds: rowsChangedWindowIds, stateChangedWindowIds: stateChangedWindowIds,
-                lineSpacing: lineSpacing
-            )
-            : nil
-
-        return .success(PreparedFrameTransaction(
-            frameSeq: frameSeq,
-            baseFrameSeq: baseFrameSeq,
-            generation: generation,
-            impact: finalImpact,
-            theme: nil,
-            overlays: overlayCommands.isEmpty ? nil : PreparedOverlayUpdates(commands: overlayCommands.commands),
-            resources: resourceCommands.isEmpty ? nil : PreparedResourceUpdates(commands: resourceCommands.commands),
-            focus: focusCommands.isEmpty ? nil : PreparedFocusUpdates(commands: focusCommands.commands),
-            metadata: metadataCommands.isEmpty ? nil : PreparedMetadataUpdates(commands: metadataCommands.commands),
-            editor: editor,
-            editorSnapshot: nil,
-            operationCounts: PreparedFrameOperationCounts(
-                theme: 0,
-                windows: windowsChanged ? 1 : 0,
-                overlays: overlayCommands.isEmpty ? 0 : 1,
-                resources: resourceCommands.isEmpty ? 0 : 1,
-                focus: focusCommands.isEmpty ? 0 : 1,
-                metadata: metadataCommands.isEmpty ? 0 : 1
-            )
-        ))
+        return .success(PreparedFrameTransaction(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation))
     }
 
-    private mutating func changeWindow(_ windowId: UInt16, content: Bool, weight: FrameResourceWeight) {
-        guard replaceStagingWeight(removing: .init(), adding: weight) else { return }
-        if content {
-            contentChangedWindowIds.insert(windowId)
-        } else {
-            chromeChangedWindowIds.insert(windowId)
-        }
-    }
-
-    private mutating func stageReplacing(
-        _ command: RenderCommand, key: PreparedCoalescingKey,
-        weight: FrameResourceWeight, domain: PreparedDomain
-    ) {
-        let previousWeight = domainWeight(domain, key: key)
+    private mutating func stageReplacing(key: PreparedCoalescingKey, weight: FrameResourceWeight) {
+        let previousWeight = coalescedWeights[key] ?? FrameResourceWeight()
         guard replaceStagingWeight(removing: previousWeight, adding: weight) else { return }
-        replaceDomainCommand(command, key: key, weight: weight, domain: domain)
-    }
-
-    private func domainWeight(
-        _ domain: PreparedDomain, key: PreparedCoalescingKey
-    ) -> FrameResourceWeight {
-        switch domain {
-        case .overlay: overlayCommands.weight(for: key)
-        case .resource: resourceCommands.weight(for: key)
-        case .focus: focusCommands.weight(for: key)
-        case .metadata: metadataCommands.weight(for: key)
-        }
-    }
-
-    private mutating func replaceDomainCommand(
-        _ command: RenderCommand, key: PreparedCoalescingKey,
-        weight: FrameResourceWeight, domain: PreparedDomain
-    ) {
-        switch domain {
-        case .overlay: overlayCommands.replace(command, key: key, weight: weight)
-        case .resource: resourceCommands.replace(command, key: key, weight: weight)
-        case .focus: focusCommands.replace(command, key: key, weight: weight)
-        case .metadata: metadataCommands.replace(command, key: key, weight: weight)
-        }
+        coalescedWeights[key] = weight
     }
 
     private mutating func replaceStagingWeight(

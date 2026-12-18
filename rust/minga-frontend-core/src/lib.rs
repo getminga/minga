@@ -4,6 +4,7 @@
 pub mod authorship;
 pub mod chrome;
 pub mod columns;
+pub mod effects;
 pub mod gutter;
 pub mod keys;
 pub mod quit;

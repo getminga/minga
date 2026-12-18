@@ -11,7 +11,7 @@ use std::sync::Arc;
 use minga_model::limits::{
     FrameLimits, checked_budget_add, command_staged_bytes, task_review_nodes_staged_bytes,
 };
-use minga_model::model::Theme;
+use minga_model::model::{Font, Theme};
 use minga_model::{Committed, Frame, FrameEnd};
 pub use minga_model::{MAX_FRAME_COMMANDS, MAX_STAGING_BYTES, MAX_WINDOW_ROWS};
 use minga_wire::Command;
@@ -30,10 +30,12 @@ use minga_wire::hand::clipboard_write::ClipboardTarget;
 use minga_wire::hand::gui_agent_chat::AgentChatSection;
 use minga_wire::hand::gui_agent_help::GuiAgentHelp;
 use minga_wire::hand::gui_config_state::GuiConfigState;
+use minga_wire::hand::gui_drop_result::GuiDropResult;
 use minga_wire::hand::gui_edit_timeline::GuiEditTimeline;
 use minga_wire::hand::gui_empty_state::GuiEmptyState;
 use minga_wire::hand::gui_extension_panel::GuiExtensionPanel;
 use minga_wire::hand::gui_extension_runtime::GuiExtensionRuntime;
+use minga_wire::hand::gui_file_location_action::GuiFileLocationAction;
 use minga_wire::hand::gui_file_tree::TreeState;
 use minga_wire::hand::gui_file_tree_selection::GuiFileTreeSelection;
 use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
@@ -44,11 +46,13 @@ use minga_wire::hand::gui_menu_bar::GuiMenuBar;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
 use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine};
 use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
+use minga_wire::hand::gui_request::GuiRequest;
 use minga_wire::hand::gui_sidebars::GuiSidebars;
 use minga_wire::hand::gui_signature_help::{GuiSignatureHelp, SignatureHelp};
 use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
 use minga_wire::hand::gui_status_bar::GuiStatusBar;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
+use minga_wire::hand::presentation_operation::PresentationOperation;
 use minga_wire::hand::presentation_target::PresentationTarget;
 use minga_wire::hand::rich_lines::{self, Line, SegmentStyle};
 use minga_wire::hand::set_cursor_shape::CursorShape;
@@ -258,6 +262,18 @@ pub enum Effect {
     Shutdown,
     /// A `gui_extension_runtime` message for a frontend extension runtime. Only a published frame delivers one, in the frame's wire order; one outside a frame is ignored, as it always was.
     ExtensionRuntime(GuiExtensionRuntime),
+    /// `set_link_cursor`: whether a navigable symbol is under the pointer, so the shell shows the pointing-hand cursor.
+    LinkCursor(bool),
+    /// `register_font`: a secondary font family under its id, as the committed model holds it (`Font::registered`), so the shell draws spans that name it. One inside a frame is also model state (`Committed::fonts`); one outside a frame is only this effect.
+    RegisterFont(Font),
+    /// `presentation_operation`: an operation that waits until the shell has presented its target.
+    PresentationOperation(PresentationOperation),
+    /// `gui_request`: open the native file dialog, whose result echoes `request_id`. The suggested path is outside content, held as sent (`crate::effects::suggested_path`).
+    FileDialog(GuiRequest),
+    /// `gui_file_location_action`: reveal a path in the file manager or open a terminal there. The path is held as sent; the shell acts only on `crate::effects::file_location_path`.
+    FileLocation(GuiFileLocationAction),
+    /// `gui_drop_result`: the BEAM's answer to a `drop_files` action. The announcement is display text, held as sent.
+    DropResult(GuiDropResult),
 }
 
 /// What a frame leaves: its chrome, and the effects to run once it is published.
@@ -1625,6 +1641,14 @@ pub fn effect_of(command: &Command) -> Option<Effect> {
         }
         Command::ResetProbe(probe) => Effect::ResetProbe { epoch: probe.epoch },
         Command::RendererShutdown(_) => Effect::Shutdown,
+        Command::SetLinkCursor(cursor) => Effect::LinkCursor(cursor.active),
+        Command::RegisterFont(font) => Effect::RegisterFont(Font::registered(font)),
+        Command::PresentationOperation(operation) => {
+            Effect::PresentationOperation(operation.clone())
+        }
+        Command::GuiRequest(request) => Effect::FileDialog(request.clone()),
+        Command::GuiFileLocationAction(action) => Effect::FileLocation(action.clone()),
+        Command::GuiDropResult(result) => Effect::DropResult(result.clone()),
         _ => return None,
     };
     Some(effect)

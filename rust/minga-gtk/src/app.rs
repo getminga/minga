@@ -707,6 +707,14 @@ impl Shell {
                 Effect::Shutdown => self.exit_requested.set(true),
                 // The Linux app hosts no frontend extension runtimes, so a message for one has no reader.
                 Effect::ExtensionRuntime(_) => {}
+                // The editor reads a frame's registered fonts from the committed model (`apply_font`).
+                Effect::RegisterFont(_) => {}
+                // The Linux shell has no link cursor, presentation receipts, native file dialog, file location actions or drop target yet, so these have no reader.
+                Effect::LinkCursor(_)
+                | Effect::PresentationOperation(_)
+                | Effect::FileDialog(_)
+                | Effect::FileLocation(_)
+                | Effect::DropResult(_) => {}
             }
         }
     }

@@ -138,10 +138,16 @@ package final class FontManager {
         primary.setFallbackFonts(families)
     }
 
-    /// Register a secondary font at the given ID.
+    /// Register a secondary font at the given ID. An empty name is the family the core registers for a name that was not UTF-8, and means the primary font: spans that name the ID draw with it.
     package func registerFont(id: UInt8, name: String) {
         guard id != 0 else {
             PortLogger.warn("Cannot register font at ID 0 (reserved for primary)")
+            return
+        }
+        guard !name.isEmpty else {
+            registeredFontFamilies.removeValue(forKey: id)
+            secondaryFonts.removeValue(forKey: id)
+            PortLogger.info("Registered the primary font at id=\(id)")
             return
         }
 

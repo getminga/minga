@@ -1,5 +1,6 @@
 import MingaCore
 import MingaProtocol
+import MingaRustCore
 @testable import MingaUI
 import Observation
 import Synchronization
@@ -51,30 +52,19 @@ struct GUIFrameRoutingTests {
         #expect(afterOverlay === original)
     }
 
-    @Test("semantic impact maps focused and implicit cross-region commands")
+    @Test("semantic impact maps what the core reports a frame changed to the regions it redraws")
     func semanticImpact() throws {
-        let content = try GUIWindowContent(
-            windowId: 1,
-            fullRefresh: true,
-            cursorRow: 0,
-            cursorCol: 0,
-            cursorShape: .block,
-            rows: [],
-            selection: nil,
-            searchMatches: [],
-            diagnosticUnderlines: [],
-            documentHighlights: []
-        )
-        let cases: [(String, RenderCommand, GUIFrameImpact)] = [
-            ("resident rows and geometry", .guiWindowContent(data: content), [.editor, .editorOverlay]),
-            ("line spacing", .guiLineSpacing(spacing: 1.2), [.editor, .editorOverlay]),
-            ("resync overlay", .protocolError(message: "mismatch"), .windowOverlay),
-            ("frame marker", .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1), []),
-            ("window callback", .setWindowBg(r: 0, g: 0, b: 0), [])
+        let cases: [(String, MingaFrameFacts, GUIFrameImpact)] = [
+            ("keyframe", MingaFrameFacts(keyframe: true), [.editor, .editorOverlay]),
+            ("resident rows and geometry", MingaFrameFacts(contentChanged: [1]), [.editor, .editorOverlay]),
+            ("gutter", MingaFrameFacts(chromeChanged: [1]), [.editor, .editorOverlay]),
+            ("line spacing", MingaFrameFacts(editorChanged: true, textMetricsChanged: true, lineSpacingX100: 120), [.editor, .editorOverlay]),
+            ("cursor shape", MingaFrameFacts(editorChanged: true), .editor),
+            ("nothing the editor draws", MingaFrameFacts(), [])
         ]
 
-        for (name, command, expected) in cases {
-            #expect(GUIFrameImpact.impact(for: command) == expected, Comment(rawValue: name))
+        for (name, facts, expected) in cases {
+            #expect(GUIFrameImpact.impact(for: facts) == expected, Comment(rawValue: name))
         }
     }
 }
