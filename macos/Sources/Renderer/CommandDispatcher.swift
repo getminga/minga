@@ -1020,10 +1020,6 @@ package final class CommandDispatcher {
         guiState.pickerState.previewNavigation(codepoint: codepoint, modifiers: modifiers, sequence: sequence)
     }
 
-    /// Install one domain command into the presented FrameState/GUIState and
-    /// append any externally observable work to `effects`. It must NOT handle
-    /// frame markers (begin/commit) — those drive the transaction state machine
-    /// in `dispatch`/`commitTransaction`, not the presented state.
     // MARK: - Local presentation
 
     enum TransformKind {
