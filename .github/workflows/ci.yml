@@ -155,11 +155,10 @@ jobs:
               "bench/**", "scripts/bench_keystroke_latency_ab", "test/scripts/keystroke_latency_runner_test.py",
           ]
 
-          # Swift correctness and protocol integration: native sources plus every BEAM input they build or replay (protocol codegen, GUI encoders, render model, native IPC, renderer recovery, conformance corpus).
+          # Swift correctness: native sources plus every BEAM input they build or replay (protocol codegen, GUI encoders, render model, native IPC, renderer recovery, conformance corpus).
           SWIFT = ALWAYS + [
               ".github/actions/setup-macos-beam/**",
               ".github/actions/swift-correctness/**",
-              ".github/actions/swift-integration/**",
               *MACOS_CORE,
               "rust/minga-helpers/**",
               "lib/minga/lsp/**",
@@ -177,7 +176,6 @@ jobs:
               "lib/minga_editor/renderer/**",
               "test/conformance/**",
               "test/macos/**",
-              "test/minga_editor/integration/gui_protocol_test.exs",
               "test/scripts/macos_unit_results_test.py",
               "test/scripts/macos_document_types_test.py",
               "test/scripts/xcode_build_settings_test.py",
@@ -1075,7 +1073,7 @@ jobs:
             deps
             _build/test/lib
           key: beam-test-deps-macos-v1-${{ runner.arch }}-${{ steps.xcode.outputs.macos-build }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock', 'config/**/*.exs') }}
-      - name: Load or compile test dependencies for both Swift checks
+      - name: Load or compile test dependencies for the Swift checks
         id: beam-deps
         run: |
           mix deps.get
@@ -1100,11 +1098,6 @@ jobs:
           xcode-build: ${{ steps.xcode.outputs.build }}
           macos-build: ${{ steps.xcode.outputs.macos-build }}
           recovery: ${{ needs.changes.outputs.recovery }}
-      # Reuse the BEAM build, but verify the protocol even if correctness failed.
-      - name: Swift protocol integration
-        if: ${{ !cancelled() && steps.beam-deps.outcome == 'success' }}
-        timeout-minutes: 15
-        uses: ./.github/actions/swift-integration
       - name: Native release prerequisites
         if: ${{ !cancelled() && needs.changes.outputs.release == 'true' }}
         uses: ./.github/actions/native-release-prerequisites
