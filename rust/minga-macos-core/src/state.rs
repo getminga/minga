@@ -8,9 +8,16 @@
 //! and passes no verdict of its own: the core alone decides whether each frame commits, with the
 //! model's validation and `Chrome::stage` as on GTK and the framer's resource limits, queues
 //! `frame_applied`, `frame_rejected` or `window_ref_miss`, and queues the frame's effects.
+//!
+//! The reader thread can also settle a packet ahead of time, on a [`Settled`] state it forked from
+//! the session ([`Settled::prepare`]). That commits nothing: the session's state changes only when the
+//! main thread installs a prepared step whose base is the session's current state
+//! ([`MingaCore::install`]), in the same main-thread turn as Swift's publication, and a step whose
+//! base is not current is settled again the ordinary way ([`MingaCore::receive_prepared`]).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use minga_frontend_core::columns::checked_text;
 use minga_frontend_core::{Chrome, Effect, effect_of};
@@ -104,16 +111,116 @@ pub struct MingaCore {
     /// Frames the stream for the `feed_bytes` test seam only; the app frames on its reader thread.
     assembler: PacketAssembler,
     pending: VecDeque<Pending>,
+    /// Everything a settlement reads and changes: the committed model, chrome, sidecar, revision and facts.
+    settled: Settled,
+    quit: ApplicationQuit,
+    queues: Queues,
+}
+
+/// The statuses and effects settlements queued, in order, until the shell takes them.
+#[derive(Debug, Default)]
+struct Queues {
+    outbound: VecDeque<Vec<u8>>,
+    effects: VecDeque<Effect>,
+}
+
+/// The source of [`Settled::token`]s. Process-wide, so no two states anywhere ever share one.
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+fn next_token() -> u64 {
+    NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Everything settling a delivery reads and changes: the committed model, the chrome and facts published with it, the sidecar and the revision. The session holds one; the reader thread forks one from it to settle a packet ahead of time ([`Settled::prepare`]). A clone costs a few reference counts, because the model's collections and the chrome are shared.
+#[derive(Clone, Debug)]
+pub struct Settled {
     model: Model,
     /// The chrome the last published frame left. Each publication replaces it whole, so a snapshot handed to the shell never changes under it.
     chrome: Arc<Chrome>,
-    quit: ApplicationQuit,
     sidecar: SidecarState,
     revision: u64,
-    outbound: VecDeque<Vec<u8>>,
-    effects: VecDeque<Effect>,
     /// What the last published frame changed. Each publication replaces it whole, so a snapshot handed to the shell never changes under it.
     facts: Arc<FrameFacts>,
+    /// Names this exact state. Every settlement, reset and replaced connection gives the state a new token, and no token is ever handed out twice, so two states with one token are the same state.
+    token: u64,
+}
+
+impl Default for Settled {
+    fn default() -> Self {
+        Self {
+            model: Model::new(),
+            chrome: Arc::new(Chrome::default()),
+            sidecar: SidecarState::default(),
+            revision: 0,
+            facts: Arc::default(),
+            token: next_token(),
+        }
+    }
+}
+
+/// One packet settled ahead of time on a fork of the session's state, by the reader thread. It owns the packet's deliveries, so a step the session cannot install is settled again from them the ordinary way.
+#[derive(Debug)]
+pub struct PreparedPacket {
+    pending: Vec<Option<Pending>>,
+    steps: Vec<PreparedStep>,
+    /// The state the last step left, which the reader prepares its next packet on; the fork's own state when the packet held no delivery.
+    result: Settled,
+}
+
+/// One delivery of a [`PreparedPacket`], settled.
+#[derive(Debug)]
+pub struct PreparedStep {
+    /// The token of the state this step was settled on. The session installs the step only while its own state has this token.
+    base: u64,
+    /// The state the step left.
+    settled: Settled,
+    step: SettleStep,
+    outbound: VecDeque<Vec<u8>>,
+    effects: VecDeque<Effect>,
+}
+
+impl PreparedPacket {
+    /// The packet's steps, in wire order.
+    pub fn steps(&self) -> &[PreparedStep] {
+        &self.steps
+    }
+
+    /// The step at `index`, mutably, so the shell can take its effects and statuses once.
+    pub fn step_mut(&mut self, index: usize) -> Option<&mut PreparedStep> {
+        self.steps.get_mut(index)
+    }
+
+    /// The state the last step left.
+    pub fn result(&self) -> &Settled {
+        &self.result
+    }
+}
+
+impl PreparedStep {
+    /// What settling the delivery did.
+    pub fn step(&self) -> SettleStep {
+        self.step
+    }
+
+    /// The token of the state the step was settled on.
+    pub fn base(&self) -> u64 {
+        self.base
+    }
+
+    /// The state the step left: what the session holds once it installs the step.
+    pub fn settled(&self) -> &Settled {
+        &self.settled
+    }
+
+    /// Pops the next status the step queued.
+    pub fn take_outbound(&mut self) -> Option<Vec<u8>> {
+        self.outbound.pop_front()
+    }
+
+    /// Pops the next effect the step queued.
+    pub fn take_effect(&mut self) -> Option<Effect> {
+        self.effects.pop_front()
+    }
 }
 
 /// A delivery waiting to be settled. The refusal reason the framer decided travels with the delivery it belongs to, so replacing the connection drops both together.
@@ -122,6 +229,23 @@ struct Pending {
     delivery: Delivery,
     /// The framer abandoned this transaction for growing past the frame resource limits.
     over_budget: bool,
+}
+
+impl Pending {
+    /// One packet's deliveries, each with whether the framer abandoned it for size. The framer reports a transaction over the limits in the packet whose bytes pushed it over, together with that transaction's failed delivery.
+    fn of_packet(
+        deliveries: Vec<Delivery>,
+        over_budget: Vec<(u32, u32)>,
+    ) -> impl Iterator<Item = Pending> {
+        deliveries.into_iter().map(move |delivery| {
+            let over_budget = matches!(&delivery, Delivery::Failed(failure)
+                if failure.begin.as_ref().is_some_and(|b| over_budget.contains(&(b.generation, b.frame_seq))));
+            Pending {
+                delivery,
+                over_budget,
+            }
+        })
+    }
 }
 
 /// Turns a `missing_window_reference` rejection the chrome traced to one window into a `window_ref_miss` for that window.
@@ -149,8 +273,7 @@ impl MingaCore {
 
     /// Resets admission identity after `reset_probe`, preserving committed snapshots, chrome, and any active quit handshake until a replacement keyframe publishes.
     pub fn reset_connection(&mut self) {
-        self.model.reset_connection();
-        self.sidecar.protocol_error = false;
+        self.settled.reset_connection();
     }
 
     /// Feeds raw `{:packet, 4}` stream bytes and settles every frame. A test seam: the app frames on its reader thread and settles through [`Self::receive`] and [`Self::settle_step`].
@@ -189,20 +312,20 @@ impl MingaCore {
         }
 
         let (last_applied_generation, last_applied_frame_seq) =
-            match self.model.committed().identity() {
+            match self.settled.model.committed().identity() {
                 Some(id) => (id.generation, id.frame_seq),
                 None => (0, 0),
             };
 
         FeedSummary {
             ok,
-            revision: self.revision,
+            revision: self.settled.revision,
             frames_committed,
             frames_rejected,
             last_applied_generation,
             last_applied_frame_seq,
-            shutdown_requested: self.sidecar.shutdown_requested,
-            protocol_error: self.sidecar.protocol_error,
+            shutdown_requested: self.settled.sidecar.shutdown_requested,
+            protocol_error: self.settled.sidecar.protocol_error,
         }
     }
 
@@ -213,15 +336,8 @@ impl MingaCore {
 
     /// [`Self::receive`] for a packet that also abandoned transactions over the resource limits (`Packet::over_budget`).
     pub fn receive_packet(&mut self, deliveries: Vec<Delivery>, over_budget: Vec<(u32, u32)>) {
-        // The framer reports a transaction over the limits in the packet whose bytes pushed it over, together with that transaction's failed delivery.
-        self.pending.extend(deliveries.into_iter().map(|delivery| {
-            let over_budget = matches!(&delivery, Delivery::Failed(failure)
-                if failure.begin.as_ref().is_some_and(|b| over_budget.contains(&(b.generation, b.frame_seq))));
-            Pending {
-                delivery,
-                over_budget,
-            }
-        }));
+        self.pending
+            .extend(Pending::of_packet(deliveries, over_budget));
     }
 
     /// Whether deliveries are waiting to be settled.
@@ -233,21 +349,173 @@ impl MingaCore {
     ///
     /// Swift calls this after each packet until it returns [`SettleStep::Exhausted`], publishing or rejecting after each settlement.
     pub fn settle_step(&mut self) -> SettleStep {
-        let Some(Pending {
-            delivery,
-            over_budget,
-        }) = self.pending.pop_front()
-        else {
+        let Some(pending) = self.pending.pop_front() else {
             return SettleStep::Exhausted;
         };
-        match &delivery {
+        self.settled.settle(&pending, &mut self.queues)
+    }
+
+    /// A copy of the session's state for the reader thread to settle its next packet on ([`Settled::prepare`]). It shares everything with the session, and the session never sees what the reader does with it.
+    pub fn fork(&self) -> Settled {
+        self.settled.clone()
+    }
+
+    /// The token of the session's current state ([`Settled::token`]).
+    pub fn token(&self) -> u64 {
+        self.settled.token
+    }
+
+    /// Installs one prepared step: the session takes the state the step left, as if it had settled the step's delivery itself. It does so only while its own state is the one the step was settled on and no delivery is waiting to be settled before it; otherwise it changes nothing and returns false, and the shell settles the rest of the packet the ordinary way ([`Self::receive_prepared`]).
+    ///
+    /// The step's statuses and effects stay with the step for the shell to take; the session's own queues are not touched.
+    pub fn install(&mut self, step: &PreparedStep) -> bool {
+        if !self.pending.is_empty() || self.settled.token != step.base {
+            return false;
+        }
+        self.settled = step.settled.clone();
+        true
+    }
+
+    /// Takes the deliveries of `packet` from step `from` on, to be settled the ordinary way by [`Self::settle_step`]. Each delivery can be received once; a step already received or installed is not received again.
+    pub fn receive_prepared(&mut self, packet: &mut PreparedPacket, from: usize) {
+        let rest = packet
+            .pending
+            .iter_mut()
+            .skip(from)
+            .filter_map(Option::take);
+        self.pending.extend(rest);
+    }
+
+    /// A new connection replaced the old one: its frames, chrome, waiting deliveries, statuses and effects go, and the next frame must be a keyframe. The quit handshake keeps its own lifecycle (`ApplicationQuit::replace_connection`), and the revision keeps counting.
+    pub fn replace_connection(&mut self) {
+        self.assembler = PacketAssembler::default();
+        self.pending.clear();
+        let revision = self.settled.revision;
+        self.settled = Settled {
+            revision,
+            ..Settled::default()
+        };
+        self.queues = Queues::default();
+    }
+
+    /// Pops the next queued `{:packet, 4}` outbound packet, if any.
+    pub fn take_outbound(&mut self) -> Option<Vec<u8>> {
+        self.queues.outbound.pop_front()
+    }
+
+    /// Pops the next queued post-frame or out-of-band [`Effect`], if any.
+    pub fn take_effect(&mut self) -> Option<Effect> {
+        self.queues.effects.pop_front()
+    }
+
+    /// Monotonic committed revision (0 before the first committed frame).
+    pub fn revision(&self) -> u64 {
+        self.settled.revision
+    }
+
+    /// The currently committed model.
+    pub fn committed(&self) -> &Committed {
+        self.settled.committed()
+    }
+
+    /// The shared chrome committed atomically with [`Self::committed`].
+    pub fn chrome(&self) -> &Chrome {
+        self.settled.chrome()
+    }
+
+    /// The chrome committed with [`Self::committed`], shared: the shell holds it as the immutable snapshot of the frame it publishes, while later frames replace the session's own.
+    pub fn chrome_snapshot(&self) -> Arc<Chrome> {
+        self.settled.chrome_snapshot()
+    }
+
+    /// What the frame committed as [`Self::committed`] changed, shared: take it at the same settlement as [`Self::chrome_snapshot`] so both describe one frame.
+    pub fn facts_snapshot(&self) -> Arc<FrameFacts> {
+        self.settled.facts_snapshot()
+    }
+
+    /// The agent conversation of [`Self::committed`], cloned in constant time: the clone shares the chat, the transcript messages and the peek token with the committed model, so the shell holds it as the immutable snapshot of the frame it publishes. Take it at the same settlement as [`Self::chrome_snapshot`] so both describe one frame.
+    pub fn conversation_snapshot(&self) -> Conversation {
+        self.settled.conversation_snapshot()
+    }
+
+    /// Sidecar presentation state published atomically with the committed model.
+    pub fn sidecar(&self) -> &SidecarState {
+        &self.settled.sidecar
+    }
+
+    /// The session's state, as the editor and chrome snapshots read it.
+    pub fn settled(&self) -> &Settled {
+        &self.settled
+    }
+
+    /// The application quit handshake. Quit responses reach it when the shell applies their effect, never at feed time, so the shell's lifecycle events and responses are ordered on one thread.
+    pub fn quit(&mut self) -> &mut ApplicationQuit {
+        &mut self.quit
+    }
+
+    /// Resolves the active editor window ID using focus owner, active gutter flag, or geometry fallback.
+    pub fn active_window_id(&self) -> Option<u16> {
+        self.settled.active_window_id()
+    }
+}
+
+impl Settled {
+    /// Settles one packet ahead of time, on a copy of this state, as the session would settle it: each delivery in wire order, each on the state the one before it left. Nothing is committed; the main thread installs the steps into the session ([`MingaCore::install`]).
+    pub fn prepare(
+        &self,
+        deliveries: Vec<Delivery>,
+        over_budget: Vec<(u32, u32)>,
+    ) -> PreparedPacket {
+        let pending: Vec<Option<Pending>> = Pending::of_packet(deliveries, over_budget)
+            .map(Some)
+            .collect();
+        let mut state = self.clone();
+        let mut steps = Vec::with_capacity(pending.len());
+        for delivery in pending.iter().flatten() {
+            let base = state.token;
+            let mut queues = Queues::default();
+            let step = state.settle(delivery, &mut queues);
+            steps.push(PreparedStep {
+                base,
+                settled: state.clone(),
+                step,
+                outbound: queues.outbound,
+                effects: queues.effects,
+            });
+        }
+        PreparedPacket {
+            pending,
+            steps,
+            result: state,
+        }
+    }
+
+    /// The token naming this exact state.
+    pub fn token(&self) -> u64 {
+        self.token
+    }
+
+    fn reset_connection(&mut self) {
+        self.model.reset_connection();
+        self.sidecar.protocol_error = false;
+        self.token = next_token();
+    }
+
+    /// Settles one delivery, queueing its status and effects in `queues`. The state gets a new token whatever the delivery did.
+    fn settle(&mut self, pending: &Pending, queues: &mut Queues) -> SettleStep {
+        let Pending {
+            delivery,
+            over_budget,
+        } = pending;
+        self.token = next_token();
+        match delivery {
             Delivery::Commands(commands) => {
                 for command in commands {
                     if matches!(command, minga_wire::Command::ResetProbe(_)) {
                         self.reset_connection();
                     }
                     if let Some(effect) = effect_of(command) {
-                        self.apply_effect(effect);
+                        self.apply_effect(effect, queues);
                     }
                 }
                 SettleStep::OutOfBand
@@ -255,19 +523,20 @@ impl MingaCore {
             Delivery::Failed(failure) => {
                 let last_applied = self.model.committed().last_applied_frame_seq();
                 let begin = failure.begin.as_ref();
-                let mut status = self.model.handle(&delivery);
+                let mut status = self.model.handle(delivery);
                 // A transaction the framer abandoned for size is refused under the resource policy, terminally.
-                if over_budget && let Some(Outbound::FrameRejected(rejected)) = &mut status {
+                if *over_budget && let Some(Outbound::FrameRejected(rejected)) = &mut status {
                     rejected.reason = FrameRejectionReason::ResourcePolicy.to_wire();
                     rejected.disposition =
                         FrameRejectionDisposition::TerminalFrontendFailure.to_wire();
                 }
-                let settlement = self.settle(
+                let settlement = settle(
                     status.as_ref(),
                     begin.map_or((0, 0, 0), |b| (b.generation, b.frame_seq, b.base_frame_seq)),
                     last_applied,
                     0,
                     None,
+                    queues,
                 );
                 SettleStep::Settled(settlement)
             }
@@ -280,7 +549,7 @@ impl MingaCore {
                 let last_applied = self.model.committed().last_applied_frame_seq();
                 let chrome: &Chrome = &self.chrome;
                 let mut missed_window_ref: Option<u16> = None;
-                let (status, kept) = self.model.handle_checked(&delivery, |next, staged| {
+                let (status, kept) = self.model.handle_checked(delivery, |next, staged| {
                     chrome.stage_recording_miss(next, staged, &mut missed_window_ref)
                 });
                 // A delta whose retained document the chrome cannot find names its window, so the BEAM recovers that window alone, as GTK does (`DeltaRefMissIsTargeted`).
@@ -290,68 +559,23 @@ impl MingaCore {
                     self.chrome = Arc::new(staged.chrome);
                     self.revision = self.revision.saturating_add(1);
                     for effect in staged.effects {
-                        self.apply_effect(effect);
+                        self.apply_effect(effect, queues);
                     }
                 }
-                let settlement = self.settle(
+                let settlement = settle(
                     status.as_ref(),
                     (generation, frame_seq, base_frame_seq),
                     last_applied,
                     frame.commit.input_seq,
                     presentation_target(&frame.commands),
+                    queues,
                 );
                 SettleStep::Settled(settlement)
             }
         }
     }
 
-    /// Queues `status` and describes it as a settlement.
-    fn settle(
-        &mut self,
-        status: Option<&Outbound>,
-        (generation, frame_seq, base_frame_seq): (u32, u32, u32),
-        last_applied_frame_seq: u32,
-        input_seq: u32,
-        presentation_target: Option<FrameTarget>,
-    ) -> Settlement {
-        let settled = match status {
-            Some(Outbound::FrameApplied(_)) => SettledStatus::Applied,
-            Some(Outbound::FrameRejected(rejected)) => SettledStatus::Rejected {
-                reason: rejected.reason,
-                disposition: rejected.disposition,
-            },
-            Some(Outbound::WindowRefMiss(miss)) => SettledStatus::RefMiss {
-                window_id: miss.window_id,
-            },
-            _ => SettledStatus::Dropped,
-        };
-        if let Some(message) = status {
-            self.push_outbound(message);
-        }
-        Settlement {
-            generation,
-            frame_seq,
-            base_frame_seq,
-            last_applied_frame_seq,
-            status: settled,
-            input_seq,
-            presentation_target,
-        }
-    }
-
-    /// A new connection replaced the old one: its frames, chrome, waiting deliveries, statuses and effects go, and the next frame must be a keyframe. The quit handshake keeps its own lifecycle (`ApplicationQuit::replace_connection`), and the revision keeps counting.
-    pub fn replace_connection(&mut self) {
-        self.assembler = PacketAssembler::default();
-        self.pending.clear();
-        self.model = Model::new();
-        self.chrome = Arc::new(Chrome::default());
-        self.sidecar = SidecarState::default();
-        self.outbound.clear();
-        self.effects.clear();
-        self.facts = Arc::default();
-    }
-
-    fn apply_effect(&mut self, effect: Effect) {
+    fn apply_effect(&mut self, effect: Effect, queues: &mut Queues) {
         match &effect {
             Effect::Font(font) => {
                 self.sidecar.font = Some(FontState {
@@ -372,23 +596,7 @@ impl MingaCore {
             }
             _ => {}
         }
-        self.effects.push_back(effect);
-    }
-
-    fn push_outbound(&mut self, message: &Outbound) {
-        if let Some(framed) = encode_packet4(message) {
-            self.outbound.push_back(framed);
-        }
-    }
-
-    /// Pops the next queued `{:packet, 4}` outbound packet, if any.
-    pub fn take_outbound(&mut self) -> Option<Vec<u8>> {
-        self.outbound.pop_front()
-    }
-
-    /// Pops the next queued post-frame or out-of-band [`Effect`], if any.
-    pub fn take_effect(&mut self) -> Option<Effect> {
-        self.effects.pop_front()
+        queues.effects.push_back(effect);
     }
 
     /// Monotonic committed revision (0 before the first committed frame).
@@ -406,17 +614,17 @@ impl MingaCore {
         &self.chrome
     }
 
-    /// The chrome committed with [`Self::committed`], shared: the shell holds it as the immutable snapshot of the frame it publishes, while later frames replace the session's own.
+    /// The chrome committed with [`Self::committed`], shared.
     pub fn chrome_snapshot(&self) -> Arc<Chrome> {
         Arc::clone(&self.chrome)
     }
 
-    /// What the frame committed as [`Self::committed`] changed, shared: take it at the same settlement as [`Self::chrome_snapshot`] so both describe one frame.
+    /// What the frame committed as [`Self::committed`] changed, shared.
     pub fn facts_snapshot(&self) -> Arc<FrameFacts> {
         Arc::clone(&self.facts)
     }
 
-    /// The agent conversation of [`Self::committed`], cloned in constant time: the clone shares the chat, the transcript messages and the peek token with the committed model, so the shell holds it as the immutable snapshot of the frame it publishes. Take it at the same settlement as [`Self::chrome_snapshot`] so both describe one frame.
+    /// The agent conversation of [`Self::committed`], cloned in constant time.
     pub fn conversation_snapshot(&self) -> Conversation {
         self.model.committed().conversation().clone()
     }
@@ -424,11 +632,6 @@ impl MingaCore {
     /// Sidecar presentation state published atomically with the committed model.
     pub fn sidecar(&self) -> &SidecarState {
         &self.sidecar
-    }
-
-    /// The application quit handshake. Quit responses reach it when the shell applies their effect, never at feed time, so the shell's lifecycle events and responses are ordered on one thread.
-    pub fn quit(&mut self) -> &mut ApplicationQuit {
-        &mut self.quit
     }
 
     /// Resolves the active editor window ID using focus owner, active gutter flag, or geometry fallback.
@@ -469,6 +672,49 @@ impl MingaCore {
             })
     }
 }
+
+/// Queues `status` and describes it as a settlement.
+fn settle(
+    status: Option<&Outbound>,
+    (generation, frame_seq, base_frame_seq): (u32, u32, u32),
+    last_applied_frame_seq: u32,
+    input_seq: u32,
+    presentation_target: Option<FrameTarget>,
+    queues: &mut Queues,
+) -> Settlement {
+    let settled = match status {
+        Some(Outbound::FrameApplied(_)) => SettledStatus::Applied,
+        Some(Outbound::FrameRejected(rejected)) => SettledStatus::Rejected {
+            reason: rejected.reason,
+            disposition: rejected.disposition,
+        },
+        Some(Outbound::WindowRefMiss(miss)) => SettledStatus::RefMiss {
+            window_id: miss.window_id,
+        },
+        _ => SettledStatus::Dropped,
+    };
+    if let Some(message) = status
+        && let Some(framed) = encode_packet4(message)
+    {
+        queues.outbound.push_back(framed);
+    }
+    Settlement {
+        generation,
+        frame_seq,
+        base_frame_seq,
+        last_applied_frame_seq,
+        status: settled,
+        input_seq,
+        presentation_target,
+    }
+}
+
+/// The reader thread prepares a packet on a [`Settled`] state and hands the [`PreparedPacket`] to the main thread, so both must cross threads.
+const _: fn() = || {
+    fn crosses_threads<T: Send + Sync>() {}
+    crosses_threads::<Settled>();
+    crosses_threads::<PreparedPacket>();
+};
 
 /// Ensures [`Frame`] remains linked in downstream diagnostics/tests without unused-import warnings.
 #[allow(dead_code)]

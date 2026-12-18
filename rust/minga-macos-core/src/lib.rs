@@ -23,6 +23,8 @@ mod committed_golden_tests;
 mod effect_tests;
 #[cfg(test)]
 mod golden_fixture_tests;
+#[cfg(test)]
+mod prepared_tests;
 
 #[cfg(test)]
 mod tests {
