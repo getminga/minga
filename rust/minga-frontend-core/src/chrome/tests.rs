@@ -2613,6 +2613,152 @@ fn chrome_resource_budget_counts_task_review_nodes_and_retained_copies() {
     );
 }
 
+#[test]
+fn extension_overlay_and_panel_are_held_until_a_keyframe_leaves_them_out() {
+    use minga_wire::generated::enums::ExtensionOverlayShape;
+    use minga_wire::generated::messages::{ExtensionOverlayEntry, GuiExtensionOverlay};
+    use minga_wire::hand::gui_extension_panel::{
+        Block, ExtensionPanel, GuiExtensionPanel, PanelPosition, PanelSize,
+    };
+
+    let overlay = GuiExtensionOverlay {
+        entries: vec![ExtensionOverlayEntry {
+            extension: b"jump".to_vec(),
+            overlay_id: b"hint".to_vec(),
+            window_id: 1,
+            row: 2,
+            col: 3,
+            shape: ExtensionOverlayShape::Label,
+            fg: 0x112233,
+            opacity: 200,
+            content: b"\xFFab".to_vec(),
+        }],
+    };
+    let panel = GuiExtensionPanel {
+        panels: vec![ExtensionPanel {
+            extension: b"todo".to_vec(),
+            panel_id: b"list".to_vec(),
+            title: b"Todo".to_vec(),
+            position: PanelPosition::Right,
+            size: PanelSize::Lines(12),
+            // A hidden panel is held as sent; the shell decides not to draw it.
+            visible: 0,
+            blocks: vec![Block::Text(b"one".to_vec()), Block::Separator],
+        }],
+    };
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiExtensionOverlay(overlay.clone()),
+                Command::GuiExtensionPanel(panel.clone()),
+            ],
+        ),
+    )
+    .unwrap();
+    assert_eq!(chrome.extension_overlay(), Some(&overlay));
+    assert_eq!(chrome.extension_panel(), Some(&panel));
+    assert!(chrome.is_open(SurfaceKind::Extension));
+
+    // A delta that sends neither keeps the very commands the keyframe sent.
+    let before = chrome.clone();
+    publish(&mut model, &mut chrome, &delta(2, vec![])).unwrap();
+    assert!(chrome.same_extension_overlay_command(&before));
+    assert!(chrome.same_extension_panel_command(&before));
+
+    // Sending the same overlay again is a new command; the panel stays the one the keyframe sent.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(3, vec![Command::GuiExtensionOverlay(overlay.clone())]),
+    )
+    .unwrap();
+    assert!(!chrome.same_extension_overlay_command(&before));
+    assert!(chrome.same_extension_panel_command(&before));
+    assert_eq!(chrome.extension_overlay(), Some(&overlay));
+
+    // A keyframe that leaves them out starts without them.
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(4, vec![resident_window(1)]),
+    )
+    .unwrap();
+    assert_eq!(chrome.extension_overlay(), None);
+    assert_eq!(chrome.extension_panel(), None);
+    assert!(!chrome.is_open(SurfaceKind::Extension));
+    assert!(chrome.same_extension_overlay_command(&Chrome::default()));
+}
+
+#[test]
+fn extension_runtime_messages_are_effects_of_their_frame_in_wire_order() {
+    use minga_wire::hand::clipboard_write::{ClipboardTarget, ClipboardWrite};
+    use minga_wire::hand::gui_extension_runtime::GuiExtensionRuntime;
+
+    let runtime = |channel: &[u8], payload: &[u8]| GuiExtensionRuntime {
+        extension_id: b"board".to_vec(),
+        channel: channel.to_vec(),
+        payload: payload.to_vec(),
+    };
+    let first = runtime(b"open", &[0, 0xFF, 1]);
+    let second = runtime(b"open", &[0, 0xFF, 1]);
+    let title = Command::SetTitle(SetTitle {
+        title: b"draft.txt - Minga".to_vec(),
+    });
+    let clipboard = Command::ClipboardWrite(ClipboardWrite {
+        target: ClipboardTarget::General,
+        text: b"copied".to_vec(),
+    });
+
+    // Outside a frame a runtime message is not an effect: only a published frame delivers one.
+    assert_eq!(
+        effect_of(&Command::GuiExtensionRuntime(first.clone())),
+        None
+    );
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let staged = stage(
+        &mut model,
+        &chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiExtensionRuntime(first.clone()),
+                title,
+                Command::GuiExtensionRuntime(second.clone()),
+                clipboard,
+            ],
+        ),
+    )
+    .unwrap();
+    // Two identical messages are two deliveries, in the order the frame carried them among its other effects.
+    assert_eq!(
+        staged.effects,
+        vec![
+            Effect::ExtensionRuntime(first),
+            Effect::Title("draft.txt - Minga".to_string()),
+            Effect::ExtensionRuntime(second),
+            Effect::Clipboard {
+                target: ClipboardTarget::General,
+                text: "copied".to_string(),
+            },
+        ]
+    );
+    chrome = staged.chrome;
+    assert!(!chrome.is_open(SurfaceKind::Extension));
+
+    // The messages are not retained: the next frame delivers nothing again.
+    let next = stage(&mut model, &chrome, &delta(2, vec![])).unwrap();
+    assert!(next.effects.is_empty());
+}
+
 fn focus(responder: u8, surface: u8) -> Command {
     Command::GuiFocusOwner(GuiFocusOwner {
         responder,

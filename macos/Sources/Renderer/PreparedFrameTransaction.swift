@@ -27,10 +27,7 @@ package extension GUIFrameImpact {
         case .guiSubagentPeek, .guiSubagentPeekTranscript:
             return .editor
 
-        case .guiExtensionOverlay:
-            return .editorOverlay
-
-        case .guiExtensionRuntime, .protocolError:
+        case .protocolError:
             return .windowOverlay
 
         case .guiInstallOutputDrawer:
@@ -38,9 +35,6 @@ package extension GUIFrameImpact {
 
         case .guiAgentChat:
             return [.shell, .editor]
-
-        case .guiExtensionPanel:
-            return [.shell, .windowOverlay]
 
         case .beginFrame, .commitFrame, .presentationOperation, .setTitle, .setWindowBg,
              .clipboardWrite:
@@ -189,6 +183,7 @@ struct PreparedThemeUpdate: Sendable {
     let slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)]
 }
 
+/// The agent transcripts and install output drawer updates a frame staged. Every other chrome surface is the shared Rust core's, which Swift reads from its chrome snapshot at publication.
 struct PreparedChromeUpdates {
     let commands: [RenderCommand]
     let transcript: AgentTranscriptSnapshot?
@@ -560,7 +555,7 @@ struct PreparedFrameTransactionBuilder {
                 weight: resourceWeight, domain: .focus
             )
 
-        case .guiAgentChat, .guiExtensionOverlay, .protocolError:
+        case .guiAgentChat, .protocolError:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .overlay
@@ -609,16 +604,6 @@ struct PreparedFrameTransactionBuilder {
             }
             workingInstallOutput = next
             stageAppending(command, weight: resourceWeight, domain: .chrome)
-
-        case .guiExtensionRuntime:
-            // Each runtime message is delivered in wire order, so none replaces an earlier one.
-            stageAppending(command, weight: resourceWeight, domain: .chrome)
-
-        case .guiExtensionPanel:
-            stageReplacing(
-                command, key: .command(command.preparedUpdateKey),
-                weight: resourceWeight, domain: .chrome
-            )
 
         case .beginFrame, .commitFrame, .presentationOperation, .resetProbe, .applicationQuitResponse,
              .agentDesktopNotification, .guiRequest, .guiFileLocationAction, .guiDropResult:
@@ -1101,9 +1086,6 @@ private extension RenderCommand {
         case .guiLineSpacing: 40
         case .guiCursorAnimation: 41
         case .guiSplitSeparators: 42
-        case .guiExtensionOverlay: 50
-        case .guiExtensionPanel: 51
-        case .guiExtensionRuntime: 52
         case .applicationQuitResponse: 56
         case .presentationTarget: 57
         case .presentationOperation: 58

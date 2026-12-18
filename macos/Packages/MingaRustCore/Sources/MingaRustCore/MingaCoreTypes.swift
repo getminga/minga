@@ -527,6 +527,8 @@ public enum MingaCoreEffect: Sendable, Equatable {
     case shutdown
     case needsYouCount(UInt16)
     case resetProbe(epoch: UInt32)
+    /// A `gui_extension_runtime` message from a published frame, in the frame's wire order, delivered once. The extension id and channel read as empty when they are not UTF-8; the payload is the bytes the BEAM sent.
+    case extensionRuntime(extensionID: String, channel: String, payload: Data)
 }
 
 /// What the end of the core's life means for a pending application quit.

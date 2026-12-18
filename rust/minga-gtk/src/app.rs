@@ -705,6 +705,8 @@ impl Shell {
                 }
                 Effect::ResetProbe { .. } => {}
                 Effect::Shutdown => self.exit_requested.set(true),
+                // The Linux app hosts no frontend extension runtimes, so a message for one has no reader.
+                Effect::ExtensionRuntime(_) => {}
             }
         }
     }

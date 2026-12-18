@@ -418,7 +418,7 @@ struct GUIFrameSwiftUIInvalidationTests {
         )
         // A frame still open at the end of its packet publishes nothing: Swift has staged its commands and the core has read its chrome.
         harness.send(
-            [.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1)] + domainCommands(labels: staged),
+            [.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1)],
             to: dispatcher, rawTail: Self.coreBytes(staged)
         )
         hostingView.layoutSubtreeIfNeeded()
@@ -435,9 +435,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             "rejectedPicker"
         )
         harness.send(
-            [.beginFrame(frameSeq: 3, baseFrameSeq: 1, generation: 1)]
-                + domainCommands(labels: rejected)
-                + [.commitFrame(frameSeq: 3, seq: 0)],
+            [.beginFrame(frameSeq: 3, baseFrameSeq: 1, generation: 1), .commitFrame(frameSeq: 3, seq: 0)],
             to: dispatcher, coreOnly: Self.coreBytes(rejected), theme: CoreFrameHarness.theme([])
         )
         hostingView.layoutSubtreeIfNeeded()
@@ -452,7 +450,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             "resourceRejectedPicker"
         )
         harness.send(
-            CoreFrameHarness.keyframe(frameSeq: 4, domainCommands(labels: resourceRejected)),
+            CoreFrameHarness.keyframe(frameSeq: 4),
             to: dispatcher, coreOnly: Self.coreBytes(resourceRejected),
             swiftFailure: DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil)
         )
@@ -1221,7 +1219,7 @@ struct GUIFrameSwiftUIInvalidationTests {
         )
     }
 
-    /// Commits one frame through the core: Swift decodes the domain commands, and the core reads the picker, which it owns.
+    /// Commits one frame through the core, which owns every surface the labels name: the menu, the project home, the picker, completion and the extension overlay.
     private func publishFrame(
         _ harness: CoreFrameHarness,
         _ dispatcher: CommandDispatcher,
@@ -1229,19 +1227,10 @@ struct GUIFrameSwiftUIInvalidationTests {
         baseFrameSeq: UInt32,
         labels: Labels
     ) {
-        var commands: [RenderCommand] = [.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: 1)]
-        commands += domainCommands(labels: labels)
-        commands.append(.commitFrame(frameSeq: frameSeq, seq: 0))
-        harness.send(commands, to: dispatcher, coreOnly: Self.coreBytes(labels))
-    }
-
-    /// The commands Swift still decodes for a frame's labels: the extension overlay. The menu (shell) and the project home (editor) are the core's, in `coreBytes`.
-    private func domainCommands(labels: Labels) -> [RenderCommand] {
-        [
-            .guiExtensionOverlay([
-                Self.extensionOverlay(content: labels.extensionOverlay),
-            ]),
-        ]
+        harness.send(
+            [.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: 1), .commitFrame(frameSeq: frameSeq, seq: 0)],
+            to: dispatcher, coreOnly: Self.coreBytes(labels)
+        )
     }
 
     private func waitForValues(_ labels: Labels, recorder: FrameProbeRecorder) async {
@@ -1381,6 +1370,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             + CoreFrameHarness.emptyState(Wire.EmptyStateHeader(title: "test"), focusedId: "launchpad", sections: [emptyStateSection(label: labels.editor)])
             + pickerBytes(label: labels.windowOverlay)
             + CoreFrameHarness.completion(items: [Wire.CompletionItem(kind: 1, label: labels.editorOverlay, detail: "")])
+            + CoreFrameHarness.extensionOverlay([extensionOverlay(content: labels.extensionOverlay)])
     }
 
     private static func pickerBytes(label: String) -> Data {

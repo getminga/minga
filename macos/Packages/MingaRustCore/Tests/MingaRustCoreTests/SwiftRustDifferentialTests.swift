@@ -443,8 +443,6 @@ struct SwiftRustDifferentialTests {
         var cursorAnimationEnabled: Bool?
         var lineSpacingX100: UInt16 = 100
         var openSurfacesMask: UInt32 = 0
-        var extensionOverlayOpen = false
-        var extensionPanelOpen = false
         var committedSubagentPeekOpen = false
 
         mutating func applyOutOfBand(data: Data) throws {
@@ -508,8 +506,6 @@ struct SwiftRustDifferentialTests {
             var nextCursorAnim = cursorAnimationEnabled
             var nextLineSpacing = lineSpacingX100
             var nextMask = isKeyframe ? UInt32(0) : openSurfacesMask
-            var nextExtOverlay = isKeyframe ? false : extensionOverlayOpen
-            var nextExtPanel = isKeyframe ? false : extensionPanelOpen
             var nextPeekOpen = isKeyframe ? false : committedSubagentPeekOpen
             var touchedWindows = Set<UInt16>()
             var referencedWindows = Set<UInt16>()
@@ -574,12 +570,6 @@ struct SwiftRustDifferentialTests {
                     nextCursorAnim = enabled
                 case .guiLineSpacing(let spacing):
                     nextLineSpacing = UInt16((spacing * 100.0).rounded())
-                case .guiExtensionOverlay(let entries):
-                    nextExtOverlay = !entries.isEmpty
-                    setSurface(&nextMask, .extension, open: nextExtOverlay || nextExtPanel)
-                case .guiExtensionPanel(let panels):
-                    nextExtPanel = !panels.isEmpty
-                    setSurface(&nextMask, .extension, open: nextExtOverlay || nextExtPanel)
                 case .guiInstallOutputDrawer(let drawer):
                     setSurface(&nextMask, .installOutputDrawer, open: drawer.offer != 0)
                 case .guiAgentChat(let visible, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
@@ -630,8 +620,6 @@ struct SwiftRustDifferentialTests {
             cursorAnimationEnabled = nextCursorAnim
             lineSpacingX100 = nextLineSpacing
             openSurfacesMask = nextMask
-            extensionOverlayOpen = nextExtOverlay
-            extensionPanelOpen = nextExtPanel
             committedSubagentPeekOpen = nextPeekOpen
             return true
         }
@@ -796,7 +784,7 @@ struct SwiftRustDifferentialTests {
         let chrome = rust.chromeSummary
         // The snapshot the shell reads and the session's own summary describe the same committed owner.
         #expect(chromeSnapshot.focusOwner == chrome.focusOwner, "\(context): snapshot focus owner")
-        // Swift no longer decodes which-key, the minibuffer, the picker, the act menu, the tasks drawer, the agent queue, agent help, task review, completion, hover, signature help, the float popup, the file tree, the sidebar host, the list drawers, notifications, the edit timeline or the project home, so their bits come from what the snapshot the shell reads holds.
+        // Swift no longer decodes which-key, the minibuffer, the picker, the act menu, the tasks drawer, the agent queue, agent help, task review, completion, hover, signature help, the float popup, the file tree, the sidebar host, the list drawers, notifications, the edit timeline, the project home or the extension overlays and panels, so their bits come from what the snapshot the shell reads holds.
         var expectedMask = swift.openSurfacesMask
         for (surface, open) in [
             (MingaSurfaceKind.whichKey, chromeSnapshot.whichKey != nil),
@@ -819,6 +807,7 @@ struct SwiftRustDifferentialTests {
             (.notifications, !(chromeSnapshot.notifications ?? []).isEmpty),
             (.editTimeline, chromeSnapshot.editTimeline?.visible ?? false),
             (.emptyState, chromeSnapshot.emptyState != nil),
+            (.extension, !(chromeSnapshot.extensionOverlay ?? []).isEmpty || !(chromeSnapshot.extensionPanels ?? []).isEmpty),
         ] {
             expectedMask = open ? expectedMask | surface.bitMask : expectedMask & ~surface.bitMask
         }
@@ -4642,5 +4631,333 @@ extension SwiftRustDifferentialTests {
         let menu = try #require(snapshot.menuBar?.first)
         #expect(menu.path == "f s" && menu.command == "save" && menu.platformKey == "\u{2318}S")
         #expect(menu.label == shown && menu.section == shown)
+    }
+}
+
+// MARK: - Suite 3j: Extension overlays, panels and runtime messages from the core
+
+extension SwiftRustDifferentialTests {
+    private static let extensionMessages: Set<String> = ["gui_extension_overlay", "gui_extension_panel", "gui_extension_runtime"]
+
+    /// The BEAM's golden fixtures for the extension surfaces and runtime messages, with the values the BEAM gave its encoder.
+    private static func loadExtensionGoldens() throws -> [OverlayGolden] {
+        let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
+        let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        return fixtures.compactMap { fixture in
+            guard let message = fixture["message"] as? String, extensionMessages.contains(message),
+                  let name = fixture["name"] as? String,
+                  let payload = (fixture["payload"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  let expected = fixture["expected"] as? [String: Any] else { return nil }
+            return OverlayGolden(name: name, message: message, payload: payload, expected: expected)
+        }
+    }
+
+    private static func fixtureBytes(_ value: Any?) -> Data {
+        switch value {
+        case let text as String: Data(text.utf8)
+        case let raw as [String: Any]: (raw["base64"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
+        default: Data()
+        }
+    }
+
+    /// How many nodes a fixture tree holds, counting every child.
+    private static func treeNodeCount(_ nodes: [[String: Any]]) -> Int {
+        nodes.reduce(0) { $0 + 1 + treeNodeCount(list($1["Children"])) }
+    }
+
+    private static func expectExtensionOverlay(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
+        guard let entries = snapshot.extensionOverlay else { Issue.record("\(label): overlay missing"); return }
+        let want = list(expected["Entries"])
+        #expect(entries.count == want.count, "\(label) count")
+        for (entry, item) in zip(entries, want) {
+            #expect([UInt64(entry.windowID), UInt64(entry.row), UInt64(entry.col), UInt64(entry.shape), UInt64(entry.fg), UInt64(entry.opacity)]
+                == ["WindowID", "Row", "Col", "Shape", "FG", "Opacity"].map { number(item[$0]) }, "\(label) scalars")
+            for (actual, key) in [(entry.extensionName, "Extension"), (entry.overlayID, "OverlayID")] { expectText(actual, item[key], "\(label) \(key)") }
+            expectDisplayText(entry.content, item["Content"], "\(label) Content")
+        }
+    }
+
+    private static func expectExtensionBlock(_ block: MingaExtensionPanelBlock, _ want: [String: Any], _ label: String) {
+        switch (block, number(want["Kind"])) {
+        case (.text(let text), 0):
+            expectDisplayText(text, want["Text"], "\(label) text")
+        case (.styledText(let runs), 1):
+            let wantRuns = list(want["Runs"])
+            #expect(runs.count == wantRuns.count, "\(label) run count")
+            for (run, wantRun) in zip(runs, wantRuns) {
+                #expect([UInt64(run.fg), run.bold ? 1 : 0, run.italic ? 1 : 0] == ["FG", "Bold", "Italic"].map { number(wantRun[$0]) }, "\(label) run style")
+                expectDisplayText(run.text, wantRun["Text"], "\(label) run text")
+            }
+        case (.table(let columns, let rows, let selected), 2):
+            #expect(UInt64(selected) == number(want["Selected"]), "\(label) selected")
+            let wantColumns = want["Columns"] as? [Any] ?? []
+            #expect(columns.count == wantColumns.count, "\(label) column count")
+            for (column, wantColumn) in zip(columns, wantColumns) { expectDisplayText(column, wantColumn, "\(label) column") }
+            let wantRows = want["Rows"] as? [[Any]] ?? []
+            #expect(rows.count == wantRows.count, "\(label) row count")
+            for (row, wantRow) in zip(rows, wantRows) {
+                #expect(row.count == wantRow.count, "\(label) cells in a row")
+                for (cell, wantCell) in zip(row, wantRow) { expectDisplayText(cell, wantCell, "\(label) cell") }
+            }
+        case (.keyValue(let pairs), 3):
+            let wantPairs = list(want["Pairs"])
+            #expect(pairs.count == wantPairs.count, "\(label) pair count")
+            for (pair, wantPair) in zip(pairs, wantPairs) {
+                expectDisplayText(pair.key, wantPair["Key"], "\(label) key")
+                expectDisplayText(pair.value, wantPair["Value"], "\(label) value")
+            }
+        case (.separator, 4):
+            break
+        case (.progress(let label2, let percent), 5):
+            #expect(UInt64(percent) == number(want["Percent"]), "\(label) percent")
+            expectDisplayText(label2, want["Label"], "\(label) progress label")
+        case (.tree(let nodeCount), 6):
+            #expect(nodeCount == treeNodeCount(list(want["Nodes"])), "\(label) tree nodes")
+        case (.unknown, 255):
+            break
+        default:
+            Issue.record("\(label): block \(block) is not kind \(number(want["Kind"]))")
+        }
+    }
+
+    private static func expectExtensionPanels(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
+        guard let panels = snapshot.extensionPanels else { Issue.record("\(label): panels missing"); return }
+        let want = list(expected["Panels"])
+        #expect(panels.count == want.count, "\(label) count")
+        for (panel, item) in zip(panels, want) {
+            #expect([UInt64(panel.position), UInt64(panel.sizeType), UInt64(panel.sizeValue), panel.visible ? 1 : 0]
+                == ["Position", "SizeType", "SizeValue", "Visible"].map { number(item[$0]) }, "\(label) scalars")
+            for (actual, key) in [(panel.extensionName, "Extension"), (panel.panelID, "PanelID")] { expectText(actual, item[key], "\(label) \(key)") }
+            expectDisplayText(panel.title, item["Title"], "\(label) Title")
+            let blocks = list(item["Blocks"])
+            #expect(panel.blocks.count == blocks.count, "\(label) block count")
+            for (index, (block, wantBlock)) in zip(panel.blocks, blocks).enumerated() {
+                expectExtensionBlock(block, wantBlock, "\(label) block \(index)")
+            }
+        }
+    }
+
+    /// A runtime message comes out of the core as an effect of the frame that carried it, its bytes as the BEAM sent them.
+    private static func expectExtensionRuntime(_ effects: [MingaCoreEffect], _ expected: [String: Any], _ label: String) {
+        let runtime = effects.compactMap { effect -> (String, String, Data)? in
+            guard case .extensionRuntime(let extensionID, let channel, let payload) = effect else { return nil }
+            return (extensionID, channel, payload)
+        }
+        guard runtime.count == 1, let (extensionID, channel, payload) = runtime.first else {
+            Issue.record("\(label): expected one runtime effect, got \(runtime.count)"); return
+        }
+        expectText(extensionID, expected["ExtensionID"], "\(label) extension id")
+        expectText(channel, expected["Channel"], "\(label) channel")
+        #expect(payload == fixtureBytes(expected["Payload"]), "\(label) payload")
+    }
+
+    @Test("Suite 3j: extension overlays, panels and runtime messages come from the core byte for byte as the BEAM encoded them")
+    func extensionGoldenParity() throws {
+        let goldens = try Self.loadExtensionGoldens()
+        #expect(Set(goldens.map(\.message)) == Self.extensionMessages, "every extension message has golden fixtures")
+        for golden in goldens {
+            var rust = MingaCoreSession()
+            let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+            #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
+            let snapshot = rust.chromeSnapshot()
+            switch golden.message {
+            case "gui_extension_overlay": Self.expectExtensionOverlay(snapshot, golden.expected, golden.name)
+            case "gui_extension_panel": Self.expectExtensionPanels(snapshot, golden.expected, golden.name)
+            default: Self.expectExtensionRuntime(rust.drainEffects(), golden.expected, golden.name)
+            }
+        }
+    }
+
+    @Test("Suite 3j: Swift steps over every extension message the BEAM encodes by its framing, landing on the next command")
+    func extensionGoldensStepOverExactly() throws {
+        for golden in try Self.loadExtensionGoldens() {
+            var data = golden.payload
+            data.append(contentsOf: [OP_SET_CURSOR_SHAPE, CURSOR_BEAM])
+            let (command, size) = try decodeCommand(data: data, offset: 0)
+            #expect(command == nil && size == golden.payload.count, "\(golden.name): stepped over by its framing")
+            let (next, nextSize) = try decodeCommand(data: data, offset: size)
+            guard case .setCursorShape(.beam) = next else {
+                Issue.record("\(golden.name): the sentinel after the command did not decode"); continue
+            }
+            #expect(nextSize == 2, "\(golden.name): sentinel size")
+        }
+    }
+
+    /// A `gui_extension_runtime` for extension `board` on `channel`, carrying `payload`.
+    private static func runtimeCmd(_ channel: String, _ payload: [UInt8]) -> Data {
+        var body = Data()
+        appendString16(&body, "board")
+        appendString16(&body, channel)
+        body.append(contentsOf: payload)
+        var out = Data([OP_GUI_EXTENSION_RUNTIME])
+        appendU32(&out, UInt32(body.count))
+        out.append(body)
+        return out
+    }
+
+    @Test("Suite 3j: extension chrome keeps its identity until a frame sends it again and a keyframe clears it; runtime messages are delivered once each, in wire order, only from a published frame")
+    func extensionIdentityKeyframesAndRuntimeOrder() throws {
+        var rust = MingaCoreSession()
+        func delta(_ seq: UInt32, base: UInt32? = nil, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: base ?? seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+        func runtime(_ effects: [MingaCoreEffect]) -> [String] {
+            effects.compactMap { effect in
+                guard case .extensionRuntime(let extensionID, let channel, let payload) = effect else { return nil }
+                return "\(extensionID)/\(channel)/\(payload.map(String.init).joined(separator: ","))"
+            }
+        }
+
+        let empty = rust.chromeSnapshot()
+        #expect(empty.extensionOverlay == nil && empty.extensionPanels == nil)
+        #expect(empty.hasSameExtensionOverlay(as: nil) && empty.hasSameExtensionPanels(as: nil))
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([
+            Self.guiExtensionOverlayCmd(entries: [("extA", "ov1", "hint")]),
+            Self.guiExtensionPanelCmd(panels: [("extB", "p1", "Panel")]),
+        ]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        _ = rust.drainEffects()
+        let first = rust.chromeSnapshot()
+        #expect(first.extensionOverlay?.map(\.content) == ["hint"] && first.extensionPanels?.map(\.title) == ["Panel"])
+        #expect(!first.hasSameExtensionOverlay(as: empty) && !first.hasSameExtensionPanels(as: nil))
+
+        // A frame that sends neither keeps both; its runtime messages are its effects, in wire order among its other effects, two identical ones delivered twice.
+        let title = { (text: String) -> Data in
+            var out = Data([OP_SET_TITLE])
+            Self.appendU16(&out, UInt16(text.utf8.count))
+            out.append(Data(text.utf8))
+            return out
+        }
+        #expect(delta(2, [Self.runtimeCmd("a", [1]), title("between"), Self.runtimeCmd("a", [1]), Self.runtimeCmd("b", [0, 0xFF])]).framesCommitted == 1)
+        let effects = rust.drainEffects()
+        #expect(runtime(effects) == ["board/a/1", "board/a/1", "board/b/0,255"])
+        let order = effects.compactMap { effect -> String? in
+            switch effect {
+            case .extensionRuntime(_, let channel, _): channel
+            case .title(let text): text
+            default: nil
+            }
+        }
+        #expect(order == ["a", "between", "a", "b"])
+        let retained = rust.chromeSnapshot()
+        #expect(retained.hasSameExtensionOverlay(as: first) && retained.hasSameExtensionPanels(as: first))
+
+        // The messages are not retained: a frame that sends none delivers none.
+        #expect(delta(3, []).framesCommitted == 1)
+        #expect(runtime(rust.drainEffects()).isEmpty)
+
+        // A frame the core rejects delivers none of its messages and changes no chrome.
+        let rejected = delta(9, base: 1, [Self.runtimeCmd("rejected", []), Self.guiExtensionOverlayCmd(entries: [])])
+        #expect(rejected.framesCommitted == 0 && rejected.framesRejected == 1)
+        #expect(runtime(rust.drainEffects()).isEmpty)
+        #expect(rust.chromeSnapshot().hasSameExtensionOverlay(as: first))
+
+        // Outside a frame a runtime message is ignored.
+        _ = rust.feedData(Self.packet4(Self.runtimeCmd("loose", [])))
+        #expect(runtime(rust.drainEffects()).isEmpty)
+
+        // Sending the overlay again, even unchanged, is a new command; the panel keeps its identity.
+        #expect(delta(4, [Self.guiExtensionOverlayCmd(entries: [("extA", "ov1", "hint")])]).framesCommitted == 1)
+        let resent = rust.chromeSnapshot()
+        #expect(!resent.hasSameExtensionOverlay(as: retained) && resent.hasSameExtensionPanels(as: retained))
+
+        // A keyframe that sends neither clears both.
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 5))).framesCommitted == 1)
+        let cleared = rust.chromeSnapshot()
+        #expect(cleared.extensionOverlay == nil && cleared.extensionPanels == nil && !rust.chromeSummary.isOpen(.extension))
+
+        // A panel position the protocol does not name is refused, as before, and changes nothing.
+        var badPanel = Self.guiExtensionPanelCmd(panels: [("extB", "p1", "Panel")])
+        // opcode and length (3), panel count (1), then "extB", "p1" and "Panel" as string8, then the position byte.
+        badPanel[badPanel.startIndex + 3 + 1 + (1 + 4) + (1 + 2) + (1 + 5)] = 0xFF
+        let refused = delta(6, [badPanel])
+        #expect(refused.framesCommitted == 0 && refused.framesRejected == 1)
+        #expect(rust.chromeSnapshot().hasSameExtensionPanels(as: cleared))
+
+        // Earlier snapshots keep what they held.
+        rust = MingaCoreSession()
+        #expect(first.extensionOverlay?.first?.extensionName == "extA" && retained.extensionPanels?.first?.panelID == "p1")
+    }
+
+    @Test("Suite 3j: the core holds extension text that is not UTF-8 as sent and never refuses the frame; identities read as empty and display text shows U+FFFD")
+    func extensionTextThatIsNotUTF8() throws {
+        let bad = Self.shellInvalid
+        let shown = Self.shellInvalidShown
+        var overlay = Data([1])
+        Self.appendBytes8(&overlay, bad)
+        Self.appendBytes8(&overlay, bad)
+        for value: UInt16 in [1, 0, 0] { Self.appendU16(&overlay, value) }
+        overlay.append(contentsOf: [2, 0xAA, 0xBB, 0xCC, 0xFF])
+        Self.appendBytes16(&overlay, bad)
+        // One panel whose extension, id and title are not UTF-8, with every block kind that carries text holding text that is not UTF-8.
+        var panel = Data([1])
+        for _ in 0..<3 { Self.appendBytes8(&panel, bad) }
+        panel.append(contentsOf: [0, 0, 30, 1, 5])
+        panel.append(0)
+        Self.appendBytes16(&panel, bad)
+        panel.append(contentsOf: [1, 1])
+        Self.appendBytes16(&panel, bad)
+        panel.append(contentsOf: [1, 2, 3, 0, 1])
+        panel.append(contentsOf: [2, 1])
+        Self.appendU16(&panel, 1)
+        Self.appendU16(&panel, 0)
+        Self.appendBytes16(&panel, bad)
+        Self.appendBytes16(&panel, bad)
+        panel.append(contentsOf: [3, 1])
+        Self.appendBytes16(&panel, bad)
+        Self.appendBytes16(&panel, bad)
+        panel.append(5)
+        Self.appendBytes16(&panel, bad)
+        Self.appendU16(&panel, 50)
+        var runtime = Data()
+        Self.appendBytes16(&runtime, bad)
+        Self.appendBytes16(&runtime, bad)
+        runtime.append(contentsOf: [0, 0xFF])
+        var runtimeCommand = Data([OP_GUI_EXTENSION_RUNTIME])
+        Self.appendU32(&runtimeCommand, UInt32(runtime.count))
+        runtimeCommand.append(runtime)
+
+        var rust = MingaCoreSession()
+        let status = rust.feedData(Self.packet4(Self.overlayKeyframe([
+            Self.len16Command(OP_GUI_EXTENSION_OVERLAY, overlay),
+            Self.len16Command(OP_GUI_EXTENSION_PANEL, panel),
+            runtimeCommand,
+        ])))
+        #expect(status.ok && status.framesCommitted == 1 && status.framesRejected == 0, "extension text that is not UTF-8 commits")
+
+        let snapshot = rust.chromeSnapshot()
+        let entry = try #require(snapshot.extensionOverlay?.first)
+        #expect(entry.extensionName == "" && entry.overlayID == "", "overlay identities read as empty")
+        #expect(entry.content == shown)
+        let held = try #require(snapshot.extensionPanels?.first)
+        #expect(held.extensionName == "" && held.panelID == "", "panel identities read as empty")
+        #expect(held.title == shown)
+        #expect(held.blocks.count == 5)
+        var texts: [String] = []
+        for block in held.blocks {
+            switch block {
+            case .text(let text): texts.append(text)
+            case .styledText(let runs): texts += runs.map(\.text)
+            case .table(let columns, let rows, _): texts += columns + rows.flatMap { $0 }
+            case .keyValue(let pairs): texts += pairs.flatMap { [$0.key, $0.value] }
+            case .progress(let label, let percent):
+                texts.append(label)
+                #expect(percent == 50)
+            default: Issue.record("unexpected block \(block)")
+            }
+        }
+        #expect(texts == Array(repeating: shown, count: 7), "every block's display text shows U+FFFD")
+
+        // The runtime message is delivered; its extension id and channel read as empty, so no registered runtime is addressed by them, and its payload is the BEAM's bytes.
+        let delivered = rust.drainEffects().compactMap { effect -> (String, String, Data)? in
+            guard case .extensionRuntime(let extensionID, let channel, let payload) = effect else { return nil }
+            return (extensionID, channel, payload)
+        }
+        #expect(delivered.count == 1)
+        #expect(delivered.first?.0 == "" && delivered.first?.1 == "" && delivered.first?.2 == Data([0, 0xFF]))
     }
 }

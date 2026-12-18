@@ -3178,15 +3178,16 @@ struct ContentViewTests {
     )
     func focusedMountedPublicationPreservesEditorIdentity() async throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         let spy = SpyEncoder()
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent()))
-        dispatcher.dispatch(.shellWitness(["before.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1, [.guiWindowContent(data: try nativeInteractionContent())]),
+            to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["before.ex"])
+        )
+        #expect(gui.menuBarState.shellWitnessLabels == ["before.ex"])
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
 
         let root = ContentView(
@@ -3293,9 +3294,8 @@ struct ContentViewTests {
         #expect(before.selectionDragStarted)
         #expect(before.scrollWindowId != nil)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.shellWitness(["after.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["after.ex"]))
+        #expect(gui.menuBarState.shellWitnessLabels == ["after.ex"])
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
 
@@ -3537,7 +3537,7 @@ struct ContentViewTests {
         let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
         let editorView = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: SpyEncoder())
         let root = VStack {
-            Text(gui.extensionPanelState.shellWitnessLabels.first ?? "no path")
+            Text(gui.menuBarState.shellWitnessLabels.first ?? "no path")
             EditorView(editorNSView: editorView)
         }
         let frame = NSRect(x: 0, y: 0, width: 800, height: 600)
@@ -3569,7 +3569,7 @@ struct ContentViewTests {
         let selectedRange = fieldEditor.selectedRange()
         let markedRange = fieldEditor.markedRange()
 
-        gui.extensionPanelState.update(RenderCommand.shellWitnessPanels(["updated.ex"]))
+        gui.menuBarState.update(RenderCommand.shellWitnessItems(["updated.ex"]))
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
         await Task.yield()

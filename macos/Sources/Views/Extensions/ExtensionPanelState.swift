@@ -3,7 +3,7 @@ import MingaProtocol
 
 /// State for extension-registered panels.
 ///
-/// Updated by `CommandDispatcher` from `gui_extension_panel` (0x9D) opcode.
+/// Updated by `CommandDispatcher` from the panels (`gui_extension_panel`, 0x9D) the shared Rust core's chrome snapshot holds.
 /// Read by `ExtensionPanelView` to render structured content with native widgets.
 @Observable
 public final class ExtensionPanelState {
