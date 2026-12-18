@@ -247,10 +247,23 @@ class SampleEvidenceTest(unittest.TestCase):
             self.assertEqual(obs["status"], expected)
             self.assertEqual(obs["ms"], 32)
 
+    def test_missing_refresh_straddling_dispatch_is_not_clipped_to_the_input_time(self):
+        action = dict(case="isolated", row=1, col=0, run=1)
+        # At 60 Hz the 0→32 ms interval misses the 16 ms observation, even though 10→32 is only 22 ms.
+        for before, status, width in (([0], "gap before first matching window sample", 32),
+                                      ([-.032, 0, .016], "matched", 16)):
+            frames = [dict(id=i, time=t, image=i, idle=False, missing=False, cursor=[int(t >= .032), 0])
+                      for i, t in enumerate([*before, .032, .048, .064])]
+            events = {0: dict(sent=.010)}
+            rows = list(probe.sample_action(0, action, events, frames, 1000 / 60, lambda *_: {}))
+            group = probe.interaction(action, rows, frames, events, 1000 / 60)
+            editor = budgets.observations(action, rows, group, 1000 / 60, frames)["editor"]
+            self.assertEqual((editor["status"], editor["ms"], editor["widest_interval_ms"]), (status, 22, width))
+
     def test_missing_modeline_cannot_be_hidden_by_a_fast_editor(self):
         action = dict(case="escape", run=1)
         frames = [dict(id=i, image=i, time=t, idle=False, missing=False, mode="normal" if i else "visual", cursor=[1, 0],
-                       row_text=True, selection=[] if i else [[0, 0, 8, 9]]) for i, t in enumerate([.99, 1.016, 1.032, 1.048])]
+                       row_text=True, selection=[] if i else [[0, 0, 8, 9]]) for i, t in enumerate([.999, 1.016, 1.032, 1.048])]
         events = {0: dict(sent=1)}
         rows = list(probe.sample_action(0, action, events, frames, PERIOD, lambda *_: {}))
         group = probe.interaction(action, rows, frames, events, PERIOD)
@@ -262,7 +275,7 @@ class SampleEvidenceTest(unittest.TestCase):
     def test_a_signed_modeline_lead_does_not_replace_the_later_editor_response(self):
         action = dict(case="escape", run=1)
         frames = [dict(id=i, image=i, time=t, idle=False, missing=False, mode="normal" if i else "visual", cursor=[1, 0], row_text=True,
-                       selection=[] if i >= 2 else [[0, 0, 8, 9]]) for i, t in enumerate([.99, 1.016, 1.032, 1.048, 1.064])]
+                       selection=[] if i >= 2 else [[0, 0, 8, 9]]) for i, t in enumerate([.999, 1.016, 1.032, 1.048, 1.064])]
         events = {0: dict(sent=1)}
         rows = list(probe.sample_action(0, action, events, frames, PERIOD, lambda *_: {}))
         group = probe.interaction(action, rows, frames, events, PERIOD)

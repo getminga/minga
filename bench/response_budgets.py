@@ -72,10 +72,10 @@ def widest_interval(start, first, captures):
         current = captures[i]
         if current["time"] <= start:
             break
-        if current["missing"]:
+        if current["missing"] or i == 0 or captures[i - 1]["missing"]:
             return None
-        previous = max(start, captures[i - 1]["time"]) if i else start
-        widest = max(widest, (current["time"] - previous) * 1000)
+        # Dispatch isn't a capture. Clipping this interval to dispatch can hide a skipped refresh.
+        widest = max(widest, (current["time"] - captures[i - 1]["time"]) * 1000)
     return widest
 
 
