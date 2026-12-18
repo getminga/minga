@@ -282,7 +282,6 @@ graph TD
     SVC --> SYNC["LSP.SyncServer"]
     SVC --> PROJ["Project"]
     PROJ -. "one per active inventory" .-> DISC["Project.FileFind.Worker<br/><i>monitored, cancellable</i>"]
-    SVC --> SESSIONMANAGER["Agent.SessionManager"]
 
     style SVC fill:#6c3483,stroke:#4a235a,color:#fff
     style INDEP fill:#6c3483,stroke:#4a235a,color:#fff
