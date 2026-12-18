@@ -183,7 +183,7 @@ mod tests {
         assert_eq!(stage_error.unwrap().kind(), io::ErrorKind::NotFound);
         assert_eq!(
             output.writes,
-            [b'O', b'P', b'I'].map(|tag| encode_header(tag, 0).to_vec())
+            b"OPI".map(|tag| encode_header(tag, 0).to_vec())
         );
     }
 }
