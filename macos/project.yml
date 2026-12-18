@@ -36,7 +36,7 @@ aggregateTargets:
         script: |
           cd "${SRCROOT}/.."
           if [ "${MINGA_APP_PROTOCOL_PREGENERATED:-0}" = "1" ] || [ "${MINGA_NATIVE_RENDER_SKIP_PROTOCOL_GEN:-0}" = "1" ]; then
-            for name in ProtocolOpcodes ProtocolConsumers ProtocolCommandSize ProtocolSemanticDecode; do
+            for name in ProtocolOpcodes ProtocolEnums; do
               file="macos/Packages/MingaProtocol/Sources/MingaProtocol/$name.generated.swift"
               if [ ! -s "$file" ]; then
                 echo "error: missing pregenerated Swift protocol artifact: $file"
@@ -61,9 +61,7 @@ aggregateTargets:
           - $(SRCROOT)/../mix/tasks/protocol.gen.ex
         outputFiles:
           - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift
-          - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift
-          - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift
-          - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift
+          - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolEnums.generated.swift
   MingaRustCoreBuild:
     platform: macOS
     buildScripts:
@@ -441,6 +439,8 @@ targets:
         type: file
       - path: Tests/SharedTestSupport/WindowWire.swift
         type: file
+      - path: Tests/SharedTestSupport/WindowWireValues.swift
+        type: file
       - path: Sources/Renderer/CoreTextShaders.metal
         type: file
     settings:
@@ -463,6 +463,8 @@ targets:
       - path: Tests/Performance/main.swift
         type: file
       - path: Tests/SharedTestSupport/WindowWire.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWireValues.swift
         type: file
     settings:
       base:
@@ -506,6 +508,8 @@ targets:
       - path: Tests/SharedTestSupport/CoreFrameTestSupport.swift
         type: file
       - path: Tests/SharedTestSupport/WindowWire.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWireValues.swift
         type: file
       - path: Tests/SharedTestSupport/CoreWindowCheck.swift
         type: file

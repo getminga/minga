@@ -17,6 +17,8 @@ pub use state::{FeedSummary, FontState, MingaCore, SidecarState};
 pub use stream::{PacketAssembler, StreamError};
 
 #[cfg(test)]
+mod committed_golden_tests;
+#[cfg(test)]
 #[allow(unsafe_code)]
 mod effect_tests;
 #[cfg(test)]

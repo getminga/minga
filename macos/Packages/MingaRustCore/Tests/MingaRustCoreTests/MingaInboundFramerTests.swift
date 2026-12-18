@@ -6,7 +6,7 @@ import Testing
 /// The reader-thread framer and the session's settlement, across the Swift FFI.
 @Suite("Inbound framer and settlement")
 struct MingaInboundFramerTests {
-    private typealias Wire = SwiftRustDifferentialTests
+    private typealias Wire = CoreCommittedStateTests
 
     private static func packet4(_ payload: Data) -> Data {
         var length = UInt32(payload.count).bigEndian

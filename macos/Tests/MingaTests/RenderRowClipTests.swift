@@ -43,7 +43,7 @@ struct RenderRowClipTests {
             let rows = Self.texts.enumerated().map { line, text in
                 Self.row(text: text, spans: Self.spanSets(displayWidth: GUIDisplayColumnMap(text).displayWidth)[spanCase], line: line)
             }
-            let content = try GUIWindowContent(
+            let content = GUIWindowContent(
                 windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
                 rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: []
             )
@@ -77,7 +77,7 @@ struct RenderRowClipTests {
     @Test("a slice starting in an emoji places the following character at the resident cursor column")
     func clippedEmojiKeepsFollowingCharacterAtCursor() throws {
         let row = Self.row(text: "a😀b", spans: [Self.span(3, 4)])
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 3, cursorShape: .block,
             scrollLeft: 3, rows: [row], selection: nil,
             searchMatches: [], diagnosticUnderlines: [], documentHighlights: []
@@ -102,7 +102,7 @@ struct RenderRowClipTests {
     @Test("a right-clipped emoji leaves no highlight beyond the retained text")
     func rightClippedEmojiDropsItsSpan() throws {
         let row = Self.row(text: "a😀b", spans: [Self.span(1, 3)])
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: [row], selection: nil,
             searchMatches: [], diagnosticUnderlines: [], documentHighlights: []

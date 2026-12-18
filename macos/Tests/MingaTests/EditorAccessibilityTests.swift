@@ -355,7 +355,7 @@ import Testing
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0),
             hitRegions: []
         )
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1,
             fullRefresh: true,
             contentEpoch: contentEpoch,

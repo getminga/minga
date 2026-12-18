@@ -8,7 +8,7 @@
 /// which tells Port.Manager to open `{:fd, 0, 0}` instead of spawning
 /// a GUI process. The BEAM's stdin is one end of a socketpair that carries
 /// the protocol in both directions; our end feeds ProtocolReader and
-/// ProtocolEncoder. The BEAM's stdout and stderr are ordinary pipes that
+/// ProtocolWriter. The BEAM's stdout and stderr are ordinary pipes that
 /// `CoreOutputRelay` drains into the log, so nothing the core prints
 /// (Mix, Hex, an extension, the VM itself) can be read as a frame.
 ///
@@ -614,7 +614,7 @@ package struct ProtocolSocketPair {
     package let coreEnd: FileHandle
     /// The app's end, read by `ProtocolReader`.
     package let readHandle: FileHandle
-    /// A duplicate descriptor of the app's end, written by `ProtocolEncoder`.
+    /// A duplicate descriptor of the app's end, written by `ProtocolWriter`.
     package let writeHandle: FileHandle
 
     /// Large enough that a multi-megabyte frame streams without a wakeup for every few kilobytes; the 8 KiB default is several times slower than a pipe.

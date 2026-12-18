@@ -13,10 +13,10 @@ let protocolLogger = Logger(subsystem: PortLogger.subsystem, category: "Protocol
 package final class ProtocolConnection {
     package typealias CurrentConnection = @MainActor (UInt64) -> Bool
     package typealias Consumer = @MainActor (InboundPacket, UInt64) -> Void
-    package typealias EncoderFactory = @MainActor (FileHandle) throws -> ProtocolEncoder
+    package typealias EncoderFactory = @MainActor (FileHandle) throws -> ProtocolWriter
 
     package let connectionID: UInt64
-    package let encoder: ProtocolEncoder
+    package let encoder: ProtocolWriter
 
     /// Owned by the encoder until its disconnect completes; the read handle belongs to the reader, which closes it after its loop.
     private let writeHandle: FileHandle
@@ -37,7 +37,7 @@ package final class ProtocolConnection {
         consume: @escaping Consumer,
         onTransportFailure: @escaping @MainActor @Sendable (OutboundTransportFailureReport) -> Void,
         onInputRejection: @escaping @MainActor @Sendable (OutboundInputRejection) -> Void,
-        onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolEncoder, UInt64, ProtocolReaderDisconnect) -> Void,
+        onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolWriter, UInt64, ProtocolReaderDisconnect) -> Void,
         encoderFactory: EncoderFactory? = nil,
         onFramed: @escaping @Sendable (InboundPacket) -> Void = { _ in }
     ) throws {
@@ -45,11 +45,11 @@ package final class ProtocolConnection {
         self.writeHandle = writeHandle
         self.writeDescriptor = writeHandle.fileDescriptor
 
-        let encoder: ProtocolEncoder
+        let encoder: ProtocolWriter
         if let encoderFactory {
             encoder = try encoderFactory(writeHandle)
         } else {
-            encoder = try ProtocolEncoder(
+            encoder = try ProtocolWriter(
                 output: writeHandle,
                 onTransportFailure: onTransportFailure,
                 onInputRejection: onInputRejection
@@ -92,7 +92,7 @@ package final class ProtocolConnection {
         consume: @escaping Consumer,
         onTransportFailure: @escaping @MainActor @Sendable (OutboundTransportFailureReport) -> Void,
         onInputRejection: @escaping @MainActor @Sendable (OutboundInputRejection) -> Void,
-        onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolEncoder, UInt64, ProtocolReaderDisconnect) -> Void,
+        onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolWriter, UInt64, ProtocolReaderDisconnect) -> Void,
         onInitializationFailure: @MainActor (OutboundTransportInitializationError) -> Void,
         encoderFactory: EncoderFactory? = nil
     ) -> ProtocolConnection? {

@@ -23,7 +23,7 @@ import MingaProtocol
             contentEpoch: 1, layoutGeneration: 1, isWrapped: true
         )
         // A resident store needs a pane to place it, so the window commits with the frame's pane.
-        let content = committedSurface(content: try GUIWindowContent(
+        let content = committedSurface(content: GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .residentWrapped,
@@ -84,7 +84,7 @@ import MingaProtocol
             visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 1,
             contentEpoch: 1, layoutGeneration: 1, isWrapped: false
         )
-        let base = try GUIWindowContent(
+        let base = GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .resident,
@@ -143,7 +143,7 @@ import MingaProtocol
             visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 2,
             contentEpoch: 1, layoutGeneration: 1, isWrapped: false
         )
-        let base = try GUIWindowContent(
+        let base = GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .resident,

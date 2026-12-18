@@ -295,7 +295,7 @@ struct DriverHandlerTests {
             contentEpoch: 1, layoutGeneration: 1, scrollSeq: 1,
             canPanHorizontally: false, horizontalPanAck: 0, horizontalPanLimit: 0
         )
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 1, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], paneGeometry: geometry, scrollPresentation: scroll

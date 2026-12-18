@@ -108,7 +108,7 @@ func committedGutter(_ gutter: Wire.WindowGutter) throws -> CommittedGutter {
     let content: GUIWindowContent
     if let identity = gutter.entries.residentIdentity {
         let lines = Int(identity.lineCount)
-        content = try GUIWindowContent(
+        content = GUIWindowContent(
             windowId: gutter.windowId, fullRefresh: true, contentEpoch: identity.contentEpoch,
             cursorRow: 0, cursorCol: 0, cursorShape: .block, rowStoreMode: .resident,
             rows: (0..<lines).map {
@@ -122,7 +122,7 @@ func committedGutter(_ gutter: Wire.WindowGutter) throws -> CommittedGutter {
             )
         )
     } else {
-        content = try GUIWindowContent(
+        content = GUIWindowContent(
             windowId: gutter.windowId, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: [], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: []
         )
@@ -171,7 +171,7 @@ extension GUIWindowContent {
     /// This window with `geometry` as its pane geometry.
     func replacingPaneGeometry(_ geometry: GUIPaneGeometry?) -> GUIWindowContent {
         // swiftlint:disable:next force_try
-        try! GUIWindowContent(
+        GUIWindowContent(
             windowId: windowId, fullRefresh: fullRefresh, contentEpoch: contentEpoch, cursorVisible: cursorVisible,
             cursorRow: cursorRow, cursorCol: cursorCol, cursorShape: cursorShape, scrollLeft: scrollLeft,
             rowStoreMode: rowStoreMode, rows: rows, selection: selection, searchMatches: searchMatches,

@@ -1,4 +1,4 @@
-/// Tests for ProtocolEncoder broken pipe / disconnect handling.
+/// Tests for ProtocolWriter broken pipe / disconnect handling.
 ///
 /// Verifies that the encoder survives a broken pipe without crashing,
 /// throwing, or blocking the calling thread. This guards against the
@@ -9,15 +9,15 @@ import MingaCore
 import Testing
 import Foundation
 
-@Suite("Encoder: Disconnect Safety")
-struct EncoderDisconnectTests {
+@Suite("Writer: Disconnect Safety")
+struct WriterDisconnectTests {
 
     // MARK: - Expected teardown drops later writes
 
     @Test("expected teardown causes subsequent writes to be silently dropped")
     func disconnectDropsWrites() {
         let pipe = Pipe()
-        let encoder = try! ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try! ProtocolWriter(output: pipe.fileHandleForWriting)
 
         // Send one frame before disconnect (should succeed).
         encoder.send(.ready(cols: 80, rows: 24))
@@ -47,7 +47,7 @@ struct EncoderDisconnectTests {
     @Test("disconnect() is idempotent")
     func disconnectIdempotent() {
         let pipe = Pipe()
-        let encoder = try! ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try! ProtocolWriter(output: pipe.fileHandleForWriting)
 
         encoder.disconnect(reason: .expectedTeardown)
         encoder.disconnect(reason: .expectedTeardown)
@@ -67,7 +67,7 @@ struct EncoderDisconnectTests {
     @Test("writing to a closed pipe marks encoder as disconnected")
     func brokenPipeAutoDisconnects() {
         let pipe = Pipe()
-        let encoder = try! ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try! ProtocolWriter(output: pipe.fileHandleForWriting)
 
         // Close the read end to simulate the BEAM dying.
         // This makes the pipe broken: writes will get EPIPE.
@@ -92,7 +92,7 @@ struct EncoderDisconnectTests {
     @Test("encoder survives rapid writes to a broken pipe")
     func brokenPipeRapidWrites() {
         let pipe = Pipe()
-        let encoder = try! ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try! ProtocolWriter(output: pipe.fileHandleForWriting)
 
         // Close read end to break the pipe.
         pipe.fileHandleForReading.closeFile()
@@ -112,7 +112,7 @@ struct EncoderDisconnectTests {
     @Test("disconnect() is safe to call from a background thread while main thread writes")
     func disconnectFromBackgroundThread() async {
         let pipe = Pipe()
-        let encoder = try! ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try! ProtocolWriter(output: pipe.fileHandleForWriting)
 
         // Simulate the race: reader thread calls disconnect() while
         // the main thread is still sending keystrokes.

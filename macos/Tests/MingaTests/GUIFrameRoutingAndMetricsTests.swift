@@ -22,7 +22,7 @@ struct GUIFrameRoutingTests {
                 spans: []
             ))
         }
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1,
             fullRefresh: true,
             cursorRow: 0,

@@ -48,7 +48,7 @@ struct ConformancePixelRunnerTests {
             viewport: GUIViewportSummary(top: 0, left: 0, rows: 2, cols: 2,
                 totalLines: 2, visualRowOffset: 0, totalVisualRows: 2),
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: [])
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: [], selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], paneGeometry: geometry)

@@ -31,7 +31,7 @@ graph LR
     end
 
     subgraph SWIFT["Swift + Metal (macOS)"]
-        SW_PROTO["Protocol<br/>decoder/encoder"]
+        SW_PROTO["Shared Rust core<br/>(minga-macos-core)"]
         SW_CHROME["SwiftUI<br/>native chrome"]
         SW_RENDER["Metal<br/>editor surface"]
         SW_WIN["NSWindow"]
@@ -43,7 +43,7 @@ graph LR
     end
 
     subgraph GTK["GTK4 (Linux)"]
-        GTK_PROTO["Protocol<br/>decoder/encoder"]
+        GTK_PROTO["Shared Rust crates<br/>decode/commit/encode"]
         GTK_CHROME["GTK4<br/>native chrome"]
         GTK_RENDER["Pango + Cairo<br/>editor surface"]
 
@@ -454,7 +454,7 @@ Any process that implements the frontend behavior and speaks this protocol can s
 
 ### The Render Model and the rendering pipeline
 
-The BEAM does not paint cells. It builds a **semantic render model** (`Minga.RenderModel`) and hands it to per-frontend adapter encoders, which serialize it to the wire. Every live frontend (macOS Swift and Linux GTK4) decodes that model and draws it with its own native primitives. There is no shared cell grid, no styled-text-run IR sitting between editor state and the protocol, and no last-mile text-run translation on any frontend.
+The BEAM does not paint cells. It builds a **semantic render model** (`Minga.RenderModel`) and hands it to per-frontend adapter encoders, which serialize it to the wire. Every live frontend (macOS Swift and Linux GTK4) decodes that model and draws it with its own native primitives. Both decode, commit and encode through the same Rust crates (`minga-wire`, `minga-model`, `minga-frontend-core`). On macOS the shared Rust core (`rust/minga-macos-core`, wrapped by the `MingaRustCore` Swift package) is the only protocol path: it frames and decodes every packet, decides each commit, and builds every outbound packet, and Swift reads the committed snapshots and effects it publishes. No Swift code decodes protocol bytes; `ProtocolWriter` only queues the packets the core encodes onto stdout. There is no shared cell grid, no styled-text-run IR sitting between editor state and the protocol, and no last-mile text-run translation on any frontend.
 
 The render path runs as an explicit pipeline whose stages narrow editor intent down to the literal product the adapters encode. The Editor and Renderer are separate BEAM processes with an explicit ownership boundary: the Editor sends a bounded `MingaEditor.RenderPipeline.Intent` containing window/buffer identities, observed versions, viewport/cursor/chrome state, and immutable semantic inputs. It never sends resident row stores, full document line lists, adapter caches, font registration, or acknowledgement state. `MingaEditor.Renderer.State` is the single writer for those values, with one `ResidentWindowState` per stable window/buffer pair. The Renderer returns only a `RenderReceipt` containing layout/focus/click-region and shell transitions plus frame correlation metadata; stale receipt sequences and replaced shell identities are side-effect free.
 
@@ -577,7 +577,7 @@ Connection continuity belongs to the surviving frontend Manager's existing outpu
 
 An explicit `recovery_reserver` supplies the complete `{generation, next_frame_seq}` result without consulting any Manager. The deterministic conformance driver uses that boundary; independent/headless renderers default to `{1, 1}`. Production acknowledgement-enabled renderers without an explicit callback reserve through their configured Manager.
 
-The `framed` transcript kind carries an actual begin/commit batch, required transaction-result and last-committed expectations, resident rows, and cell-space pane rectangles. Swift uses the production decoded-frame dispatcher and Go the production transaction fixture. The BEAM re-decodes the recorded bytes and checks lineage, rows and geometry. Resize inputs first pass through the real Editor mailbox and then through real Layout; frontend-reported row fit remains authoritative under ADR-0001. Wheel-during-commit and click-after-settle steps exercise the input corpus's local-presentation and pointer seams.
+The `framed` transcript kind carries an actual begin/commit batch, required transaction-result and last-committed expectations, resident rows, and cell-space pane rectangles. Swift feeds the batch to the production dispatcher, which settles it through the shared Rust core, and Go uses the production transaction fixture. The BEAM re-decodes the recorded bytes and checks lineage, rows and geometry. Resize inputs first pass through the real Editor mailbox and then through real Layout; frontend-reported row fit remains authoritative under ADR-0001. Wheel-during-commit and click-after-settle steps exercise the input corpus's local-presentation and pointer seams.
 
 Targeted recovery is recorded against a warmed, acknowledged two-pane base. The missed pane receives full content without changing generation or dropping the nonzero base; the sibling's rows and content epoch stay unchanged. Captured lifecycle side channels remain attached to their original delivery, including rejected frames, but are not repeated when an old frame is replayed as stale input. Both frontend runners check those background/title effects and every pane's row identities and epochs.
 

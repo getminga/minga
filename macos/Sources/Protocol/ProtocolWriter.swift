@@ -1,9 +1,6 @@
-/// Encodes input events from the GUI to the BEAM via stdout.
+/// The transport writer: it sends the GUI's actions to the BEAM over stdout.
 ///
-/// All events are length-prefixed with a 4-byte big-endian header
-/// (`{:packet, 4}` framing). The encoder enqueues frames on a serial
-/// write queue and drains stdout asynchronously so UI threads never block
-/// behind pipe backpressure.
+/// The shared Rust core (`MingaOutboundEncoder`) builds every packet's bytes, length prefix included (`{:packet, 4}` framing). The writer only queues them on a serial write queue and drains stdout asynchronously, so UI threads never block behind pipe backpressure.
 
 import Darwin
 import Foundation
@@ -12,7 +9,7 @@ import MingaProtocol
 import MingaRustCore
 import MingaUI
 
-/// Thread-safe encoder that writes `{:packet, 4}` framed events to stdout.
+/// Thread-safe writer of `{:packet, 4}` framed packets to stdout.
 ///
 /// Uses POSIX `write()` instead of `FileHandle.write()` to avoid
 /// `NSFileHandleOperationException` (ObjC exception) on broken pipes.
@@ -89,7 +86,8 @@ package enum OutboundTransportInitializationError: Error, Equatable {
     }
 }
 
-package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
+/// Writes the packets the shared Rust core encodes to the BEAM's stdin, in order, without blocking the caller.
+package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable {
     // @unchecked: mutable transport state is confined to the serial `writeQueue`, which the compiler cannot see.
     package enum DisconnectReason: Sendable {
         case expectedTeardown
@@ -146,7 +144,7 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
         maxBufferSize: Int = Int(RESOURCE_MAX_FRAME_BYTES) + 4,
         maximumPayloadSize: Int = Int(RESOURCE_MAX_FRAME_BYTES),
         retryDelay: DispatchTimeInterval? = .milliseconds(10),
-        nonBlockingSetupOperation: @escaping NonBlockingSetupOperation = ProtocolEncoder.configureNonBlocking,
+        nonBlockingSetupOperation: @escaping NonBlockingSetupOperation = ProtocolWriter.configureNonBlocking,
         writeOperation: @escaping WriteOperation = { fileDescriptor, pointer, count in
             Darwin.write(fileDescriptor, pointer, count)
         },

@@ -511,7 +511,7 @@ fn child() {
     );
 
     // ── 3. Approval card parity with macOS across all protocol statuses & empty actions ─────
-    // ProtocolDecoder+Agent.swift ignores `status` (pos + 1); AgentApprovalCard.swift always draws
+    // macOS ignores `status`; AgentApprovalCard.swift always draws
     // `.needsYou` mark/chrome, draws controls iff `!offer.actions.isEmpty`, draws keyHint iff non-nil,
     // never shows `name`, and never invents "Approved" / "Denied" / "Answered" badges.
     window.set_default_size(560, 380);

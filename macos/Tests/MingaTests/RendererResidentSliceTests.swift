@@ -347,7 +347,7 @@ import Testing
     @Test("the gutter keeps the marks the core kept, and reads the ones a frame sends again")
     func gutterMarksFollowTheCore() throws {
         let rect = GUICellRect(row: 0, col: 0, width: 80, height: 4)
-        let window = try GUIWindowContent(
+        let window = GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 8, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: (0..<4).map { row(id: UInt64($0 + 1), line: UInt32($0)) },
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
@@ -502,7 +502,7 @@ import Testing
         visualOffset: Int = 0, rowStoreMode: ResidentRowStoreMode = .windowed,
         rows: [GUIVisualRow]? = nil
     ) throws -> GUIWindowContent {
-        try GUIWindowContent(
+        GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 8,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: rowStoreMode,
@@ -596,7 +596,7 @@ struct WrappedScrollFixture {
     func content(top: UInt32, continuation: UInt16, resident: Bool = true, rowPayload: [GUIVisualRow]? = nil) throws -> GUIWindowContent {
         let payload = rowPayload ?? rows
         let start = resident ? 0 : groups.prefix(Int(top)).reduce(Int(continuation), +)
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 8,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: resident ? .residentWrapped : .windowed, rows: Array(payload.dropFirst(start)),

@@ -27,11 +27,9 @@ scripts/test_macos_unit
 
 ## macOS ingestion limits and calibrated headroom
 
-`FrameResourcePolicy.default` is immutable and is sliced at the macOS composition root into wire, decode, staging, and per-window resident limits. The wire payload ceiling remains 64 MiB. Decode and per-window residence permit 131,072 rows (2x the 65,536-row corpus), so an ordinary structural insertion at the supported corpus size does not turn a valid editor action into a terminal resource failure. Decode permits 2,097,152 spans (32 per row at its ceiling) and 1,048,576 overlays. Per-window residence permits 4,194,304 spans, 2,097,152 overlays, 131,072 locator entries, and 256 MiB of owned UTF-8.
+The shared Rust core enforces the macOS ingestion limits; Swift holds no copy of them. The wire payload ceiling is 64 MiB (`minga_wire::MAX_PACKET_BYTES`). A frame may stage 131,072 commands and 64 MiB of owned text, and a window may hold 131,072 rows (2x the 65,536-row corpus), so an ordinary structural insertion at the supported corpus size does not turn a valid editor action into a terminal resource failure (`minga_model::limits::FrameLimits::DEFAULT`). While the framer holds a transaction open across packets it also bounds its rows (1,048,576), spans (4,194,304), overlays (2,097,152), splice entries (131,072) and row locators (1,048,576) (`StructuralWeight::STAGING` in `rust/minga-macos-core/src/weight.rs`); a transaction over any limit is dropped and answered once with a terminal `resource_policy` rejection.
 
-The deterministic no-span fixtures use text `"row <1-based-id>"`. Their exact owned UTF-8 weights are 38,893 bytes for 5,000 rows and 578,718 bytes for 65,536 rows; each owns exactly one locator per row. These values are derived from decimal digit counts, not a wall-clock or allocator measurement.
-
-Allocator/RSS calibration is intentionally not claimed by those structural weights. The named Release measurement command is:
+Allocator/RSS calibration is intentionally not claimed by those structural ceilings. The named Release measurement command is:
 
 ```sh
 scripts/check_render_performance
@@ -66,7 +64,7 @@ scripts/check_render_performance
 
 The script generates protocol artifacts, then builds the `RenderPerformance` tool in Release through the Xcode project, because the harness links the shipping `MingaCore` renderer and the shared Rust core. The `resident-ordinary-edit-v2` fixture runs five independent batches at exactly 65,536 resident rows; each batch warms for 200 iterations and measures 1,000 iterations using the calling thread's CPU time so shared-runner scheduling pauses and unrelated process threads do not count as renderer work. The benchmark sets user-interactive QoS on that calling thread and must remain synchronous without thread hops. If preparation later moves work to other threads, this clock must be replaced with causal wall time or explicit participating-thread accounting. The gate takes each metric's median batch percentile, so a regression must appear in at least three batches while isolated measurement noise cannot decide the result. It reports the per-batch and aggregate p50/p95 for:
 
-1. the shipping `ProtocolDecoder` decoding a real protocol-v11 A2 ordinary-edit splice, the shared Rust core settling the frame (`MingaCoreSession.feedData`), and the committed window read back as a `CommittedWindow`;
+1. the shared Rust core decoding and settling a real protocol-v11 A2 ordinary-edit splice (`MingaCoreSession.feedData`), and the committed window read back as a `CommittedWindow`;
 2. `RenderRowPreparation`, the same Metal-free CoreText preparation called by `CoreTextMetalRenderer`: visible traversal of the core's rows, horizontal clipping, style/span adjustment, gutter source rows, and rasterization-independent row commands (not a digest or precomputed shortcut);
 3. the combined path.
 

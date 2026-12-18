@@ -221,7 +221,7 @@ private func residentContent(geometry: GUIPaneGeometry, rowCount: Int = resident
             spans: []
         ))
     }
-    return try GUIWindowContent(
+    return GUIWindowContent(
         windowId: 1,
         fullRefresh: true,
         contentEpoch: 1,
@@ -256,7 +256,7 @@ private func residentContent(geometry: GUIPaneGeometry, rowCount: Int = resident
 
 private func legalPayloadLongLineContent(geometry: GUIPaneGeometry) throws -> GUIWindowContent {
     let text = String(repeating: "x", count: Int(RESOURCE_MAX_FRAME_BYTES) - 4_096)
-    return try GUIWindowContent(
+    return GUIWindowContent(
         windowId: 1,
         fullRefresh: true,
         contentEpoch: 1,

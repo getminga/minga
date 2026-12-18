@@ -1458,7 +1458,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             text: text,
             spans: [span]
         )
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: 1,
             fullRefresh: true,
             contentEpoch: epoch,

@@ -2030,16 +2030,19 @@ Note: GUI chrome commands are sent after `batch_end`. They are separate from the
 |-----------|------|----------|
 | Encoder | `lib/minga_editor/frontend/protocol/gui.ex` | Elixir |
 | Theme slot mapping | `lib/minga_editor/ui/theme/slots.ex` | Elixir |
-| Integration tests | `test/minga_editor/integration/gui_protocol_test.exs` | Elixir |
+| Encoder tests | `test/minga/frontend/adapter/gui/` | Elixir |
+| Golden fixtures | `test/fixtures/protocol_golden/` | JSON |
 
 ### macOS GUI
 
 | Component | File | Language |
 |-----------|------|----------|
-| Decoder | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder.swift` | Swift |
-| Generated opcode constants | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift` | Swift |
+| Decoder, frame commit and outbound encoder (the only protocol path) | `rust/minga-macos-core`, over `minga-wire`, `minga-model` and `minga-frontend-core` | Rust |
+| Swift wrapper for the core | `macos/Packages/MingaRustCore/` | Swift |
+| Committed-state golden tests | `rust/minga-macos-core/src/committed_golden_tests.rs` | Rust |
+| Transport writer | `macos/Sources/Protocol/ProtocolWriter.swift` | Swift |
+| Generated opcode constants and enums | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift`, `ProtocolEnums.generated.swift` | Swift |
 | Non-opcode constants | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConstants.swift` | Swift |
-| Test harness | `macos/TestHarness/main.swift` | Swift |
 
 ### Linux GUI
 

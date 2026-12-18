@@ -148,7 +148,7 @@ struct ModalTerminationDeliveryTests {
             restoreFocus: {}
         )
         #expect(coordinator.begin() == .pending)
-        let encoder = try ProtocolEncoder(
+        let encoder = try ProtocolWriter(
             output: output.fileHandleForWriting,
             writeOperation: { _, _, _ in
                 errno = EPIPE

@@ -1,8 +1,8 @@
-/// Typed snapshot of status bar data decoded from the BEAM.
+/// Typed snapshot of the status bar the shared Rust core committed.
 ///
 /// Named fields prevent transposition bugs. Lives in the MingaProtocol
-/// framework so both the app's `ProtocolDecoder` and the MingaUI preview
-/// framework can construct and read it across the module boundary.
+/// framework so both the app and the MingaUI preview framework can
+/// construct and read it across the module boundary.
 
 import Foundation
 

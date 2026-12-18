@@ -600,7 +600,7 @@ impl EditorSource for ModelSource {
                 font_id: s.font_id,
             })
             .collect();
-        // An object of a kind the widget does not draw, or with no columns, is skipped and its label stays as row text (`ProtocolDecoder+Editor.swift` line 1244).
+        // An object of a kind the widget does not draw, or with no columns, is skipped and its label stays as row text, as on macOS (`minga_model::store::InlineObject`).
         let inline_objects = row
             .inline_objects()
             .iter()

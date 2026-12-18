@@ -119,7 +119,7 @@ fn a_reader_keeps_the_transcript_it_holds() {
     ));
 }
 
-/// A message whose text is not UTF-8 refuses the update, wherever in the body the text sits, and the frame is `decode_failure` with nothing changed, as on macOS (`ProtocolDecoder+Agent.swift`, `readRequiredUTF8`).
+/// A message whose text is not UTF-8 refuses the update, wherever in the body the text sits, and the frame is `decode_failure` with nothing changed, as on macOS (`crate::pure::conversation_text`).
 #[test]
 fn a_transcript_string_that_is_not_utf8_refuses_the_frame() {
     let link = TranscriptMessage {
@@ -218,7 +218,7 @@ fn a_transcript_string_that_is_not_utf8_refuses_the_frame() {
     );
 }
 
-/// A chat string macOS requires to be UTF-8 refuses the frame, visible chat or not (`ProtocolDecoder+Agent.swift` lines 144 to 182, `readString16`).
+/// A chat string macOS requires to be UTF-8 refuses the frame, visible chat or not (`crate::pure::conversation_text`).
 #[test]
 fn a_required_chat_string_that_is_not_utf8_refuses_the_frame() {
     let mut card = question(0);

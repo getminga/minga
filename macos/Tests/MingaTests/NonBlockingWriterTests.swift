@@ -1,4 +1,4 @@
-/// Tests for ProtocolEncoder's asynchronous, non-blocking write buffer.
+/// Tests for ProtocolWriter's asynchronous, non-blocking write buffer.
 
 import MingaCore
 import Darwin
@@ -141,12 +141,12 @@ private func makeControlledEncoder(
     writer: ControlledWriter,
     maxBufferSize: Int = 1_024 * 1_024,
     maximumPayloadSize: Int = 1_024 * 1_024,
-    nonBlockingSetupOperation: @escaping ProtocolEncoder.NonBlockingSetupOperation = { _ in nil },
+    nonBlockingSetupOperation: @escaping ProtocolWriter.NonBlockingSetupOperation = { _ in nil },
     onTransportFailure: @escaping @MainActor @Sendable (OutboundTransportFailureReport) -> Void = { _ in },
     onInputRejection: @escaping @MainActor @Sendable (OutboundInputRejection) -> Void = { _ in }
-) -> ProtocolEncoder {
+) -> ProtocolWriter {
     let pipe = Pipe()
-    return try! ProtocolEncoder(
+    return try! ProtocolWriter(
         output: pipe.fileHandleForWriting,
         maxBufferSize: maxBufferSize,
         maximumPayloadSize: maximumPayloadSize,
@@ -160,13 +160,13 @@ private func makeControlledEncoder(
     )
 }
 
-@Suite("Encoder: Non-blocking Buffer")
-struct NonBlockingEncoderTests {
+@Suite("Writer: Non-blocking Buffer")
+struct NonBlockingWriterTests {
     @Test("a socket the core never reads fills to a capacity rejection without blocking the writer", .timeLimit(.minutes(1)))
     func socketBackPressureNeverBlocks() async throws {
         let socket = try ProtocolSocketPair.make()
         let maxBufferSize = 256 * 1_024
-        let encoder = try ProtocolEncoder(output: socket.writeHandle, maxBufferSize: maxBufferSize)
+        let encoder = try ProtocolWriter(output: socket.writeHandle, maxBufferSize: maxBufferSize)
         defer {
             for handle in [socket.coreEnd, socket.readHandle, socket.writeHandle] { try? handle.close() }
         }
@@ -193,7 +193,7 @@ struct NonBlockingEncoderTests {
     @Test("writes are buffered and delivered asynchronously")
     func writesDeliveredAsynchronously() {
         let pipe = Pipe()
-        let encoder = try! ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try! ProtocolWriter(output: pipe.fileHandleForWriting)
 
         encoder.send(.keyPress(codepoint: 0x61, modifiers: 0, sequence: 0))
         encoder.send(.keyPress(codepoint: 0x62, modifiers: 0, sequence: 0))
@@ -577,7 +577,7 @@ struct NonBlockingEncoderTests {
         let pipe = Pipe()
 
         #expect(throws: OutboundTransportInitializationError.nonBlockingSetupFailed(errorCode: EPERM)) {
-            try ProtocolEncoder(
+            try ProtocolWriter(
                 output: pipe.fileHandleForWriting,
                 nonBlockingSetupOperation: { _ in EPERM },
                 writeOperation: { _, pointer, count in
@@ -592,7 +592,7 @@ struct NonBlockingEncoderTests {
     @MainActor
     func saturationDoesNotBlockMainActor() {
         let pipe = Pipe()
-        let encoder = try! ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try! ProtocolWriter(output: pipe.fileHandleForWriting)
         fillPipeUntilWouldBlock(pipe.fileHandleForWriting.fileDescriptor)
         let start = ContinuousClock.now
 
@@ -606,7 +606,7 @@ struct NonBlockingEncoderTests {
     @Test("expected teardown discards buffered writes without reporting failure")
     func expectedTeardownDiscardsBufferedWrites() {
         let pipe = Pipe()
-        let encoder = try! ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try! ProtocolWriter(output: pipe.fileHandleForWriting)
 
         encoder.disconnect(reason: .expectedTeardown)
         encoder.send(.keyPress(codepoint: 0x61, modifiers: 0, sequence: 0))
@@ -622,7 +622,7 @@ struct NonBlockingEncoderTests {
     @Test("concurrent writes from multiple tasks keep frame boundaries")
     func concurrentWritesKeepFrameBoundaries() async {
         let pipe = Pipe()
-        let encoder = try! ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try! ProtocolWriter(output: pipe.fileHandleForWriting)
 
         await withTaskGroup(of: Void.self) { group in
             for taskIndex in 0..<8 {
