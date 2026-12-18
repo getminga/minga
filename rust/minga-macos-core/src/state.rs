@@ -103,7 +103,7 @@ pub struct Settlement {
     pub core_verdict: Option<Option<FrameRejectionReason>>,
     /// Swift's verdict for the frame, when Swift had one.
     pub swift_verdict: Option<Option<FrameRejectionReason>>,
-    /// Both validators reached a content verdict and disagreed on whether the frame commits. The frame was rejected.
+    /// Swift refused, other than under its resource policy, a frame whose content the core accepted. The frame was rejected.
     pub disagreement: bool,
 }
 
@@ -171,14 +171,9 @@ fn window_ref_miss(status: Option<Outbound>, missed_window_ref: Option<u16>) -> 
     }
 }
 
-/// Whether two content verdicts disagree on commit. A refusal only Swift can make (its resource policy) is a check the core does not have, not a disagreement.
+/// Whether Swift refused a frame the core accepted. The core alone judges a frame's content, so a frame it refuses is never a disagreement; Swift refuses only a packet its decoder cannot read or one over its staging resource policy, and the two sides count resource weight differently, so either may reach the limit first. Only a decode failure on a frame the core read is a disagreement.
 fn disagree(core: Option<FrameRejectionReason>, swift: Option<FrameRejectionReason>) -> bool {
-    match (core, swift) {
-        // The two sides count resource weight differently, so either may reach the limit first.
-        (None, Some(FrameRejectionReason::ResourcePolicy))
-        | (Some(FrameRejectionReason::ResourcePolicy), None) => false,
-        (core, swift) => core.is_some() != swift.is_some(),
-    }
+    matches!((core, swift), (None, Some(reason)) if reason != FrameRejectionReason::ResourcePolicy)
 }
 
 impl MingaCore {
