@@ -801,4 +801,12 @@ private final class SettlementRecordingAuthority: FrameCommitAuthority {
     func conversationSnapshot() -> MingaConversationSnapshot? { core.conversationSnapshot() }
     func editorSnapshot() -> MingaEditorSnapshot? { core.editorSnapshot() }
     func replaceConnection() { core.replaceConnection() }
+    func fork() -> MingaCoreFork? { core.fork() }
+    func install(_ packet: MingaPreparedPacket, step: Int) -> Bool {
+        guard core.install(packet, step: step) else { return false }
+        if case .settled(let settlement) = packet.steps[step].step { settlements.append(settlement) }
+        return true
+    }
+    func receive(_ packet: MingaPreparedPacket, from step: Int) { core.receive(packet, from: step) }
+    func write(_ statuses: [Data]) { core.write(statuses) }
 }

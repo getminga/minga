@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::sync::Arc;
 
+use crate::state::Settled;
 use minga_frontend_core::Chrome;
 use minga_frontend_core::authorship::Authorship;
 use minga_frontend_core::chrome::{Gutter, WindowChrome};
@@ -130,17 +131,24 @@ pub unsafe extern "C" fn minga_core_editor_snapshot(
         }
         // SAFETY: `handle` is non-null and shared for the duration of this call.
         let core = &unsafe { &*handle }.0;
-        let committed = core.committed().clone();
-        let window_ids = committed.windows().keys().copied().collect();
-        Box::into_raw(Box::new(MingaEditorSnapshot {
-            committed,
-            chrome: core.chrome_snapshot(),
-            facts: core.facts_snapshot(),
-            active_window_id: core.active_window_id(),
-            window_ids,
-        }))
+        Box::into_raw(Box::new(MingaEditorSnapshot::of(core.settled())))
     }))
     .unwrap_or(ptr::null_mut())
+}
+
+impl MingaEditorSnapshot {
+    /// The editor panes `settled` holds: the session's, or a prepared step's (`minga_prepared_packet_editor_snapshot`).
+    pub(crate) fn of(settled: &Settled) -> Self {
+        let committed = settled.committed().clone();
+        let window_ids = committed.windows().keys().copied().collect();
+        MingaEditorSnapshot {
+            committed,
+            chrome: settled.chrome_snapshot(),
+            facts: settled.facts_snapshot(),
+            active_window_id: settled.active_window_id(),
+            window_ids,
+        }
+    }
 }
 
 /// Frees a snapshot. Safe with NULL.

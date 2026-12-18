@@ -24,6 +24,14 @@ package protocol FrameCommitAuthority: AnyObject {
     func editorSnapshot() -> MingaEditorSnapshot?
     /// A new BEAM connection replaced the old one.
     func replaceConnection()
+    /// A copy of the core's current state for the reader thread to prepare the next packet on (`FramePreparer`), or nil for an authority that settles only on the main thread.
+    func fork() -> MingaCoreFork?
+    /// Installs step `step` of a packet the reader thread prepared: the core takes the state the step left, only while its own state is the one the step was settled on. Returns whether it did; a refused step changes nothing.
+    func install(_ packet: MingaPreparedPacket, step: Int) -> Bool
+    /// Takes a prepared packet's deliveries from step `step` on, to settle the ordinary way with `step()`.
+    func receive(_ packet: MingaPreparedPacket, from step: Int)
+    /// Writes the statuses an installed step settled, in order, as `acknowledge()` writes the core's.
+    func write(_ statuses: [Data])
 }
 
 /// The application's one `MingaCoreSession`: the shared Rust core decides every frame's commit and status, produces every shell effect, and runs the application quit handshake (`ApplicationQuitCoordinator`).
@@ -71,6 +79,22 @@ package final class EditorCoreSession: FrameCommitAuthority {
 
     package func replaceConnection() {
         session.replaceConnection()
+    }
+
+    package func fork() -> MingaCoreFork? {
+        session.fork()
+    }
+
+    package func install(_ packet: MingaPreparedPacket, step: Int) -> Bool {
+        session.install(packet, step: step)
+    }
+
+    package func receive(_ packet: MingaPreparedPacket, from step: Int) {
+        session.receive(packet, from: step)
+    }
+
+    package func write(_ statuses: [Data]) {
+        for status in statuses { writeStatus(status) }
     }
 }
 

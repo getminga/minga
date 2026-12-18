@@ -55,6 +55,8 @@ mod conversation;
 pub use conversation::*;
 mod transcript;
 pub use transcript::*;
+mod prepared;
+pub use prepared::*;
 
 /// Opaque FFI handle wrapping `MingaCore`.
 pub struct MingaCoreHandle(MingaCore);
@@ -1458,7 +1460,7 @@ pub unsafe extern "C" fn minga_core_window_chrome(
 }
 
 /// The chrome one published frame left, shared with the session that published it (`MingaCore::chrome_snapshot`). It never changes: later frames replace the session's chrome, not this one. Every pointer an accessor returns borrows from it and stays valid until `minga_chrome_snapshot_free`.
-pub struct MingaChromeSnapshot(Arc<Chrome>);
+pub struct MingaChromeSnapshot(pub(crate) Arc<Chrome>);
 
 /// The committed `gui_focus_owner` (0xAA).
 #[repr(C)]
@@ -1782,140 +1784,141 @@ pub unsafe extern "C" fn minga_core_take_effect(
         let Some(effect) = core.take_effect() else {
             return false;
         };
-        let ffi_effect = match effect {
-            Effect::Title(title) => MingaCoreEffect {
-                kind: 0,
-                text_buf: into_byte_buffer(title.into_bytes()),
-                ..MingaCoreEffect::default()
-            },
-            Effect::WindowBackground(rgb) => MingaCoreEffect {
-                kind: 1,
-                u32_arg: rgb,
-                ..MingaCoreEffect::default()
-            },
-            Effect::Clipboard { target, text } => MingaCoreEffect {
-                kind: 2,
-                u32_arg: u32::from(target.to_wire()),
-                text_buf: into_byte_buffer(text.into_bytes()),
-                ..MingaCoreEffect::default()
-            },
-            Effect::Font(font) => MingaCoreEffect {
-                kind: 3,
-                u32_arg: u32::from(font.size),
-                u32_aux: u32::from(font.weight.to_wire()) | if font.ligatures { 0x100 } else { 0 },
-                text_buf: into_byte_buffer(checked_text(&font.name).into_owned().into_bytes()),
-                ..MingaCoreEffect::default()
-            },
-            Effect::FontFallback(families) => MingaCoreEffect {
-                kind: 4,
-                text_buf: into_byte_buffer(families.join("\n").into_bytes()),
-                ..MingaCoreEffect::default()
-            },
-            Effect::ProtocolError(msg) => MingaCoreEffect {
-                kind: 5,
-                text_buf: into_byte_buffer(msg.into_bytes()),
-                ..MingaCoreEffect::default()
-            },
-            Effect::QuitResponse(resp) => MingaCoreEffect {
-                kind: 6,
-                u32_arg: resp.request_id,
-                u32_aux: u32::from(resp.outcome.to_wire()) | (u32::from(resp.dirty_count) << 8),
-                text_buf: into_byte_buffer(
-                    checked_text(&resp.buffer_name).into_owned().into_bytes(),
-                ),
-                detail_buf: into_byte_buffer(checked_text(&resp.detail).into_owned().into_bytes()),
-                ..MingaCoreEffect::default()
-            },
-            Effect::AgentDesktopNotification(notification) => MingaCoreEffect {
-                kind: 7,
-                u32_aux: u32::from(notification.kind.to_wire()),
-                text_buf: into_byte_buffer(notification.identity.to_vec()),
-                ..MingaCoreEffect::default()
-            },
-            Effect::Shutdown => MingaCoreEffect {
-                kind: 8,
-                ..MingaCoreEffect::default()
-            },
-            Effect::NeedsYouCount(count) => MingaCoreEffect {
-                kind: 9,
-                u32_arg: u32::from(count),
-                ..MingaCoreEffect::default()
-            },
-            Effect::ResetProbe { epoch } => MingaCoreEffect {
-                kind: 10,
-                u32_arg: epoch,
-                ..MingaCoreEffect::default()
-            },
-            // The bytes as the BEAM sent them: the extension reads its own payload.
-            Effect::ExtensionRuntime(message) => MingaCoreEffect {
-                kind: 11,
-                text_buf: into_byte_buffer(message.extension_id),
-                detail_buf: into_byte_buffer(message.channel),
-                payload_buf: into_byte_buffer(message.payload),
-                ..MingaCoreEffect::default()
-            },
-            Effect::LinkCursor(active) => MingaCoreEffect {
-                kind: 12,
-                u32_arg: u32::from(active),
-                ..MingaCoreEffect::default()
-            },
-            // The family the committed model registers: empty means the primary font.
-            Effect::RegisterFont(font) => MingaCoreEffect {
-                kind: 13,
-                u32_arg: u32::from(font.id),
-                text_buf: into_byte_buffer(font.family.as_bytes().to_vec()),
-                ..MingaCoreEffect::default()
-            },
-            Effect::PresentationOperation(operation) => MingaCoreEffect {
-                kind: 14,
-                u32_arg: operation.application_revision,
-                u32_aux: u32::from(operation.window_id)
-                    | (u32::from(operation.postcondition.to_wire()) << 16),
-                u64_arg: operation.operation_id,
-                u64_aux: operation.target_token,
-                ..MingaCoreEffect::default()
-            },
-            // The suggestion as display text, and whether it is exactly the path the BEAM sent.
-            Effect::FileDialog(request) => {
-                let (path, exact) = suggested_path(&request);
-                MingaCoreEffect {
-                    kind: 15,
-                    u32_arg: request.request_id,
-                    u32_aux: u32::from(request.request_type.to_wire())
-                        | if exact { 0x100 } else { 0 },
-                    text_buf: into_byte_buffer(path.into_owned().into_bytes()),
-                    ..MingaCoreEffect::default()
-                }
-            }
-            // The path the shell may act on, or the path as display text with `u32_aux` 0 when it may not.
-            Effect::FileLocation(action) => {
-                let (path, openable) = match file_location_path(&action) {
-                    Some(path) => (path.to_owned(), true),
-                    None => (checked_text(&action.path).into_owned(), false),
-                };
-                MingaCoreEffect {
-                    kind: 16,
-                    u32_arg: u32::from(action.kind.to_wire()),
-                    u32_aux: u32::from(openable),
-                    text_buf: into_byte_buffer(path.into_bytes()),
-                    ..MingaCoreEffect::default()
-                }
-            }
-            Effect::DropResult(result) => MingaCoreEffect {
-                kind: 17,
-                u32_arg: result.drop_id,
-                u32_aux: u32::from(result.outcome.to_wire()),
-                text_buf: into_byte_buffer(
-                    checked_text(&result.announcement).into_owned().into_bytes(),
-                ),
-                ..MingaCoreEffect::default()
-            },
-        };
         // SAFETY: `out_effect` was checked non-null.
-        unsafe { *out_effect = ffi_effect };
+        unsafe { *out_effect = ffi_effect(effect) };
         true
     }))
     .unwrap_or(false)
+}
+
+/// The C form of one effect; the caller frees its buffers with `minga_core_free_effect`.
+fn ffi_effect(effect: Effect) -> MingaCoreEffect {
+    match effect {
+        Effect::Title(title) => MingaCoreEffect {
+            kind: 0,
+            text_buf: into_byte_buffer(title.into_bytes()),
+            ..MingaCoreEffect::default()
+        },
+        Effect::WindowBackground(rgb) => MingaCoreEffect {
+            kind: 1,
+            u32_arg: rgb,
+            ..MingaCoreEffect::default()
+        },
+        Effect::Clipboard { target, text } => MingaCoreEffect {
+            kind: 2,
+            u32_arg: u32::from(target.to_wire()),
+            text_buf: into_byte_buffer(text.into_bytes()),
+            ..MingaCoreEffect::default()
+        },
+        Effect::Font(font) => MingaCoreEffect {
+            kind: 3,
+            u32_arg: u32::from(font.size),
+            u32_aux: u32::from(font.weight.to_wire()) | if font.ligatures { 0x100 } else { 0 },
+            text_buf: into_byte_buffer(checked_text(&font.name).into_owned().into_bytes()),
+            ..MingaCoreEffect::default()
+        },
+        Effect::FontFallback(families) => MingaCoreEffect {
+            kind: 4,
+            text_buf: into_byte_buffer(families.join("\n").into_bytes()),
+            ..MingaCoreEffect::default()
+        },
+        Effect::ProtocolError(msg) => MingaCoreEffect {
+            kind: 5,
+            text_buf: into_byte_buffer(msg.into_bytes()),
+            ..MingaCoreEffect::default()
+        },
+        Effect::QuitResponse(resp) => MingaCoreEffect {
+            kind: 6,
+            u32_arg: resp.request_id,
+            u32_aux: u32::from(resp.outcome.to_wire()) | (u32::from(resp.dirty_count) << 8),
+            text_buf: into_byte_buffer(checked_text(&resp.buffer_name).into_owned().into_bytes()),
+            detail_buf: into_byte_buffer(checked_text(&resp.detail).into_owned().into_bytes()),
+            ..MingaCoreEffect::default()
+        },
+        Effect::AgentDesktopNotification(notification) => MingaCoreEffect {
+            kind: 7,
+            u32_aux: u32::from(notification.kind.to_wire()),
+            text_buf: into_byte_buffer(notification.identity.to_vec()),
+            ..MingaCoreEffect::default()
+        },
+        Effect::Shutdown => MingaCoreEffect {
+            kind: 8,
+            ..MingaCoreEffect::default()
+        },
+        Effect::NeedsYouCount(count) => MingaCoreEffect {
+            kind: 9,
+            u32_arg: u32::from(count),
+            ..MingaCoreEffect::default()
+        },
+        Effect::ResetProbe { epoch } => MingaCoreEffect {
+            kind: 10,
+            u32_arg: epoch,
+            ..MingaCoreEffect::default()
+        },
+        // The bytes as the BEAM sent them: the extension reads its own payload.
+        Effect::ExtensionRuntime(message) => MingaCoreEffect {
+            kind: 11,
+            text_buf: into_byte_buffer(message.extension_id),
+            detail_buf: into_byte_buffer(message.channel),
+            payload_buf: into_byte_buffer(message.payload),
+            ..MingaCoreEffect::default()
+        },
+        Effect::LinkCursor(active) => MingaCoreEffect {
+            kind: 12,
+            u32_arg: u32::from(active),
+            ..MingaCoreEffect::default()
+        },
+        // The family the committed model registers: empty means the primary font.
+        Effect::RegisterFont(font) => MingaCoreEffect {
+            kind: 13,
+            u32_arg: u32::from(font.id),
+            text_buf: into_byte_buffer(font.family.as_bytes().to_vec()),
+            ..MingaCoreEffect::default()
+        },
+        Effect::PresentationOperation(operation) => MingaCoreEffect {
+            kind: 14,
+            u32_arg: operation.application_revision,
+            u32_aux: u32::from(operation.window_id)
+                | (u32::from(operation.postcondition.to_wire()) << 16),
+            u64_arg: operation.operation_id,
+            u64_aux: operation.target_token,
+            ..MingaCoreEffect::default()
+        },
+        // The suggestion as display text, and whether it is exactly the path the BEAM sent.
+        Effect::FileDialog(request) => {
+            let (path, exact) = suggested_path(&request);
+            MingaCoreEffect {
+                kind: 15,
+                u32_arg: request.request_id,
+                u32_aux: u32::from(request.request_type.to_wire()) | if exact { 0x100 } else { 0 },
+                text_buf: into_byte_buffer(path.into_owned().into_bytes()),
+                ..MingaCoreEffect::default()
+            }
+        }
+        // The path the shell may act on, or the path as display text with `u32_aux` 0 when it may not.
+        Effect::FileLocation(action) => {
+            let (path, openable) = match file_location_path(&action) {
+                Some(path) => (path.to_owned(), true),
+                None => (checked_text(&action.path).into_owned(), false),
+            };
+            MingaCoreEffect {
+                kind: 16,
+                u32_arg: u32::from(action.kind.to_wire()),
+                u32_aux: u32::from(openable),
+                text_buf: into_byte_buffer(path.into_bytes()),
+                ..MingaCoreEffect::default()
+            }
+        }
+        Effect::DropResult(result) => MingaCoreEffect {
+            kind: 17,
+            u32_arg: result.drop_id,
+            u32_aux: u32::from(result.outcome.to_wire()),
+            text_buf: into_byte_buffer(
+                checked_text(&result.announcement).into_owned().into_bytes(),
+            ),
+            ..MingaCoreEffect::default()
+        },
+    }
 }
 
 /// Frees buffers owned by a `MingaCoreEffect`.

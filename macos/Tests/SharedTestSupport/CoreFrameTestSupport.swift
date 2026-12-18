@@ -163,7 +163,7 @@ final class CoreFrameHarness {
     }
 
     /// The wire bytes of `commands`: `coreOnly` before each `commit_frame`, and after each `begin_frame` the complete theme when it opens a keyframe, or `theme` instead for the first one.
-    private static func payload(_ commands: [FrameCommand], coreOnly: Data, theme: Data?) -> Data {
+    static func payload(_ commands: [FrameCommand], coreOnly: Data = Data(), theme: Data? = nil) -> Data {
         var payload = Data()
         var first = true
         for command in commands {
@@ -1836,6 +1836,10 @@ extension CoreFrameHarness: FrameCommitAuthority {
     func conversationSnapshot() -> MingaConversationSnapshot? { core.conversationSnapshot() }
     func editorSnapshot() -> MingaEditorSnapshot? { core.editorSnapshot() }
     func replaceConnection() { core.replaceConnection() }
+    func fork() -> MingaCoreFork? { core.fork() }
+    func install(_ packet: MingaPreparedPacket, step: Int) -> Bool { core.install(packet, step: step) }
+    func receive(_ packet: MingaPreparedPacket, from step: Int) { core.receive(packet, from: step) }
+    func write(_ statuses: [Data]) { core.write(statuses) }
 }
 
 extension CommandDispatcher {

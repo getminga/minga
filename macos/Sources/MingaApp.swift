@@ -1564,6 +1564,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         readHandle: FileHandle,
         writeHandle: FileHandle
     ) -> ProtocolConnection? {
+        // Every packet this connection's reader hands over is prepared, so the dispatcher treats an unprepared one as a wiring fault.
+        dispatcher?.readerPrepares = true
         let connection = ProtocolConnection.replacing(
             protocolConnection,
             connectionID: connectionID,
@@ -1601,6 +1603,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onInitializationFailure: { [weak self] error in
                 self?.presentOutboundTransportInitializationFailure(error)
+            },
+            prepare: { [preparer = dispatcher?.preparer] deliveries in
+                // The reader thread settles each packet ahead of time and prepares it, so the main thread only installs it (#5804).
+                preparer?.prepare(deliveries)
             }
         )
         guard let connection else { return nil }

@@ -144,34 +144,25 @@ extension Wire.AgentTurnPresentation {
     }
 }
 
-/// Publishes one transcript of the core's committed conversation onto an `AgentChatState`. The projection is a pure function of the conversation and the previous projection (`CoreTranscriptProjection.prepare`); this type only holds the last one and hands it to the state.
+/// Publishes one transcript of the core's committed conversation onto an `AgentChatState`. The projection is a pure function of the conversation and the previous projection (`CoreTranscriptProjection.prepare`), prepared with the frame on the reader thread; this type only hands it to the state.
 @MainActor
 package final class CoreTranscriptPublisher {
-    private var projection: CoreTranscriptProjection
     /// Entries built from the core since this publisher was made, for tests and the native render performance replay.
     package private(set) var entriesBuilt = 0
 
-    init(_ selector: MingaTranscriptSelector) {
-        projection = .initial(selector)
-    }
+    init(_ selector: MingaTranscriptSelector) {}
 
-    /// Publishes `conversation`'s transcript on `state` when a frame changed it since the last publication. Returns whether it published.
-    @discardableResult
-    func publish(_ conversation: MingaConversationSnapshot, to state: AgentChatState) -> Bool {
-        guard let next = CoreTranscriptProjection.prepare(conversation, after: projection) else { return false }
-        projection = next
-        entriesBuilt += next.built
+    /// Publishes a transcript a frame changed on `state`.
+    func publish(_ projection: CoreTranscriptProjection, to state: AgentChatState) {
+        entriesBuilt += projection.built
         state.publishTranscript(
-            AgentTranscriptMessages(source: CoreAgentTranscript(next)),
-            epoch: next.epoch, truncated: next.truncated
+            AgentTranscriptMessages(source: CoreAgentTranscript(projection)),
+            epoch: projection.epoch, truncated: projection.truncated
         )
-        return true
     }
 
-    /// Forgets the published conversation: a new connection's first frame starts from a fresh session.
-    func replaceConnection() {
-        projection = .initial(projection.selector)
-    }
+    /// A new connection's first frame starts from a fresh session.
+    func replaceConnection() {}
 }
 
 extension ChatMessageEntry {

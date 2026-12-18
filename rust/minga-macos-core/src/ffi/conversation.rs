@@ -16,7 +16,7 @@ use super::overlays::{NO_BYTES, bytes};
 use super::{MingaBytes, MingaCoreHandle};
 
 /// The agent conversation one published frame left (`MingaCore::conversation_snapshot`). It never changes. Every pointer an accessor returns borrows from it and stays valid until `minga_conversation_snapshot_free`.
-pub struct MingaConversationSnapshot(Conversation);
+pub struct MingaConversationSnapshot(pub(crate) Conversation);
 
 /// The committed chat. `visible` false is a hidden chat, every other field then at its default. `status` is the agent status byte and `prompt_vim_mode` the mode byte, both as sent. `pane_label` is 0 when the chat sent no pane label, 1 unfocused, 2 focused. Its composer hints and thinking options are read by index.
 #[repr(C)]

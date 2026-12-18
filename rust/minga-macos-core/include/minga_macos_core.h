@@ -438,6 +438,69 @@ uint8_t minga_core_settle_step(MingaCoreHandle *handle, MingaSettlement *out);
 void minga_core_replace_connection(MingaCoreHandle *handle);
 
 /**
+ * Settling a packet ahead of time on the reader thread (#5804).
+ *
+ * The reader thread settles each packet on a MingaCoreFork, a copy of the
+ * session's state, into a MingaPreparedPacket. Nothing is committed there. The
+ * main thread installs each step with minga_core_install, which takes the
+ * step's state only while the session's own state is the one the step was
+ * settled on; otherwise it hands the rest of the packet's deliveries to the
+ * session with minga_core_receive_prepared and settles them with
+ * minga_core_settle_step. A fork never changes, and a prepared packet is used
+ * by one thread at a time.
+ */
+typedef struct MingaCoreFork MingaCoreFork;
+typedef struct MingaPreparedPacket MingaPreparedPacket;
+
+/** A copy of the session's current state, freed with minga_core_fork_free. NULL for NULL. */
+MingaCoreFork *minga_core_fork(const MingaCoreHandle *handle);
+
+/** Frees a fork. Safe with NULL. */
+void minga_core_fork_free(MingaCoreFork *fork);
+
+/** The token naming the state a fork holds (0 for NULL). Every settlement, reset and replaced connection gives a state a new token, and none repeats. */
+uint64_t minga_core_fork_token(const MingaCoreFork *fork);
+
+/** The token naming the session's current state (0 for NULL). */
+uint64_t minga_core_token(const MingaCoreHandle *handle);
+
+/** Settles one packet's deliveries on a copy of `fork`. Takes ownership of `deliveries`. Free the result with minga_prepared_packet_free. */
+MingaPreparedPacket *minga_core_fork_prepare(const MingaCoreFork *fork, MingaDeliveries *deliveries);
+
+/** Frees a prepared packet. Safe with NULL. */
+void minga_prepared_packet_free(MingaPreparedPacket *packet);
+
+/** The number of steps (one per delivery) in the packet. */
+size_t minga_prepared_packet_step_count(const MingaPreparedPacket *packet);
+
+/** What step `index` did: 1 commands outside a transaction, 2 a settled frame written into `out`, 255 invalid arguments. */
+uint8_t minga_prepared_packet_step(const MingaPreparedPacket *packet, size_t index, MingaSettlement *out);
+
+/** Pops the next effect step `index` queued; free it with minga_core_free_effect. False when none is left. */
+bool minga_prepared_packet_take_effect(MingaPreparedPacket *packet, size_t index, struct MingaCoreEffect *out_effect);
+
+/** Pops the next {:packet, 4} status step `index` queued; free it with minga_core_free_bytes. False when none is left. */
+bool minga_prepared_packet_take_outbound(MingaPreparedPacket *packet, size_t index, MingaByteBuffer *out_buf);
+
+/** The chrome step `index` left, freed with minga_chrome_snapshot_free. */
+struct MingaChromeSnapshot *minga_prepared_packet_chrome_snapshot(const MingaPreparedPacket *packet, size_t index);
+
+/** The editor step `index` left, freed with minga_editor_snapshot_free. */
+struct MingaEditorSnapshot *minga_prepared_packet_editor_snapshot(const MingaPreparedPacket *packet, size_t index);
+
+/** The agent conversation step `index` left, freed with minga_conversation_snapshot_free. */
+struct MingaConversationSnapshot *minga_prepared_packet_conversation_snapshot(const MingaPreparedPacket *packet, size_t index);
+
+/** The state the packet's last step left, as a new fork for the reader's next packet. */
+MingaCoreFork *minga_prepared_packet_result_fork(const MingaPreparedPacket *packet);
+
+/** Installs step `index` into the session when the session's state is the one the step was settled on and no delivery waits. Returns whether it did; false changes nothing. */
+bool minga_core_install(MingaCoreHandle *handle, const MingaPreparedPacket *packet, size_t index);
+
+/** Hands the session the packet's deliveries from step `from` on, to settle with minga_core_settle_step. A delivery is handed over at most once. */
+void minga_core_receive_prepared(MingaCoreHandle *handle, MingaPreparedPacket *packet, size_t from);
+
+/**
  * Test seam: feeds raw bytes from BEAM stdout (`{:packet, 4}` stream) into the
  * core and settles every frame. The app frames on its
  * reader thread and settles with `minga_core_settle_step`.
