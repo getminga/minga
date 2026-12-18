@@ -586,14 +586,8 @@ struct SwiftRustDifferentialTests {
                     setSurface(&nextMask, .editTimeline, open: visible)
                 case .guiEmptyState(let visible, _, _, _):
                     setSurface(&nextMask, .emptyState, open: visible)
-                case .guiDiagnosticsDrawer(let drawer):
-                    setSurface(&nextMask, .diagnosticsDrawer, open: drawer.offer != 0)
-                case .guiQuickfixDrawer(let drawer):
-                    setSurface(&nextMask, .quickfixDrawer, open: drawer.offer != 0)
                 case .guiInstallOutputDrawer(let drawer):
                     setSurface(&nextMask, .installOutputDrawer, open: drawer.offer != 0)
-                case .guiOutputDrawer(let drawer):
-                    setSurface(&nextMask, .outputDrawer, open: drawer.offer != 0)
                 case .guiAgentChat(let visible, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
                     setSurface(&nextMask, .agentChat, open: visible)
                 case .guiSubagentPeek(let peek):
@@ -790,7 +784,7 @@ struct SwiftRustDifferentialTests {
         let chrome = rust.chromeSummary
         // The snapshot the shell reads and the session's own summary describe the same committed owner.
         #expect(chromeSnapshot.focusOwner == chrome.focusOwner, "\(context): snapshot focus owner")
-        // Swift no longer decodes which-key, the minibuffer, the picker, the act menu, the tasks drawer, the agent queue, agent help, task review, completion, hover, signature help, the float popup, the file tree or the sidebar host, so their bits come from what the snapshot the shell reads holds.
+        // Swift no longer decodes which-key, the minibuffer, the picker, the act menu, the tasks drawer, the agent queue, agent help, task review, completion, hover, signature help, the float popup, the file tree, the sidebar host or the list drawers, so their bits come from what the snapshot the shell reads holds.
         var expectedMask = swift.openSurfacesMask
         for (surface, open) in [
             (MingaSurfaceKind.whichKey, chromeSnapshot.whichKey != nil),
@@ -807,6 +801,9 @@ struct SwiftRustDifferentialTests {
             (.floatPopup, chromeSnapshot.floatPopup != nil),
             (.fileTree, (chromeSnapshot.fileTree?.treeState ?? 0) != 0),
             (.sidebar, chromeSnapshot.sidebars?.sidebars.contains { $0.flags & 0x01 != 0 && $0.semanticKind != "file_tree" } ?? false),
+            (.diagnosticsDrawer, (chromeSnapshot.diagnosticsDrawer?.offer ?? 0) != 0),
+            (.quickfixDrawer, (chromeSnapshot.quickfixDrawer?.offer ?? 0) != 0),
+            (.outputDrawer, chromeSnapshot.outputDrawer != nil),
         ] {
             expectedMask = open ? expectedMask | surface.bitMask : expectedMask & ~surface.bitMask
         }
@@ -3898,5 +3895,303 @@ extension SwiftRustDifferentialTests {
         #expect(cleared.fileTree == nil && cleared.fileTreeSelection == nil && cleared.gitStatus == nil && cleared.sidebars == nil && cleared.observatory == nil)
         rust = MingaCoreSession()
         #expect(first.sidebars?.sidebars.count == 3 && refocused.fileTree?.rows.count == 2)
+    }
+}
+
+// MARK: - Suite 3h: The diagnostics, output and quickfix drawers from the chrome snapshot
+
+extension SwiftRustDifferentialTests {
+    private static let drawerMessages: Set<String> = ["gui_diagnostics_drawer", "gui_output_drawer", "gui_quickfix_drawer"]
+
+    /// The BEAM's golden fixtures for the list drawers, with the values the BEAM gave its encoder.
+    private static func loadDrawerGoldens() throws -> [OverlayGolden] {
+        let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
+        let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        return fixtures.compactMap { fixture in
+            guard let message = fixture["message"] as? String, drawerMessages.contains(message),
+                  let name = fixture["name"] as? String,
+                  let payload = (fixture["payload"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  let expected = fixture["expected"] as? [String: Any] else { return nil }
+            return OverlayGolden(name: name, message: message, payload: payload, expected: expected)
+        }
+    }
+
+    private static func expectHints(_ hints: [MingaTasksDrawerHint], _ expected: Any?, _ label: String) {
+        let want = list(expected)
+        #expect(hints.count == want.count, "\(label) hint count")
+        for (hint, item) in zip(hints, want) {
+            expectText(hint.key, item["Key"], "\(label) hint key")
+            expectText(hint.label, item["Label"], "\(label) hint label")
+        }
+    }
+
+    private static func expectDiagnosticsDrawer(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
+        guard let drawer = snapshot.diagnosticsDrawer else { Issue.record("\(label): drawer missing"); return }
+        #expect([drawer.offer, UInt64(drawer.focused), drawer.selectedID] == [number(expected["Offer"]), number(expected["Focused"]), number(expected["SelectedID"])], "\(label) scalars")
+        expectText(drawer.title, expected["Title"], "\(label) title")
+        expectHints(drawer.hints, expected["Hints"], label)
+        expectEmptyList(drawer.empty, object(expected["Empty"]), "\(label) empty")
+        let rows = list(expected["Rows"])
+        let held = snapshot.diagnosticsDrawerRows
+        #expect(drawer.rowCount == rows.count && held.count == rows.count, "\(label) row count")
+        for (row, want) in zip(held, rows) {
+            #expect([row.id, UInt64(row.severity)] == [number(want["ID"]), number(want["Severity"])], "\(label) row scalars")
+            for (actual, key) in [(row.message, "Message"), (row.location, "Location"), (row.producer, "Producer")] { expectText(actual, want[key], "\(label) row \(key)") }
+        }
+    }
+
+    private static func expectQuickfixDrawer(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
+        guard let drawer = snapshot.quickfixDrawer else { Issue.record("\(label): drawer missing"); return }
+        #expect([drawer.offer, UInt64(drawer.focused), UInt64(drawer.selectedID), UInt64(drawer.currentID)]
+            == [number(expected["Offer"]), number(expected["Focused"]), number(expected["SelectedID"]), number(expected["CurrentID"])], "\(label) scalars")
+        expectText(drawer.title, expected["Title"], "\(label) title")
+        expectHints(drawer.hints, expected["Hints"], label)
+        let rows = list(expected["Rows"])
+        let held = snapshot.quickfixDrawerRows
+        #expect(drawer.rowCount == rows.count && held.count == rows.count, "\(label) row count")
+        for (row, want) in zip(held, rows) {
+            expectText(row.location, want["Location"], "\(label) row location")
+            expectText(row.text, want["Text"], "\(label) row text")
+        }
+    }
+
+    private static func expectOutputDrawer(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
+        guard number(expected["Offer"]) != 0, number(expected["StreamInstance"]) != 0 else {
+            #expect(snapshot.outputDrawer == nil && snapshot.outputDrawerRows.isEmpty, "\(label): hidden"); return
+        }
+        guard let drawer = snapshot.outputDrawer else { Issue.record("\(label): drawer missing"); return }
+        #expect([drawer.offer, UInt64(drawer.streamInstance), drawer.focused ? 1 : 0, UInt64(drawer.levelMask), UInt64(drawer.subsystemMask), UInt64(drawer.selectedID),
+                 drawer.follow ? 1 : 0, UInt64(drawer.heightPercent), UInt64(drawer.firstRetainedID), UInt64(drawer.anchorID), UInt64(drawer.resumeGeneration),
+                 UInt64(drawer.scrollSequence), drawer.filtersChanged ? 1 : 0]
+            == ["Offer", "StreamInstance", "Focused", "LevelMask", "SubsystemMask", "SelectedID", "Follow", "HeightPercent", "FirstRetainedID", "AnchorID",
+                "ResumeGeneration", "ScrollSequence", "FiltersChanged"].map { number(expected[$0]) }, "\(label) scalars")
+        for (actual, key) in [(drawer.title, "Title"), (drawer.query, "Query"), (drawer.levelLabel, "LevelLabel"), (drawer.subsystemLabel, "SubsystemLabel")] { expectText(actual, expected[key], "\(label) \(key)") }
+        let rows = list(expected["Rows"])
+        let held = snapshot.outputDrawerRows
+        #expect(held.count == rows.count, "\(label) row count")
+        for (index, (row, want)) in zip(held, rows).enumerated() {
+            #expect([UInt64(row.id), UInt64(row.level), UInt64(row.subsystem), UInt64(row.tsSecs), row.hasSource ? 1 : 0]
+                == [number(want["ID"]), number(want["Level"]), number(want["Subsystem"]), number(want["TsSecs"]), number(want["HasSource"])], "\(label) row scalars")
+            #expect(held.id(at: index) == row.id, "\(label) row id read alone")
+            expectText(row.text, want["Text"], "\(label) row text")
+        }
+    }
+
+    @Test("Suite 3h: the diagnostics, output and quickfix drawers come from the snapshot byte for byte as the BEAM encoded them")
+    func drawerGoldenParity() throws {
+        let goldens = try Self.loadDrawerGoldens()
+        #expect(Set(goldens.map(\.message)) == Self.drawerMessages, "every list drawer has golden fixtures")
+        for golden in goldens {
+            var rust = MingaCoreSession()
+            let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+            #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
+            let snapshot = rust.chromeSnapshot()
+            switch golden.message {
+            case "gui_diagnostics_drawer": Self.expectDiagnosticsDrawer(snapshot, golden.expected, golden.name)
+            case "gui_quickfix_drawer": Self.expectQuickfixDrawer(snapshot, golden.expected, golden.name)
+            default: Self.expectOutputDrawer(snapshot, golden.expected, golden.name)
+            }
+        }
+    }
+
+    @Test("Suite 3h: Swift steps over every list drawer the BEAM encodes by its framing, landing on the next command")
+    func drawerGoldensStepOverExactly() throws {
+        for golden in try Self.loadDrawerGoldens() {
+            var data = golden.payload
+            data.append(contentsOf: [OP_SET_CURSOR_SHAPE, CURSOR_BEAM])
+            let (command, size) = try decodeCommand(data: data, offset: 0)
+            #expect(command == nil && size == golden.payload.count, "\(golden.name): stepped over by its framing")
+            let (next, nextSize) = try decodeCommand(data: data, offset: size)
+            guard case .setCursorShape(.beam) = next else {
+                Issue.record("\(golden.name): the sentinel after the command did not decode"); continue
+            }
+            #expect(nextSize == 2, "\(golden.name): sentinel size")
+        }
+    }
+
+    private static func appendString32(_ out: inout Data, _ text: String) {
+        appendU32(&out, UInt32(text.utf8.count))
+        out.append(contentsOf: text.utf8)
+    }
+
+    /// A `gui_diagnostics_drawer` for `offer`: a replacement with one row per id when `rows` is given, otherwise a metadata update.
+    private static func diagnosticsCmd(offer: UInt64, selectedID: UInt64 = 0, replace: UInt8? = nil, rows: [(id: UInt64, severity: UInt8)]? = nil) -> Data {
+        var body = Data()
+        appendU64(&body, offer)
+        body.append(0)
+        appendU64(&body, selectedID)
+        appendString16(&body, offer == 0 ? "" : "Diagnostics")
+        body.append(0) // hints
+        appendString8(&body, "")
+        appendString16(&body, "")
+        appendString16(&body, "")
+        body.append(contentsOf: [0, 0]) // empty: selected, actions
+        body.append(replace ?? (rows == nil ? 0 : 1))
+        appendU32(&body, UInt32(rows?.count ?? 0))
+        for row in rows ?? [] {
+            appendU64(&body, row.id)
+            body.append(row.severity)
+            appendString32(&body, "problem \(row.id)")
+            appendString16(&body, "1:1")
+            appendString32(&body, "elixir")
+        }
+        return len32Command(OP_GUI_DIAGNOSTICS_DRAWER, body)
+    }
+
+    /// A `gui_quickfix_drawer` for `offer`: a replacement with `rows` when given, otherwise a metadata update.
+    private static func quickfixCmd(offer: UInt64, selectedID: UInt32 = 0, replace: UInt8? = nil, rows: [String]? = nil) -> Data {
+        var body = Data()
+        appendU64(&body, offer)
+        body.append(0)
+        appendU32(&body, selectedID)
+        appendU32(&body, 0)
+        appendString16(&body, "grep")
+        body.append(0)
+        body.append(replace ?? (rows == nil ? 0 : 1))
+        appendU32(&body, UInt32(rows?.count ?? 0))
+        for text in rows ?? [] {
+            appendString16(&body, "lib/a.ex:1")
+            appendString32(&body, text)
+        }
+        return len32Command(OP_GUI_QUICKFIX_DRAWER, body)
+    }
+
+    /// A `gui_output_drawer` of offer 41 on stream 7 with level mask 14 unless told otherwise; `rows` are ids.
+    private static func outputCmd(
+        offer: UInt64 = 41, stream: UInt32 = 7, levelMask: UInt8 = 14, query: String = "", selectedID: UInt32 = 0, follow: UInt8 = 1,
+        replace: UInt8, firstRetained: UInt32 = 1, rows: [UInt32] = [], level: UInt8 = 2, anchor: UInt32 = 0, changed: UInt8 = 0, trailing: Bool = false
+    ) -> Data {
+        var body = Data()
+        appendU64(&body, offer)
+        appendU32(&body, stream)
+        body.append(1)
+        appendString16(&body, "Messages")
+        body.append(contentsOf: [levelMask, 255])
+        appendString16(&body, query)
+        appendU32(&body, selectedID)
+        body.append(contentsOf: [follow, 30, replace])
+        appendU32(&body, firstRetained)
+        appendU16(&body, UInt16(rows.count))
+        for id in rows {
+            appendU32(&body, id)
+            body.append(contentsOf: [level, 1])
+            appendU32(&body, 3661)
+            body.append(0)
+            appendString32(&body, "message \(id)")
+        }
+        appendU32(&body, anchor)
+        appendU32(&body, 0)
+        appendU32(&body, 0)
+        appendString16(&body, "Info and up")
+        appendString16(&body, "All sources")
+        body.append(changed)
+        if trailing { body.append(0) }
+        return len32Command(OP_GUI_OUTPUT_DRAWER, body)
+    }
+
+    @Test("Suite 3h: drawers keep or merge rows by today's rules, in wire order within a frame; each keeps its identity until sent again; a keyframe clears them; malformed drawers are refused")
+    func drawerIdentityMergesAndRefusals() throws {
+        var rust = MingaCoreSession()
+        func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+        func ids(_ snapshot: MingaChromeSnapshot) -> [UInt32] { snapshot.outputDrawerRows.map(\.id) }
+
+        let empty = rust.chromeSnapshot()
+        #expect(empty.diagnosticsDrawer == nil && empty.quickfixDrawer == nil && empty.outputDrawer == nil && empty.outputDrawerRows.isEmpty)
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([
+            Self.diagnosticsCmd(offer: 5, selectedID: 1, rows: [(1, 1), (4, 2)]),
+            Self.quickfixCmd(offer: 9, selectedID: 1, rows: ["a", "b"]),
+            Self.outputCmd(replace: 1, rows: [1, 3, 5]),
+        ]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let first = rust.chromeSnapshot()
+        #expect(first.diagnosticsDrawerRows.map(\.id) == [1, 4] && first.quickfixDrawerRows.map(\.text) == ["a", "b"] && ids(first) == [1, 3, 5])
+        #expect(rust.chromeSummary.isOpen(.diagnosticsDrawer) && rust.chromeSummary.isOpen(.outputDrawer))
+
+        // A frame that sends none keeps every drawer and its rows.
+        #expect(delta(2, []).framesCommitted == 1)
+        let retained = rust.chromeSnapshot()
+        #expect(retained.hasSameDiagnosticsDrawer(as: first) && retained.hasSameQuickfixDrawer(as: first) && retained.hasSameOutputDrawer(as: first))
+
+        // Metadata updates of the held offers are new commands that keep the very rows; an output delta prunes and appends.
+        #expect(delta(3, [
+            Self.diagnosticsCmd(offer: 5, selectedID: 4), Self.quickfixCmd(offer: 9, selectedID: 2),
+            Self.outputCmd(replace: 0, firstRetained: 3, rows: [5, 6]),
+        ]).framesCommitted == 1)
+        let merged = rust.chromeSnapshot()
+        #expect(!merged.hasSameDiagnosticsDrawer(as: retained) && merged.hasSameDiagnosticsDrawerRows(as: retained))
+        #expect(!merged.hasSameQuickfixDrawer(as: retained) && merged.hasSameQuickfixDrawerRows(as: retained))
+        #expect(merged.diagnosticsDrawer?.selectedID == 4 && merged.quickfixDrawer?.selectedID == 2 && merged.quickfixDrawerRows.count == 2)
+        #expect(!merged.hasSameOutputDrawerRows(as: retained) && ids(merged) == [3, 5, 6])
+        // An output delta with nothing to prune or append keeps the very rows.
+        #expect(delta(4, [Self.outputCmd(selectedID: 6, follow: 0, replace: 0, firstRetained: 3, anchor: 5)]).framesCommitted == 1)
+        let anchored = rust.chromeSnapshot()
+        #expect(!anchored.hasSameOutputDrawer(as: merged) && anchored.hasSameOutputDrawerRows(as: merged))
+        #expect(anchored.outputDrawer?.anchorID == 5 && anchored.outputDrawer?.follow == false)
+
+        // A metadata update of another offer lands on diagnostics and quickfix with no rows; an output delta of another stream or filter hides the drawer.
+        #expect(delta(5, [Self.diagnosticsCmd(offer: 6), Self.quickfixCmd(offer: 10), Self.outputCmd(query: "PARSE", replace: 0, rows: [7])]).framesCommitted == 1)
+        let mismatched = rust.chromeSnapshot()
+        #expect(mismatched.diagnosticsDrawer?.offer == 6 && mismatched.diagnosticsDrawerRows.isEmpty)
+        #expect(mismatched.quickfixDrawer?.offer == 10 && mismatched.quickfixDrawerRows.isEmpty)
+        #expect(mismatched.outputDrawer == nil && mismatched.outputDrawerRows.isEmpty)
+        #expect(!rust.chromeSummary.isOpen(.outputDrawer) && rust.chromeSummary.isOpen(.diagnosticsDrawer))
+
+        // A replacement and the updates after it in one frame apply in wire order.
+        #expect(delta(6, [
+            Self.diagnosticsCmd(offer: 6, rows: [(2, 3)]), Self.diagnosticsCmd(offer: 6, selectedID: 2),
+            Self.quickfixCmd(offer: 9, rows: ["a", "b"]),
+            Self.outputCmd(stream: 8, replace: 1, rows: [10, 11]), Self.outputCmd(stream: 8, replace: 0, firstRetained: 11, rows: [12]),
+        ]).framesCommitted == 1)
+        let sameFrame = rust.chromeSnapshot()
+        #expect(sameFrame.diagnosticsDrawer?.offer == 6 && sameFrame.diagnosticsDrawer?.selectedID == 2 && sameFrame.diagnosticsDrawerRows.map(\.id) == [2])
+        #expect(sameFrame.outputDrawer?.streamInstance == 8 && ids(sameFrame) == [11, 12])
+
+        // Frames the protocol does not allow: rows out of id order, and bytes after the payload. The core refuses each and changes nothing.
+        for (label, bad) in [
+            ("diagnostics ids that do not ascend", Self.diagnosticsCmd(offer: 6, rows: [(3, 1), (3, 1)])),
+            ("output row below the first retained id", Self.outputCmd(replace: 1, firstRetained: 2, rows: [1])),
+            ("output bytes after the payload", Self.outputCmd(replace: 1, trailing: true)),
+        ] {
+            let status = delta(7, [bad])
+            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
+            let after = rust.chromeSnapshot()
+            #expect(after.hasSameDiagnosticsDrawer(as: sameFrame) && after.hasSameQuickfixDrawer(as: sameFrame) && after.hasSameOutputDrawer(as: sameFrame), "\(label): unchanged")
+        }
+
+        // Values only Swift's retired decoders refused are accepted. Rows on a metadata update are ignored, so the drawer keeps its rows.
+        #expect(delta(7, [Self.diagnosticsCmd(offer: 6, replace: 0, rows: [(3, 1)]), Self.quickfixCmd(offer: 9, replace: 0, rows: ["x"])]).framesCommitted == 1)
+        let updated = rust.chromeSnapshot()
+        #expect(updated.hasSameDiagnosticsDrawerRows(as: sameFrame) && updated.diagnosticsDrawerRows.map(\.id) == [2])
+        #expect(updated.hasSameQuickfixDrawerRows(as: sameFrame) && updated.quickfixDrawerRows.map(\.text) == ["a", "b"])
+        // A replace flag above 1 replaces, and a severity outside 1 to 4 is held as sent.
+        #expect(delta(8, [Self.diagnosticsCmd(offer: 6, replace: 2, rows: [(3, 5)])]).framesCommitted == 1)
+        #expect(rust.chromeSnapshot().diagnosticsDrawerRows.map(\.severity) == [5])
+        // An unknown level, a filters-changed flag above 1 and an anchor while following are held as sent; the shell reads a flag above 1 as set.
+        #expect(delta(9, [Self.outputCmd(replace: 1, rows: [1], level: 4, anchor: 1, changed: 2)]).framesCommitted == 1)
+        let odd = rust.chromeSnapshot()
+        #expect(odd.outputDrawerRows.first?.level == 4 && odd.outputDrawer?.anchorID == 1 && odd.outputDrawer?.follow == true)
+        #expect(odd.outputDrawer?.filtersChanged == true)
+        // A hidden output drawer that carries rows hides the drawer.
+        #expect(delta(10, [Self.outputCmd(offer: 0, replace: 1, rows: [1])]).framesCommitted == 1)
+        #expect(rust.chromeSnapshot().outputDrawer == nil)
+
+        // Offer 0 hides diagnostics and quickfix but is held; offer 0 hides the output drawer and holds nothing.
+        #expect(delta(11, [Self.diagnosticsCmd(offer: 0, rows: []), Self.quickfixCmd(offer: 0, rows: []), Self.outputCmd(offer: 0, stream: 0, replace: 1)]).framesCommitted == 1)
+        let hidden = rust.chromeSnapshot()
+        #expect(hidden.diagnosticsDrawer?.offer == 0 && hidden.quickfixDrawer?.offer == 0 && hidden.outputDrawer == nil)
+        #expect(!rust.chromeSummary.isOpen(.diagnosticsDrawer) && !rust.chromeSummary.isOpen(.quickfixDrawer))
+
+        // A keyframe that sends none leaves none; earlier snapshots keep what they held.
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 12))).framesCommitted == 1)
+        let cleared = rust.chromeSnapshot()
+        #expect(cleared.diagnosticsDrawer == nil && cleared.quickfixDrawer == nil && cleared.outputDrawer == nil)
+        rust = MingaCoreSession()
+        #expect(ids(first) == [1, 3, 5] && first.diagnosticsDrawerRows.count == 2 && ids(anchored) == [3, 5, 6])
     }
 }

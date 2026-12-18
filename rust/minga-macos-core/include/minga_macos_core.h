@@ -1342,6 +1342,94 @@ bool minga_chrome_snapshot_observatory(const MingaChromeSnapshot *snapshot, size
 bool minga_chrome_snapshot_observatory_node(const MingaChromeSnapshot *snapshot, size_t index, MingaObservatoryNode *out);
 bool minga_chrome_snapshot_same_observatory(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
+/** The last diagnostics drawer command that landed; offer 0 is the hidden drawer. `focused` is the wire byte. Its empty state is empty when its title is. */
+typedef struct MingaDiagnosticsDrawer {
+    uint64_t offer;
+    uint8_t focused;
+    uint64_t selected_id;
+    MingaBytes title;
+    size_t hint_count;
+    size_t row_count;
+} MingaDiagnosticsDrawer;
+
+/** One diagnostic, in document order. `severity` is 1 error to 4 hint. */
+typedef struct MingaDiagnosticsDrawerRow {
+    uint64_t id;
+    uint8_t severity;
+    MingaBytes message;
+    MingaBytes location;
+    MingaBytes producer;
+} MingaDiagnosticsDrawerRow;
+
+/** The last quickfix drawer command that landed; offer 0 is the hidden drawer. `focused` is the wire byte. A row's id is its index plus one. */
+typedef struct MingaQuickfixDrawer {
+    uint64_t offer;
+    uint8_t focused;
+    uint32_t selected_id;
+    uint32_t current_id;
+    MingaBytes title;
+    size_t hint_count;
+    size_t row_count;
+} MingaQuickfixDrawer;
+
+typedef struct MingaQuickfixDrawerRow {
+    MingaBytes location;
+    MingaBytes text;
+} MingaQuickfixDrawerRow;
+
+/** The visible output drawer's presentation. `focused`, `follow` and `filters_changed` are the wire bytes; its rows are in ascending id order. */
+typedef struct MingaOutputDrawer {
+    uint64_t offer;
+    uint32_t stream_instance;
+    uint8_t focused;
+    MingaBytes title;
+    uint8_t level_mask;
+    uint8_t subsystem_mask;
+    MingaBytes query;
+    uint32_t selected_id;
+    uint8_t follow;
+    uint8_t height_percent;
+    uint32_t first_retained_id;
+    size_t row_count;
+    uint32_t anchor_id;
+    uint32_t resume_generation;
+    uint32_t scroll_sequence;
+    MingaBytes level_label;
+    MingaBytes subsystem_label;
+    uint8_t filters_changed;
+} MingaOutputDrawer;
+
+/** One output message. `level` is 0 debug to 3 error; `subsystem` and `has_source` are the wire bytes. */
+typedef struct MingaOutputDrawerRow {
+    uint32_t id;
+    uint8_t level;
+    uint8_t subsystem;
+    uint32_t ts_secs;
+    uint8_t has_source;
+    MingaBytes text;
+} MingaOutputDrawerRow;
+
+bool minga_chrome_snapshot_diagnostics_drawer(const MingaChromeSnapshot *snapshot, MingaDiagnosticsDrawer *out);
+bool minga_chrome_snapshot_diagnostics_drawer_hint(const MingaChromeSnapshot *snapshot, size_t index, MingaTasksDrawerHint *out);
+bool minga_chrome_snapshot_diagnostics_drawer_row(const MingaChromeSnapshot *snapshot, size_t index, MingaDiagnosticsDrawerRow *out);
+bool minga_chrome_snapshot_diagnostics_drawer_empty(const MingaChromeSnapshot *snapshot, MingaEmptyList *out);
+bool minga_chrome_snapshot_diagnostics_drawer_empty_action(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyListAction *out);
+bool minga_chrome_snapshot_same_diagnostics_drawer(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Whether both hold the very diagnostics rows one replacement sent; a metadata update since keeps them. */
+bool minga_chrome_snapshot_same_diagnostics_drawer_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_quickfix_drawer(const MingaChromeSnapshot *snapshot, MingaQuickfixDrawer *out);
+bool minga_chrome_snapshot_quickfix_drawer_hint(const MingaChromeSnapshot *snapshot, size_t index, MingaTasksDrawerHint *out);
+bool minga_chrome_snapshot_quickfix_drawer_row(const MingaChromeSnapshot *snapshot, size_t index, MingaQuickfixDrawerRow *out);
+bool minga_chrome_snapshot_same_quickfix_drawer(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Whether both hold the very quickfix rows one replacement sent; a metadata update since keeps them. */
+bool minga_chrome_snapshot_same_quickfix_drawer_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Writes the visible output drawer; false while it is hidden. */
+bool minga_chrome_snapshot_output_drawer(const MingaChromeSnapshot *snapshot, MingaOutputDrawer *out);
+bool minga_chrome_snapshot_output_drawer_row(const MingaChromeSnapshot *snapshot, size_t index, MingaOutputDrawerRow *out);
+bool minga_chrome_snapshot_same_output_drawer(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Whether both hold the very output rows: no command between them replaced, pruned or appended a row. */
+bool minga_chrome_snapshot_same_output_drawer_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
 /** Pops the next queued effect into `out_effect`. Returns false when the effect queue is empty. */
 bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect);
 

@@ -317,11 +317,11 @@ extension PreviewRegistry {
         state.update(.init(
             offer: 1, streamInstance: 1, focused: true, title: title, levelMask: warnings ? 12 : 14,
             subsystemMask: 255, query: empty ? "ownership" : "", selectedID: rows.last?.id ?? 0,
-            follow: !narrow, heightPercent: 50, replaceRows: true, firstRetainedID: 1, rows: rows,
+            follow: !narrow, heightPercent: 50,
             anchorID: narrow ? rows.first?.id ?? 0 : 0, resumeGeneration: 0, scrollSequence: 0,
             levelLabel: warnings ? "Warnings and errors" : "Info and up", subsystemLabel: "All sources",
             filtersChanged: empty
-        ))
+        ), rows: OutputDrawerState.Rows(rows))
         return OutputDrawerView(state: state, sendAction: { _ in }, availableHeight: height * 2)
             .frame(width: narrow ? 180 : 800, height: height)
             .background(theme.editorBg)

@@ -10,7 +10,8 @@ extension ContentViewTests {
     @Test("Split labels focus their committed pane without dismissing Diagnostics or becoming text rows")
     func splitFileLabelFocusAndCollapse() throws {
         let spy = SpyEncoder()
-        let fixture = try makeNativeSaturationFixture(encoder: spy)
+        let harness = CoreFrameHarness()
+        let fixture = try makeNativeSaturationFixture(encoder: spy, harness: harness)
         let dispatcher = fixture.dispatcher
         let view = fixture.view
         defer {
@@ -51,14 +52,11 @@ extension ContentViewTests {
             try #require(dispatcher.visibleEditorSnapshot?.frameSeq == frame)
         }
         func keyframe(_ frame: UInt32, panes: [GUIWindowContent], diagnostics: Wire.DiagnosticsDrawer = .hidden) {
-            dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: 0, generation: 1))
-            dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-            for pane in panes {
-                dispatcher.dispatch(.guiWindowContent(data: pane))
-                dispatcher.dispatch(.guiTextPresentation(windowID: pane.windowId, presentationID: UInt64(frame)))
+            let content = panes.flatMap { pane -> [RenderCommand] in
+                [.guiWindowContent(data: pane), .guiTextPresentation(windowID: pane.windowId, presentationID: UInt64(frame))]
             }
-            dispatcher.dispatch(.guiDiagnosticsDrawer(diagnostics))
-            dispatcher.dispatch(.commitFrame(frameSeq: frame, seq: 0))
+            harness.send(CoreFrameHarness.keyframe(frameSeq: frame, content), to: dispatcher,
+                         coreOnly: CoreFrameHarness.diagnosticsDrawer(diagnostics))
         }
         func click(_ point: NSPoint) throws {
             for kind: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
@@ -77,7 +75,7 @@ extension ContentViewTests {
         let web = identity("web", focused: false)
         let diagnostics = Wire.DiagnosticsDrawer(
             offer: 71, focused: true, selectedID: 1, title: "Diagnostics",
-            hints: [], empty: nil, replaceRows: true,
+            hints: [], empty: nil,
             rows: [.init(id: 1, severity: 1, message: "Unused variable", location: "1:1", producer: "test")]
         )
         keyframe(1, panes: [try pane(1, col: 0, file: api), try pane(2, col: 25, file: web)], diagnostics: diagnostics)
@@ -100,23 +98,27 @@ extension ContentViewTests {
 
         // Focus-only A2 updates change the title and header state without replacing either document.
         let focusedWeb = identity("web", focused: true)
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        var focusDelta: [RenderCommand] = []
         for (id, file) in [(UInt16(1), identity("api", focused: false)), (UInt16(2), focusedWeb)] {
-            dispatcher.dispatch(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+            focusDelta.append(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
                 windowId: id, contentEpoch: 1, cursorVisible: false, cursorRow: 0, cursorCol: 0,
                 cursorShape: .block, scrollLeft: 0, baseRowCount: 1, resultRowCount: 1, rowSplices: [],
                 selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [],
                 paneGeometry: nil, cursorline: nil, accessibilityGeneration: UInt64(id) + 100,
                 fileIdentityUpdate: .set(file)
             )))
-            dispatcher.dispatch(.guiTextPresentation(windowID: id, presentationID: 1))
+            focusDelta.append(.guiTextPresentation(windowID: id, presentationID: 1))
         }
-        dispatcher.dispatch(.guiDiagnosticsDrawer(Wire.DiagnosticsDrawer(
-            offer: diagnostics.offer, focused: false, selectedID: diagnostics.selectedID,
-            title: diagnostics.title, hints: [], empty: nil, replaceRows: false, rows: []
-        )))
+        // The frame spans two packets, so the focus-only rows delta is staged but not committed after the first.
+        harness.send([.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1)] + focusDelta, to: dispatcher)
         #expect(dispatcher.guiState.focusedFileIdentity == api)
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        harness.send([.commitFrame(frameSeq: 2, seq: 0)], to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(
+            Wire.DiagnosticsDrawer(
+                offer: diagnostics.offer, focused: false, selectedID: diagnostics.selectedID,
+                title: diagnostics.title, hints: [], empty: nil, rows: []
+            ),
+            replaceRows: false
+        ))
         #expect(dispatcher.guiState.focusedFileIdentity == focusedWeb)
         try displayFrame(2)
         #expect(dispatcher.guiState.splitPaneHeaderState.headers.first(where: { $0.id == 2 })?.fileIdentity.isFocused == true)

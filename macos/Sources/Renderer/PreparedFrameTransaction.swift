@@ -36,13 +36,13 @@ package extension GUIFrameImpact {
         case .guiNotifications, .guiExtensionRuntime, .protocolError:
             return .windowOverlay
 
-        case .guiEditTimeline, .guiDiagnosticsDrawer, .guiQuickfixDrawer, .guiInstallOutputDrawer:
+        case .guiEditTimeline, .guiInstallOutputDrawer:
             return .shell
 
         case .guiAgentChat, .guiEmptyState:
             return [.shell, .editor]
 
-        case .guiOutputDrawer, .guiExtensionPanel:
+        case .guiExtensionPanel:
             return [.shell, .windowOverlay]
 
         case .beginFrame, .commitFrame, .presentationOperation, .setTitle, .setWindowBg,
@@ -614,8 +614,8 @@ struct PreparedFrameTransactionBuilder {
             workingInstallOutput = next
             stageAppending(command, weight: resourceWeight, domain: .chrome)
 
-        case .guiOutputDrawer, .guiExtensionRuntime, .guiDiagnosticsDrawer, .guiQuickfixDrawer:
-            // Appends, upserts and same-offer retains depend on earlier payloads in the frame.
+        case .guiExtensionRuntime:
+            // Each runtime message is delivered in wire order, so none replaces an earlier one.
             stageAppending(command, weight: resourceWeight, domain: .chrome)
 
         case .guiNotifications, .guiEditTimeline, .guiExtensionPanel:
@@ -1109,7 +1109,6 @@ private extension RenderCommand {
         case .guiGutterSeparator: 24
         case .guiCursorline: 25
         case .guiGutter: 26
-        case .guiOutputDrawer: 27
         case .guiWindowContent: 28
         case .guiWindowOverlayDelta: 29
         case .guiWindowViewportDelta: 30
@@ -1137,8 +1136,6 @@ private extension RenderCommand {
         case .guiSubagentPeek: 70
         case .guiSubagentPeekTranscript: 71
         case .guiFileLocationAction: 73
-        case .guiDiagnosticsDrawer: 74
-        case .guiQuickfixDrawer: 75
         case .guiInstallOutputDrawer: 80
         case .guiDropResult: 78
         case .resetProbe: 79

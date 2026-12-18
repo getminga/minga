@@ -1,7 +1,7 @@
 import MingaProtocol
 import Observation
 
-/// The BEAM's committed quickfix list. Rows survive metadata-only frames for the same offer.
+/// The BEAM's committed quickfix list, with the rows the shared Rust core keeps for it across metadata-only frames.
 @Observable
 public final class QuickfixDrawerState {
     public private(set) var drawer: Wire.QuickfixDrawer = .hidden
@@ -9,13 +9,8 @@ public final class QuickfixDrawerState {
 
     public init() {}
 
-    /// Installs a new list or carries its resident rows into the next presentation update.
-    public func update(_ update: Wire.QuickfixDrawer) {
-        var next = update
-        if !next.replaceRows {
-            guard next.offer == drawer.offer else { return }
-            next.rows = drawer.rows
-        }
+    /// Shows the committed drawer, leaving observers alone when nothing they draw changed.
+    public func update(_ next: Wire.QuickfixDrawer) {
         guard next != drawer else { return }
         drawer = next
     }

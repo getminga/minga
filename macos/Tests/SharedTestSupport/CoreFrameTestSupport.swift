@@ -5,7 +5,7 @@ import MingaRustCore
 import MingaUI
 
 /// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. Only the commands the core reads for identity, theme and shell effects are encoded; Swift-only content (menus, windows) reaches Swift alone, which the core accepts because it does not judge that content.
-/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host and the Observatory) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
+/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory and the diagnostics, quickfix and output drawers) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
 @MainActor
 final class CoreFrameHarness {
     let core: EditorCoreSession
@@ -1141,6 +1141,123 @@ final class CoreFrameHarness {
         appendU32(UInt32(body.count), to: &data)
         data.append(body)
         return data
+    }
+
+    /// `gui_diagnostics_drawer` as the BEAM encodes it: a replacement with `drawer`'s rows, or with `replaceRows` false a metadata update that sends none.
+    static func diagnosticsDrawer(_ drawer: Wire.DiagnosticsDrawer, replaceRows: Bool = true) -> Data {
+        var body = Data()
+        appendU64(drawer.offer, to: &body)
+        body.append(drawer.focused ? 1 : 0)
+        appendU64(drawer.selectedID, to: &body)
+        appendString16(drawer.title, to: &body)
+        appendDrawerHints(drawer.hints, to: &body)
+        appendEmptyList(drawer.empty, to: &body)
+        body.append(replaceRows ? 1 : 0)
+        let rows = replaceRows ? drawer.rows : []
+        appendU32(UInt32(rows.count), to: &body)
+        for row in rows {
+            appendU64(row.id, to: &body)
+            body.append(row.severity)
+            appendString32(row.message, to: &body)
+            appendString16(row.location, to: &body)
+            appendString32(row.producer, to: &body)
+        }
+        return length32(OP_GUI_DIAGNOSTICS_DRAWER, body)
+    }
+
+    /// `gui_quickfix_drawer` as the BEAM encodes it: a replacement with `drawer`'s rows, whose ids are their index plus one, or with `replaceRows` false a metadata update that sends none.
+    static func quickfixDrawer(_ drawer: Wire.QuickfixDrawer, replaceRows: Bool = true) -> Data {
+        var body = Data()
+        appendU64(drawer.offer, to: &body)
+        body.append(drawer.focused ? 1 : 0)
+        appendU32(drawer.selectedID, to: &body)
+        appendU32(drawer.currentID, to: &body)
+        appendString16(drawer.title, to: &body)
+        appendDrawerHints(drawer.hints, to: &body)
+        body.append(replaceRows ? 1 : 0)
+        let rows = replaceRows ? drawer.rows : []
+        appendU32(UInt32(rows.count), to: &body)
+        for row in rows {
+            appendString16(row.location, to: &body)
+            appendString32(row.text, to: &body)
+        }
+        return length32(OP_GUI_QUICKFIX_DRAWER, body)
+    }
+
+    /// One `gui_output_drawer` command as the BEAM sends it: a replacement of the rows, or a delta that prunes below `firstRetainedID` and appends.
+    struct OutputDrawer {
+        var offer: UInt64 = 41
+        var streamInstance: UInt32 = 7
+        var focused = true
+        var title = "Messages"
+        var levelMask: UInt8 = 14
+        var subsystemMask: UInt8 = 255
+        var query = ""
+        var selectedID: UInt32 = 0
+        var follow = true
+        var heightPercent: UInt8 = 30
+        var replaceRows = true
+        var firstRetainedID: UInt32 = 1
+        var rows: [Wire.OutputDrawerRow] = []
+        var anchorID: UInt32 = 0
+        var resumeGeneration: UInt32 = 0
+        var scrollSequence: UInt32 = 0
+        var levelLabel = "Info and up"
+        var subsystemLabel = "All sources"
+        var filtersChanged = false
+
+        /// The presentation the drawer shows for this command.
+        var presentation: OutputDrawerState.Presentation {
+            .init(
+                offer: offer, streamInstance: streamInstance, focused: focused, title: title, levelMask: levelMask,
+                subsystemMask: subsystemMask, query: query, selectedID: selectedID, follow: follow, heightPercent: heightPercent,
+                anchorID: anchorID, resumeGeneration: resumeGeneration, scrollSequence: scrollSequence,
+                levelLabel: levelLabel, subsystemLabel: subsystemLabel, filtersChanged: filtersChanged
+            )
+        }
+    }
+
+    /// `gui_output_drawer` as the BEAM encodes it.
+    static func outputDrawer(_ drawer: OutputDrawer) -> Data {
+        var body = Data()
+        appendU64(drawer.offer, to: &body)
+        appendU32(drawer.streamInstance, to: &body)
+        body.append(drawer.focused ? 1 : 0)
+        appendString16(drawer.title, to: &body)
+        body.append(contentsOf: [drawer.levelMask, drawer.subsystemMask])
+        appendString16(drawer.query, to: &body)
+        appendU32(drawer.selectedID, to: &body)
+        body.append(contentsOf: [drawer.follow ? 1 : 0, drawer.heightPercent, drawer.replaceRows ? 1 : 0])
+        appendU32(drawer.firstRetainedID, to: &body)
+        appendU16(UInt16(drawer.rows.count), to: &body)
+        for row in drawer.rows {
+            appendU32(row.id, to: &body)
+            body.append(contentsOf: [row.level.rawValue, row.subsystem.rawValue])
+            appendU32(row.tsSecs, to: &body)
+            body.append(row.hasSource ? 1 : 0)
+            appendString32(row.text, to: &body)
+        }
+        appendU32(drawer.anchorID, to: &body)
+        appendU32(drawer.resumeGeneration, to: &body)
+        appendU32(drawer.scrollSequence, to: &body)
+        appendString16(drawer.levelLabel, to: &body)
+        appendString16(drawer.subsystemLabel, to: &body)
+        body.append(drawer.filtersChanged ? 1 : 0)
+        return length32(OP_GUI_OUTPUT_DRAWER, body)
+    }
+
+    private static func appendDrawerHints(_ hints: [Wire.TasksDrawer.Hint], to data: inout Data) {
+        data.append(UInt8(hints.count))
+        for hint in hints {
+            appendString8(hint.key, to: &data)
+            appendString16(hint.label, to: &data)
+        }
+    }
+
+    private static func appendString32(_ text: String, to data: inout Data) {
+        let bytes = Data(text.utf8)
+        appendU32(UInt32(bytes.count), to: &data)
+        data.append(bytes)
     }
 
     /// The chrome a fresh core commits for one keyframe holding `coreOnly`, for renderer tests that draw a hand-built snapshot.
