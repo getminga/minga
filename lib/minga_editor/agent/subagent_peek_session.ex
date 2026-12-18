@@ -100,9 +100,10 @@ defmodule MingaEditor.Agent.SubagentPeekSession do
 
   def close(%State{} = state), do: state
 
-  @doc "Rereads the visible child when its transcript changed."
+  @doc "Rereads the visible child when its transcript changes or its request ends."
   @spec observe(State.t(), pid(), term()) :: State.t()
   def observe(%State{} = state, pid, :messages_changed), do: refresh(state, pid)
+  def observe(%State{} = state, pid, {:stop_target_changed, nil}), do: refresh(state, pid)
   def observe(%State{} = state, _pid, _event), do: state
 
   @doc "Retires the visible child when its session stops, without installing any later reads from it."
@@ -357,26 +358,37 @@ defmodule MingaEditor.Agent.SubagentPeekSession do
 
   @spec apply_read(TranscriptProjection.t(), Session.editor_arrival_transcript(), map()) ::
           TranscriptProjection.t()
-  defp apply_read(projection, {:unchanged, cursor}, _syntax),
-    do: TranscriptProjection.advance_source_cursor(projection, cursor)
+  defp apply_read(projection, {live_from, {:unchanged, cursor}}, syntax) do
+    {next, :follow} =
+      TranscriptProjection.set_live_from(
+        projection,
+        :follow,
+        live_from,
+        {nil, syntax, &MingaEditor.AgentLifecycle.style_message/3}
+      )
 
-  defp apply_read(projection, {:replace, _outcome, snapshot, _files}, syntax) do
+    TranscriptProjection.advance_source_cursor(next, cursor)
+  end
+
+  defp apply_read(projection, {live_from, {:replace, _outcome, snapshot, _files}}, syntax) do
     TranscriptProjection.replace(
       projection,
       snapshot.entries,
       snapshot.pinned_ids,
       snapshot.cursor,
-      {nil, syntax, &MingaEditor.AgentLifecycle.style_message/3}
+      {nil, syntax, &MingaEditor.AgentLifecycle.style_message/3},
+      live_from
     )
   end
 
-  defp apply_read(projection, {:changes, changes}, syntax) do
+  defp apply_read(projection, {live_from, {:changes, changes}}, syntax) do
     {next, _reading} =
       TranscriptProjection.apply_changes(
         projection,
         changes,
         :follow,
-        {nil, syntax, &MingaEditor.AgentLifecycle.style_message/3}
+        {nil, syntax, &MingaEditor.AgentLifecycle.style_message/3},
+        live_from
       )
 
     next

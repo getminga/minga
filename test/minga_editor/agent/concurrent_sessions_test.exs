@@ -917,14 +917,14 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       assert TranscriptProjection.visible_pair(projection, 7) == {7, stale_message}
     end
 
-    test "an empty supplied remote transcript clears the prior display" do
-      stale = TranscriptFixture.projection([{:assistant, "stale answer"}], display_start_index: 3)
+    test "an empty remote attachment clears the prior display" do
+      stale = TranscriptFixture.projection([{:assistant, "stale answer"}])
       state = base_state([named_fixture(1, "Agent", nil)], 1) |> install_fixture(stale)
-      cleared = AgentLifecycle.cache_messages(state, [])
+      cleared = AgentLifecycle.restore_remote_transcript(state, TranscriptFixture.capture([]))
       projection = cleared.workspace.agent_ui.panel.transcript
 
-      assert TranscriptProjection.presentation(projection) == []
-      assert projection.display_start == 0
+      assert [{_, {:system, "Checking agent credentials and model availability...", :info}, _}] =
+               TranscriptProjection.presentation(projection)
     end
 
     test "an empty live remote attachment publishes setup guidance as credential readiness changes" do
@@ -938,7 +938,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
         |> MingaEditor.Shell.Traditional.Workflow.install_agent_panel(
           Panel.set_credential_readiness(panel, :checking)
         )
-        |> AgentLifecycle.cache_messages([])
+        |> AgentLifecycle.restore_remote_transcript(TranscriptFixture.capture([]))
 
       assert %{lifecycle: :conversation, resident_messages: checking} =
                Minga.Test.AgentWorkflowDriver.chat_model(state)

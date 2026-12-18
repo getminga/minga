@@ -80,9 +80,12 @@ defmodule MingaAgent.SessionTranscriptCursorTest do
     assert_receive {:agent_event, ^session,
                     {:editor_arrival_ready, ^arrival,
                      {%{active_tools: [{"arriving", "probe"}]},
-                      {:changes, %Changes{entries: entries}}}}}
+                      {live_from, {:changes, %Changes{entries: entries}}}}}}
 
-    assert Enum.any?(entries, &match?(%Entry{message: {:tool_call, %{id: "arriving"}}}, &1))
+    assert Enum.any?(
+             entries,
+             &match?(%Entry{ordinal: ^live_from, message: {:tool_call, %{id: "arriving"}}}, &1)
+           )
   end
 
   @tag :tmp_dir

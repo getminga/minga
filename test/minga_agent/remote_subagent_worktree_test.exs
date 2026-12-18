@@ -68,7 +68,7 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     assert String.starts_with?(info.worktree_path, worktree_base)
     assert File.regular?(Path.join(info.worktree_path, "README.md"))
 
-    assert {:ok, {:replace, :changed, _snapshot, _counts}} =
+    assert {:ok, {_live_from, {:replace, :changed, _snapshot, _counts}}} =
              RemoteAPI.editor_transcript(info.session_id, info.token, info.pid, :snapshot)
 
     assert {:error, :unauthorized} =

@@ -674,11 +674,19 @@ defmodule MingaAgent.Session do
 
   @typedoc "One local arrival's ordered snapshot and transcript projection."
   @type editor_arrival :: {editor_snapshot(), editor_arrival_transcript()}
-  @type editor_arrival_transcript ::
-          {:unchanged, Transcript.Cursor.t()}
-          | {:changes, Transcript.Changes.t()}
-          | {:replace, :changed | :reset, Transcript.Snapshot.t(),
-             %{String.t() => pos_integer()} | nil}
+  @typedoc "The first live source ordinal, if any, with the transcript read at the same instant."
+  @type editor_arrival_transcript :: {non_neg_integer() | nil, editor_transcript_update()}
+
+  @typedoc "An unconditional transcript snapshot with its live boundary and file counts."
+  @type editor_transcript_snapshot ::
+          {non_neg_integer() | nil,
+           {:replace, :changed, Transcript.Snapshot.t(), %{String.t() => pos_integer()} | nil}}
+
+  @typep editor_transcript_update ::
+           {:unchanged, Transcript.Cursor.t()}
+           | {:changes, Transcript.Changes.t()}
+           | {:replace, :changed | :reset, Transcript.Snapshot.t(),
+              %{String.t() => pos_integer()} | nil}
 
   @doc "Returns a snapshot of session state for the editor to rebuild AgentState."
   @spec editor_snapshot(GenServer.server()) :: editor_snapshot()
@@ -695,7 +703,7 @@ defmodule MingaAgent.Session do
   @doc """
   Starts a read of the transcript changes since `cursor` without blocking the caller.
 
-  The reply has the arrival transcript's shape: a replacement carries the changed-file counts, and an invalid cursor answers with a reset snapshot, so one read is always enough.
+  The reply carries the live request's start with the entries at that cursor. A replacement carries the changed-file counts, and an invalid cursor answers with a reset snapshot, so one read is always enough.
   """
   @spec request_editor_transcript(pid(), :snapshot | Transcript.Cursor.t()) ::
           :gen_server.request_id()
@@ -703,7 +711,8 @@ defmodule MingaAgent.Session do
     do: :gen_server.send_request(session, {:editor_transcript, cursor})
 
   @doc "Synchronously reads the transcript changes since `cursor`."
-  @spec editor_transcript(pid(), :snapshot | Transcript.Cursor.t()) :: term()
+  @spec editor_transcript(pid(), :snapshot) :: editor_transcript_snapshot()
+  @spec editor_transcript(pid(), Transcript.Cursor.t()) :: editor_arrival_transcript()
   def editor_transcript(session, cursor) when is_pid(session) do
     GenServer.call(session, {:editor_transcript, cursor})
   end
@@ -2978,7 +2987,7 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:editor_transcript, cursor}, _from, state) do
-    {:reply, editor_arrival_transcript(state.transcript, state.file_changes, cursor), state}
+    {:reply, editor_arrival_transcript(state, cursor), state}
   end
 
   defp session_call({:editor_arrival, cursor, subscriber, arrival}, _from, state)
@@ -2989,7 +2998,7 @@ defmodule MingaAgent.Session do
 
       _role ->
         snapshot = editor_snapshot_from_state(state)
-        transcript = editor_arrival_transcript(state.transcript, state.file_changes, cursor)
+        transcript = editor_arrival_transcript(state, cursor)
 
         send(
           subscriber,
@@ -6826,7 +6835,17 @@ defmodule MingaAgent.Session do
       "Your previous response was interrupted mid-stream. Please continue from where you left off. Do not repeat what you already said."
 
     if function_exported?(state.provider.module, :continue, 2) do
-      continue_provider_request(%{state | overflow_recovery: nil}, proposed_execution, content)
+      case continue_provider_request(
+             %{state | overflow_recovery: nil},
+             proposed_execution,
+             content
+           ) do
+        {:reply, :ok, continued} ->
+          {:reply, :ok, %{continued | transcript: Transcript.begin_request(continued.transcript)}}
+
+        error ->
+          error
+      end
     else
       {:reply, {:error, "Provider does not support continue"}, state}
     end
@@ -11302,12 +11321,28 @@ defmodule MingaAgent.Session do
     }
   end
 
-  @spec editor_arrival_transcript(
+  @spec editor_arrival_transcript(state(), :snapshot | Transcript.Cursor.t()) ::
+          editor_arrival_transcript()
+  defp editor_arrival_transcript(state, cursor) do
+    live_from = if transcript_turn_live?(state), do: Transcript.request_start(state.transcript)
+    {live_from, editor_transcript_update(state.transcript, state.file_changes, cursor)}
+  end
+
+  # Compaction between tool rounds and overflow recovery both resume the same visible turn.
+  @spec transcript_turn_live?(state()) :: boolean()
+  defp transcript_turn_live?(%{compaction: %{then: {:resume, _request}}}), do: true
+  defp transcript_turn_live?(%{compaction: %{then: :retry}}), do: true
+
+  defp transcript_turn_live?(state),
+    do: state.continuation.active_request != nil and TurnExecution.active?(state.turn_execution)
+
+  @spec editor_transcript_update(
           Transcript.t(),
           [FileChange.t()],
           :snapshot | Transcript.Cursor.t()
-        ) :: editor_arrival_transcript()
-  defp editor_arrival_transcript(transcript, files, cursor) do
+        ) ::
+          editor_transcript_update()
+  defp editor_transcript_update(transcript, files, cursor) do
     case Transcript.since(transcript, cursor) do
       {:unchanged, cursor} ->
         {:unchanged, cursor}
@@ -13329,6 +13364,7 @@ defmodule MingaAgent.Session do
       draft_revision,
       request_id
     )
+    |> start_transcript_turn()
   end
 
   @spec admit_provider_request(
@@ -13374,12 +13410,22 @@ defmodule MingaAgent.Session do
          ) do
       {:ok, request, continuation} ->
         candidate = %{candidate | overflow_recovery: nil, request_authored_text: nil}
-        commit_admitted_request(previous, candidate, request, continuation, :preserve)
+
+        previous
+        |> commit_admitted_request(candidate, request, continuation, :preserve)
+        |> start_transcript_turn()
 
       {:error, reason} ->
         {:error, reason, previous}
     end
   end
+
+  @spec start_transcript_turn({:ok, Request.t(), state()} | {:error, term(), state()}) ::
+          {:ok, Request.t(), state()} | {:error, term(), state()}
+  defp start_transcript_turn({:ok, request, state}),
+    do: {:ok, request, %{state | transcript: Transcript.begin_request(state.transcript)}}
+
+  defp start_transcript_turn(error), do: error
 
   @spec put_request_authored_text(state(), String.t(), String.t() | nil) :: state()
   defp put_request_authored_text(state, _request_id, nil),

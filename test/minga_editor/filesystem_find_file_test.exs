@@ -1082,7 +1082,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       event = %{EventRecord.new(record, :message_changed, %{}) | id: 42}
 
       receipt = %{
-        messages: Session.messages(session),
+        transcript: Session.editor_transcript(session, :snapshot),
         snapshot: Session.editor_snapshot(session),
         events: [event],
         latest_event_id: 42

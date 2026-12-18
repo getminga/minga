@@ -22,8 +22,7 @@ defmodule MingaEditor.AgentLifecycle do
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.Session, as: AgentSession
   alias MingaAgent.Session.ConnectionSnapshot
-  alias MingaAgent.Session.Transcript.{Changes, Cursor, Entry, Snapshot}
-  alias MingaAgent.TranscriptEntry
+  alias MingaAgent.Session.Transcript.{Changes, Cursor, Snapshot}
   alias MingaEditor.Agent.UIState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Agent, as: AgentState
@@ -161,17 +160,23 @@ defmodule MingaEditor.AgentLifecycle do
        when is_pid(session) and node(session) == node(),
        do: MingaEditor.Agent.TranscriptSync.request(state, session)
 
-  defp sync_session_transcript(state, session, trigger) when is_pid(session) do
-    case {safe_session_messages(session), trigger} do
-      {{:ok, messages}, :messages_changed} ->
-        refresh_remote_messages(state, messages, session)
+  defp sync_session_transcript(state, session, _trigger) when is_pid(session) do
+    # minga:allow-blocking — Editor, remote sessions only; one atomic snapshot including the live request boundary
+    {live_from, {:replace, _outcome, snapshot, _files}} =
+      AgentSession.editor_transcript(session, :snapshot)
 
-      {{:ok, messages}, :refresh} ->
-        refresh_remote_messages(state, messages, session)
+    projection =
+      TranscriptProjection.refresh_remote(
+        state.workspace.agent_ui.panel.transcript,
+        snapshot.entries,
+        snapshot.pinned_ids,
+        presentation_context(state),
+        live_from
+      )
 
-      {:dead_session, _trigger} ->
-        state
-    end
+    install_projection(state, projection, :keep)
+  catch
+    :exit, _ -> state
   end
 
   @doc "Installs an ordered Session arrival without querying that Session again."
@@ -191,18 +196,22 @@ defmodule MingaEditor.AgentLifecycle do
           state()
   defp apply_arrival_transcript(state, transcript, session_calls \\ 2)
 
-  defp apply_arrival_transcript(state, {:unchanged, cursor}, session_calls) do
-    reuse_transcript(state, cursor, session_calls)
+  defp apply_arrival_transcript(state, {live_from, {:unchanged, cursor}}, session_calls) do
+    reuse_transcript(state, cursor, live_from, session_calls)
   end
 
-  defp apply_arrival_transcript(state, {:changes, changes}, session_calls) do
-    install_transcript_changes(state, changes, session_calls)
+  defp apply_arrival_transcript(state, {live_from, {:changes, changes}}, session_calls) do
+    install_transcript_changes(state, changes, live_from, session_calls)
   end
 
-  defp apply_arrival_transcript(state, {:replace, outcome, snapshot, files}, session_calls) do
+  defp apply_arrival_transcript(
+         state,
+         {live_from, {:replace, outcome, snapshot, files}},
+         session_calls
+       ) do
     state
     |> apply_changed_file_counts(files)
-    |> install_transcript_snapshot(snapshot, outcome, session_calls)
+    |> install_transcript_snapshot(snapshot, outcome, live_from, session_calls)
   end
 
   @spec apply_changed_file_counts(state(), %{String.t() => pos_integer()} | nil) :: state()
@@ -215,9 +224,14 @@ defmodule MingaEditor.AgentLifecycle do
     MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
   end
 
-  @spec install_transcript_snapshot(state(), Snapshot.t(), :changed | :reset, pos_integer()) ::
-          state()
-  defp install_transcript_snapshot(state, snapshot, outcome, session_calls) do
+  @spec install_transcript_snapshot(
+          state(),
+          Snapshot.t(),
+          :changed | :reset,
+          non_neg_integer() | nil,
+          pos_integer()
+        ) :: state()
+  defp install_transcript_snapshot(state, snapshot, outcome, live_from, session_calls) do
     projection = state.workspace.agent_ui.panel.transcript
 
     projection =
@@ -231,7 +245,8 @@ defmodule MingaEditor.AgentLifecycle do
         snapshot.entries,
         snapshot.pinned_ids,
         snapshot.cursor,
-        presentation_context(state)
+        presentation_context(state),
+        live_from
       )
 
     state
@@ -239,22 +254,18 @@ defmodule MingaEditor.AgentLifecycle do
     |> report_transcript_sync(outcome, snapshot.count, session_calls)
   end
 
-  @spec install_transcript_changes(state(), Changes.t(), pos_integer()) :: state()
-  defp install_transcript_changes(state, changes, calls) do
+  @spec install_transcript_changes(state(), Changes.t(), non_neg_integer() | nil, pos_integer()) ::
+          state()
+  defp install_transcript_changes(state, changes, live_from, calls) do
     panel = state.workspace.agent_ui.panel
-
-    reading =
-      case panel.scroll do
-        %{pinned: true} -> :follow
-        %{offset: offset} -> offset
-      end
 
     {projection, reading} =
       TranscriptProjection.apply_changes(
         panel.transcript,
         changes,
-        reading,
-        presentation_context(state)
+        transcript_reading(panel),
+        presentation_context(state),
+        live_from
       )
 
     state
@@ -267,17 +278,26 @@ defmodule MingaEditor.AgentLifecycle do
     )
   end
 
-  @spec reuse_transcript(state(), Cursor.t(), pos_integer()) :: state()
-  defp reuse_transcript(state, cursor, calls) do
-    projection =
-      state.workspace.agent_ui.panel.transcript
-      |> TranscriptProjection.prepare(presentation_context(state))
-      |> TranscriptProjection.advance_source_cursor(cursor)
+  @spec reuse_transcript(state(), Cursor.t(), non_neg_integer() | nil, pos_integer()) :: state()
+  defp reuse_transcript(state, cursor, live_from, calls) do
+    panel = state.workspace.agent_ui.panel
+    context = presentation_context(state)
+    prepared = TranscriptProjection.prepare(panel.transcript, context)
+
+    {projection, reading} =
+      TranscriptProjection.set_live_from(prepared, transcript_reading(panel), live_from, context)
+
+    reading = if projection == prepared, do: :keep, else: reading
+    projection = TranscriptProjection.advance_source_cursor(projection, cursor)
 
     state
-    |> install_projection(projection, :keep)
+    |> install_projection(projection, reading)
     |> report_transcript_sync(:unchanged, 0, calls)
   end
+
+  @spec transcript_reading(Panel.t()) :: TranscriptProjection.Index.reading()
+  defp transcript_reading(%Panel{scroll: %{pinned: true}}), do: :follow
+  defp transcript_reading(%Panel{scroll: %{offset: offset}}), do: offset
 
   @spec install_projection(state(), TranscriptProjection.t(), :keep | :follow | non_neg_integer()) ::
           state()
@@ -334,89 +354,22 @@ defmodule MingaEditor.AgentLifecycle do
     state
   end
 
-  @doc "Installs an explicitly supplied remote transcript without using the local cursor contract."
-  @spec cache_messages(state(), [term()]) :: state()
-  def cache_messages(state, messages) do
-    session = MingaEditor.State.Conversations.session(state)
-    replace_remote_messages(state, messages, session)
-  end
-
-  defp replace_remote_messages(state, [], nil) do
-    projection = TranscriptProjection.clear(state.workspace.agent_ui.panel.transcript)
-    install_projection(state, projection, :keep)
-  end
-
-  defp replace_remote_messages(state, messages, session) do
-    panel = state.workspace.agent_ui.panel
-    {entries, pins} = remote_entries(messages, session)
+  @doc "Installs the remote attachment's atomic snapshot before replaying any catch-up events."
+  @spec restore_remote_transcript(state(), AgentSession.editor_transcript_snapshot()) :: state()
+  def restore_remote_transcript(state, {live_from, {:replace, :changed, snapshot, files}}) do
+    state = apply_changed_file_counts(state, files)
 
     projection =
       TranscriptProjection.replace(
-        panel.transcript,
-        entries,
-        pins,
-        nil,
-        presentation_context(state)
-      )
-
-    install_projection(state, projection, :keep)
-  catch
-    :exit, _ -> state
-  end
-
-  defp refresh_remote_messages(state, messages, session) do
-    {entries, pins} = remote_entries(messages, session)
-
-    projection =
-      TranscriptProjection.refresh_remote(
         state.workspace.agent_ui.panel.transcript,
-        entries,
-        pins,
-        presentation_context(state)
+        snapshot.entries,
+        snapshot.pinned_ids,
+        nil,
+        presentation_context(state),
+        live_from
       )
 
     install_projection(state, projection, :keep)
-  catch
-    :exit, _ -> state
-  end
-
-  defp remote_entries([], _session), do: {[], MapSet.new()}
-
-  defp remote_entries(messages, session) do
-    {pairs, pins} = remote_transcript_pairs(messages, session)
-
-    entries =
-      Enum.with_index(pairs, fn {id, message}, ordinal ->
-        Entry.new(TranscriptEntry.new(id, message), ordinal, 0)
-      end)
-
-    {entries, pins}
-  end
-
-  defp remote_transcript_pairs(messages, session)
-       when is_pid(session) and node(session) != node() do
-    # minga:allow-blocking — Editor, remote sessions only; no transcript cursor over distribution
-    case AgentSession.messages_with_ids(session) do
-      [] ->
-        numbered_messages(messages)
-
-      pairs ->
-        # minga:allow-blocking — Editor, remote sessions only; pins for the pairs read above
-        {pairs, AgentSession.pinned_ids(session)}
-    end
-  end
-
-  defp remote_transcript_pairs(messages, _session), do: numbered_messages(messages)
-
-  defp numbered_messages(messages),
-    do: {Enum.with_index(messages, fn message, index -> {index + 1, message} end), MapSet.new()}
-
-  @spec safe_session_messages(pid()) :: {:ok, [term()]} | :dead_session
-  defp safe_session_messages(session) do
-    # minga:allow-blocking — Editor, remote sessions only; no transcript cursor over distribution
-    {:ok, AgentSession.messages(session)}
-  catch
-    :exit, _ -> :dead_session
   end
 
   @spec empty_state_for_panel(Panel.t()) :: Transcript.empty_state()
