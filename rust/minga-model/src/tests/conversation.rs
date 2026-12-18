@@ -8,7 +8,7 @@ use minga_reference::generate_conversation::{
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
     GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPendingModelChange,
-    GuiAgentChatThinkingOptions, ThinkingOption,
+    GuiAgentChatReplyChrome, GuiAgentChatStopKeyHint, GuiAgentChatThinkingOptions, ThinkingOption,
 };
 use minga_wire::hand::agent_conversation::{MessageBody, StyledLine, StyledRun, TranscriptMessage};
 use minga_wire::hand::gui_agent_chat::{
@@ -258,9 +258,9 @@ fn a_required_chat_string_that_is_not_utf8_refuses_the_frame() {
     );
 }
 
-/// The model, prompt, thinking level and completion fields macOS reads leniently become empty when they are not UTF-8, and the frame applies (`ProtocolDecoder+Agent.swift` lines 56, 61, 74, 93 and 101).
+/// The model, prompt, thinking level and completion fields are held as sent when they are not UTF-8, and the frame applies: a refused frame would be answered with a keyframe carrying the same bytes.
 #[test]
-fn a_lenient_chat_string_that_is_not_utf8_becomes_empty() {
+fn a_chat_string_that_is_not_utf8_is_held_as_sent() {
     let mut model = model_with_transcript();
     let AgentChatSection::Completion(PromptCompletion::Visible(mut completion)) = section(0x07, 1)
     else {
@@ -303,13 +303,13 @@ fn a_lenient_chat_string_that_is_not_utf8_becomes_empty() {
     ));
     let chat = model.committed().conversation().chat();
     assert!(chat.visible);
-    assert_eq!(chat.model, Vec::<u8>::new());
+    assert_eq!(chat.model, b"claude \xFF".to_vec());
     assert_eq!(
         chat.thinking_level,
         b"\xEF\xBB\xBFhigh".to_vec(),
         "valid text is kept as sent"
     );
-    assert_eq!(chat.prompt.prompt, Vec::<u8>::new());
+    assert_eq!(chat.prompt.prompt, b"\x80draft".to_vec());
     assert_eq!(
         (
             chat.prompt.line_count,
@@ -320,11 +320,11 @@ fn a_lenient_chat_string_that_is_not_utf8_becomes_empty() {
         "the prompt's other fields are kept"
     );
     let completion = chat.completion.as_ref().expect("a visible completion");
-    assert_eq!(completion.candidates[0].name, Vec::<u8>::new());
+    assert_eq!(completion.candidates[0].name, b"/hel\xFFp".to_vec());
     assert_eq!(completion.candidates[0].detail, b"show help".to_vec());
-    assert_eq!(completion.candidates[0].group, Vec::<u8>::new());
+    assert_eq!(completion.candidates[0].group, b"Commands \xFF".to_vec());
     assert_eq!(completion.candidates[0].matches, vec![0, 2, 3]);
-    assert_eq!(completion.note, Vec::<u8>::new());
+    assert_eq!(completion.note, b"\xFE".to_vec());
     // The transcript is untouched: a visible chat keeps it.
     assert_eq!(
         model
@@ -337,9 +337,9 @@ fn a_lenient_chat_string_that_is_not_utf8_becomes_empty() {
     );
 }
 
-/// Protocol 107 to 109 chat sections (`0x14` to `0x17`) validate UTF-8 leniently, distinguish absent/unfocused/focused pane labels, and reset on hidden or omitted chat commands.
+/// Protocol 107 to 109 chat sections (`0x14` to `0x17`) hold text that is not UTF-8 as sent, distinguish absent/unfocused/focused pane labels, and reset on hidden or omitted chat commands.
 #[test]
-fn proto_107_to_109_chat_sections_handle_lenient_utf8_and_pane_label() {
+fn proto_107_to_109_chat_sections_hold_text_as_sent_and_pane_label() {
     let mut model = model_with_transcript();
     assert_eq!(model.committed().conversation().chat().pane_label, None);
     assert!(
@@ -397,17 +397,17 @@ fn proto_107_to_109_chat_sections_handle_lenient_utf8_and_pane_label() {
     ));
 
     let chat = model.committed().conversation().chat();
-    assert_eq!(chat.pending_model_change, Vec::<u8>::new());
+    assert_eq!(chat.pending_model_change, b"Next: \xFFSonnet".to_vec());
     assert_eq!(
         chat.thinking_options,
         vec![
             ThinkingOption {
-                level: Vec::new(),
+                level: b"low\xFF".to_vec(),
                 label: b"Low".to_vec(),
             },
             ThinkingOption {
                 level: b"\xEF\xBB\xBFhigh".to_vec(),
-                label: Vec::new(),
+                label: b"High \xC3".to_vec(),
             },
         ]
     );
@@ -420,7 +420,7 @@ fn proto_107_to_109_chat_sections_handle_lenient_utf8_and_pane_label() {
     assert_eq!(chat.pane_label, Some(false));
     assert_eq!(chat.model_pill, b"\xEF\xBB\xBFSonnet 5".to_vec());
 
-    // Valid pending_model_change and invalid model_pill become valid/empty respectively, and nonzero focused is Some(true).
+    // A valid pending_model_change and a model_pill that is not UTF-8 are both held as sent, and nonzero focused is Some(true).
     applied(apply(
         &mut model,
         &delta(
@@ -441,5 +441,134 @@ fn proto_107_to_109_chat_sections_handle_lenient_utf8_and_pane_label() {
     assert_eq!(chat.pending_model_change, b"Next: Opus".to_vec());
     assert!(chat.thinking_options.is_empty());
     assert_eq!(chat.pane_label, Some(true));
-    assert_eq!(chat.model_pill, Vec::<u8>::new());
+    assert_eq!(chat.model_pill, b"bad \xFE".to_vec());
+}
+
+/// The reply chrome (0x19) is held as sent: the clock anchor and the Review shortcut of the last section in a chat, a shortcut that is not UTF-8 never refuses the frame, and a chat without the section holds neither, so omitting it clears both (`docs/GUI_PROTOCOL.md` section 0x19).
+#[test]
+fn the_reply_chrome_is_held_as_sent_and_a_chat_without_it_clears_it() {
+    let mut model = model_with_transcript();
+    let reply = |started: u64, key: &[u8]| {
+        AgentChatSection::ReplyChrome(GuiAgentChatReplyChrome {
+            session_started_at_unix_ms: started,
+            review_key: key.to_vec(),
+        })
+    };
+    let held = |model: &Model| {
+        let chat = model.committed().conversation().chat();
+        (
+            chat.session_started_at_unix_ms,
+            chat.reply_review_key.clone(),
+        )
+    };
+    assert_eq!(held(&model), (0, Vec::new()));
+
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![chat_command(vec![
+                visible_header(1),
+                reply(1, b"SPC a r"),
+                reply(1_800_000_000_000, b"SPC c r"),
+            ])],
+        ),
+    ));
+    assert_eq!(held(&model), (1_800_000_000_000, b"SPC c r".to_vec()));
+
+    applied(apply(
+        &mut model,
+        &delta(
+            3,
+            vec![chat_command(vec![visible_header(1), reply(0, b"SPC \xFF")])],
+        ),
+    ));
+    assert_eq!(held(&model), (0, b"SPC \xFF".to_vec()));
+
+    applied(apply(
+        &mut model,
+        &delta(4, vec![chat_command(vec![visible_header(1)])]),
+    ));
+    assert_eq!(held(&model), (0, Vec::new()));
+}
+
+/// The stop key hint (0x1A) is held as sent, the last one in a chat wins, an empty one advertises none, and a hint that is not UTF-8 never refuses the frame. A chat without the section, or a hidden chat, holds none.
+#[test]
+fn the_stop_key_hint_is_held_as_sent_and_the_last_one_wins() {
+    let mut model = model_with_transcript();
+    assert!(
+        model
+            .committed()
+            .conversation()
+            .chat()
+            .stop_key_hint
+            .is_empty()
+    );
+    let hint =
+        |key: &[u8]| AgentChatSection::StopKeyHint(GuiAgentChatStopKeyHint { key: key.to_vec() });
+
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![chat_command(vec![
+                visible_header(1),
+                section(0x0C, 1),
+                hint(b"Esc"),
+                hint("\u{2318}.".as_bytes()),
+            ])],
+        ),
+    ));
+    let chat = model.committed().conversation().chat();
+    assert!(chat.stop_target.is_some());
+    assert_eq!(chat.stop_key_hint, "\u{2318}.".as_bytes().to_vec());
+
+    applied(apply(
+        &mut model,
+        &delta(
+            3,
+            vec![chat_command(vec![visible_header(1), hint(b"\xFF.")])],
+        ),
+    ));
+    assert_eq!(
+        model.committed().conversation().chat().stop_key_hint,
+        b"\xFF.".to_vec()
+    );
+
+    applied(apply(
+        &mut model,
+        &delta(
+            4,
+            vec![chat_command(vec![
+                visible_header(1),
+                hint(b"Esc"),
+                hint(b""),
+            ])],
+        ),
+    ));
+    assert!(
+        model
+            .committed()
+            .conversation()
+            .chat()
+            .stop_key_hint
+            .is_empty()
+    );
+
+    applied(apply(
+        &mut model,
+        &delta(5, vec![chat_command(vec![visible_header(1), hint(b"Esc")])]),
+    ));
+    applied(apply(
+        &mut model,
+        &delta(6, vec![chat_command(vec![visible_header(1)])]),
+    ));
+    assert!(
+        model
+            .committed()
+            .conversation()
+            .chat()
+            .stop_key_hint
+            .is_empty()
+    );
 }

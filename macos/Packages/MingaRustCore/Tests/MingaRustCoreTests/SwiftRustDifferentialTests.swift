@@ -507,6 +507,9 @@ struct SwiftRustDifferentialTests {
             var nextLineSpacing = lineSpacingX100
             var nextMask = isKeyframe ? UInt32(0) : openSurfacesMask
             var nextPeekOpen = isKeyframe ? false : committedSubagentPeekOpen
+            // Swift steps over gui_agent_chat, which the core commits, so the reference reads each chat's visibility from the bytes itself.
+            guard let chats = SwiftRustDifferentialTests.agentChatVisibility(in: data) else { return false }
+            for visible in chats { setSurface(&nextMask, .agentChat, open: visible) }
             var touchedWindows = Set<UInt16>()
             var referencedWindows = Set<UInt16>()
             var guttersSeen = Set<UInt16>()
@@ -572,8 +575,6 @@ struct SwiftRustDifferentialTests {
                     nextLineSpacing = UInt16((spacing * 100.0).rounded())
                 case .guiInstallOutputDrawer(let drawer):
                     setSurface(&nextMask, .installOutputDrawer, open: drawer.offer != 0)
-                case .guiAgentChat(let visible, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
-                    setSurface(&nextMask, .agentChat, open: visible)
                 case .guiSubagentPeek(let peek):
                     nextPeekOpen = peek.pane != nil || !peek.steps.isEmpty
                     setSurface(&nextMask, .subagentPeek, open: nextPeekOpen)
@@ -667,6 +668,27 @@ struct SwiftRustDifferentialTests {
             offset += size
         }
         return themes
+    }
+
+    /// Whether each `gui_agent_chat` in a decodable packet shows the chat, in wire order, or nil when a command does not frame: a header section (0x01) whose first byte is not 0, the last header winning. Swift's decoder steps over the chat, which the shared Rust core commits.
+    static func agentChatVisibility(in data: Data) -> [Bool]? {
+        var chats: [Bool] = []
+        var offset = data.startIndex
+        while offset < data.endIndex {
+            guard let (_, size) = try? decodeCommand(data: data, offset: offset), size > 0 else { return nil }
+            if data[offset] == OP_GUI_AGENT_CHAT {
+                var visible = false
+                var section = offset + 2
+                for _ in 0..<Int(data[offset + 1]) {
+                    let length = Int(data[section + 1]) << 8 | Int(data[section + 2])
+                    if data[section] == 0x01, length >= 2 { visible = data[section + 3] != 0 }
+                    section += 3 + length
+                }
+                chats.append(visible)
+            }
+            offset += size
+        }
+        return chats
     }
 
     // MARK: - Parity assertion helper
@@ -4959,5 +4981,304 @@ extension SwiftRustDifferentialTests {
         }
         #expect(delivered.count == 1)
         #expect(delivered.first?.0 == "" && delivered.first?.1 == "" && delivered.first?.2 == Data([0, 0xFF]))
+    }
+}
+
+// MARK: - Suite 3k: The agent chat from the core's committed conversation
+
+extension SwiftRustDifferentialTests {
+    /// The BEAM's golden fixtures for `gui_agent_chat`, with the values the BEAM gave its encoder.
+    private static func loadAgentChatGoldens() throws -> [OverlayGolden] {
+        let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
+        let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        return fixtures.compactMap { fixture in
+            guard fixture["message"] as? String == "gui_agent_chat",
+                  let name = fixture["name"] as? String,
+                  let payload = (fixture["payload"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  let expected = fixture["expected"] as? [String: Any] else { return nil }
+            return OverlayGolden(name: name, message: "gui_agent_chat", payload: payload, expected: expected)
+        }
+    }
+
+    /// Checks the conversation snapshot's chat, and the pane target the chrome snapshot holds for the same command, against the values the BEAM encoded. A section the fixture leaves out must read as its default.
+    private static func expectAgentChat(
+        _ conversation: MingaConversationSnapshot, _ chrome: MingaChromeSnapshot, _ expected: [String: Any], _ label: String
+    ) {
+        let chat = conversation.chat
+        let header = object(expected["Header"]) ?? [:]
+        let visible = number(header["Visible"]) != 0
+        #expect(chat.visible == visible, "\(label) visible")
+        guard visible else {
+            #expect(chat.model.isEmpty && chat.completion == nil && chat.question == nil
+                && chat.lifecycle == nil && chat.composerHints.isEmpty, "\(label) hidden chat holds nothing")
+            #expect(chrome.agentPaneTarget == nil, "\(label) hidden chat has no pane target")
+            return
+        }
+        #expect(UInt64(chat.status) == number(header["Status"]), "\(label) status")
+        expectText(chat.model, object(expected["Model"])?["Model"], "\(label) model")
+        expectText(chat.thinkingLevel, object(expected["Thinking"])?["Level"], "\(label) thinking level")
+        let prompt = object(expected["Prompt"]) ?? ["LineCount": 1, "VisibleRows": 1]
+        expectText(chat.prompt, prompt["Prompt"], "\(label) prompt")
+        #expect([UInt64(chat.promptLineCount), UInt64(chat.promptCursorLine), UInt64(chat.promptCursorCol),
+                 UInt64(chat.promptVimMode), UInt64(chat.promptVisibleRows)]
+            == ["LineCount", "CursorLine", "CursorCol", "VimMode", "VisibleRows"].map { number(prompt[$0]) }, "\(label) prompt scalars")
+        #expect(chat.inputFocused == (number(object(expected["InputFocused"])?["InputFocused"]) != 0), "\(label) input focused")
+
+        let completion = object(expected["Completion"])
+        if let completion, number(completion["Visible"]) != 0 {
+            guard let actual = chat.completion else { Issue.record("\(label): completion missing"); return }
+            #expect([UInt64(actual.kind), UInt64(actual.selected), UInt64(actual.anchorLine), UInt64(actual.anchorCol)]
+                == ["Type", "Selected", "AnchorLine", "AnchorCol"].map { number(completion[$0]) }, "\(label) completion scalars")
+            expectText(actual.note, completion["Note"], "\(label) completion note")
+            let candidates = list(completion["Candidates"])
+            #expect(actual.candidates.count == candidates.count, "\(label) candidate count")
+            for (candidate, want) in zip(actual.candidates, candidates) {
+                for (text, key) in [(candidate.name, "Name"), (candidate.detail, "Detail"), (candidate.id, "ID"),
+                                    (candidate.tag, "Tag"), (candidate.group, "Group")] {
+                    expectText(text, want[key], "\(label) candidate \(key)")
+                }
+                #expect(candidate.matches.map(UInt64.init) == (want["Matches"] as? [Any] ?? []).map { number($0) }, "\(label) matches")
+            }
+        } else {
+            #expect(chat.completion == nil, "\(label) no completion")
+        }
+
+        let draft = object(expected["DraftAttachments"])
+        #expect([UInt64(chat.draftAttachmentCount), chat.draftAttachmentOffer]
+            == [number(draft?["Count"]), number(draft?["Offer"])], "\(label) draft attachments")
+        #expect(chat.promptPresentation == number(object(expected["PromptPresentation"])?["Generation"]), "\(label) prompt presentation")
+
+        if let card = object(expected["PendingQuestion"]) {
+            guard let question = chat.question else { Issue.record("\(label): question missing"); return }
+            #expect([question.offer, question.focused ? 1 : 0, UInt64(question.step), question.multiSelect ? 1 : 0,
+                     UInt64(question.highlight), question.editing ? 1 : 0, UInt64(question.cursor)]
+                == ["Offer", "Focused", "Step", "MultiSelect", "Highlight", "Editing", "Cursor"].map { number(card[$0]) },
+                "\(label) question scalars")
+            for (text, key) in [(question.prompt, "Prompt"), (question.typed, "Typed"),
+                                (question.submitLabel, "SubmitLabel"), (question.queueNote, "QueueNote")] {
+                expectText(text, card[key], "\(label) question \(key)")
+            }
+            let steps = list(card["Steps"])
+            #expect(question.steps.count == steps.count, "\(label) step count")
+            for (step, want) in zip(question.steps, steps) {
+                expectText(step.header, want["Header"], "\(label) step header")
+                #expect((step.answered ? 1 : 0) == number(want["Answered"]), "\(label) step answered")
+            }
+            let options = list(card["Options"])
+            #expect(question.options.count == options.count, "\(label) option count")
+            for (option, want) in zip(question.options, options) {
+                expectText(option.label, want["Label"], "\(label) option label")
+                expectText(option.description, want["Description"], "\(label) option description")
+                #expect([option.recommended ? 1 : 0, option.checked ? 1 : 0]
+                    == [number(want["Recommended"]), number(want["Checked"])], "\(label) option flags")
+            }
+        } else {
+            #expect(chat.question == nil, "\(label) no question")
+        }
+
+        for (actual, key) in [(chat.stopTarget, "StopTarget"), (chat.continueTarget, "ContinueTarget"), (chat.queueTarget, "QueueTarget")] {
+            guard let want = object(expected[key]) else {
+                #expect(actual == nil, "\(label) no \(key)"); continue
+            }
+            guard let actual else { Issue.record("\(label): \(key) missing"); continue }
+            expectText(actual.sessionID, want["SessionID"], "\(label) \(key) session")
+            expectText(actual.requestID, want["RequestID"], "\(label) \(key) request")
+            #expect(actual.sequence == number(want["Sequence"]), "\(label) \(key) sequence")
+        }
+
+        if let want = object(expected["Lifecycle"]) {
+            guard let lifecycle = chat.lifecycle else { Issue.record("\(label): lifecycle missing"); return }
+            #expect([UInt64(lifecycle.kind), UInt64(lifecycle.remedy)] == [number(want["Kind"]), number(want["Remedy"])], "\(label) lifecycle bytes")
+            for (text, key) in [(lifecycle.reason, "Reason"), (lifecycle.actionLabel, "ActionLabel"), (lifecycle.keyHint, "KeyHint"),
+                                (lifecycle.headline, "Headline"), (lifecycle.note, "Note")] {
+                expectText(text, want[key], "\(label) lifecycle \(key)")
+            }
+        } else {
+            #expect(chat.lifecycle == nil, "\(label) live conversation")
+        }
+
+        let hints = list(object(expected["ComposerHints"])?["Hints"])
+        #expect(chat.composerHints.count == hints.count, "\(label) hint count")
+        for (hint, want) in zip(chat.composerHints, hints) {
+            expectText(hint.first, want["Keys"], "\(label) hint keys")
+            expectText(hint.second, want["Action"], "\(label) hint action")
+        }
+        expectText(chat.title, object(expected["ConversationTitle"])?["Title"], "\(label) title")
+        if let usage = object(expected["ContextUsage"]) {
+            expectText(chat.contextUsage?.first ?? "", usage["Label"], "\(label) context label")
+            expectText(chat.contextUsage?.second ?? "", usage["Detail"], "\(label) context detail")
+        } else {
+            #expect(chat.contextUsage == nil, "\(label) no context usage")
+        }
+        expectText(chat.pendingModelChange, object(expected["PendingModelChange"])?["Label"], "\(label) pending model change")
+        let options = list(object(expected["ThinkingOptions"])?["Options"])
+        #expect(chat.thinkingOptions.count == options.count, "\(label) thinking option count")
+        for (option, want) in zip(chat.thinkingOptions, options) {
+            expectText(option.first, want["Level"], "\(label) thinking level")
+            expectText(option.second, want["Label"], "\(label) thinking label")
+        }
+        let paneLabel = object(expected["PaneLabel"]).map { number($0["Focused"]) != 0 ? 2 : 1 } ?? 0
+        #expect(UInt64(chat.paneLabel) == UInt64(paneLabel), "\(label) pane label")
+        expectText(chat.modelPill, object(expected["ModelPill"])?["Label"], "\(label) model pill")
+        expectText(chat.stopKeyHint, object(expected["StopKeyHint"])?["Key"], "\(label) stop key hint")
+        expectText(chat.replyReviewKey, object(expected["ReplyChrome"])?["ReviewKey"], "\(label) review key")
+        #expect(UInt64(chat.sessionStartedAtUnixMs) == (object(expected["ReplyChrome"]).map { number($0["SessionStartedAtUnixMs"]) } ?? 0), "\(label) clock anchor")
+        if let target = object(expected["PaneTarget"]) {
+            #expect(chrome.agentPaneTarget.map { [UInt64($0.windowID), $0.generation] }
+                == [number(target["WindowID"]), number(target["Generation"])], "\(label) pane target")
+        } else {
+            #expect(chrome.agentPaneTarget == nil, "\(label) no pane target")
+        }
+    }
+
+    @Test("Suite 3k: the agent chat comes from the core's committed conversation byte for byte as the BEAM encoded it")
+    func agentChatGoldenParity() throws {
+        let goldens = try Self.loadAgentChatGoldens()
+        #expect(goldens.count >= 2 && goldens.contains { $0.name.hasSuffix("every_section") }, "the every-section chat has a golden fixture")
+        for golden in goldens {
+            var rust = MingaCoreSession()
+            let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+            #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
+            Self.expectAgentChat(rust.conversationSnapshot(), rust.chromeSnapshot(), golden.expected, golden.name)
+        }
+    }
+
+    @Test("Suite 3k: Swift steps over every agent chat the BEAM encodes by its framing, landing on the next command")
+    func agentChatGoldensStepOverExactly() throws {
+        for golden in try Self.loadAgentChatGoldens() {
+            var data = golden.payload
+            data.append(contentsOf: [OP_SET_CURSOR_SHAPE, CURSOR_BEAM])
+            let (command, size) = try decodeCommand(data: data, offset: 0)
+            #expect(command == nil && size == golden.payload.count, "\(golden.name): stepped over by its framing")
+            let (next, nextSize) = try decodeCommand(data: data, offset: size)
+            guard case .setCursorShape(.beam) = next else {
+                Issue.record("\(golden.name): the sentinel after the command did not decode"); continue
+            }
+            #expect(nextSize == 2, "\(golden.name): sentinel size")
+        }
+    }
+
+    /// `gui_agent_chat` with a header saying `visible` and, when visible, a model section naming `model`.
+    private static func agentChatCmd(visible: Bool, model: String = "") -> Data {
+        guard visible else { return Data([OP_GUI_AGENT_CHAT, 0]) }
+        var model16 = Data()
+        appendString16(&model16, model)
+        var out = Data([OP_GUI_AGENT_CHAT, 2, 0x01, 0, 2, 1, 0, 0x02])
+        appendU16(&out, UInt16(model16.count))
+        out.append(model16)
+        return out
+    }
+
+    @Test("Suite 3k: the chat keeps its identity until a frame sends it again, survives a keyframe that leaves it out, and a rejected frame changes nothing")
+    func agentChatIdentityAndKeyframes() throws {
+        var rust = MingaCoreSession()
+        func delta(_ seq: UInt32, base: UInt32? = nil, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: base ?? seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+
+        let empty = rust.conversationSnapshot()
+        #expect(!empty.chat.visible && empty.hasSameChat(as: nil))
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([Self.agentChatCmd(visible: true, model: "first")]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let first = rust.conversationSnapshot()
+        #expect(first.chat.visible && first.chat.model == "first")
+        #expect(!first.hasSameChat(as: empty) && !first.hasSameChat(as: nil) && first.hasSameChat(as: first))
+
+        // A frame that sends no chat keeps the very chat.
+        #expect(delta(2, []).framesCommitted == 1)
+        let kept = rust.conversationSnapshot()
+        #expect(kept.hasSameChat(as: first))
+
+        // A keyframe that leaves the chat out keeps it too.
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 3))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let afterKeyframe = rust.conversationSnapshot()
+        #expect(afterKeyframe.hasSameChat(as: first) && afterKeyframe.chat.model == "first")
+
+        // Sending the chat again, even unchanged, is a new chat.
+        #expect(delta(4, [Self.agentChatCmd(visible: true, model: "first")]).framesCommitted == 1)
+        let resent = rust.conversationSnapshot()
+        #expect(!resent.hasSameChat(as: afterKeyframe) && resent.chat == afterKeyframe.chat)
+
+        // A frame the core rejects changes no chat.
+        let rejected = delta(9, base: 1, [Self.agentChatCmd(visible: true, model: "rejected")])
+        #expect(rejected.framesCommitted == 0 && rejected.framesRejected == 1)
+        #expect(rust.conversationSnapshot().hasSameChat(as: resent))
+
+        // The last chat in a frame wins; a hidden chat is a new, empty one.
+        #expect(delta(5, [Self.agentChatCmd(visible: true, model: "lost"), Self.agentChatCmd(visible: false)]).framesCommitted == 1)
+        let hidden = rust.conversationSnapshot()
+        #expect(!hidden.hasSameChat(as: resent) && !hidden.chat.visible && hidden.chat.model.isEmpty && hidden.hasSameChat(as: nil))
+        #expect(!rust.chromeSummary.isOpen(.agentChat))
+
+        // Earlier snapshots keep what they held after the session is gone.
+        rust = MingaCoreSession()
+        #expect(first.chat.model == "first" && resent.chat.visible)
+    }
+
+    @Test("Suite 3k: the core holds chat text that is not UTF-8 as sent and never refuses the frame; display text shows U+FFFD, identities read as empty, and the last stop key hint wins; the reply chrome holds its clock anchor and Review shortcut")
+    func agentChatTextThatIsNotUTF8() throws {
+        let bad = Self.shellInvalid
+        let shown = Self.shellInvalidShown
+        func string16(_ bytes: Data) -> Data {
+            var out = Data()
+            Self.appendBytes16(&out, bytes)
+            return out
+        }
+        var prompt = string16(bad)
+        prompt.append(1)
+        Self.appendU16(&prompt, 0)
+        Self.appendU16(&prompt, 0)
+        prompt.append(contentsOf: [0, 1])
+        var completion = Data([1, 0, 0])
+        Self.appendU16(&completion, 0)
+        Self.appendU16(&completion, 0)
+        completion.append(1)
+        for field in [bad, bad, Data([0xFF, 0x69, 0x64]), bad, bad] { completion.append(string16(field)) }
+        completion.append(0)
+        completion.append(string16(bad))
+        let sections: [(UInt8, Data)] = [
+            (0x01, Data([1, 2])),
+            (0x02, string16(bad)),
+            (0x03, prompt),
+            (0x07, completion),
+            (0x08, string16(Data([0xFF, 0x68]))),
+            (0x0C, string16(Data("session-1".utf8)) + string16(Data("request-1".utf8))),
+            (0x12, string16(bad)),
+            (0x13, string16(bad) + string16(bad)),
+            (0x14, string16(bad)),
+            (0x15, Data([1]) + string16(Data([0xFF, 0x6F])) + string16(bad)),
+            (0x17, string16(bad)),
+            (0x1A, string16(Data("Esc".utf8))),
+            (0x1A, string16(bad)),
+            (0x19, Data([0, 0, 0x01, 0xA3, 0x18, 0x5C, 0x50, 0x00]) + string16(bad)),
+        ]
+        var command = Data([OP_GUI_AGENT_CHAT, UInt8(sections.count)])
+        for (id, payload) in sections {
+            command.append(id)
+            Self.appendU16(&command, UInt16(payload.count))
+            command.append(payload)
+        }
+
+        var rust = MingaCoreSession()
+        let status = rust.feedData(Self.packet4(Self.overlayKeyframe([command])))
+        #expect(status.ok && status.framesCommitted == 1 && status.framesRejected == 0, "chat text that is not UTF-8 commits")
+        let chat = rust.conversationSnapshot().chat
+        #expect(chat.visible)
+        #expect([chat.model, chat.prompt, chat.title, chat.pendingModelChange, chat.modelPill, chat.stopKeyHint, chat.replyReviewKey]
+            == Array(repeating: shown, count: 7), "display text shows U+FFFD")
+        #expect(chat.sessionStartedAtUnixMs == 1_800_000_000_000, "the reply chrome's clock anchor is held as sent")
+        #expect(chat.thinkingLevel == "", "the thinking level is an identity and reads as empty")
+        #expect(chat.contextUsage == MingaAgentChatPair(first: shown, second: shown))
+        #expect(chat.thinkingOptions == [MingaAgentChatPair(first: "", second: shown)], "an option's level reads as empty and its label shows U+FFFD")
+        let candidate = try #require(chat.completion?.candidates.first)
+        #expect([candidate.name, candidate.detail, candidate.tag, candidate.group, chat.completion?.note ?? ""]
+            == Array(repeating: shown, count: 5))
+        #expect(candidate.id == "", "a candidate id is an identity and reads as empty")
+        #expect(chat.stopTarget?.requestID == "request-1")
     }
 }

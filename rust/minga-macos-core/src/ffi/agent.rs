@@ -857,3 +857,34 @@ pub unsafe extern "C" fn minga_chrome_snapshot_same_task_review_nodes(
     // SAFETY: forwarded from the caller.
     unsafe { same(snapshot, previous, Chrome::same_task_review_nodes) }
 }
+
+// --- Agent chat pane target ---
+
+/// The window a split conversation's header focuses (`gui_agent_chat` section 0x18): its window id and accessibility generation.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaAgentPaneTarget {
+    pub window_id: u16,
+    pub generation: u64,
+}
+
+/// Writes the pane target of the last `gui_agent_chat` since the last keyframe. Returns false when that chat was hidden or named no target. The chat itself is the conversation snapshot's (`minga_conversation_snapshot_chat`), and this target belongs to the very command that set it, so read it when the chat changed.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_agent_pane_target(
+    snapshot: *const MingaChromeSnapshot,
+    out: *mut MingaAgentPaneTarget,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let target = c.agent_pane_target()?;
+            Some(MingaAgentPaneTarget {
+                window_id: target.window_id,
+                generation: target.generation,
+            })
+        })
+    }
+}

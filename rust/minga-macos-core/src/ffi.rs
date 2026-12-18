@@ -49,6 +49,8 @@ mod shell;
 pub use shell::*;
 mod extensions;
 pub use extensions::*;
+mod conversation;
+pub use conversation::*;
 
 /// Opaque FFI handle wrapping `MingaCore`.
 pub struct MingaCoreHandle(MingaCore);

@@ -139,7 +139,6 @@ public enum RenderCommand: Sendable {
     case setFont(family: String, size: UInt16, ligatures: Bool, weight: UInt8)
     case setFontFallback(families: [String])
     case registerFont(id: UInt8, family: String)
-    case guiAgentChat(visible: Bool, status: AgentStatus, model: String, thinkingLevel: String, prompt: String, promptLineCount: UInt8, promptCursorLine: UInt16, promptCursorCol: UInt16, promptMode: EditorMode, promptVisibleRows: UInt8, promptCompletion: Wire.PromptCompletion?, pendingToolName: String?, pendingToolSummary: String, draftAttachmentCount: UInt8 = 0, draftAttachmentOffer: UInt64 = 0, question: AgentQuestionOffer? = nil, stopTarget: AgentStopTarget? = nil, promptPresentation: UInt64 = 0, queueTarget: AgentQueueTarget? = nil, lifecycle: AgentChatLifecycle = .conversation, composerHints: [AgentComposerHint] = [], continueTarget: AgentStopTarget? = nil, promptFocused: Bool = false, title: String = "", contextUsage: AgentContextUsage? = nil, pendingModelChange: String = "", thinkingOptions: [AgentThinkingOption] = [], paneLabel: AgentPaneLabel = .none, modelPill: String = "", paneTarget: AgentPaneTarget? = nil, replyChrome: AgentChatReplyChrome? = nil)
     case guiInstallOutputDrawer(Wire.InstallOutputDrawer)
     /// Resident agent-chat transcript stream (0x86, #2654). `mode` is 0=full_replace, 1=append.
     /// `truncated` marks older messages sitting outside the resident byte-cap window. On append,
@@ -520,7 +519,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiWhichKey: return (nil, try coreOwnedWhichKeyCommandSize(data: data, rest: rest))
     case .guiStatusBar: return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
     case .guiPickerPreview: return (nil, try coreOwnedPickerPreviewCommandSize(data: data, rest: rest))
-    case .guiAgentChat: return try decodeGUIAgentChatCommand(data: data, offset: offset, rest: rest)
+    case .guiAgentChat: return (nil, try coreOwnedSectioned16CommandSize(data: data, rest: rest))
     case .guiSubagentPeek: return try decodeGUISubagentPeekCommand(data: data, rest: rest)
     case .guiAgentTranscript: return try decodeGUIAgentTranscriptCommand(data: data, rest: rest, isSubagentPeek: false)
     case .guiAgentTranscriptDetails:

@@ -270,12 +270,7 @@ struct CommandDispatcherRoutingTests {
             CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
             coreOnly: CoreFrameHarness.agentHelp(visible: true, groups: [.init(title: "Help", bindings: [])])
         )
-        dispatcher.applyForTesting(.guiAgentChat(
-            visible: false, status: .idle, model: "", thinkingLevel: "", prompt: "",
-            promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
-            promptMode: .normal, promptVisibleRows: 1, promptCompletion: nil,
-            pendingToolName: nil, pendingToolSummary: ""
-        ))
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(visible: false))
         #expect(gui.agentHelpState.visible)
         #expect(gui.agentHelpState.groups.count == 1)
         #expect(gui.editorInput.agentHelpState === gui.agentHelpState)
@@ -1493,18 +1488,15 @@ struct CommandDispatcherRoutingTests {
         #expect(!gui.minibufferState.visible)
     }
 
-    @Test("guiAgentChat updates chrome and leaves resident messages unchanged")
+    @Test("The committed agent chat updates chrome and leaves resident messages unchanged")
     @MainActor func guiAgentChatVisible() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         gui.agentChatState.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
             Wire.ChatMessage(beamId: 1, content: .user(text: "hello"))
         ])
-        dispatcher.applyForTesting(.guiAgentChat(visible: true, status: .thinking, model: "claude",
-                                           thinkingLevel: "medium", prompt: "Fix this", promptLineCount: 1,
-                                           promptCursorLine: 0, promptCursorCol: 0,
-                                           promptMode: .insert, promptVisibleRows: 1,
-                                           promptCompletion: nil, pendingToolName: nil,
-                                           pendingToolSummary: ""))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            status: .thinking, model: "claude", thinkingLevel: "medium", prompt: "Fix this", promptMode: .insert
+        ))
 
         #expect(gui.agentChatState.visible == true)
         #expect(gui.agentChatState.model == "claude")
@@ -1512,16 +1504,71 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.agentChatState.messages.map(\.id) == [1])
     }
 
+    @Test("The committed chat's Stop shortcut rides its stop target, and its display text that is not UTF-8 shows U+FFFD")
+    @MainActor func guiAgentChatStopKeyHintAndLossyDisplay() throws {
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        func string16(_ bytes: [UInt8]) -> Data {
+            var data = Data()
+            CoreFrameHarness.appendU16(UInt16(bytes.count), to: &data)
+            data.append(contentsOf: bytes)
+            return data
+        }
+        let stop = string16(Array("session".utf8)) + string16(Array("request".utf8))
+        let shortcut = string16(Array("\u{2318}.".utf8))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            status: .thinking, extraSections: [(0x0C, stop), (0x1A, string16(Array("Esc".utf8))), (0x1A, shortcut), (0x12, string16([0x62, 0x61, 0x64, 0x20, 0xFF]))]
+        ))
+        #expect(gui.agentChatState.stopTarget == AgentStopTarget(sessionID: "session", requestID: "request", keyHint: "\u{2318}."))
+        #expect(gui.agentChatState.title == "bad \u{FFFD}")
+
+        // No hint section: the Stop control has no shortcut.
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            status: .thinking, extraSections: [(0x0C, stop)]
+        ))
+        #expect(gui.agentChatState.stopTarget == AgentStopTarget(sessionID: "session", requestID: "request", keyHint: nil))
+
+        // A hint without a stop target names no Stop control.
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            status: .thinking, extraSections: [(0x1A, shortcut)]
+        ))
+        #expect(gui.agentChatState.stopTarget == nil)
+    }
+
+    @Test("The committed chat's reply chrome gives the clock anchor and the Review shortcut, and a chat without it clears both")
+    @MainActor func guiAgentChatReplyChromeComesFromTheCore() throws {
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        func reply(_ started: UInt64, _ key: String) -> Data {
+            var data = Data(withUnsafeBytes(of: started.bigEndian) { Array($0) })
+            CoreFrameHarness.appendU16(UInt16(key.utf8.count), to: &data)
+            data.append(contentsOf: Array(key.utf8))
+            return data
+        }
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            status: .thinking, extraSections: [(0x19, reply(1_800_000_000_000, "SPC c r"))]
+        ))
+        #expect(gui.agentChatState.sessionStartedAtUnixMs == 1_800_000_000_000)
+        #expect(gui.agentChatState.replyReviewKey == "SPC c r")
+
+        // A whole-window conversation sends no clock anchor but keeps the shortcut.
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            status: .thinking, extraSections: [(0x19, reply(0, "SPC c r"))]
+        ))
+        #expect(gui.agentChatState.sessionStartedAtUnixMs == nil)
+        #expect(gui.agentChatState.replyReviewKey == "SPC c r")
+
+        // Omitting the section clears both.
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(status: .thinking))
+        #expect(gui.agentChatState.sessionStartedAtUnixMs == nil)
+        #expect(gui.agentChatState.replyReviewKey == nil)
+    }
+
     @Test("guiAgentTranscript populates agentChatState messages")
     @MainActor func guiAgentTranscriptPopulatesMessages() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         // Chrome frame first (visible), then the resident transcript stream.
-        dispatcher.applyForTesting(.guiAgentChat(visible: true, status: .thinking, model: "claude",
-                                           thinkingLevel: "medium", prompt: "", promptLineCount: 1,
-                                           promptCursorLine: 0, promptCursorCol: 0,
-                                           promptMode: .insert, promptVisibleRows: 1,
-                                           promptCompletion: nil, pendingToolName: nil,
-                                           pendingToolSummary: ""))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            status: .thinking, model: "claude", thinkingLevel: "medium", promptMode: .insert
+        ))
         dispatcher.applyForTesting(.guiAgentTranscript(mode: 0, epoch: 3, truncated: false, trimFront: 0, baseCount: 0, messages: [
             Wire.ChatMessage(beamId: 1, content: .user(text: "hello")),
             Wire.ChatMessage(beamId: 2, content: .assistant(text: "hi"))
@@ -1531,15 +1578,15 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.agentChatState.transcriptEpoch == 3)
     }
 
-    @Test("guiAgentChat hidden clears agentChatState")
+    @Test("A committed hidden agent chat clears agentChatState")
     @MainActor func guiAgentChatHidden() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        dispatcher.applyForTesting(.guiAgentChat(visible: false, status: .idle, model: "",
-                                           thinkingLevel: "", prompt: "", promptLineCount: 1,
-                                           promptCursorLine: 0, promptCursorCol: 0,
-                                           promptMode: .normal, promptVisibleRows: 1,
-                                           promptCompletion: nil, pendingToolName: nil,
-                                           pendingToolSummary: ""))
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(model: "claude"))
+        gui.agentChatState.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
+            Wire.ChatMessage(beamId: 1, content: .user(text: "hello"))
+        ])
+        #expect(gui.agentChatState.visible)
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(visible: false))
 
         #expect(gui.agentChatState.visible == false)
         #expect(gui.agentChatState.messages.isEmpty)
@@ -4573,7 +4620,7 @@ struct CommandDispatcherStagingTests {
 
     @Test("applied follows semantic publication and does not wait for Metal presentation")
     @MainActor func appliedAtSemanticBoundary() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         var readyCount = 0
         var publicationSeenByApplied = false
         dispatcher.onFrameReady = { readyCount += 1 }
@@ -4583,15 +4630,10 @@ struct CommandDispatcherStagingTests {
                 gui.agentChatState.model == "semantic" && readyCount == 0
         }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 8, baseFrameSeq: 0, generation: 4))
-        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiAgentChat(
-            visible: true, status: .idle, model: "semantic", thinkingLevel: "medium",
-            prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
-            promptMode: .insert, promptVisibleRows: 1, promptCompletion: nil,
-            pendingToolName: nil, pendingToolSummary: ""
-        ))
-        dispatcher.dispatch(.commitFrame(frameSeq: 8, seq: 0))
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 8, generation: 4), to: dispatcher,
+            coreOnly: CoreFrameHarness.agentChat(model: "semantic", thinkingLevel: "medium", promptMode: .insert)
+        )
 
         #expect(publicationSeenByApplied)
         #expect(readyCount == 1)
@@ -4619,7 +4661,7 @@ struct CommandDispatcherStagingTests {
 
     @Test("focused direct owner observes one committed update")
     @MainActor func focusedObservationIsAtomic() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         let notificationCount = Mutex(0)
 
         withObservationTracking {
@@ -4628,16 +4670,11 @@ struct CommandDispatcherStagingTests {
             notificationCount.withLock { $0 += 1 }
         }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiAgentChat(
-            visible: true, status: .idle, model: "prepared-model", thinkingLevel: "medium",
-            prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
-            promptMode: .insert, promptVisibleRows: 1, promptCompletion: nil,
-            pendingToolName: nil, pendingToolSummary: ""
-        ))
         #expect(notificationCount.withLock { $0 } == 0)
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+            coreOnly: CoreFrameHarness.agentChat(model: "prepared-model", thinkingLevel: "medium", promptMode: .insert)
+        )
 
         #expect(notificationCount.withLock { $0 } == 1)
         #expect(gui.agentChatState.model == "prepared-model")
@@ -4810,12 +4847,6 @@ struct CommandDispatcherStagingTests {
             .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
             // Deliberately scramble input order; prepared domains define replay order.
             .setLinkCursor(active: true),
-            .guiAgentChat(
-                visible: true, status: .idle, model: "model", thinkingLevel: "medium",
-                prompt: "", promptLineCount: 1, promptCursorLine: 0,
-                promptCursorCol: 0, promptMode: .insert, promptVisibleRows: 1,
-                promptCompletion: nil, pendingToolName: nil, pendingToolSummary: ""
-            ),
             .guiCursorAnimation(enabled: false),
             .guiLineSpacing(spacing: 1.5),
             .setWindowBg(r: 0x22, g: 0x33, b: 0x44),
@@ -4823,7 +4854,9 @@ struct CommandDispatcherStagingTests {
             .guiWindowContent(data: try windowContent(scrollPresentation: reset)),
             .setFont(family: "Menlo", size: 14, ligatures: true, weight: 1),
             .commitFrame(frameSeq: 1, seq: 0),
-        ], to: dispatcher, coreOnly: CoreFrameHarness.statusBar(status()) + CoreFrameHarness.extensionRuntime(runtime))
+        ], to: dispatcher, coreOnly: CoreFrameHarness.statusBar(status())
+            + CoreFrameHarness.agentChat(model: "model", thinkingLevel: "medium", promptMode: .insert)
+            + CoreFrameHarness.extensionRuntime(runtime))
 
         // The runtime message is the core's effect, so it runs with the core's other effects, in wire order: it comes after the font on the wire.
         #expect(events == [
@@ -4934,20 +4967,15 @@ struct CommandDispatcherStagingTests {
             spliceEntries: .max, locatorEntries: .max
         )
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(
-            cols: 80, rows: 24, guiState: gui,
-            resourcePolicy: policy(stagingWeight: staging)
-        )
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui, resourcePolicy: policy(stagingWeight: staging))
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.guiAgentTranscript(
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.guiAgentTranscript(
             mode: 0, epoch: 1, truncated: false, trimFront: 0, baseCount: 0,
             messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "seed"))]
-        ))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        )]), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(model: "committed"))
 
         let baseline = gui.agentChatState.transcriptSnapshot
         let baselineEpoch = gui.agentChatState.transcriptEpoch
@@ -4957,19 +4985,14 @@ struct CommandDispatcherStagingTests {
         let baselineModel = gui.agentChatState.model
         let baselineStatus = gui.agentChatState.status
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiAgentTranscript(
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiAgentTranscript(
             mode: 1, epoch: 1, truncated: false, trimFront: 0, baseCount: 1,
             messages: [Wire.ChatMessage(beamId: 2, content: .assistant(text: "more"))]
+        )]), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            status: .thinking, model: "would-publish", thinkingLevel: "high", prompt: "would-publish"
         ))
-        dispatcher.dispatch(.guiAgentChat(
-            visible: true, status: .thinking, model: "would-publish", thinkingLevel: "high",
-            prompt: "would-publish", promptLineCount: 1, promptCursorLine: 0,
-            promptCursorCol: 0, promptMode: .normal, promptVisibleRows: 1,
-            promptCompletion: nil, pendingToolName: nil, pendingToolSummary: ""
-        ))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
 
+        #expect(baselineModel == "committed")
         #expect(gui.agentChatState.messages.map(\.id) == [1])
         #expect(gui.agentChatState.transcriptEpoch == baselineEpoch)
         #expect(gui.agentChatState.transcriptTruncated == baselineTruncated)
@@ -5347,18 +5370,15 @@ struct CommandDispatcherStagingTests {
         ]
 
         for (index, invalid) in invalidCommands.enumerated() {
-            let (dispatcher, gui) = makeDispatcher()
+            let (harness, dispatcher, gui) = makeCoreDispatcher()
             var results: [FrameTransactionResult] = []
             dispatcher.onTransactionResult = { results.append($0) }
 
             if index > 0 {
-                dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-                dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-                dispatcher.dispatch(.guiAgentTranscript(
+                harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.guiAgentTranscript(
                     mode: 0, epoch: 1, truncated: false, trimFront: 0, baseCount: 0,
                     messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "seed"))]
-                ))
-                dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+                )]), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(model: "committed"))
             }
 
             let baselinePublications = dispatcher.publicationCount
@@ -5371,16 +5391,12 @@ struct CommandDispatcherStagingTests {
             let baselineStatus = gui.agentChatState.status
             let frameSeq = UInt32(index > 0 ? 2 : 1)
             let baseSeq = UInt32(index > 0 ? 1 : 0)
-            dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseSeq, generation: 1))
-            if baseSeq == 0 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
-            dispatcher.dispatch(.guiAgentChat(
-                visible: true, status: .thinking, model: "would-publish", thinkingLevel: "high",
-                prompt: "would-publish", promptLineCount: 1, promptCursorLine: 0,
-                promptCursorCol: 0, promptMode: .normal, promptVisibleRows: 1,
-                promptCompletion: nil, pendingToolName: nil, pendingToolSummary: ""
+            harness.send([
+                .beginFrame(frameSeq: frameSeq, baseFrameSeq: baseSeq, generation: 1), invalid.0,
+                .commitFrame(frameSeq: frameSeq, seq: 0),
+            ], to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+                status: .thinking, model: "would-publish", thinkingLevel: "high", prompt: "would-publish"
             ))
-            dispatcher.dispatch(invalid.0)
-            dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
 
             #expect(dispatcher.publicationCount == baselinePublications)
             #expect(results.last == .rejected(generation: 1, frameSeq: frameSeq, lastAppliedFrameSeq: UInt32(index > 0 ? 1 : 0), reason: invalid.1))

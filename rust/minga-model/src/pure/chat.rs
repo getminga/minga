@@ -7,15 +7,13 @@ use minga_wire::generated::messages::{
     GuiAgentChatDraftAttachments, GuiAgentChatQueueTarget, ThinkingOption,
 };
 use minga_wire::hand::gui_agent_chat::{
-    AgentChatSection, ChatLifecycle, ChatPrompt, CompletionCandidate, CompletionList, GuiAgentChat,
-    PromptCompletion, QuestionCard, StopTarget,
+    AgentChatSection, ChatLifecycle, ChatPrompt, CompletionList, GuiAgentChat, PromptCompletion,
+    QuestionCard, StopTarget,
 };
-
-use super::conversation_text::utf8_or_empty;
 
 /// The agent chat chrome: what the last applied `gui_agent_chat` said, one field per section, with the value an absent section takes.
 ///
-/// `Chat::default()` is a hidden chat, and every hidden chat is exactly that value: macOS keeps some fields of a chat it hides, but nothing reads them while it is hidden and the next visible chat sets them all (`macos/Sources/Renderer/CommandDispatcher.swift` lines 1356 to 1358, `macos/Sources/Views/Agent/AgentChatState.swift` lines 1121 to 1137). **Every string here is valid UTF-8**, held as the bytes sent (a leading byte order mark included), so `std::str::from_utf8` on any of them cannot fail. Strings macOS requires to be UTF-8 refuse their frame when they are not (`crate::pure::refusal`); the model, prompt, thinking level, completion fields, title, context usage, pending model change, thinking options and model pill become empty instead (`crate::pure::conversation_text`). The status, mode and lifecycle bytes are held as sent, and a value the vocabulary lacks is not a fault.
+/// `Chat::default()` is a hidden chat, and every hidden chat is exactly that value: macOS keeps some fields of a chat it hides, but nothing reads them while it is hidden and the next visible chat sets them all (`macos/Sources/Renderer/CommandDispatcher.swift` lines 1356 to 1358, `macos/Sources/Views/Agent/AgentChatState.swift` lines 1121 to 1137). Every string is held as the bytes sent (a leading byte order mark included), as the reference holds it. Strings macOS requires to be UTF-8 refuse their frame when they are not (`crate::pure::refusal`), so those are valid UTF-8. The rest (the model, prompt, thinking level, completion fields, title, context usage, pending model change, thinking options, model pill and stop key hint) may not be: a refused frame is answered with a keyframe carrying the same bytes, so the model never refuses them, and each frontend decides how to read them (display text shows each invalid sequence as U+FFFD). The status, mode and lifecycle bytes are held as sent, and a value the vocabulary lacks is not a fault.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chat {
     /// Section 0x01, `visible` not 0. Absent: hidden.
@@ -60,6 +58,12 @@ pub struct Chat {
     pub pane_label: Option<bool>,
     /// Section 0x17. Absent: empty.
     pub model_pill: Vec<u8>,
+    /// The last section 0x1A's key, held as sent: the Stop shortcut the current keyboard scope advertises. Absent or empty: none. It names a shortcut only while `stop_target` is set (`docs/GUI_PROTOCOL.md` 0xB9: draw it only when the conversation has an active Stop target and the scope advertises it).
+    pub stop_key_hint: Vec<u8>,
+    /// The last section 0x19's clock anchor: the Unix milliseconds the live conversation split's elapsed time counts from. Absent or zero: none.
+    pub session_started_at_unix_ms: u64,
+    /// The last section 0x19's Review shortcut, held as sent. Absent or empty: no shortcut reaches Review.
+    pub reply_review_key: Vec<u8>,
 }
 
 impl Default for Chat {
@@ -93,6 +97,9 @@ impl Default for Chat {
             thinking_options: Vec::new(),
             pane_label: None,
             model_pill: Vec::new(),
+            stop_key_hint: Vec::new(),
+            session_started_at_unix_ms: 0,
+            reply_review_key: Vec::new(),
         }
     }
 }
@@ -121,14 +128,14 @@ fn read_section(chat: &mut Chat, section: &AgentChatSection) {
             chat.visible = header.visible != 0;
             chat.status = header.status;
         }
-        AgentChatSection::Model { model } => chat.model = utf8_or_empty(model),
-        AgentChatSection::Prompt(prompt) => chat.prompt = prompt_of(prompt),
+        AgentChatSection::Model { model } => chat.model = model.clone(),
+        AgentChatSection::Prompt(prompt) => chat.prompt = prompt.clone(),
         AgentChatSection::Pending(_) => {}
         AgentChatSection::Completion(PromptCompletion::Visible(list)) => {
-            chat.completion = Some(completion_of(list));
+            chat.completion = Some(list.clone());
         }
         AgentChatSection::Completion(PromptCompletion::Hidden) => {}
-        AgentChatSection::Thinking { level } => chat.thinking_level = utf8_or_empty(level),
+        AgentChatSection::Thinking { level } => chat.thinking_level = level.clone(),
         AgentChatSection::InputFocused(focused) => chat.input_focused = *focused,
         AgentChatSection::DraftAttachments(draft) => chat.draft_attachments = draft.clone(),
         AgentChatSection::PendingQuestion(question) => chat.question = Some(question.clone()),
@@ -140,78 +147,27 @@ fn read_section(chat: &mut Chat, section: &AgentChatSection) {
         AgentChatSection::Lifecycle(lifecycle) => chat.lifecycle = Some(lifecycle.clone()),
         AgentChatSection::ComposerHints(hints) => chat.composer_hints = hints.hints.clone(),
         AgentChatSection::ContinueTarget(target) => chat.continue_target = Some(target.clone()),
-        AgentChatSection::ConversationTitle(title) => chat.title = utf8_or_empty(&title.title),
+        AgentChatSection::ConversationTitle(title) => chat.title = title.title.clone(),
         AgentChatSection::ContextUsage(usage) => {
-            chat.context_usage = Some(GuiAgentChatContextUsage {
-                label: utf8_or_empty(&usage.label),
-                detail: utf8_or_empty(&usage.detail),
-            });
+            chat.context_usage = Some(usage.clone());
         }
         AgentChatSection::PendingModelChange(change) => {
-            chat.pending_model_change = utf8_or_empty(&change.label);
+            chat.pending_model_change = change.label.clone();
         }
         AgentChatSection::ThinkingOptions(options) => {
-            chat.thinking_options = thinking_options_of(&options.options);
+            chat.thinking_options = options.options.clone();
         }
         AgentChatSection::PaneLabel(label) => {
             chat.pane_label = Some(label.focused != 0);
         }
         AgentChatSection::ModelPill(pill) => {
-            chat.model_pill = utf8_or_empty(&pill.label);
+            chat.model_pill = pill.label.clone();
         }
         AgentChatSection::PaneTarget(_) => {}
+        AgentChatSection::ReplyChrome(reply) => {
+            chat.session_started_at_unix_ms = reply.session_started_at_unix_ms;
+            chat.reply_review_key = reply.review_key.clone();
+        }
+        AgentChatSection::StopKeyHint(hint) => chat.stop_key_hint = hint.key.clone(),
     }
-}
-
-/// The prompt, with its text empty when it is not UTF-8 (`ProtocolDecoder+Agent.swift` line 61).
-fn prompt_of(prompt: &ChatPrompt) -> ChatPrompt {
-    ChatPrompt {
-        prompt: utf8_or_empty(&prompt.prompt),
-        ..prompt.clone()
-    }
-}
-
-/// The thinking options, with each level and label empty when it is not UTF-8 (`ProtocolDecoder+Agent.swift` line 311, `decodeString16Window`).
-fn thinking_options_of(options: &[ThinkingOption]) -> Vec<ThinkingOption> {
-    let mut checked = Vec::with_capacity(options.len());
-    let mut index = 0;
-    while index < options.len() {
-        let option = &options[index];
-        checked.push(ThinkingOption {
-            level: utf8_or_empty(&option.level),
-            label: utf8_or_empty(&option.label),
-        });
-        index += 1;
-    }
-    checked
-}
-
-/// The completion list, with each candidate field and the note empty when it is not UTF-8 (`ProtocolDecoder+Agent.swift` lines 93, 95 and 118).
-fn completion_of(list: &CompletionList) -> CompletionList {
-    CompletionList {
-        kind: list.kind,
-        selected: list.selected,
-        anchor_line: list.anchor_line,
-        anchor_col: list.anchor_col,
-        candidates: candidates_of(&list.candidates),
-        note: utf8_or_empty(&list.note),
-    }
-}
-
-fn candidates_of(candidates: &[CompletionCandidate]) -> Vec<CompletionCandidate> {
-    let mut checked = Vec::with_capacity(candidates.len());
-    let mut index = 0;
-    while index < candidates.len() {
-        let candidate = &candidates[index];
-        checked.push(CompletionCandidate {
-            name: utf8_or_empty(&candidate.name),
-            detail: utf8_or_empty(&candidate.detail),
-            id: utf8_or_empty(&candidate.id),
-            tag: utf8_or_empty(&candidate.tag),
-            group: utf8_or_empty(&candidate.group),
-            matches: candidate.matches.clone(),
-        });
-        index += 1;
-    }
-    checked
 }

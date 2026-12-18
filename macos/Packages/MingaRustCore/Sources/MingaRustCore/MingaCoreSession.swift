@@ -270,6 +270,14 @@ public struct MingaCoreSession: ~Copyable {
         return snapshot
     }
 
+    /// The agent conversation the last published frame left, as an immutable snapshot that later frames never change. Take it beside `chromeSnapshot()` at the settlement that publishes the frame, so the chat and the chrome come from the same frame.
+    public borrowing func conversationSnapshot() -> MingaConversationSnapshot {
+        guard let snapshot = MingaConversationSnapshot(minga_core_conversation_snapshot(handle)) else {
+            preconditionFailure("minga_core_conversation_snapshot returned NULL")
+        }
+        return snapshot
+    }
+
     /// Pops the next queued post-frame or out-of-band effect.
     public mutating func takeEffect() -> MingaCoreEffect? {
         var raw = CMingaMacosCore.MingaCoreEffect()

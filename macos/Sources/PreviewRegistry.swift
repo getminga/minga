@@ -494,12 +494,20 @@ enum PreviewRegistry {
         dispatcher.dispatch(.guiWindowContent(data: content))
         dispatcher.dispatch(.guiGutter(data: gutter))
         dispatcher.dispatch(.guiTextPresentation(windowID: 65534, presentationID: 1))
-        dispatcher.dispatch(.guiAgentChat(
+        // A preview has no shared core to commit a chat, so it sets the one-line chat this frame shows directly, as a committed chat with only these sections would.
+        state.update(
             visible: true, status: state.status, model: state.model, thinkingLevel: state.thinkingLevel,
             prompt: state.prompt, promptLineCount: 1, promptCursorLine: 0,
             promptCursorCol: state.promptCursorCol, promptMode: state.promptMode, promptVisibleRows: 1,
-            promptCompletion: state.promptCompletion, pendingToolName: nil, pendingToolSummary: ""
-        ))
+            promptCompletion: state.promptCompletion
+        )
+        state.setTitle("")
+        state.setContextUsage(nil)
+        state.setPendingModelChange("")
+        state.setThinkingOptions([])
+        state.setPaneLabel(.none)
+        state.setPaneTarget(nil)
+        state.setModelPill("")
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
     }
 
