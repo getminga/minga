@@ -617,15 +617,12 @@ struct DecoderEdgeCaseTests {
         #expect(title == "")
     }
 
-    @Test("gui_theme with zero slots succeeds")
+    @Test("gui_theme with zero slots is stepped over")
     func zeroSlotTheme() throws {
         let data = Data([OP_GUI_THEME, 0])
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == 2)
-        guard case .guiTheme(let slots) = cmd else {
-            Issue.record("Expected .guiTheme"); return
-        }
-        #expect(slots.isEmpty)
+        #expect(cmd == nil)
     }
 
     @Test("Retired file breadcrumb opcode is unknown")

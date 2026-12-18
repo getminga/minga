@@ -59,7 +59,7 @@ public enum PreviewFixtures {
 
     // MARK: - Theme & Encoder
 
-    /// Preview-only theme fixture. Runtime theme selection comes from the BEAM via guiTheme; previews apply explicit slots because ThemeColors itself starts with neutral bootstrap colors.
+    /// Preview-only theme fixture. Runtime theme selection comes from the BEAM through the gui_theme the shared Rust core commits; previews apply explicit slots because ThemeColors itself starts with neutral bootstrap colors.
     public static func theme() -> ThemeColors {
         let theme = ThemeColors()
         applyPreviewTheme(to: theme)

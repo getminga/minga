@@ -11,6 +11,7 @@ use std::sync::Arc;
 use minga_model::limits::{
     FrameLimits, checked_budget_add, command_staged_bytes, task_review_nodes_staged_bytes,
 };
+use minga_model::model::Theme;
 use minga_model::{Committed, Frame, FrameEnd};
 pub use minga_model::{MAX_FRAME_COMMANDS, MAX_STAGING_BYTES, MAX_WINDOW_ROWS};
 use minga_wire::Command;
@@ -27,12 +28,16 @@ use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
 use minga_wire::hand::gui_agent_chat::AgentChatSection;
 use minga_wire::hand::gui_agent_help::GuiAgentHelp;
+use minga_wire::hand::gui_config_state::GuiConfigState;
+use minga_wire::hand::gui_edit_timeline::GuiEditTimeline;
+use minga_wire::hand::gui_empty_state::GuiEmptyState;
 use minga_wire::hand::gui_file_tree::TreeState;
 use minga_wire::hand::gui_file_tree_selection::GuiFileTreeSelection;
 use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
 use minga_wire::hand::gui_hover_action::{GuiHoverAction, HoverOffer};
 use minga_wire::hand::gui_hover_popup::{GuiHoverPopup, HoverPopup};
 use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
+use minga_wire::hand::gui_menu_bar::GuiMenuBar;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
 use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine};
 use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
@@ -54,7 +59,9 @@ use crate::surface::SurfaceKind;
 mod drawers;
 mod install_output_drawer;
 mod output_drawer;
+mod shell;
 pub use install_output_drawer::InstallOutputDrawer;
+pub use shell::NOTIFICATIONS_VERSION;
 mod sidebar;
 
 pub use drawers::{DiagnosticsDrawerChrome, QuickfixDrawerChrome};
@@ -62,6 +69,7 @@ use drawers::{
     check_diagnostics_drawer, check_output_drawer, stage_diagnostics_drawer, stage_quickfix_drawer,
 };
 pub use output_drawer::OutputDrawer;
+use shell::{check_config_state, check_empty_state, check_menu_bar, check_notifications, held};
 pub use sidebar::{FileTreeChrome, GitStatusChrome, ObservatoryChrome};
 use sidebar::{check_file_tree, check_observatory, check_sidebars};
 
@@ -150,7 +158,6 @@ pub struct Chrome {
     search_state: Option<Arc<GuiSearchState>>,
     /// Which surfaces the BEAM last said are open.
     open: BTreeMap<SurfaceKind, bool>,
-    notifications: Arc<[NotificationCard]>,
     extension_overlay_open: bool,
     extension_panel_open: bool,
     which_key: Option<Arc<WhichKeyPanel>>,
@@ -192,6 +199,16 @@ pub struct Chrome {
     observatory: Option<Arc<ObservatoryChrome>>,
     diagnostics_drawer: Option<Arc<DiagnosticsDrawerChrome>>,
     quickfix_drawer: Option<Arc<QuickfixDrawerChrome>>,
+    /// The cards of the last notification list a frame sent since the last keyframe, oldest first.
+    notifications: Option<Arc<[NotificationCard]>>,
+    edit_timeline: Option<Arc<GuiEditTimeline>>,
+    empty_state: Option<Arc<GuiEmptyState>>,
+    /// A setting, kept across keyframes until a frame sends it again.
+    config_state: Option<Arc<GuiConfigState>>,
+    /// A setting, kept across keyframes until a frame sends it again.
+    menu_bar: Option<Arc<GuiMenuBar>>,
+    /// The committed model's theme, shared with it.
+    theme: Theme,
 }
 
 /// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
@@ -618,11 +635,6 @@ impl Chrome {
         self.act_menu.as_deref()
     }
 
-    /// The in-app notifications the BEAM committed, oldest first. Deltas without notifications keep the same snapshot.
-    pub fn notifications(&self) -> &Arc<[NotificationCard]> {
-        &self.notifications
-    }
-
     /// Returns `(window_id, displayed_token)` when the subagent peek composer owns keyboard focus (`surface == 2`, `focused && editing`).
     pub fn active_subagent_peek_insert_target(&self) -> Option<(u16, &[u8])> {
         if !self.focus.as_ref().is_some_and(|f| f.surface == 2) {
@@ -736,6 +748,8 @@ impl Chrome {
             Chrome {
                 cursor_animation: self.cursor_animation,
                 line_spacing: self.line_spacing,
+                config_state: self.config_state.clone(),
+                menu_bar: self.menu_bar.clone(),
                 ..Chrome::default()
             }
         } else {
@@ -934,13 +948,6 @@ impl Chrome {
                     let open = menu.visible != 0;
                     chrome.open.insert(SurfaceKind::ActMenu, open);
                     chrome.act_menu = open.then(|| Arc::new(menu.clone()));
-                }
-                Command::GuiNotifications(notifications) => {
-                    chrome.open.insert(
-                        SurfaceKind::Notifications,
-                        !notifications.notifications.is_empty(),
-                    );
-                    chrome.notifications = Arc::from(notifications.notifications.as_slice());
                 }
                 Command::GuiSurfaceLayout(layout) => {
                     chrome.surface_layout = Some(Arc::new(layout.clone()));
@@ -1172,6 +1179,36 @@ impl Chrome {
                         .is_some_and(QuickfixDrawerChrome::visible);
                     chrome.open.insert(SurfaceKind::QuickfixDrawer, open);
                 }
+                Command::GuiNotifications(notifications) => {
+                    check_notifications(notifications)?;
+                    chrome.open.insert(
+                        SurfaceKind::Notifications,
+                        !notifications.notifications.is_empty(),
+                    );
+                    chrome.notifications = Some(Arc::from(notifications.notifications.as_slice()));
+                }
+                Command::GuiEditTimeline(timeline) => {
+                    if let Some((kind, Some(open))) = SurfaceKind::of(command) {
+                        chrome.open.insert(kind, open);
+                    }
+                    chrome.edit_timeline = held(timeline);
+                }
+                Command::GuiEmptyState(state) => {
+                    check_empty_state(state)?;
+                    chrome.open.insert(
+                        SurfaceKind::EmptyState,
+                        matches!(state, GuiEmptyState::Visible(_)),
+                    );
+                    chrome.empty_state = held(state);
+                }
+                Command::GuiConfigState(state) => {
+                    check_config_state(state)?;
+                    chrome.config_state = held(state);
+                }
+                Command::GuiMenuBar(bar) => {
+                    check_menu_bar(bar)?;
+                    chrome.menu_bar = held(bar);
+                }
                 Command::GuiExtensionOverlay(overlay) => {
                     chrome.extension_overlay_open = !overlay.entries.is_empty();
                     chrome.open.insert(
@@ -1198,6 +1235,7 @@ impl Chrome {
             }
         }
         stage_hover(&mut chrome, hover_popup, hover_action);
+        chrome.theme = next.theme().clone();
         // Chrome for a window the model no longer holds goes with it.
         chrome
             .windows
@@ -1460,7 +1498,7 @@ fn check_rich_lines(lines: &[Line]) -> Result<(), FrameRejectionReason> {
     }
 }
 
-fn same_arc<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
+fn same_arc<T: ?Sized>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         (None, None) => true,

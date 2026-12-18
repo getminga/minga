@@ -68,51 +68,22 @@ private func buildSectionData(_ id: UInt8, _ payload: Data) -> Data {
 
 // MARK: - gui_theme (0x74)
 
-@Suite("GUI Theme Decoder")
+@Suite("GUI Theme Step-Over")
 struct GUIThemeDecoderTests {
-    @Test("Decode gui_theme with 3 color slots")
-    func decodeThemeSlots() throws {
-        var data = Data()
-        data.append(OP_GUI_THEME)
-        data.append(3) // count
-        // Slot 0x01 (editor_bg): r=0x28, g=0x2C, b=0x34
+    @Test("gui_theme is stepped over by its slot count; the shared Rust core commits the theme")
+    func themeStepsOver() throws {
+        var data = Data([OP_GUI_THEME, 3])
         data.append(contentsOf: [0x01, 0x28, 0x2C, 0x34])
-        // Slot 0x02 (editor_fg): r=0xBB, g=0xC2, b=0xCF
         data.append(contentsOf: [0x02, 0xBB, 0xC2, 0xCF])
-        // Slot 0x40 (accent): r=0x51, g=0xAF, b=0xEF
         data.append(contentsOf: [0x40, 0x51, 0xAF, 0xEF])
 
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == 1 + 1 + 3 * 4)
+        #expect(cmd == nil)
 
-        guard case .guiTheme(let slots) = cmd else {
-            Issue.record("Expected .guiTheme, got \(String(describing: cmd))")
-            return
-        }
-
-        #expect(slots.count == 3)
-        #expect(slots[0].slotId == 0x01)
-        #expect(slots[0].r == 0x28)
-        #expect(slots[0].g == 0x2C)
-        #expect(slots[0].b == 0x34)
-        #expect(slots[1].slotId == 0x02)
-        #expect(slots[2].slotId == 0x40)
-        #expect(slots[2].r == 0x51)
-    }
-
-    @Test("Decode gui_theme with zero slots")
-    func decodeThemeEmpty() throws {
-        var data = Data()
-        data.append(OP_GUI_THEME)
-        data.append(0) // count
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == 2)
-
-        guard case .guiTheme(let slots) = cmd else {
-            Issue.record("Expected .guiTheme"); return
-        }
-        #expect(slots.isEmpty)
+        let (empty, emptySize) = try decodeCommand(data: Data([OP_GUI_THEME, 0]), offset: 0)
+        #expect(emptySize == 2)
+        #expect(empty == nil)
     }
 }
 
@@ -207,32 +178,6 @@ struct GUICompletionDecoderTests {
         #expect(size == 2)
 
         #expect(cmd == nil)
-    }
-}
-
-// MARK: - gui_menu_bar (0xAD)
-
-@Suite("GUI Menu Bar Decoder")
-struct GUIMenuBarDecoderTests {
-    @Test("Decode gui_menu_bar items in order with their path, section, command and ⌘ key")
-    func decodeItems() throws {
-        var payload = Data()
-        appendU16(&payload, 2)
-        appendString16(&payload, "f"); appendString16(&payload, "Files ›"); appendString16(&payload, "Groups")
-        payload.append(1); appendString16(&payload, ""); appendString8(&payload, "")
-        appendString16(&payload, "f s"); appendString16(&payload, "Save file"); appendString16(&payload, "")
-        payload.append(0); appendString16(&payload, "save"); appendString8(&payload, "⌘S")
-        var data = Data([OP_GUI_MENU_BAR])
-        appendU16(&data, UInt16(payload.count))
-        data.append(payload)
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-        guard case .guiMenuBar(let items) = cmd else { Issue.record("Expected .guiMenuBar"); return }
-        #expect(items == [
-            .init(path: "f", label: "Files ›", section: "Groups", kind: 1),
-            .init(path: "f s", label: "Save file", kind: 0, command: "save", platformKey: "⌘S"),
-        ])
     }
 }
 

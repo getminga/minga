@@ -2303,6 +2303,457 @@ mod ffi_tests {
     }
 
     #[test]
+    fn ffi_shell_accessors_borrow_from_the_snapshot() {
+        use minga_wire::codec::{write_string8, write_string16, write_u16, write_u32};
+        use minga_wire::generated::enums::NotificationLevel;
+        use minga_wire::generated::messages::{
+            GuiNotifications, NotificationCard, NotificationCardAction,
+        };
+        use minga_wire::{Command, encode_command};
+
+        // The wire crate encodes only some commands; the rest are built as the BEAM lays them out (`docs/GUI_PROTOCOL.md`).
+        fn len16(opcode: u8, payload: &[u8]) -> Vec<u8> {
+            let mut out = vec![opcode];
+            write_u16(&mut out, payload.len() as u16);
+            out.extend_from_slice(payload);
+            out
+        }
+        fn s8(out: &mut Vec<u8>, text: &[u8]) {
+            write_string8(out, text).unwrap();
+        }
+        fn s16(out: &mut Vec<u8>, text: &[u8]) {
+            write_string16(out, text).unwrap();
+        }
+
+        let mut frame_commands = Vec::new();
+        encode_command(
+            &Command::GuiNotifications(GuiNotifications {
+                version: 2,
+                notifications: vec![NotificationCard {
+                    id: b"n-1".to_vec(),
+                    level: NotificationLevel::Warning,
+                    flags: 1,
+                    created_at: 7,
+                    updated_at: 9,
+                    auto_dismiss_ms: u32::MAX,
+                    title: b"Build failed".to_vec(),
+                    body: b"bad \xFF".to_vec(),
+                    source: b"build".to_vec(),
+                    repeat_count: 3,
+                    actions: vec![NotificationCardAction {
+                        id: b"retry".to_vec(),
+                        label: b"Retry".to_vec(),
+                        key: b"SPC r".to_vec(),
+                    }],
+                }],
+            }),
+            &mut frame_commands,
+        )
+        .unwrap();
+
+        // gui_edit_timeline: visible, viewing index 1, one entry, one file, generation 5 and the entry's id.
+        let mut timeline = vec![1];
+        write_u16(&mut timeline, 1);
+        timeline.extend_from_slice(&[1, 0, 9]);
+        timeline.extend_from_slice(b"edit_file");
+        write_u32(&mut timeline, 1200);
+        timeline.push(1);
+        s16(&mut timeline, b"lib/a.ex");
+        timeline.push(1);
+        write_u32(&mut timeline, 4);
+        write_u32(&mut timeline, 2);
+        timeline.push(1);
+        write_u32(&mut timeline, 5);
+        s16(&mut timeline, b"e-1");
+        frame_commands.extend(len16(opcodes::GUI_EDIT_TIMELINE, &timeline));
+
+        // gui_empty_state version 2: the header, one "next actions" section with one action.
+        let mut home = vec![2];
+        for text in [&b"minga"[..], b"~/src/minga", b"main", b""] {
+            s16(&mut home, text);
+        }
+        s8(&mut home, b"find");
+        home.extend_from_slice(&[1, 6]);
+        s8(&mut home, b"Next");
+        s16(&mut home, b"");
+        home.extend_from_slice(&[1, 2]);
+        s8(&mut home, b"find");
+        for text in [&b"Find file"[..], b"", b""] {
+            s16(&mut home, text);
+        }
+        for text in [&b""[..], b"", b""] {
+            s8(&mut home, text);
+        }
+        write_u32(&mut home, 0x112233);
+        s8(&mut home, b"");
+        frame_commands.extend(len16(opcodes::GUI_EMPTY_STATE, &home));
+
+        // gui_config_state: one option of each type, one theme preview, one keybinding.
+        let mut config = Vec::new();
+        write_u16(&mut config, 5);
+        s8(&mut config, b"wrap");
+        config.extend_from_slice(&[1, 1]);
+        s8(&mut config, b"margin");
+        config.push(2);
+        write_u32(&mut config, (-3i32) as u32);
+        s8(&mut config, b"font");
+        config.push(3);
+        s16(&mut config, b"Mono");
+        s8(&mut config, b"theme");
+        config.push(4);
+        s16(&mut config, b"doom_one");
+        s8(&mut config, b"spacing");
+        config.push(5);
+        config.extend_from_slice(&1.5f64.to_bits().to_be_bytes());
+        write_u16(&mut config, 1);
+        s8(&mut config, b"Doom One");
+        s8(&mut config, b"doom_one");
+        config.extend_from_slice(&[0x28, 0x2C, 0x34, 0xBB, 0xC2, 0xCF, 0x51, 0xAF, 0xEF]);
+        write_u16(&mut config, 1);
+        s8(&mut config, b"normal");
+        for text in [&b"SPC f f"[..], b"find_file", b"Find file"] {
+            s16(&mut config, text);
+        }
+        frame_commands.extend(len16(opcodes::GUI_CONFIG_STATE, &config));
+
+        // gui_menu_bar: one command item.
+        let mut menu = Vec::new();
+        write_u16(&mut menu, 1);
+        for text in [&b"f s"[..], b"Save", b"Files"] {
+            s16(&mut menu, text);
+        }
+        menu.push(0);
+        s16(&mut menu, b"save");
+        s8(&mut menu, "\u{2318}S".as_bytes());
+        frame_commands.extend(len16(opcodes::GUI_MENU_BAR, &menu));
+
+        let keyframe = build_valid_keyframe();
+        let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
+        frame.extend(frame_commands);
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+
+        // A delta that hides the empty state and sends nothing else.
+        let mut delta = vec![opcodes::BEGIN_FRAME];
+        write_u32(&mut delta, 2);
+        write_u32(&mut delta, 1);
+        write_u32(&mut delta, 1);
+        delta.extend(len16(opcodes::GUI_EMPTY_STATE, &[0]));
+        delta.push(opcodes::COMMIT_FRAME);
+        write_u32(&mut delta, 2);
+        write_u32(&mut delta, 0);
+
+        // SAFETY: every pointer is valid for this test, and borrows are read before the snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let empty = minga_core_chrome_snapshot(handle);
+            assert!(!minga_chrome_snapshot_notifications(
+                empty,
+                &mut MingaNotifications::default()
+            ));
+            assert!(!minga_chrome_snapshot_theme(
+                empty,
+                &mut MingaTheme::default()
+            ));
+            assert!(!minga_chrome_snapshot_config_state(
+                empty,
+                &mut MingaConfigState::default()
+            ));
+            let mut status = MingaFeedStatus::default();
+            let mut snapshots = Vec::new();
+            for bytes in [&frame, &delta] {
+                let packet = packet4(bytes);
+                assert!(minga_core_feed_bytes(
+                    handle,
+                    packet.as_ptr(),
+                    packet.len(),
+                    &mut status
+                ));
+                assert_eq!((status.frames_committed, status.frames_rejected), (1, 0));
+                snapshots.push(minga_core_chrome_snapshot(handle));
+            }
+            let (first, second) = (snapshots[0], snapshots[1]);
+            let summary = minga_core_theme_summary(handle);
+            minga_core_free(handle);
+
+            // An option's unused text is the default, a NULL pointer of length 0.
+            let text = |b: MingaBytes| {
+                if b.len == 0 {
+                    Vec::new()
+                } else {
+                    slice::from_raw_parts(b.ptr, b.len).to_vec()
+                }
+            };
+
+            let mut list = MingaNotifications::default();
+            assert!(minga_chrome_snapshot_notifications(second, &mut list));
+            assert_eq!((list.version, list.count), (2, 1));
+            let mut card = MingaNotification::default();
+            assert!(minga_chrome_snapshot_notification(second, 0, &mut card));
+            assert_eq!(
+                (
+                    card.level,
+                    card.flags,
+                    card.created_at,
+                    card.updated_at,
+                    card.auto_dismiss_ms,
+                    card.repeat_count,
+                    card.action_count
+                ),
+                (1, 1, 7, 9, u32::MAX, 3, 1)
+            );
+            assert_eq!(
+                (
+                    text(card.id),
+                    text(card.title),
+                    text(card.body),
+                    text(card.source)
+                ),
+                (
+                    b"n-1".to_vec(),
+                    b"Build failed".to_vec(),
+                    b"bad \xFF".to_vec(),
+                    b"build".to_vec()
+                )
+            );
+            assert!(!minga_chrome_snapshot_notification(second, 1, &mut card));
+            let mut action = MingaNotificationAction::default();
+            assert!(minga_chrome_snapshot_notification_action(
+                second,
+                0,
+                0,
+                &mut action
+            ));
+            assert_eq!(
+                (text(action.id), text(action.key)),
+                (b"retry".to_vec(), b"SPC r".to_vec())
+            );
+            assert!(!minga_chrome_snapshot_notification_action(
+                second,
+                0,
+                1,
+                &mut action
+            ));
+
+            let mut timeline = MingaEditTimeline::default();
+            assert!(minga_chrome_snapshot_edit_timeline(first, &mut timeline));
+            assert_eq!(
+                (
+                    timeline.visible,
+                    timeline.viewing_index,
+                    timeline.generation,
+                    timeline.entry_count,
+                    timeline.file_count
+                ),
+                (1, 1, 5, 1, 1)
+            );
+            let mut entry = MingaEditTimelineEntry::default();
+            assert!(minga_chrome_snapshot_edit_timeline_entry(
+                first, 0, &mut entry
+            ));
+            assert_eq!(
+                (
+                    entry.index,
+                    text(entry.tool_name),
+                    entry.timestamp_delta,
+                    text(entry.entry_id)
+                ),
+                (0, b"edit_file".to_vec(), 1200, b"e-1".to_vec())
+            );
+            let mut file = MingaEditTimelineFile::default();
+            assert!(minga_chrome_snapshot_edit_timeline_file(
+                first, 0, &mut file
+            ));
+            assert_eq!(
+                (
+                    text(file.path),
+                    file.entry_count,
+                    file.lines_added,
+                    file.lines_removed,
+                    file.review_status
+                ),
+                (b"lib/a.ex".to_vec(), 1, 4, 2, 1)
+            );
+
+            let mut home = MingaEmptyState::default();
+            assert!(minga_chrome_snapshot_empty_state(first, &mut home));
+            assert_eq!(
+                (
+                    text(home.title),
+                    text(home.path),
+                    text(home.focused_id),
+                    home.section_count
+                ),
+                (
+                    b"minga".to_vec(),
+                    b"~/src/minga".to_vec(),
+                    b"find".to_vec(),
+                    1
+                )
+            );
+            let mut section = MingaEmptyStateSection::default();
+            assert!(minga_chrome_snapshot_empty_state_section(
+                first,
+                0,
+                &mut section
+            ));
+            assert_eq!(
+                (section.section_id, text(section.title), section.item_count),
+                (6, b"Next".to_vec(), 1)
+            );
+            let mut item = MingaEmptyStateItem::default();
+            assert!(minga_chrome_snapshot_empty_state_item(
+                first, 0, 0, &mut item
+            ));
+            assert_eq!(
+                (item.kind, text(item.label), item.icon_color),
+                (2, b"Find file".to_vec(), 0x112233)
+            );
+            // The delta hid it.
+            assert!(!minga_chrome_snapshot_empty_state(second, &mut home));
+
+            let mut config = MingaConfigState::default();
+            assert!(minga_chrome_snapshot_config_state(second, &mut config));
+            assert_eq!(
+                (
+                    config.option_count,
+                    config.theme_preview_count,
+                    config.keybinding_count
+                ),
+                (5, 1, 1)
+            );
+            let mut opts = Vec::new();
+            for index in 0..5 {
+                let mut o = MingaConfigOption::default();
+                assert!(minga_chrome_snapshot_config_option(second, index, &mut o));
+                opts.push((
+                    text(o.name),
+                    o.value_type,
+                    o.bool_value,
+                    o.int_value,
+                    o.float_bits,
+                    text(o.text),
+                ));
+            }
+            assert_eq!(
+                opts,
+                vec![
+                    (b"wrap".to_vec(), 1, true, 0, 0, Vec::new()),
+                    (b"margin".to_vec(), 2, false, -3, 0, Vec::new()),
+                    (b"font".to_vec(), 3, false, 0, 0, b"Mono".to_vec()),
+                    (b"theme".to_vec(), 4, false, 0, 0, b"doom_one".to_vec()),
+                    (
+                        b"spacing".to_vec(),
+                        5,
+                        false,
+                        0,
+                        1.5f64.to_bits(),
+                        Vec::new()
+                    ),
+                ]
+            );
+            let mut preview = MingaThemePreview::default();
+            assert!(minga_chrome_snapshot_config_theme_preview(
+                second,
+                0,
+                &mut preview
+            ));
+            assert_eq!(
+                (text(preview.atom), preview.editor_bg, preview.accent),
+                (b"doom_one".to_vec(), 0x282C34, 0x51AFEF)
+            );
+            let mut binding = MingaConfigKeybinding::default();
+            assert!(minga_chrome_snapshot_config_keybinding(
+                second,
+                0,
+                &mut binding
+            ));
+            assert_eq!(
+                (text(binding.mode), text(binding.command)),
+                (b"normal".to_vec(), b"find_file".to_vec())
+            );
+
+            let mut menu = MingaMenuBar::default();
+            assert!(minga_chrome_snapshot_menu_bar(second, &mut menu));
+            assert_eq!(menu.item_count, 1);
+            let mut menu_item = MingaMenuBarItem::default();
+            assert!(minga_chrome_snapshot_menu_bar_item(
+                second,
+                0,
+                &mut menu_item
+            ));
+            assert_eq!(
+                (
+                    text(menu_item.path),
+                    text(menu_item.section),
+                    menu_item.kind,
+                    text(menu_item.command),
+                    text(menu_item.platform_key)
+                ),
+                (
+                    b"f s".to_vec(),
+                    b"Files".to_vec(),
+                    0,
+                    b"save".to_vec(),
+                    "\u{2318}S".as_bytes().to_vec()
+                )
+            );
+
+            let mut theme = MingaTheme::default();
+            assert!(minga_chrome_snapshot_theme(second, &mut theme));
+            // The committed model's theme, in ascending slot order.
+            let mut color = MingaThemeColor::default();
+            let mut colors = Vec::new();
+            for index in 0..theme.slot_count {
+                assert!(minga_chrome_snapshot_theme_color(second, index, &mut color));
+                colors.push((color.slot, color.rgb));
+            }
+            assert!(!minga_chrome_snapshot_theme_color(
+                second,
+                theme.slot_count,
+                &mut color
+            ));
+            assert!(colors.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            let slot = |slot: u8| colors.iter().find(|c| c.0 == slot).map(|c| c.1);
+            assert!(summary.has_theme);
+            assert_eq!(
+                (slot(0x01), slot(0x02), slot(0x40)),
+                (
+                    Some(summary.editor_bg),
+                    Some(summary.editor_fg),
+                    Some(summary.accent)
+                )
+            );
+
+            for same in [
+                minga_chrome_snapshot_same_notifications,
+                minga_chrome_snapshot_same_edit_timeline,
+                minga_chrome_snapshot_same_empty_state,
+                minga_chrome_snapshot_same_config_state,
+                minga_chrome_snapshot_same_menu_bar,
+                minga_chrome_snapshot_same_theme,
+            ] {
+                assert!(same(second, second) && !same(second, empty) && !same(second, ptr::null()));
+            }
+            assert!(minga_chrome_snapshot_same_theme(empty, ptr::null()));
+            // The delta sent only the empty state.
+            assert!(!minga_chrome_snapshot_same_empty_state(second, first));
+            for same in [
+                minga_chrome_snapshot_same_notifications,
+                minga_chrome_snapshot_same_edit_timeline,
+                minga_chrome_snapshot_same_config_state,
+                minga_chrome_snapshot_same_menu_bar,
+                minga_chrome_snapshot_same_theme,
+            ] {
+                assert!(same(second, first));
+            }
+
+            minga_chrome_snapshot_free(first);
+            minga_chrome_snapshot_free(second);
+            minga_chrome_snapshot_free(empty);
+        }
+    }
+
+    #[test]
     fn ffi_sidebar_accessors_borrow_from_the_snapshot() {
         use minga_wire::codec::write_string8;
         use minga_wire::generated::enums::{

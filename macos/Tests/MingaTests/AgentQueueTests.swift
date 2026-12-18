@@ -81,7 +81,7 @@ struct AgentQueueTests {
         #expect(gui.focusOwnerState.decodedOwner?.responderKind == .editorView)
 
         // An incomplete theme refuses the frame, so it never publishes.
-        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiTheme(slots: [])]), to: dispatcher, coreOnly: framed([0]))
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: framed([0]), theme: CoreFrameHarness.theme([]))
         #expect(gui.agentQueueState.snapshot == queue)
         harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher, coreOnly: framed([0]))
         #expect(gui.agentQueueState.snapshot == nil)

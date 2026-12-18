@@ -116,7 +116,7 @@ struct StoryboardScrollTests {
     private func commit(_ dispatcher: CommandDispatcher, frame: UInt32, anchorTop: UInt32, scrollSeq: UInt32) throws -> CommittedEditorSnapshot {
         dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
         if frame == 1 {
-            dispatcher.dispatch(.guiTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) }))
+            dispatcher.guiState.replaceTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) })
             dispatcher.dispatch(.guiWindowContent(data: try content(anchorTop: anchorTop, scrollSeq: scrollSeq)))
         } else {
             let echoed = try content(anchorTop: anchorTop, scrollSeq: scrollSeq, fullRefresh: false)

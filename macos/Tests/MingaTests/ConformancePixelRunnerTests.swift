@@ -30,7 +30,7 @@ struct ConformancePixelRunnerTests {
         #expect(ConformancePixelRunner.snapshotForPixels(snapshot,
             result: .applied(generation: 7, frameSeq: 12)) == nil)
         #expect(ConformancePixelRunner.snapshotForPixels(snapshot,
-            result: .rejected(generation: 7, frameSeq: 11, lastAppliedFrameSeq: 10, reason: PreparedFrameRejection.missingTheme.wireCode, disposition: 1)) == nil)
+            result: .rejected(generation: 7, frameSeq: 11, lastAppliedFrameSeq: 10, reason: GeneratedProtocol.FrameRejectionReason.missingTheme.rawValue, disposition: 1)) == nil)
         #expect(ConformancePixelRunner.snapshotForPixels(snapshot,
             result: .windowRefMiss(generation: 7, frameSeq: 11, lastAppliedFrameSeq: 10, windowId: 1)) == nil)
     }
@@ -53,7 +53,7 @@ struct ConformancePixelRunnerTests {
             rows: [], selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], paneGeometry: geometry)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, 32, 32, 32) }))
+        dispatcher.guiState.replaceTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, 32, 32, 32) })
         dispatcher.dispatch(.guiWindowContent(data: content))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         let first = try #require(dispatcher.committedEditorSnapshot)

@@ -151,10 +151,10 @@ struct TaskReviewPaneTests {
         #expect(dispatcher.committedEditorSnapshot?.frameSeq == 2)
         #expect(dispatcher.committedEditorSnapshot?.surface(for: 7)?.review?.offer == 202)
 
-        // An incomplete theme makes Swift refuse the frame, so it never publishes.
+        // An incomplete theme makes the core refuse the frame, so it never publishes.
         harness.send(
-            CoreFrameHarness.delta(frameSeq: 3, base: 2, [.guiTheme(slots: [])]), to: dispatcher,
-            coreOnly: CoreFrameHarness.taskReview(update(offer: 303, replace: false))
+            CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher,
+            coreOnly: CoreFrameHarness.taskReview(update(offer: 303, replace: false)), theme: CoreFrameHarness.theme([])
         )
         #expect(gui.taskReviewPaneState.panes.first?.document.offer == 202)
 

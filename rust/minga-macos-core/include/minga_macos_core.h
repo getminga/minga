@@ -1430,6 +1430,183 @@ bool minga_chrome_snapshot_same_output_drawer(const MingaChromeSnapshot *snapsho
 /** Whether both hold the very output rows: no command between them replaced, pruned or appended a row. */
 bool minga_chrome_snapshot_same_output_drawer_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
+/* --- Shell chrome: notifications (0x99), edit timeline (0x9B), empty state (0xA5), config state (0x97), menu bar (0xAD) and the committed theme (0x74) ---
+ * Each command replaces its surface. Notifications, the edit timeline and the empty state clear on a keyframe; config state and the menu bar are settings a keyframe keeps. The theme is the committed model's own. Strings are the bytes the BEAM sent, unchecked; every pointer borrows from the snapshot.
+ */
+
+/** The last notification list since the last keyframe: its payload version and card count. */
+typedef struct MingaNotifications {
+    uint8_t version;
+    size_t count;
+} MingaNotifications;
+
+/** One notification card. `level` is the wire byte (0 info to 4 progress); `auto_dismiss_ms` is UINT32_MAX for a card that stays. */
+typedef struct MingaNotification {
+    MingaBytes id;
+    uint8_t level;
+    uint8_t flags;
+    uint64_t created_at;
+    uint64_t updated_at;
+    uint32_t auto_dismiss_ms;
+    MingaBytes title;
+    MingaBytes body;
+    MingaBytes source;
+    uint16_t repeat_count;
+    size_t action_count;
+} MingaNotification;
+
+/** One action on a notification card. */
+typedef struct MingaNotificationAction {
+    MingaBytes id;
+    MingaBytes label;
+    MingaBytes key;
+} MingaNotificationAction;
+
+/** The last edit timeline since the last keyframe. `generation` is 0 while hidden. */
+typedef struct MingaEditTimeline {
+    uint8_t visible;
+    uint16_t viewing_index;
+    uint32_t generation;
+    size_t entry_count;
+    size_t file_count;
+} MingaEditTimeline;
+
+/** One edit timeline entry; `entry_id` is empty while the timeline is hidden. */
+typedef struct MingaEditTimelineEntry {
+    uint8_t index;
+    MingaBytes tool_name;
+    uint32_t timestamp_delta;
+    MingaBytes entry_id;
+} MingaEditTimelineEntry;
+
+/** One file the edit timeline touched. */
+typedef struct MingaEditTimelineFile {
+    MingaBytes path;
+    uint8_t entry_count;
+    uint32_t lines_added;
+    uint32_t lines_removed;
+    uint8_t review_status;
+} MingaEditTimelineFile;
+
+/** The visible project home. */
+typedef struct MingaEmptyState {
+    MingaBytes title;
+    MingaBytes path;
+    MingaBytes status;
+    MingaBytes note;
+    MingaBytes focused_id;
+    size_t section_count;
+} MingaEmptyState;
+
+/** One project home section; `section_id` is the wire byte. */
+typedef struct MingaEmptyStateSection {
+    uint8_t section_id;
+    MingaBytes title;
+    MingaBytes empty;
+    size_t item_count;
+} MingaEmptyStateSection;
+
+/** One project home row; `kind` is the wire byte and `icon_color` 0xRRGGBB. */
+typedef struct MingaEmptyStateItem {
+    uint8_t kind;
+    MingaBytes id;
+    MingaBytes label;
+    MingaBytes detail;
+    MingaBytes meta;
+    MingaBytes jump_key;
+    MingaBytes chord;
+    MingaBytes icon;
+    uint32_t icon_color;
+    MingaBytes state;
+} MingaEmptyStateItem;
+
+/** The last config state's child counts. */
+typedef struct MingaConfigState {
+    size_t option_count;
+    size_t theme_preview_count;
+    size_t keybinding_count;
+} MingaConfigState;
+
+/** One option. `value_type`: 1 boolean (`bool_value`), 2 integer (`int_value`), 3 string and 4 atom (`text`), 5 float (`float_bits`). */
+typedef struct MingaConfigOption {
+    MingaBytes name;
+    uint8_t value_type;
+    bool bool_value;
+    int32_t int_value;
+    uint64_t float_bits;
+    MingaBytes text;
+} MingaConfigOption;
+
+/** One built-in theme preview; colours are 0xRRGGBB. */
+typedef struct MingaThemePreview {
+    MingaBytes display_name;
+    MingaBytes atom;
+    uint32_t editor_bg;
+    uint32_t editor_fg;
+    uint32_t accent;
+} MingaThemePreview;
+
+/** One keybinding the settings panel lists. */
+typedef struct MingaConfigKeybinding {
+    MingaBytes mode;
+    MingaBytes key;
+    MingaBytes command;
+    MingaBytes description;
+} MingaConfigKeybinding;
+
+/** The last menu bar's item count. */
+typedef struct MingaMenuBar {
+    size_t item_count;
+} MingaMenuBar;
+
+/** One menu bar item; `kind` is 0 command or 1 group. */
+typedef struct MingaMenuBarItem {
+    MingaBytes path;
+    MingaBytes label;
+    MingaBytes section;
+    uint8_t kind;
+    MingaBytes command;
+    MingaBytes platform_key;
+} MingaMenuBarItem;
+
+/** The committed theme's slot count. */
+typedef struct MingaTheme {
+    size_t slot_count;
+} MingaTheme;
+
+/** One theme slot and its colour, 0xRRGGBB. */
+typedef struct MingaThemeColor {
+    uint8_t slot;
+    uint32_t rgb;
+} MingaThemeColor;
+
+bool minga_chrome_snapshot_notifications(const MingaChromeSnapshot *snapshot, MingaNotifications *out);
+bool minga_chrome_snapshot_notification(const MingaChromeSnapshot *snapshot, size_t index, MingaNotification *out);
+bool minga_chrome_snapshot_notification_action(const MingaChromeSnapshot *snapshot, size_t index, size_t action, MingaNotificationAction *out);
+bool minga_chrome_snapshot_same_notifications(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_edit_timeline(const MingaChromeSnapshot *snapshot, MingaEditTimeline *out);
+bool minga_chrome_snapshot_edit_timeline_entry(const MingaChromeSnapshot *snapshot, size_t index, MingaEditTimelineEntry *out);
+bool minga_chrome_snapshot_edit_timeline_file(const MingaChromeSnapshot *snapshot, size_t index, MingaEditTimelineFile *out);
+bool minga_chrome_snapshot_same_edit_timeline(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Writes the visible project home; false while it is hidden or not sent since the last keyframe. */
+bool minga_chrome_snapshot_empty_state(const MingaChromeSnapshot *snapshot, MingaEmptyState *out);
+bool minga_chrome_snapshot_empty_state_section(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyStateSection *out);
+bool minga_chrome_snapshot_empty_state_item(const MingaChromeSnapshot *snapshot, size_t index, size_t item, MingaEmptyStateItem *out);
+bool minga_chrome_snapshot_same_empty_state(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_config_state(const MingaChromeSnapshot *snapshot, MingaConfigState *out);
+bool minga_chrome_snapshot_config_option(const MingaChromeSnapshot *snapshot, size_t index, MingaConfigOption *out);
+bool minga_chrome_snapshot_config_theme_preview(const MingaChromeSnapshot *snapshot, size_t index, MingaThemePreview *out);
+bool minga_chrome_snapshot_config_keybinding(const MingaChromeSnapshot *snapshot, size_t index, MingaConfigKeybinding *out);
+bool minga_chrome_snapshot_same_config_state(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_menu_bar(const MingaChromeSnapshot *snapshot, MingaMenuBar *out);
+bool minga_chrome_snapshot_menu_bar_item(const MingaChromeSnapshot *snapshot, size_t index, MingaMenuBarItem *out);
+bool minga_chrome_snapshot_same_menu_bar(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Writes the committed theme; false before the first frame. */
+bool minga_chrome_snapshot_theme(const MingaChromeSnapshot *snapshot, MingaTheme *out);
+bool minga_chrome_snapshot_theme_color(const MingaChromeSnapshot *snapshot, size_t index, MingaThemeColor *out);
+/** Whether both hold the very theme one gui_theme set; a theme sent again, even unchanged, is a new one. */
+bool minga_chrome_snapshot_same_theme(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
 /** Pops the next queued effect into `out_effect`. Returns false when the effect queue is empty. */
 bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect);
 

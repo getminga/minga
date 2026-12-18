@@ -315,7 +315,7 @@ struct VerdictParityTests {
         }
         func frame(_ seq: UInt32, base: UInt32, _ content: Data) -> Data {
             var payload = CoreFrameHarness.wire(.beginFrame(frameSeq: seq, baseFrameSeq: base, generation: 1))
-            if base == 0 { payload.append(CoreFrameHarness.wire(.guiTheme(slots: CoreFrameHarness.completeTheme()))) }
+            if base == 0 { payload.append(CoreFrameHarness.theme(CoreFrameHarness.completeTheme())) }
             payload.append(content)
             payload.append(CoreFrameHarness.wire(.commitFrame(frameSeq: seq, seq: 0)))
             return payload

@@ -488,8 +488,9 @@ enum PreviewRegistry {
         ) else {
             preconditionFailure("Invalid canonical prompt preview fixture")
         }
+        // A preview has no shared core to commit a theme, so it installs one before its keyframe.
+        dispatcher.guiState.replaceTheme(slots: previewThemeSlots())
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: previewThemeSlots()))
         dispatcher.dispatch(.guiWindowContent(data: content))
         dispatcher.dispatch(.guiGutter(data: gutter))
         dispatcher.dispatch(.guiTextPresentation(windowID: 65534, presentationID: 1))
@@ -557,9 +558,9 @@ enum PreviewRegistry {
         dispatcher.frameState.totalLineCount = totalLineCount
         dispatcher.frameState.scrollIndicatorRGB = scrollIndicatorColor
 
-        PreviewFixtures.applyPreviewTheme(to: dispatcher.guiState.themeColors)
+        // A preview has no shared core to commit a theme, so it installs one before its keyframe.
+        dispatcher.guiState.replaceTheme(slots: previewThemeSlots())
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: previewThemeSlots()))
         dispatcher.dispatch(.setCursorShape(cursorShape))
         dispatcher.dispatch(.guiWindowContent(data: content))
         dispatcher.dispatch(.guiGutter(data: gutter))

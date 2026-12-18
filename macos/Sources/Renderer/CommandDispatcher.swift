@@ -433,7 +433,7 @@ package final class CommandDispatcher {
     }
     private var resyncRecoveryState: ResyncRecoveryState = .clean
 
-    /// gui_theme must carry the full slot set the frontends rely on. Missing slots are a protocol bug, not a theme fallback case.
+    /// The slot set a gui_theme must carry. The shared Rust core refuses a frame whose theme lacks one (`REQUIRED_THEME_SLOTS` in minga-model holds the same list); missing slots are a protocol bug, not a theme fallback case. Tests and previews build complete themes from it.
     package static let requiredThemeSlots: [UInt8] = [
         0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A,
         0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
@@ -737,7 +737,7 @@ package final class CommandDispatcher {
         openPresentationTarget = nil
 
         let freezeInterval = frameTransactionSignposter.beginInterval("FrameFreeze", id: .exclusive, "frame=\(open, privacy: .public)")
-        let frozen = transactionBuilder.freeze(requiredThemeSlots: Self.requiredThemeSlots, frameState: frameState, themeColors: guiState.themeColors)
+        let frozen = transactionBuilder.freeze(frameState: frameState, themeColors: guiState.themeColors)
         frameTransactionSignposter.endInterval("FrameFreeze", freezeInterval)
         let pending: PendingFrame
         switch frozen {
@@ -801,6 +801,10 @@ package final class CommandDispatcher {
                     }
                     // The chrome the core committed with the frame: gutter authorship it draws, and the focus owner and search state it publishes.
                     let chrome = frameAuthority.chromeSnapshot()
+                    // A theme the frame sent, which the core checked and committed, repaints everything.
+                    if let chrome, !chrome.hasSameTheme(as: committedChrome), let slots = PreparedThemeUpdate.projectedSlots(from: chrome) {
+                        transaction = transaction.withTheme(slots)
+                    }
                     transaction = transaction.withChrome(chrome, review: taskReviewDocument(from: chrome))
                     publishApplied(transaction, chrome: chrome, settlement: settlement, inputSeq: mine.inputSeq)
                 } else {
@@ -860,7 +864,8 @@ package final class CommandDispatcher {
         let priorSnapshot = committedEditorSnapshot
         var effects: [CommitEffect] = []
         if let theme = transaction.theme {
-            apply(.guiTheme(slots: theme.slots), effects: &effects)
+            guiState.replaceTheme(slots: theme.slots)
+            frameState.gutterColors = GutterThemeColors(theme: guiState.themeColors)
         }
         if let resources = transaction.resources {
             for command in resources.commands { apply(command, effects: &effects) }
@@ -876,6 +881,9 @@ package final class CommandDispatcher {
                 .republished(generation: transaction.generation, frameSeq: transaction.frameSeq, frameState: frameState)
                 .withChrome(chrome, review: committedTaskReview)
             finalImpact.formUnion(.editor)
+        }
+        if transaction.theme != nil {
+            editorSnapshot = editorSnapshot?.withTheme(guiState.themeColors, gutterColors: frameState.gutterColors)
         }
         if let snapshot = editorSnapshot {
             frameState = snapshot.frameState
@@ -941,6 +949,7 @@ package final class CommandDispatcher {
         if let chrome { applyEditorPopups(from: chrome, impact: &finalImpact) }
         if let chrome { applySidebarSurfaces(from: chrome, impact: &finalImpact, effects: &effects) }
         if let chrome { applyListDrawers(from: chrome, impact: &finalImpact) }
+        if let chrome { applyShellChrome(from: chrome, impact: &finalImpact) }
         if let chrome, !chrome.hasSameSearchState(as: committedChrome), let search = chrome.searchState {
             guiState.searchState.update(
                 active: search.active, matchCount: search.matchCount, currentIndex: search.currentIndex,
@@ -1281,43 +1290,8 @@ package final class CommandDispatcher {
             fontManager?.registerFont(id: id, name: family)
             registeredFontIds.insert(id)
 
-        case .guiConfigState(let configState):
-            guiState.settingsState.apply(configState: configState)
-
-        case .guiMenuBar(let items):
-            guiState.menuBarState.update(items)
-
-        case .guiNotifications(let notifications):
-            guiState.notificationCenterState.update(rawNotifications: notifications)
-
-        case .guiEditTimeline(let visible, let viewingIndex, let entries, let files, let generation):
-            guiState.editTimelineState.update(visible: visible, viewingIndex: viewingIndex, wireEntries: entries, wireFiles: files, generation: generation)
-
         case .guiInstallOutputDrawer(let drawer):
             guiState.installOutputDrawerState.update(drawer)
-
-        case .guiTheme(let slots):
-            guiState.replaceTheme(slots: slots)
-            let tc = guiState.themeColors
-            frameState.gutterColors = GutterThemeColors(
-                fg: tc.gutterFgRGB,
-                currentFg: tc.gutterCurrentFgRGB,
-                errorFg: tc.gutterErrorFgRGB,
-                warningFg: tc.gutterWarningFgRGB,
-                infoFg: tc.gutterInfoFgRGB,
-                hintFg: tc.gutterHintFgRGB,
-                foldFg: tc.gutterFoldFgRGB,
-                gitAddedFg: tc.gitAddedFgRGB,
-                gitModifiedFg: tc.gitModifiedFgRGB,
-                gitDeletedFg: tc.gitDeletedFgRGB
-            )
-
-        case .guiEmptyState(let visible, let header, let focusedId, let sections):
-            if visible {
-                guiState.emptyStateState.update(header: header, focusedId: focusedId, sections: sections)
-            } else {
-                guiState.emptyStateState.hide()
-            }
 
         case .guiIndentGuides:
             // Indent guides are owned by the committed snapshot's surfaces; the
@@ -1752,6 +1726,7 @@ extension CommandDispatcher {
     private func changesCoreEditorSurface(_ chrome: MingaChromeSnapshot) -> Bool {
         !chrome.hasSameTaskReview(as: committedChrome) || !chrome.hasSameAgentHelp(as: committedChrome)
             || !chrome.hasSameAgentQueue(as: committedChrome) || !chrome.hasSameSurfaceLayout(as: committedChrome)
+            || !chrome.hasSameEmptyState(as: committedChrome) || !chrome.hasSameTheme(as: committedChrome)
     }
 
     /// The task review document for `chrome`'s open review, built once per review command: a frame that sent no review keeps the committed document, and a metadata update merged onto the committed nodes reuses their index.
@@ -2359,6 +2334,36 @@ private extension Wire.ObservatoryNode {
 // MARK: - List drawers from the chrome snapshot
 
 extension CommandDispatcher {
+    /// Applies the shell chrome the core committed: notifications, the edit timeline, the project home, settings and the menu bar, each only when a frame sent it again. Notifications, the timeline and the home clear when a keyframe leaves them out; settings and the menu bar keep their last value. Each value comes from a nonisolated projection of the snapshot, so this only assigns it.
+    private func applyShellChrome(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact) {
+        if !chrome.hasSameNotifications(as: committedChrome) {
+            guiState.notificationCenterState.update(rawNotifications: Wire.EditorNotification.projected(from: chrome))
+            impact.formUnion(.windowOverlay)
+        }
+        if !chrome.hasSameEditTimeline(as: committedChrome) {
+            let timeline = EditTimelineProjection.projected(from: chrome)
+            guiState.editTimelineState.update(
+                visible: timeline.visible, viewingIndex: timeline.viewingIndex,
+                wireEntries: timeline.entries, wireFiles: timeline.files, generation: timeline.generation
+            )
+            impact.formUnion(.shell)
+        }
+        if !chrome.hasSameEmptyState(as: committedChrome) {
+            if let home = EmptyStateProjection.projected(from: chrome) {
+                guiState.emptyStateState.update(header: home.header, focusedId: home.focusedID, sections: home.sections)
+            } else {
+                guiState.emptyStateState.hide()
+            }
+            impact.formUnion([.shell, .editor])
+        }
+        if !chrome.hasSameConfigState(as: committedChrome), let config = Wire.ConfigState.projected(from: chrome) {
+            guiState.settingsState.apply(configState: config)
+        }
+        if !chrome.hasSameMenuBar(as: committedChrome), let items = Wire.MenuBarItem.projected(from: chrome) {
+            guiState.menuBarState.update(items)
+        }
+    }
+
     /// Shows the diagnostics, quickfix and output drawers a published snapshot holds, each when a frame sent it, and hides a drawer the snapshot no longer holds. The core already kept or merged each drawer's rows; they are read again only when a frame changed them. Each value comes from a nonisolated projection of the snapshot, so this only assigns it.
     private func applyListDrawers(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact) {
         if !chrome.hasSameDiagnosticsDrawer(as: committedChrome) {
@@ -2467,6 +2472,146 @@ private extension OutputDrawerState.Presentation {
             follow: drawer.follow, heightPercent: drawer.heightPercent, anchorID: drawer.anchorID,
             resumeGeneration: drawer.resumeGeneration, scrollSequence: drawer.scrollSequence,
             levelLabel: drawer.levelLabel, subsystemLabel: drawer.subsystemLabel, filtersChanged: drawer.filtersChanged
+        )
+    }
+}
+
+extension Wire.EditorNotification {
+    /// The notification cards `chrome` holds, or none when a keyframe left them out.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.EditorNotification] {
+        (chrome.notifications ?? []).map(Wire.EditorNotification.init)
+    }
+}
+
+/// The edit timeline a chrome snapshot holds, as `EditTimelineState` takes it.
+struct EditTimelineProjection: Sendable {
+    let visible: Bool
+    let viewingIndex: UInt16
+    let entries: [Wire.TimelineEntry]
+    let files: [Wire.TimelineFile]
+    let generation: UInt32
+
+    /// The timeline `chrome` holds, or the hidden timeline when a keyframe left it out.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> EditTimelineProjection {
+        guard let timeline = chrome.editTimeline else {
+            return EditTimelineProjection(visible: false, viewingIndex: 0xFFFF, entries: [], files: [], generation: 0)
+        }
+        return EditTimelineProjection(
+            visible: timeline.visible, viewingIndex: timeline.viewingIndex,
+            entries: timeline.entries.map {
+                Wire.TimelineEntry(entryID: $0.entryID, index: $0.index, toolName: $0.toolName, timestampDelta: $0.timestampDelta)
+            },
+            files: timeline.files.map {
+                Wire.TimelineFile(path: $0.path, entryCount: $0.entryCount, linesAdded: $0.linesAdded, linesRemoved: $0.linesRemoved, reviewStatus: $0.reviewStatus)
+            },
+            generation: timeline.generation
+        )
+    }
+}
+
+/// The visible project home a chrome snapshot holds, as `EmptyStateState` takes it.
+struct EmptyStateProjection: Sendable {
+    let header: Wire.EmptyStateHeader
+    let focusedID: String
+    let sections: [Wire.EmptyStateSection]
+
+    /// The home `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> EmptyStateProjection? {
+        chrome.emptyState.map { home in
+            EmptyStateProjection(
+                header: Wire.EmptyStateHeader(title: home.title, path: home.path, status: home.status, note: home.note),
+                focusedID: home.focusedID, sections: home.sections.map(Wire.EmptyStateSection.init)
+            )
+        }
+    }
+}
+
+extension Wire.ConfigState {
+    /// The settings `chrome` holds, or nil when no frame has sent them.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> Wire.ConfigState? {
+        chrome.configState.map(Wire.ConfigState.init)
+    }
+}
+
+extension Wire.MenuBarItem {
+    /// The menu bar `chrome` holds, or nil when no frame has sent it.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.MenuBarItem]? {
+        chrome.menuBar?.map {
+            Wire.MenuBarItem(path: $0.path, label: $0.label, section: $0.section, kind: $0.kind, command: $0.command, platformKey: $0.platformKey)
+        }
+    }
+}
+
+extension PreparedThemeUpdate {
+    /// The theme slots `chrome` holds, or nil when no frame has sent a theme.
+    nonisolated static func projectedSlots(from chrome: MingaChromeSnapshot) -> [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)]? {
+        chrome.theme?.map(\.components)
+    }
+}
+
+private extension GutterThemeColors {
+    /// The gutter colours `theme` names.
+    @MainActor
+    init(theme tc: ThemeColors) {
+        self.init(
+            fg: tc.gutterFgRGB, currentFg: tc.gutterCurrentFgRGB, errorFg: tc.gutterErrorFgRGB,
+            warningFg: tc.gutterWarningFgRGB, infoFg: tc.gutterInfoFgRGB, hintFg: tc.gutterHintFgRGB,
+            foldFg: tc.gutterFoldFgRGB, gitAddedFg: tc.gitAddedFgRGB, gitModifiedFg: tc.gitModifiedFgRGB,
+            gitDeletedFg: tc.gitDeletedFgRGB
+        )
+    }
+}
+
+private extension Wire.EditorNotification {
+    /// The card the core committed; `UInt32.max` auto-dismiss is a card that stays.
+    init(_ card: MingaNotificationCard) {
+        self.init(
+            id: card.id, level: NotificationLevel(rawValue: card.level), flags: card.flags,
+            createdAt: card.createdAt, updatedAt: card.updatedAt,
+            autoDismissMs: card.autoDismissMs == UInt32.max ? nil : card.autoDismissMs,
+            title: card.title, body: card.body, source: card.source,
+            actions: card.actions.map { Wire.NotificationAction(id: $0.id, label: $0.label, key: $0.key) },
+            repeatCount: card.repeatCount
+        )
+    }
+}
+
+private extension Wire.EmptyStateSection {
+    init(_ section: MingaEmptyStateSection) {
+        self.init(
+            sectionId: section.sectionID, title: section.title,
+            items: section.items.map {
+                Wire.EmptyStateItem(
+                    kind: $0.kind, id: $0.id, label: $0.label, detail: $0.detail, jumpKey: $0.jumpKey, chord: $0.chord,
+                    icon: $0.icon, iconColorRGB: $0.iconColor, meta: $0.meta, state: $0.state
+                )
+            },
+            empty: section.empty
+        )
+    }
+}
+
+private extension Wire.ConfigState {
+    /// The settings the core committed. A name sent twice keeps its last value.
+    init(_ config: MingaConfigState) {
+        var options: [String: SettingValue] = [:]
+        for option in config.options {
+            switch option.value {
+            case .bool(let value): options[option.name] = .bool(value)
+            case .int(let value): options[option.name] = .int(Int(value))
+            case .string(let value): options[option.name] = .string(value)
+            case .atom(let value): options[option.name] = .atom(value)
+            case .float(let value): options[option.name] = .float(value)
+            }
+        }
+        self.init(
+            options: options,
+            themePreviews: config.themePreviews.map {
+                Wire.ThemePreview(name: $0.name, atom: $0.atom, editorBg: $0.editorBg, editorFg: $0.editorFg, accent: $0.accent)
+            },
+            keybindings: config.keybindings.map {
+                Wire.KeybindingEntry(mode: $0.mode, key: $0.key, command: $0.command, description: $0.description)
+            }
         )
     }
 }

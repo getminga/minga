@@ -790,7 +790,6 @@ struct ConformanceTranscriptTests {
         let staleGeneration = UInt32(fixture["stale_recovery_generation"] as? Int ?? 0)
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
-        let theme = CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) }
         let paneGeometry = productionPaneGeometry(rowCount: rowCount)
         let epochContent = try GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: epoch,
@@ -800,7 +799,6 @@ struct ConformanceTranscriptTests {
         )
         harness.send([
             .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: generation),
-            .guiTheme(slots: theme),
             .guiWindowContent(data: epochContent),
             .commitFrame(frameSeq: 1, seq: 0),
         ], to: dispatcher)
@@ -910,7 +908,6 @@ struct ConformanceTranscriptTests {
 
         harness.send([
             .beginFrame(frameSeq: 8, baseFrameSeq: 0, generation: generation),
-            .guiTheme(slots: theme),
             .guiWindowContent(data: epochContent),
             .commitFrame(frameSeq: 8, seq: 0),
         ], to: dispatcher)

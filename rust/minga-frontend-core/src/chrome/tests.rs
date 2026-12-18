@@ -5132,3 +5132,463 @@ mod drawers {
         }
     }
 }
+
+mod shell {
+    use minga_wire::generated::enums::NotificationLevel;
+    use minga_wire::generated::messages::{
+        EditTimelineEntry, EditTimelineFile, GuiNotifications, NotificationCard,
+        NotificationCardAction,
+    };
+    use minga_wire::hand::gui_config_state::{
+        ConfigKeybinding, ConfigOption, GuiConfigState, OptionValue, ThemePreview,
+    };
+    use minga_wire::hand::gui_edit_timeline::{GuiEditTimeline, TimelineVisibility};
+    use minga_wire::hand::gui_empty_state::{
+        EmptyStateHome, EmptyStateItem, EmptyStateSection, GuiEmptyState, ItemKind, SectionId,
+    };
+    use minga_wire::hand::gui_menu_bar::{GuiMenuBar, MenuBarItem, MenuItemKind};
+
+    use super::*;
+
+    fn notifications(version: u8, ids: &[&[u8]]) -> Command {
+        Command::GuiNotifications(GuiNotifications {
+            version,
+            notifications: ids
+                .iter()
+                .map(|id| NotificationCard {
+                    id: id.to_vec(),
+                    level: NotificationLevel::Error,
+                    // Bodies are not refused when they are not UTF-8.
+                    body: b"bad \xFF text".to_vec(),
+                    ..NotificationCard::default()
+                })
+                .collect(),
+        })
+    }
+
+    fn timeline(visible: bool) -> Command {
+        Command::GuiEditTimeline(GuiEditTimeline {
+            viewing_index: 0xFFFF,
+            visibility: if visible {
+                TimelineVisibility::Visible {
+                    generation: 3,
+                    entry_ids: Vec::new(),
+                }
+            } else {
+                TimelineVisibility::Hidden
+            },
+            ..GuiEditTimeline::default()
+        })
+    }
+
+    fn empty_state(visible: bool) -> Command {
+        Command::GuiEmptyState(if visible {
+            GuiEmptyState::Visible(EmptyStateHome {
+                title: b"minga".to_vec(),
+                ..EmptyStateHome::default()
+            })
+        } else {
+            GuiEmptyState::Hidden
+        })
+    }
+
+    fn config(tab_width: i32) -> Command {
+        Command::GuiConfigState(GuiConfigState {
+            options: vec![ConfigOption {
+                name: b"tab_width".to_vec(),
+                value: OptionValue::Integer(tab_width),
+            }],
+            theme_previews: Vec::new(),
+            keybindings: Vec::new(),
+        })
+    }
+
+    fn menu(label: &[u8]) -> Command {
+        Command::GuiMenuBar(GuiMenuBar {
+            items: vec![MenuBarItem {
+                path: b"f".to_vec(),
+                label: label.to_vec(),
+                section: Vec::new(),
+                kind: MenuItemKind::Group,
+                command: Vec::new(),
+                platform_key: Vec::new(),
+            }],
+        })
+    }
+
+    #[test]
+    fn each_shell_surface_is_one_command_until_the_next_and_settings_outlive_a_keyframe() {
+        let mut model = Model::new();
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    notifications(2, &[b"n-1"]),
+                    timeline(true),
+                    empty_state(true),
+                    config(4),
+                    menu(b"File"),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(first.notification_list().unwrap().len(), 1);
+        assert!(matches!(
+            first.edit_timeline().unwrap().visibility,
+            TimelineVisibility::Visible { generation: 3, .. }
+        ));
+        assert!(matches!(
+            first.empty_state(),
+            Some(GuiEmptyState::Visible(_))
+        ));
+        assert_eq!(first.config_state().unwrap().options.len(), 1);
+        assert_eq!(first.menu_bar().unwrap().items[0].label, b"File");
+        for kind in [
+            SurfaceKind::Notifications,
+            SurfaceKind::EditTimeline,
+            SurfaceKind::EmptyState,
+        ] {
+            assert!(first.is_open(kind), "{kind:?} open");
+        }
+        let empty = Chrome::default();
+        assert!(!first.same_notifications_command(&empty));
+        assert!(!first.same_edit_timeline_command(&empty));
+        assert!(!first.same_empty_state_command(&empty));
+        assert!(!first.same_config_state_command(&empty));
+        assert!(!first.same_menu_bar_command(&empty));
+
+        // A frame that sends none keeps the very commands.
+        let kept = stage(&mut model, &first, &delta(2, Vec::new()))
+            .unwrap()
+            .chrome;
+        assert!(kept.same_notifications_command(&first));
+        // GTK reads the cards through `notifications()`, which keeps the very list too.
+        assert!(Arc::ptr_eq(kept.notifications(), first.notifications()));
+        assert!(kept.same_edit_timeline_command(&first));
+        assert!(kept.same_empty_state_command(&first));
+        assert!(kept.same_config_state_command(&first));
+        assert!(kept.same_menu_bar_command(&first));
+
+        // Sent again, even unchanged, each is a new command; the last of a frame wins; hidden ones close their surface.
+        let resent = stage(
+            &mut model,
+            &kept,
+            &delta(
+                3,
+                vec![
+                    notifications(2, &[b"n-1"]),
+                    notifications(2, &[]),
+                    timeline(false),
+                    empty_state(false),
+                    config(4),
+                    config(8),
+                    menu(b"File"),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!resent.same_notifications_command(&kept));
+        assert!(resent.notification_list().unwrap().is_empty());
+        assert!(!resent.same_config_state_command(&kept));
+        assert_eq!(
+            resent.config_state().unwrap().options[0].value,
+            OptionValue::Integer(8)
+        );
+        assert!(!resent.same_menu_bar_command(&kept));
+        assert!(matches!(
+            resent.edit_timeline().unwrap().visibility,
+            TimelineVisibility::Hidden
+        ));
+        assert!(matches!(resent.empty_state(), Some(GuiEmptyState::Hidden)));
+        for kind in [
+            SurfaceKind::Notifications,
+            SurfaceKind::EditTimeline,
+            SurfaceKind::EmptyState,
+        ] {
+            assert!(!resent.is_open(kind), "{kind:?} closed");
+        }
+
+        // A keyframe that sends none clears the frame state and keeps the settings.
+        let cleared = stage(&mut model, &resent, &keyframe(4, Vec::new()))
+            .unwrap()
+            .chrome;
+        assert!(cleared.notification_list().is_none());
+        assert!(cleared.notifications().is_empty());
+        assert!(!Arc::ptr_eq(cleared.notifications(), first.notifications()));
+        assert!(cleared.edit_timeline().is_none());
+        assert!(cleared.empty_state().is_none());
+        assert!(cleared.same_config_state_command(&resent));
+        assert!(cleared.same_menu_bar_command(&resent));
+    }
+
+    #[test]
+    fn notifications_refuse_a_payload_version_the_protocol_does_not_name() {
+        let mut model = Model::new();
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![notifications(2, &[b"n-1"])]),
+        )
+        .unwrap()
+        .chrome;
+        for version in [0, 1, 3] {
+            assert_eq!(
+                stage(
+                    &mut model,
+                    &first,
+                    &delta(2, vec![notifications(version, &[])])
+                )
+                .err(),
+                Some(FrameRejectionReason::DecodeFailure),
+                "version {version}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_theme_is_the_committed_models_and_keeps_its_identity_until_a_frame_sends_one() {
+        let mut model = Model::new();
+        let first = stage(&mut model, &Chrome::default(), &keyframe(1, Vec::new()))
+            .unwrap()
+            .chrome;
+        assert_eq!(first.theme(), model.committed().theme());
+        assert!(!first.theme().colors().is_empty());
+        assert!(!first.same_theme(&Chrome::default()));
+        assert!(Chrome::default().same_theme(&Chrome::default()));
+
+        let kept = stage(&mut model, &first, &delta(2, Vec::new()))
+            .unwrap()
+            .chrome;
+        assert!(kept.same_theme(&first));
+
+        // The same colours sent again are a new theme, which the shell applies again, as it applied every gui_theme.
+        let resent = stage(&mut model, &kept, &delta(3, vec![theme(1)]))
+            .unwrap()
+            .chrome;
+        assert!(!resent.same_theme(&kept));
+        assert_eq!(resent.theme(), kept.theme());
+
+        let changed = stage(&mut model, &resent, &delta(4, vec![theme(9)]))
+            .unwrap()
+            .chrome;
+        assert_eq!(changed.theme(), model.committed().theme());
+        assert_ne!(changed.theme(), resent.theme());
+    }
+
+    /// Bytes that are not UTF-8.
+    const BAD: &[u8] = b"bad \xFF text";
+
+    /// A notification list whose one card has id `id`, display text `BAD` and one action with id `action_id`.
+    fn notification_card(id: &[u8], action_id: &[u8]) -> Command {
+        Command::GuiNotifications(GuiNotifications {
+            version: 2,
+            notifications: vec![NotificationCard {
+                id: id.to_vec(),
+                title: BAD.to_vec(),
+                body: BAD.to_vec(),
+                source: BAD.to_vec(),
+                actions: vec![NotificationCardAction {
+                    id: action_id.to_vec(),
+                    label: BAD.to_vec(),
+                    key: BAD.to_vec(),
+                }],
+                ..NotificationCard::default()
+            }],
+        })
+    }
+
+    /// A visible edit timeline with one entry whose id is `entry_id`, and one file at `path`; the tool name is `BAD`.
+    fn timeline_entry(entry_id: &[u8], path: &[u8]) -> Command {
+        Command::GuiEditTimeline(GuiEditTimeline {
+            viewing_index: 0,
+            entries: vec![EditTimelineEntry {
+                index: 0,
+                tool_name: BAD.to_vec(),
+                timestamp_delta: 5,
+            }],
+            files: vec![EditTimelineFile {
+                path: path.to_vec(),
+                entry_count: 1,
+                ..EditTimelineFile::default()
+            }],
+            visibility: TimelineVisibility::Visible {
+                generation: 2,
+                entry_ids: vec![entry_id.to_vec()],
+            },
+        })
+    }
+
+    /// A visible project home focused on `focused_id` with one item `item_id`; every display string is `BAD`.
+    fn home(focused_id: &[u8], item_id: &[u8]) -> Command {
+        Command::GuiEmptyState(GuiEmptyState::Visible(EmptyStateHome {
+            title: BAD.to_vec(),
+            path: BAD.to_vec(),
+            status: BAD.to_vec(),
+            note: BAD.to_vec(),
+            focused_id: focused_id.to_vec(),
+            sections: vec![EmptyStateSection {
+                section_id: SectionId::RecentFiles,
+                title: BAD.to_vec(),
+                empty: BAD.to_vec(),
+                items: vec![EmptyStateItem {
+                    kind: ItemKind::RecentFile,
+                    id: item_id.to_vec(),
+                    label: BAD.to_vec(),
+                    detail: BAD.to_vec(),
+                    meta: BAD.to_vec(),
+                    jump_key: BAD.to_vec(),
+                    chord: BAD.to_vec(),
+                    icon: BAD.to_vec(),
+                    icon_color: 0x112233,
+                    state: BAD.to_vec(),
+                }],
+            }],
+        }))
+    }
+
+    /// Config state with one option `name` holding a string and an atom value of `BAD`, one theme preview `atom`, and one keybinding whose text is `BAD`.
+    fn settings(name: &[u8], atom: &[u8]) -> Command {
+        Command::GuiConfigState(GuiConfigState {
+            options: vec![
+                ConfigOption {
+                    name: name.to_vec(),
+                    value: OptionValue::String(BAD.to_vec()),
+                },
+                ConfigOption {
+                    name: b"theme".to_vec(),
+                    value: OptionValue::Atom(BAD.to_vec()),
+                },
+            ],
+            theme_previews: vec![ThemePreview {
+                display_name: BAD.to_vec(),
+                atom: atom.to_vec(),
+                editor_bg: 1,
+                editor_fg: 2,
+                accent: 3,
+            }],
+            keybindings: vec![ConfigKeybinding {
+                mode: BAD.to_vec(),
+                key: BAD.to_vec(),
+                command: BAD.to_vec(),
+                description: BAD.to_vec(),
+            }],
+        })
+    }
+
+    /// A menu bar with one command item; its label and section are `BAD`.
+    fn menu_item(path: &[u8], command: &[u8], platform_key: &[u8]) -> Command {
+        Command::GuiMenuBar(GuiMenuBar {
+            items: vec![MenuBarItem {
+                path: path.to_vec(),
+                label: BAD.to_vec(),
+                section: BAD.to_vec(),
+                kind: MenuItemKind::Command,
+                command: command.to_vec(),
+                platform_key: platform_key.to_vec(),
+            }],
+        })
+    }
+
+    #[test]
+    fn shell_chrome_refuses_each_identifier_the_beam_makes_that_is_not_utf8() {
+        let refused = [
+            ("project home focused id", home(BAD, b"recent-1")),
+            ("project home item id", home(b"recent-1", BAD)),
+            ("config option name", settings(BAD, b"doom_one")),
+            ("theme preview atom", settings(b"font_family", BAD)),
+            ("menu bar path", menu_item(BAD, b"save", b"")),
+            ("menu bar command", menu_item(b"f s", BAD, b"")),
+            ("menu bar platform key", menu_item(b"f s", b"save", BAD)),
+        ];
+        for (field, command) in refused {
+            let mut model = Model::new();
+            assert_eq!(
+                stage(&mut model, &Chrome::default(), &keyframe(1, vec![command])).err(),
+                Some(FrameRejectionReason::DecodeFailure),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn shell_chrome_holds_every_other_identity_and_display_text_as_sent() {
+        let mut model = Model::new();
+        let chrome = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    notification_card(BAD, BAD),
+                    timeline_entry(BAD, BAD),
+                    home(b"recent-1", b"recent-1"),
+                    settings(b"font_family", b"doom_one"),
+                    menu_item(b"f s", b"save", "\u{2318}S".as_bytes()),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+
+        let card = &chrome.notification_list().unwrap()[0];
+        assert_eq!(card.id, BAD, "a notification id can carry a root path");
+        assert_eq!(card.actions[0].id, BAD, "as the BEAM's golden sends one");
+        for text in [&card.title, &card.body, &card.source] {
+            assert_eq!(text, BAD);
+        }
+        assert_eq!(card.actions[0].label, BAD);
+        assert_eq!(card.actions[0].key, BAD);
+
+        let timeline = chrome.edit_timeline().unwrap();
+        assert_eq!(timeline.files[0].path, BAD, "a file path is held as sent");
+        assert!(matches!(
+            &timeline.visibility,
+            TimelineVisibility::Visible { entry_ids, .. } if entry_ids == &[BAD.to_vec()]
+        ));
+        assert_eq!(timeline.entries[0].tool_name, BAD);
+
+        let Some(GuiEmptyState::Visible(home)) = chrome.empty_state() else {
+            panic!("the project home shows");
+        };
+        for text in [&home.title, &home.path, &home.status, &home.note] {
+            assert_eq!(text, BAD);
+        }
+        let section = &home.sections[0];
+        assert_eq!(section.title, BAD);
+        assert_eq!(section.empty, BAD);
+        let item = &section.items[0];
+        for text in [
+            &item.label,
+            &item.detail,
+            &item.meta,
+            &item.jump_key,
+            &item.chord,
+            &item.icon,
+            &item.state,
+        ] {
+            assert_eq!(text, BAD);
+        }
+
+        let config = chrome.config_state().unwrap();
+        assert_eq!(config.options[0].value, OptionValue::String(BAD.to_vec()));
+        assert_eq!(config.options[1].value, OptionValue::Atom(BAD.to_vec()));
+        assert_eq!(config.theme_previews[0].display_name, BAD);
+        let binding = &config.keybindings[0];
+        for text in [
+            &binding.mode,
+            &binding.key,
+            &binding.command,
+            &binding.description,
+        ] {
+            assert_eq!(text, BAD);
+        }
+
+        let menu = &chrome.menu_bar().unwrap().items[0];
+        assert_eq!(menu.label, BAD);
+        assert_eq!(menu.section, BAD);
+    }
+}
