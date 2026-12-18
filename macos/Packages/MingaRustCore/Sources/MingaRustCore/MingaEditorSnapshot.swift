@@ -390,7 +390,7 @@ public struct MingaScrollPresentation: Sendable, Equatable {
     public let horizontalPanAck: UInt32
     public let horizontalPanLimit: UInt16
     public let scrollAck: UInt32
-    public let authoritativeScrollSeq: UInt32
+    public let authoritativeScrollSeq: UInt64
     public let foldGeneration: UInt32
     public let bufferSequence: UInt64
 

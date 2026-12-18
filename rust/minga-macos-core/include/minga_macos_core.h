@@ -2312,7 +2312,7 @@ typedef struct MingaScrollPresentation {
     uint32_t horizontal_pan_ack;
     uint16_t horizontal_pan_limit;
     uint32_t scroll_ack;
-    uint32_t authoritative_scroll_seq;
+    uint64_t authoritative_scroll_seq;
     uint32_t fold_generation;
     uint64_t buffer_sequence;
 } MingaScrollPresentation;

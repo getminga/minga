@@ -1033,13 +1033,20 @@ struct SwiftRustDifferentialTests {
             if let scroll, let presentation = content.scrollPresentation {
                 #expect([scroll.flags & 0x01 != 0, scroll.flags & 0x02 != 0, scroll.flags & 0x04 != 0]
                     == [presentation.resetRequired, presentation.isWrapped, presentation.canPanHorizontally], "\(label) scroll flags")
-                #expect([scroll.anchorTop, UInt32(scroll.anchorLeft), UInt32(scroll.anchorVisualRowOffset), scroll.visibleStartLine, scroll.visibleEndLine,
-                         scroll.overscanStartLine, scroll.overscanEndLine, scroll.contentEpoch, scroll.layoutGeneration, scroll.scrollSeq,
-                         scroll.horizontalPanAck, UInt32(scroll.horizontalPanLimit), scroll.scrollAck, scroll.authoritativeScrollSeq, scroll.foldGeneration]
-                    == [presentation.anchorTop, UInt32(presentation.anchorLeft), UInt32(presentation.anchorVisualRowOffset), presentation.visibleStartLine,
-                        presentation.visibleEndLine, presentation.overscanStartLine, presentation.overscanEndLine, presentation.contentEpoch,
-                        presentation.layoutGeneration, presentation.scrollSeq, presentation.horizontalPanAck, UInt32(presentation.horizontalPanLimit),
-                        presentation.scrollAck, presentation.authoritativeScrollSeq, presentation.foldGeneration], "\(label) scroll presentation")
+                let coreFields: [UInt32] = [
+                    scroll.anchorTop, UInt32(scroll.anchorLeft), UInt32(scroll.anchorVisualRowOffset),
+                    scroll.visibleStartLine, scroll.visibleEndLine, scroll.overscanStartLine, scroll.overscanEndLine,
+                    scroll.contentEpoch, scroll.layoutGeneration, scroll.scrollSeq, scroll.horizontalPanAck,
+                    UInt32(scroll.horizontalPanLimit), scroll.scrollAck, scroll.foldGeneration,
+                ]
+                let swiftFields: [UInt32] = [
+                    presentation.anchorTop, UInt32(presentation.anchorLeft), UInt32(presentation.anchorVisualRowOffset),
+                    presentation.visibleStartLine, presentation.visibleEndLine, presentation.overscanStartLine, presentation.overscanEndLine,
+                    presentation.contentEpoch, presentation.layoutGeneration, presentation.scrollSeq, presentation.horizontalPanAck,
+                    UInt32(presentation.horizontalPanLimit), presentation.scrollAck, presentation.foldGeneration,
+                ]
+                #expect(coreFields == swiftFields, "\(label) scroll presentation")
+                #expect(scroll.authoritativeScrollSeq == presentation.authoritativeScrollSeq, "\(label) authoritative scroll seq")
                 #expect(scroll.bufferSequence == presentation.bufferSequence, "\(label) buffer sequence")
             }
 
