@@ -1,0 +1,43 @@
+name: Visible response
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/visible-response.yml"
+      - "bench/*response*.py"
+      - "bench/visible_response.exs"
+      - "macos/Sources/Driver/**"
+      - "scripts/minga-drive"
+      - "test/scripts/*response*_test.py"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/visible-response.yml"
+      - "bench/*response*.py"
+      - "bench/visible_response.exs"
+      - "macos/Sources/Driver/**"
+      - "scripts/minga-drive"
+      - "test/scripts/*response*_test.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visible-response-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compare:
+    name: Check visible response decisions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check visible response decisions on controlled samples
+        run: |
+          python3 -m venv "$RUNNER_TEMP/response-venv"
+          "$RUNNER_TEMP/response-venv/bin/python" -m pip install --only-binary=:all: numpy
+          "$RUNNER_TEMP/response-venv/bin/python" -m unittest discover -s test/scripts -p '*response*_test.py'

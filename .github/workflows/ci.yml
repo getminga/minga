@@ -531,12 +531,6 @@ jobs:
       - name: Check the drive server's checkout resolution
         run: python3 -m unittest discover -s test/scripts -p minga_drive_test.py
 
-      - name: Check visible response decisions on controlled samples
-        run: |
-          python3 -m venv "$RUNNER_TEMP/response-venv"
-          "$RUNNER_TEMP/response-venv/bin/python" -m pip install --only-binary=:all: numpy
-          "$RUNNER_TEMP/response-venv/bin/python" -m unittest discover -s test/scripts -p '*response*_test.py'
-
       - name: Check changed-path classification
         run: python3 -m unittest discover -s test/scripts -p ci_classify_test.py
 
