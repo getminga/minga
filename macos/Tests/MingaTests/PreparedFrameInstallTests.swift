@@ -5,6 +5,7 @@ import MingaCore
 import MingaProtocol
 import MingaRustCore
 import MingaUI
+import Synchronization
 import Testing
 
 @Suite("Prepared frame install")
@@ -53,6 +54,7 @@ struct PreparedFrameInstallTests {
             #expect(gui.statusBarState.cursorLine == frameSeq)
         }
         #expect(dispatcher.preparedFallbackCount == 0)
+        #expect(dispatcher.preparedOnMainCount == 0)
         #expect(dispatcher.preparedInstallCount == 3)
         #expect(dispatcher.publicationCount == 3)
         #expect(harness.statusOpcodes == [0x0A, 0x0A, 0x0A], "each installed frame is acknowledged once, after it publishes")
@@ -82,6 +84,64 @@ struct PreparedFrameInstallTests {
         #expect(dispatcher.lastCommittedFrameSeq == 3)
         #expect(gui.statusBarState.cursorLine == 3)
         #expect(harness.statusOpcodes == [0x0A, 0x0A, 0x0A], "the fallback acknowledges its frame exactly once")
+    }
+
+    @Test("the protocol reader prepares every packet on its own thread, and the main thread installs each one")
+    func readerPreparesEveryPacket() async throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        dispatcher.readerPrepares = true
+        let frames: UInt32 = 4
+        var stream = Data()
+        for frameSeq in 1...frames {
+            let payload = CoreFrameHarness.payload(Self.frame(frameSeq), coreOnly: CoreFrameHarness.statusBar(Self.status(line: frameSeq)))
+            withUnsafeBytes(of: UInt32(payload.count).bigEndian) { stream.append(contentsOf: $0) }
+            stream.append(payload)
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("minga-reader-prepares-\(UUID().uuidString).bin")
+        try stream.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+
+        // The app's one-slot handoff: the reader takes admission before each read, and the main thread gives it back only after dispatching the packet before, so the reader always prepares on what the main thread published.
+        // Created at zero and released once for the first read: libdispatch traps when a semaphore is freed below its initial value, which the reader's last, end-of-input acquire leaves it at.
+        let admission = DispatchSemaphore(value: 0)
+        admission.signal()
+        let preparedOffMain = Mutex(true)
+        let (packets, delivered) = AsyncStream<InboundPacket>.makeStream()
+        let preparer = dispatcher.preparer
+        let reader = ProtocolReader(
+            input: handle,
+            prepare: { deliveries in preparer.prepare(deliveries) },
+            onFramed: { _ in
+                if Thread.isMainThread { preparedOffMain.withLock { $0 = false } }
+            },
+            handler: { delivered.yield($0) },
+            onDisconnect: { _ in delivered.finish() },
+            acquireAdmission: {
+                admission.wait()
+                return true
+            }
+        )
+        reader.start()
+        var received = 0
+        for await packet in packets {
+            #expect(packet.prepared != nil, "the reader hands over every packet prepared")
+            dispatcher.dispatch(packet)
+            received += 1
+            admission.signal()
+        }
+
+        #expect(received == Int(frames))
+        #expect(preparedOffMain.withLock { $0 })
+        #expect(dispatcher.lastCommittedFrameSeq == frames)
+        #expect(gui.statusBarState.cursorLine == frames)
+        #expect(dispatcher.preparedInstallCount == Int(frames))
+        #expect(dispatcher.preparedFallbackCount == 0)
+        #expect(dispatcher.preparedOnMainCount == 0)
+        #expect(harness.statusOpcodes == Array(repeating: 0x0A, count: Int(frames)))
     }
 
     @Test("the install path reads no core snapshot and projects nothing on the main thread")

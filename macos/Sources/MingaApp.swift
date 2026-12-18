@@ -1564,6 +1564,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         readHandle: FileHandle,
         writeHandle: FileHandle
     ) -> ProtocolConnection? {
+        // Every packet this connection's reader hands over is prepared, so the dispatcher treats an unprepared one as a wiring fault.
+        dispatcher?.readerPrepares = true
         let connection = ProtocolConnection.replacing(
             protocolConnection,
             connectionID: connectionID,

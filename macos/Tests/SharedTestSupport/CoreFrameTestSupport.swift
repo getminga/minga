@@ -163,7 +163,7 @@ final class CoreFrameHarness {
     }
 
     /// The wire bytes of `commands`: `coreOnly` before each `commit_frame`, and after each `begin_frame` the complete theme when it opens a keyframe, or `theme` instead for the first one.
-    private static func payload(_ commands: [FrameCommand], coreOnly: Data, theme: Data?) -> Data {
+    static func payload(_ commands: [FrameCommand], coreOnly: Data = Data(), theme: Data? = nil) -> Data {
         var payload = Data()
         var first = true
         for command in commands {

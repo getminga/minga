@@ -162,6 +162,10 @@ package final class CommandDispatcher {
     package private(set) var preparedFallbackCount = 0
     /// Packets whose steps were all installed as the reader thread prepared them.
     package private(set) var preparedInstallCount = 0
+    /// Packets that reached `dispatch(_:)` unprepared and were prepared here, on the main thread. A recorded replay or a test frames packets without a reader thread, so this counts up there; in the app the reader prepares every packet (`readerPrepares`), so anything here is main-thread work the reader should have done.
+    package private(set) var preparedOnMainCount = 0
+    /// Whether a protocol reader prepares every packet before it reaches `dispatch(_:)` (`ProtocolReader`'s `prepare` closure, wired by the app). A debug build then stops on a packet that arrives unprepared, so an unwired reader cannot quietly move the preparation back onto the main thread.
+    package var readerPrepares = false
     /// Publishes the main transcript of each committed conversation onto the agent chat, building entries only for the messages a frame added.
     package let mainTranscript = CoreTranscriptPublisher(.main)
     /// Publishes the open subagent peek's child transcript onto the peek's chat state.
@@ -506,7 +510,11 @@ package final class CommandDispatcher {
 
     /// Entry point from the protocol reader: one packet, as the core's deliveries, which the reader thread settled ahead of time and prepared (`InboundPacket.prepared`). This installs each frame and publishes it, writes the core's status and runs the effects the core queued, in wire order, all in this one call, before the reader may read the next packet. A packet framed without a reader thread (a recorded replay, a test) is prepared here the same way, and a packet with nothing to prepare on is settled the ordinary way.
     package func dispatch(_ packet: InboundPacket) {
-        if let prepared = packet.prepared ?? preparer.prepare(packet.deliveries) {
+        if let prepared = packet.prepared {
+            install(prepared)
+        } else if let prepared = preparer.prepare(packet.deliveries) {
+            preparedOnMainCount += 1
+            assert(!readerPrepares, "a packet reached the main thread unprepared while the protocol reader prepares packets")
             install(prepared)
         } else {
             frameAuthority.receive(packet.deliveries)
