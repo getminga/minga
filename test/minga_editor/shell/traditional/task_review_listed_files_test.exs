@@ -102,7 +102,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewListedFilesTest do
       generation: 0,
       mount_epoch: nil,
       anchor: 1,
-      anchor_buffer: self(),
+      anchor_content: {:buffer, self()},
       review: TaskReview.new(task, "Minga task"),
       buffers: [],
       paths: [],

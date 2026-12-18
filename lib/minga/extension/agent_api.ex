@@ -39,7 +39,7 @@ defmodule Minga.Extension.AgentAPI do
             label: String.t(),
             model: String.t(),
             active_tool: String.t() | nil,
-            created_at: DateTime.t()
+            created_at: DateTime.t() | nil
           }
           | %{
               id: String.t(),
@@ -56,7 +56,7 @@ defmodule Minga.Extension.AgentAPI do
           label: String.t(),
           model: String.t(),
           active_tool: String.t() | nil,
-          created_at: DateTime.t(),
+          created_at: DateTime.t() | nil,
           cost: float(),
           input_tokens: non_neg_integer(),
           output_tokens: non_neg_integer(),

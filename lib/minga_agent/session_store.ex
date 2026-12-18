@@ -85,6 +85,7 @@ defmodule MingaAgent.SessionStore do
           optional(:model_selection) => ModelSelection.t() | ModelSelection.Stored.t() | nil,
           optional(:selection_intent) => map(),
           optional(:last_message_at) => String.t(),
+          optional(:created_at) => DateTime.t() | nil,
           optional(:title) => String.t(),
           optional(:custom_title) => String.t() | nil,
           optional(:archived?) => boolean(),
@@ -93,6 +94,7 @@ defmodule MingaAgent.SessionStore do
           optional(:provider_thinking_level) => String.t() | nil,
           optional(:branches) => [MingaAgent.Branch.t()],
           optional(:message_ids) => [pos_integer()],
+          optional(:entry_facts) => MingaAgent.TranscriptEntry.facts_by_id(),
           optional(:pinned_ids) => MapSet.t(pos_integer()),
           optional(:memory) => String.t() | nil,
           optional(:checklist) => Checklist.t(),
@@ -111,6 +113,7 @@ defmodule MingaAgent.SessionStore do
            required(:id) => String.t(),
            required(:timestamp) => String.t(),
            required(:last_message_at) => String.t(),
+           required(:created_at) => DateTime.t() | nil,
            required(:title) => String.t(),
            optional(:custom_title) => String.t() | nil,
            required(:archived?) => boolean(),
@@ -122,6 +125,7 @@ defmodule MingaAgent.SessionStore do
            optional(:selection_intent) => map(),
            required(:messages) => [MingaAgent.Message.t()],
            required(:message_ids) => [pos_integer()],
+           required(:entry_facts) => MingaAgent.TranscriptEntry.facts_by_id(),
            required(:pinned_ids) => MapSet.t(pos_integer()),
            required(:usage) => MingaAgent.TurnUsage.t(),
            required(:branches) => [MingaAgent.Branch.t()],
@@ -2475,6 +2479,7 @@ defmodule MingaAgent.SessionStore do
   defp serialize(data) do
     messages = Map.get(data, :messages, [])
     message_ids = Map.get(data, :message_ids) || default_message_ids(messages)
+    entry_facts = Map.get(data, :entry_facts, %{})
     timestamp = Map.get(data, :timestamp) || DateTime.to_iso8601(DateTime.utc_now())
 
     %{
@@ -2491,7 +2496,7 @@ defmodule MingaAgent.SessionStore do
           "model" => data.model_name,
           "provider" => Map.get(data, :provider_name, "unknown")
         }),
-      "messages" => Enum.map(messages, &serialize_message/1),
+      "messages" => serialize_messages(messages, message_ids, entry_facts),
       "message_ids" => message_ids,
       "pinned_ids" => serialize_pinned_ids(Map.get(data, :pinned_ids)),
       "usage" => serialize_usage(data.usage),
@@ -2499,6 +2504,7 @@ defmodule MingaAgent.SessionStore do
       "continuation" => ContinuationCodec.encode(data.continuation),
       "tool_worktree" => MingaAgent.WorktreeScope.stored(Map.get(data, :tool_worktree))
     }
+    |> put_timestamp("created_at", Map.get(data, :created_at))
     |> carry_custom_title(%{"custom_title" => Map.get(data, :custom_title)})
     |> put_memory_snapshot(Map.fetch(data, :memory))
     |> put_checklist(Map.get(data, :checklist))
@@ -2586,6 +2592,34 @@ defmodule MingaAgent.SessionStore do
   @spec default_message_ids([term()]) :: [pos_integer()]
   defp default_message_ids(messages) when messages == [], do: []
   defp default_message_ids(messages), do: Enum.to_list(1..length(messages))
+
+  @spec serialize_messages(
+          [MingaAgent.Message.t()],
+          [pos_integer()],
+          MingaAgent.TranscriptEntry.facts_by_id()
+        ) :: [map()]
+  defp serialize_messages(messages, _ids, facts) when map_size(facts) == 0,
+    do: Enum.map(messages, &serialize_message/1)
+
+  defp serialize_messages(messages, ids, facts) do
+    Enum.zip_with(messages, ids, fn message, id ->
+      put_entry_facts(serialize_message(message), Map.get(facts, id))
+    end)
+  end
+
+  @spec put_entry_facts(map(), MingaAgent.TranscriptEntry.facts() | nil) :: map()
+  defp put_entry_facts(raw, nil), do: raw
+
+  defp put_entry_facts(raw, %{occurred_at: occurred_at, reply_summary: summary}) do
+    raw = put_timestamp(raw, "occurred_at", occurred_at)
+    if summary, do: Map.put(raw, "reply_summary", summary), else: raw
+  end
+
+  @spec put_timestamp(map(), String.t(), DateTime.t() | nil) :: map()
+  defp put_timestamp(raw, _key, nil), do: raw
+
+  defp put_timestamp(raw, key, %DateTime{} = timestamp),
+    do: Map.put(raw, key, DateTime.to_iso8601(timestamp))
 
   @spec serialize_message(MingaAgent.Message.t()) :: map()
   defp serialize_message({:user, text, attachments}) do
@@ -2831,7 +2865,7 @@ defmodule MingaAgent.SessionStore do
 
   @spec deserialize_transcript(map(), String.t(), map() | nil, function()) :: Transcript.t()
   defp deserialize_transcript(data, timestamp, source_paths, restore) do
-    messages = Enum.map(data["messages"] || [], &deserialize_message(&1, source_paths))
+    messages = Enum.map(data["messages"] || [], &deserialize_entry_payload(&1, source_paths))
     message_ids = data["message_ids"]
     branches = Enum.map(data["branches"] || [], &deserialize_branch(&1, source_paths))
 
@@ -2851,13 +2885,14 @@ defmodule MingaAgent.SessionStore do
   @spec deserialize_session(map(), String.t(), Transcript.t()) ::
           deserialized_transcript_session()
   defp deserialize_session(data, timestamp, transcript) do
-    {messages, message_ids} = Transcript.messages_and_ids(transcript)
+    {messages, message_ids, entry_facts} = Transcript.persistence_rows(transcript)
     custom_title = stored_custom_title(data)
 
     session = %{
       id: string_or_default(data["id"], "unknown"),
       timestamp: timestamp,
       last_message_at: string_or_default(data["last_message_at"], timestamp),
+      created_at: optional_datetime(data["created_at"]),
       title: string_or_default(custom_title || data["title"], title_from_messages(messages)),
       custom_title: custom_title,
       archived?: data["archived"] == true,
@@ -2867,6 +2902,7 @@ defmodule MingaAgent.SessionStore do
       provider_thinking_level: optional_non_empty_string(data["provider_thinking_level"]),
       messages: messages,
       message_ids: message_ids,
+      entry_facts: entry_facts,
       pinned_ids: Transcript.pinned_ids(transcript),
       usage: Transcript.usage(transcript),
       branches: Transcript.branches(transcript)
@@ -2889,6 +2925,25 @@ defmodule MingaAgent.SessionStore do
   @spec deserialize_pinned_ids(term()) :: MapSet.t()
   defp deserialize_pinned_ids(ids) when is_list(ids), do: MapSet.new(ids)
   defp deserialize_pinned_ids(_), do: MapSet.new()
+
+  @spec deserialize_entry_payload(map(), map() | nil) :: MingaAgent.TranscriptEntry.payload()
+  defp deserialize_entry_payload(raw, source_paths) do
+    message = deserialize_message(raw, source_paths)
+    occurred_at = optional_datetime(raw["occurred_at"]) || optional_datetime(raw["timestamp"])
+    summary = deserialize_reply_summary(raw["reply_summary"])
+
+    case {occurred_at, summary} do
+      {nil, nil} -> message
+      _facts -> {message, %{occurred_at: occurred_at, reply_summary: summary}}
+    end
+  end
+
+  @spec deserialize_reply_summary(term()) :: MingaAgent.TranscriptEntry.reply_summary() | nil
+  defp deserialize_reply_summary(%{"files_changed" => files, "duration_ms" => duration})
+       when is_integer(files) and files > 0 and is_integer(duration) and duration >= 0,
+       do: %{files_changed: files, duration_ms: duration}
+
+  defp deserialize_reply_summary(_summary), do: nil
 
   @spec deserialize_message(map(), map() | nil) :: MingaAgent.Message.t()
   defp deserialize_message(
@@ -3087,7 +3142,13 @@ defmodule MingaAgent.SessionStore do
   defp serialize_branch(%MingaAgent.Branch{} = branch) do
     %{
       "name" => branch.name,
-      "messages" => branch |> MingaAgent.Branch.messages() |> Enum.map(&serialize_message/1),
+      "messages" =>
+        Enum.map(branch.entries, fn entry ->
+          put_entry_facts(serialize_message(entry.message), %{
+            occurred_at: entry.occurred_at,
+            reply_summary: entry.reply_summary
+          })
+        end),
       "message_ids" => MingaAgent.Branch.entry_ids(branch),
       "created_at" => DateTime.to_iso8601(branch.created_at)
     }
@@ -3095,7 +3156,7 @@ defmodule MingaAgent.SessionStore do
 
   @spec deserialize_branch(map(), map() | nil) :: Transcript.restore_branch()
   defp deserialize_branch(data, source_paths) do
-    messages = Enum.map(data["messages"] || [], &deserialize_message(&1, source_paths))
+    messages = Enum.map(data["messages"] || [], &deserialize_entry_payload(&1, source_paths))
     ids = if is_list(data["message_ids"]), do: data["message_ids"], else: []
 
     {data["name"] || "branch", messages, ids, parse_datetime(data["created_at"])}
@@ -3113,14 +3174,17 @@ defmodule MingaAgent.SessionStore do
   end
 
   @spec parse_datetime(String.t() | nil) :: DateTime.t()
-  defp parse_datetime(nil), do: DateTime.utc_now()
+  defp parse_datetime(value), do: optional_datetime(value) || DateTime.utc_now()
 
-  defp parse_datetime(value) do
+  @spec optional_datetime(term()) :: DateTime.t() | nil
+  defp optional_datetime(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do
       {:ok, dt, _offset} -> dt
-      _ -> DateTime.utc_now()
+      _invalid -> nil
     end
   end
+
+  defp optional_datetime(_missing), do: nil
 
   # ── Private: metadata extraction ───────────────────────────────────────────
 

@@ -12,18 +12,18 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident.Entry do
   defstruct [:item, :message, :weight, fallback: nil]
 
   @type t :: %__MODULE__{
-          item: Index.item() | nil,
+          item: Index.display_item() | nil,
           message: AgentChat.message(),
           weight: pos_integer(),
           fallback: atom() | nil
         }
 
-  @spec new(Index.item() | nil, AgentChat.message(), pos_integer()) :: t()
+  @spec new(Index.display_item() | nil, AgentChat.message(), pos_integer()) :: t()
   def new(item, message, weight) when is_integer(weight) and weight > 0,
     do: %__MODULE__{item: item, message: message, weight: weight}
 
   @doc "Builds an entry whose original body could not be encoded and shows a bounded notice instead."
-  @spec fallback(Index.item() | nil, AgentChat.message(), pos_integer(), atom()) :: t()
+  @spec fallback(Index.display_item() | nil, AgentChat.message(), pos_integer(), atom()) :: t()
   def fallback(item, message, weight, field)
       when is_integer(weight) and weight > 0 and is_atom(field),
       do: %__MODULE__{item: item, message: message, weight: weight, fallback: field}

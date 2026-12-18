@@ -655,6 +655,22 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_action(state, {:execute_command, "task_review_open:" <> target}) do
+    with [<<window_first, _::binary>> = window, <<generation_first, _::binary>> = generation]
+         when window_first in ?1..?9 and generation_first in ?1..?9 and
+                byte_size(window) <= 5 and byte_size(generation) <= 20 <-
+           :binary.split(target, ":"),
+         {window, ""} when window in 1..0xFFFF <- Integer.parse(window),
+         {generation, ""} when generation in 1..0xFFFF_FFFF_FFFF_FFFF <-
+           Integer.parse(generation) do
+      with_target(state, {:window, window, generation}, fn {:window, talk} ->
+        TaskReviewWorkflow.open_from_talk(state, talk)
+      end)
+    else
+      _malformed -> state
+    end
+  end
+
   defp dispatch_action(state, {:execute_command, "task_review_selection:" <> target}) do
     with [command, window, generation, offer, source, source_generation, version, sequence] <-
            String.split(target, ":", parts: 8),

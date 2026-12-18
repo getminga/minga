@@ -198,6 +198,8 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case subagentPeek(Wire.SubagentPeek.Action, windowID: UInt16, displayed: String, target: String, row: UInt32, column: UInt32)
     case agentQuestionAction(offer: UInt64, step: UInt8, action: AgentQuestionOffer.Action, index: UInt8)
     case agentStopTurn(AgentStopTarget)
+    /// Opens Review for the exact Talk pane displayed by the footer.
+    case agentReviewOpen(AgentPaneTarget)
     case agentContinueTurn(AgentStopTarget)
     /// Runs the remedy the displayed failed Agent start offers; the BEAM ignores it once the tab no longer offers it.
     case agentStartRemedy(AgentStartRemedy.Kind)

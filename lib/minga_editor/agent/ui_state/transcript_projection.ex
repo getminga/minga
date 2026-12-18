@@ -27,7 +27,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection do
 
   @typedoc "Stable display position; class `4` is the first-run empty state, which displays alone."
   @type display_key :: Index.display_key() | {4, 0}
-  @type display_change :: {:put, display_key(), Index.item()} | {:delete, display_key()}
+  @type display_change :: {:put, display_key(), Index.display_item()} | {:delete, display_key()}
 
   @typedoc "Identifies one installed transcript generation; a replacement never shares it."
   @type presentation_identity :: reference() | nil
@@ -215,7 +215,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection do
   def presentation_identity(%__MODULE__{generation: generation}), do: generation
 
   @doc "Enumerates the keyed display for a renderer seed. This is a whole-display operation."
-  @spec presentation_entries(t()) :: [{display_key(), Index.item()}]
+  @spec presentation_entries(t()) :: [{display_key(), Index.display_item()}]
   def presentation_entries(%__MODULE__{empty_item: {item, _lines}}), do: [{{4, 0}, item}]
   def presentation_entries(%__MODULE__{index: nil}), do: []
   def presentation_entries(%__MODULE__{index: index}), do: Index.presentation_entries(index)

@@ -23,27 +23,52 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
   @doc "Stable uint32 id for a message, or 0 for a bare (unwrapped) body."
   @spec message_id(AgentChat.message()) :: non_neg_integer()
   def message_id({id, _body}) when is_integer(id), do: id
+  def message_id({id, _body, _presentation}) when is_integer(id), do: id
   def message_id(_body), do: 0
 
   @doc "Returns the byte cost of one resident entry, including its optional details."
   @spec resident_entry_size(AgentChat.message()) :: pos_integer()
-  def resident_entry_size({id, body}) when is_integer(id),
-    do: 8 + byte_size(encode_message_body(body)) + details_size(resident_details(id, body))
+  def resident_entry_size(message) do
+    {_id, body, details} = resident_entry(message)
+    8 + byte_size(body) + details_size(details)
+  end
 
-  def resident_entry_size(body), do: 8 + byte_size(encode_message_body(body))
+  @doc "Encodes one transcript row and returns its optional native presentation facts."
+  @spec resident_entry(AgentChat.message()) :: {non_neg_integer(), binary(), map() | nil}
+  def resident_entry({id, body, presentation}) when is_integer(id) do
+    details = body_details(id, body) || details(id, nil, nil, nil, nil)
+    {kind, label, duration} = footer_fields(presentation.footer)
 
-  @doc "Projects the entry's optional native presentation facts into the schema record."
-  @spec resident_details(non_neg_integer(), AgentChat.message_body()) :: map() | nil
-  def resident_details(0, _body), do: nil
-  def resident_details(id, {:tool_call, %ToolCallView{} = tool}), do: tool_details(id, tool)
+    {id, encode_message_body(body),
+     %{
+       details
+       | timestamp: presentation.timestamp || "",
+         footer_kind: kind,
+         footer_label: label,
+         footer_duration: duration
+     }}
+  end
 
-  def resident_details(id, {:styled_tool_call, %ToolCallView{} = tool, _}),
+  def resident_entry({id, body}) when is_integer(id),
+    do: {id, encode_message_body(body), body_details(id, body)}
+
+  def resident_entry(body), do: {0, encode_message_body(body), nil}
+
+  @spec footer_fields(AgentChat.reply_footer() | nil) :: {byte(), String.t(), String.t()}
+  defp footer_fields(nil), do: {0, "", ""}
+  defp footer_fields({:waiting, label}), do: {1, label, ""}
+  defp footer_fields({:changed, label, duration}), do: {2, label, duration}
+
+  @spec body_details(non_neg_integer(), AgentChat.message_body()) :: map() | nil
+  defp body_details(id, {:tool_call, %ToolCallView{} = tool}), do: tool_details(id, tool)
+
+  defp body_details(id, {:styled_tool_call, %ToolCallView{} = tool, _}),
     do: tool_details(id, tool)
 
-  def resident_details(id, {:approval_tool_call, %ApprovalView{diff_counts: {_, _}} = approval}),
+  defp body_details(id, {:approval_tool_call, %ApprovalView{diff_counts: {_, _}} = approval}),
     do: details(id, approval.diff_counts, approval.filename, nil, nil)
 
-  def resident_details(_id, _body), do: nil
+  defp body_details(_id, _body), do: nil
 
   @spec tool_details(non_neg_integer(), ToolCallView.t()) :: map() | nil
   defp tool_details(id, %ToolCallView{
@@ -73,7 +98,11 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
       lines_removed: removed,
       edit_filename: filename || "",
       started_at_unix_ms: started || 0,
-      stop_key: key || ""
+      stop_key: key || "",
+      timestamp: "",
+      footer_kind: 0,
+      footer_label: "",
+      footer_duration: ""
     }
   end
 

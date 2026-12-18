@@ -100,8 +100,17 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @typedoc "A thinking level the model in use offers, as `{level, label}`: the level's id and the name the menu shows."
   @type thinking_option :: {level :: String.t(), label :: String.t()}
 
-  @typedoc "A message with its stable GUI identity, or a bare body that encodes with ID 0."
-  @type message :: {pos_integer(), message_body()} | message_body()
+  @typedoc "A reply's one footer, from the active approval or completed turn."
+  @type reply_footer :: {:waiting, String.t()} | {:changed, String.t(), String.t()}
+
+  @typedoc "Native presentation facts for a single transcript entry."
+  @type turn_presentation :: %{timestamp: String.t() | nil, footer: reply_footer() | nil}
+
+  @typedoc "A message with its stable identity and optional presentation facts, or a bare body."
+  @type message ::
+          {pos_integer(), message_body()}
+          | {pos_integer(), message_body(), turn_presentation()}
+          | message_body()
 
   @typedoc """
   How full the conversation's context is, as `{label, detail}`, both authored by the BEAM.
@@ -138,6 +147,8 @@ defmodule Minga.RenderModel.UI.AgentChat do
           title: String.t() | nil,
           pane_label: pane_label(),
           pane_target: pane_target(),
+          session_started_at_unix_ms: non_neg_integer() | nil,
+          reply_review_key: String.t() | nil,
           context_usage: context_usage() | nil,
           lifecycle: lifecycle(),
           lifecycle_headline: String.t(),
@@ -178,6 +189,8 @@ defmodule Minga.RenderModel.UI.AgentChat do
             title: nil,
             pane_label: nil,
             pane_target: nil,
+            session_started_at_unix_ms: nil,
+            reply_review_key: nil,
             context_usage: nil,
             lifecycle: :conversation,
             lifecycle_headline: "",

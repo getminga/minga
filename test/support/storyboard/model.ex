@@ -189,6 +189,7 @@ defmodule Minga.Test.Storyboard.Model do
           | {:notice, atom(), String.t()}
           | atom()
   defp block({id, body}) when is_integer(id), do: block(body)
+  defp block({id, body, _presentation}) when is_integer(id), do: block(body)
   defp block({:user, _text}), do: :you
   defp block({:user, _text, _attachments}), do: :you
 

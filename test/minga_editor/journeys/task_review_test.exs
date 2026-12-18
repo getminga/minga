@@ -1,6 +1,7 @@
 defmodule MingaEditor.Journeys.TaskReviewTest do
   use Minga.Test.EditorCase, async: true
 
+  import Minga.Test.AgentWorkflowDriver, only: [chat_model: 1]
   import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
   import MingaEditor.RenderPipeline.TestHelpers, only: [run_scroll_stage: 2]
 
@@ -295,7 +296,8 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
     send_keys_sync(ctx, "<Esc><Esc>q")
     assert active_window_id(ctx) == source
-    review = open_conversation_review(ctx)
+    send_keys_sync(ctx, "<SPC>ar")
+    review = await_review(ctx, :open)
 
     assert BufferLifecycle.monitored?(editor_state(ctx).buffer_lifecycle, review)
 
@@ -830,12 +832,140 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     ]
   end
 
+  test "a stale Talk footer cannot open the next conversation's Review", %{tmp_dir: dir} do
+    ctx = start_conversation_editor(dir, "review.ex")
+    a = open_task(ctx, "Draft A")
+    %{pane_target: {talk_a, generation_a}} = chat_model(editor_state(ctx))
+    send_keys_sync(ctx, "<Esc><Esc>q")
+
+    b = open_task(ctx, "Draft B")
+    refute a.task == b.task
+    task_change(ctx, b, "first\nsecond\nTHIRD", "B's change")
+    %{pane_target: {talk_b, generation_b}} = chat_model(editor_state(ctx))
+    refute generation_a == generation_b
+
+    rejected = [
+      "#{talk_a}:#{generation_a}",
+      "#{talk_b}:#{generation_a}",
+      "#{talk_b}:#{generation_b}:extra",
+      "+#{talk_b}:#{generation_b}",
+      "#{talk_b}:+#{generation_b}",
+      "0:#{generation_b}",
+      "65536:#{generation_b}",
+      "#{talk_b}:0",
+      "#{talk_b}:18446744073709551616"
+    ]
+
+    for target <- rejected do
+      state = send_talk_review(ctx, target)
+      refute EffectScheduler.active_activity?(state.effect_scheduler, :task_review)
+      state = editor_state(ctx)
+      assert Conversations.focused_id(state) == b.task
+      refute TaskReviewWorkflow.document(state.workspace)
+    end
+
+    {file, %Window{accessibility_generation: file_generation}} =
+      Windows.find_by_buffer(editor_state(ctx).workspace.windows, ctx.buffer)
+
+    state = send_gui_action_sync(ctx, {:focus_window, file, file_generation})
+    assert %{pane_target: {^talk_b, ^generation_b}, pane_label: :unfocused} = chat_model(state)
+
+    review = open_conversation_review(ctx)
+    assert {%TaskReview{task: task}, _} = TaskReviewWorkflow.focused(editor_state(ctx))
+    assert task == b.task
+    assert Buffer.content(review) =~ "L3:1"
+
+    assert Conversations.focused_id(send_keys_sync(ctx, "q")) == b.task
+    send_keys_sync(ctx, "<SPC>ar")
+    _keyboard_review = await_review(ctx, :open)
+    assert {%TaskReview{task: ^task}, _} = TaskReviewWorkflow.focused(editor_state(ctx))
+  end
+
+  test "the Talk footer opens the exact Review from a conversation started at project home",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "review.ex")
+    File.write!(path, @original)
+
+    ctx =
+      start_editor("",
+        empty: true,
+        project_root: dir,
+        shell: :traditional,
+        options_server: start_supervised!({Options, name: nil}),
+        capabilities: %Capabilities{frontend_type: :native_gui, semantic_ui: true},
+        agent_provider_module: Minga.Test.StubProvider,
+        agent_arrival_budget_ms: 4_000
+      )
+
+    observe_review_completions(ctx)
+    assert active_window_buffer(ctx) == nil
+    task = open_task(ctx, "Check another file")
+    windows = editor_state(ctx).workspace.windows
+    assert {talk, _} = Windows.find_conversation(windows, task.task)
+    assert WindowTree.leaves(windows.tree) == [talk]
+
+    source = start_supervised!({Buffer, file_path: path, events_registry: ctx.events_registry})
+    changed = "first\nsecond\nTHIRD"
+    change(source, changed, "whole-window edit", task.task)
+    assert :ok = Buffer.save(source)
+    notify_task_file(ctx, task, path, @original, changed, "whole-window edit", "edit")
+
+    review = open_conversation_review(ctx)
+    assert {model, {^review, _, ^talk}} = TaskReviewWorkflow.focused(editor_state(ctx))
+    assert model.task == task.task
+    assert {{^source, _}, ^path, {2, 0}, _, _} = TaskReview.selected(model)
+    assert Buffer.content(review) =~ "review.ex"
+
+    returned = send_key_sync(ctx, 9, 0)
+    assert Conversations.focused_id(returned) == task.task
+    assert ^review = open_conversation_review(ctx)
+
+    go_to = semantic_review_target(ctx, :task_review_jump)
+    jumped = send_semantic_review(ctx, go_to)
+    assert active_window_buffer(ctx) == source
+    assert Buffer.cursor(source) == {2, 0}
+    source_window = jumped.workspace.windows.active
+
+    assert Conversations.focused_id(send_keys_sync(ctx, "<SPC>av")) == task.task
+    assert ^review = open_conversation_review(ctx)
+    assert {_, {^review, _, ^source_window}} = TaskReviewWorkflow.focused(editor_state(ctx))
+
+    old_close = semantic_review_target(ctx, :task_review_close)
+    closed = send_keys_sync(ctx, "q")
+    assert Conversations.focused_id(closed) == task.task
+    assert closed.workspace.windows.active == talk
+
+    reopened = open_conversation_review(ctx)
+    close = semantic_review_target(ctx, :task_review_close)
+    keep = semantic_review_target(ctx, :task_review_keep)
+    reject = semantic_review_target(ctx, :task_review_reject)
+    monitor = Process.monitor(reopened)
+
+    assert Conversations.focused_id(send_key_sync(ctx, 9, 0)) == task.task
+
+    for action <- [old_close, keep, reject] do
+      state = send_semantic_review(ctx, action)
+      assert Conversations.focused_id(state) == task.task
+      assert {_, ^reopened, _, _, _, _} = TaskReviewWorkflow.document(state.workspace)
+    end
+
+    refute EffectScheduler.active_activity?(editor_state(ctx).effect_scheduler, :task_review)
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(source, task.task)
+
+    closed = send_semantic_review(ctx, close)
+    assert Conversations.focused_id(closed) == task.task
+    assert closed.workspace.windows.active == talk
+    assert Buffer.content(task.prompt) == "Check another file"
+    assert_receive {:DOWN, ^monitor, :process, ^reopened, :shutdown}
+  end
+
   test "an empty Review opens beside its launcher and stays there when the first new file arrives",
        %{tmp_dir: dir} do
     ctx = start_conversation_editor(dir, "sibling.ex")
     {ctx, launch, _sibling, _} = open_review_split(ctx, dir)
     task = open_task(ctx, "Review a new edit")
     before = editor_state(ctx).workspace.windows
+    assert {talk, _} = Windows.find_conversation(before, task.task)
 
     review = open_conversation_review(ctx)
     empty = editor_state(ctx)
@@ -882,7 +1012,10 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert active.workspace.windows.active == id
     assert active.workspace.windows.tree == empty.workspace.windows.tree
     assert Layout.compute(active).window_layouts[id].total == sidebar
-    assert send_keys_sync(ctx, "q").workspace.windows.active == launch
+
+    closed = send_keys_sync(ctx, "q")
+    assert closed.workspace.windows.active == talk
+    assert Conversations.focused_id(closed) == task.task
   end
 
   test "Go to uses the visible sibling rather than replacing the dirty launcher", %{tmp_dir: dir} do
@@ -1210,10 +1343,24 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   end
 
   defp open_conversation_review(ctx) do
-    send_gui_action(ctx, {:execute_command, "task_review"})
+    %{pane_target: {talk, generation}} = chat_model(editor_state(ctx))
+    send_talk_review(ctx, "#{talk}:#{generation}")
     review = await_review(ctx, :open)
     assert Buffer.buffer_name(review) == "*minga-review*"
     review
+  end
+
+  defp send_talk_review(ctx, target) do
+    name = "task_review_open:" <> target
+    opcode = Minga.Protocol.Opcodes.gui_action()
+    action = Minga.Protocol.Opcodes.gui_action_execute_command()
+
+    assert {:ok, {:gui_action, intent}} =
+             MingaEditor.Frontend.Protocol.decode_event(
+               <<opcode, action, byte_size(name)::16, name::binary>>
+             )
+
+    send_gui_action_sync(ctx, intent)
   end
 
   defp open_review_split(ctx, dir) do
@@ -1479,6 +1626,10 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   defp send_review_decision(ctx, key) do
     send(ctx.editor, {:minga_input, {:gui_action, review_decision_action(ctx, key)}})
     editor_state(ctx)
+  end
+
+  defp send_semantic_review(ctx, {id, generation, line, field, offer}) do
+    send_gui_action_sync(ctx, {:task_review_action, id, generation, offer, {:press, line, field}})
   end
 
   defp click_semantic_review(ctx, {id, generation, line, field, offer}) do

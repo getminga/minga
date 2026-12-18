@@ -16,6 +16,7 @@ defmodule Mix.Tasks.Conformance.FocusScenarios do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.FileTree
   alias MingaEditor.State.Search
+  alias MingaEditor.State.Windows
 
   @focus_opcode Minga.Protocol.Opcodes.gui_focus_owner()
 
@@ -155,10 +156,15 @@ defmodule Mix.Tasks.Conformance.FocusScenarios do
     do: put_shell(state, Shell.dismiss_hover_popup(Runtime.state(state.shell_runtime)))
 
   def transition(state, :empty_state) do
-    launchpad =
-      MingaEditor.State.Launchpad.new(recents: [], session_file_count: 0, crashed?: false)
+    windows = state.workspace.windows
+    home = MingaEditor.Window.new_empty_state(windows.active, 20, 80)
 
-    %{state | workspace: Workspace.set_launchpad(state.workspace, launchpad)}
+    workspace =
+      state.workspace
+      |> Workspace.set_windows(Windows.add_window(windows, home))
+      |> Workspace.enter_home(recents: [], session_file_count: 0, crashed?: false)
+
+    %{state | workspace: workspace}
   end
 
   @doc "Names the actual FocusOwner fact without maintaining another focus derivation."

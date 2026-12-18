@@ -609,7 +609,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
       ) do
     with {:ok, %Conversation{session: ^session, ui: %{connection: %{target: ^target}}}} <-
            Conversations.fetch(state, id),
-         {:ok, prepared_focus} <- prepare_review_source_focus(state, anchor, buffer),
+         {:ok, prepared_focus} <- prepare_review_source_focus(state, anchor, buffer, id),
          {:ok, {line, _} = position} <- Buffer.move_to_local_review_unit(buffer, unit, path) do
       prepared = WindowFocus.prepared_buffer_focus_state(prepared_focus)
 
@@ -634,9 +634,9 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     end
   end
 
-  @spec prepare_review_source_focus(state(), Window.id(), pid()) ::
+  @spec prepare_review_source_focus(state(), Window.id(), pid(), Conversation.id()) ::
           {:ok, WindowFocus.prepared_buffer_focus()} | {:error, term()}
-  defp prepare_review_source_focus(state, anchor, buffer) do
+  defp prepare_review_source_focus(state, anchor, buffer, conversation) do
     windows = state.workspace.windows
 
     case Windows.fetch(windows, anchor) do
@@ -661,6 +661,11 @@ defmodule MingaEditor.Handlers.BufferRegistry do
               anchor,
               buffer
             )
+        end
+
+      {:ok, %Window{content: {:agent_chat, ^conversation}}} ->
+        with {:ok, staged, pane, _} <- stage_verified_source(state, buffer, conversation) do
+          WindowFocus.prepare_buffer_focus_result(staged, pane, buffer)
         end
 
       _missing ->

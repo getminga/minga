@@ -9,7 +9,7 @@ import SwiftUI
 public struct SplitPaneHeaderView: View {
     public enum Kind: Sendable {
         case file(GUIFileIdentity, icon: GUIFileIcon?, reviewSource: GUIReviewSource?)
-        case agent(status: AgentStatus, title: String)
+        case agent(status: AgentStatus, title: String, startedAtUnixMs: UInt64? = nil)
     }
 
     public let kind: Kind
@@ -32,11 +32,22 @@ public struct SplitPaneHeaderView: View {
     }
 
     public var body: some View {
+        if case let .agent(_, _, startedAtUnixMs?) = kind {
+            let startedAt = Date(timeIntervalSince1970: Double(startedAtUnixMs) / 1_000)
+            TimelineView(.periodic(from: startedAt, by: Self.secondsPerMinute)) { context in
+                header(elapsed: Self.sessionElapsedLabel(startedAt: startedAt, now: context.date))
+            }
+        } else {
+            header(elapsed: nil)
+        }
+    }
+
+    private func header(elapsed: String?) -> some View {
         ZStack(alignment: .leading) {
             railBackground
                 .allowsHitTesting(false)
 
-            headerContent
+            headerContent(elapsed: elapsed)
                 .padding(.horizontal, PaneHeaderMetrics.railPaddingH)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
@@ -51,7 +62,7 @@ public struct SplitPaneHeaderView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
-        .accessibilityValue(focused ? "Active pane" : "")
+        .accessibilityValue(accessibilityValue(elapsed: elapsed))
         .accessibilityAddTraits(focused ? .isSelected : [])
         .accessibilityIdentifier(accessibilityID)
         .anatomyPart("pane.header")
@@ -101,12 +112,12 @@ public struct SplitPaneHeaderView: View {
     }
 
     @ViewBuilder
-    private var headerContent: some View {
+    private func headerContent(elapsed: String?) -> some View {
         switch kind {
         case let .file(identity, icon, reviewSource):
             fileContent(identity: identity, icon: icon, reviewSource: reviewSource)
-        case let .agent(status, title):
-            agentContent(status: status, title: title)
+        case let .agent(status, title, _):
+            agentContent(status: status, title: title, elapsed: elapsed)
         }
     }
 
@@ -297,7 +308,7 @@ public struct SplitPaneHeaderView: View {
     // MARK: - Session Header
 
     @ViewBuilder
-    private func agentContent(status: AgentStatus, title: String) -> some View {
+    private func agentContent(status: AgentStatus, title: String, elapsed: String?) -> some View {
         let spineState = status.spineState
         HStack(spacing: PaneHeaderMetrics.iconToTitleGap) {
             Group {
@@ -330,7 +341,29 @@ public struct SplitPaneHeaderView: View {
             }
 
             Spacer(minLength: 0)
+            if let elapsed {
+                Text(elapsed)
+                    .font(Typography.font(.body, design: .monospaced))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .anatomyPart("conversation.sessionElapsed", text: elapsed, font: .body, monospaced: true)
+            }
         }
+    }
+
+    private static let secondsPerMinute: TimeInterval = 60
+
+    static func sessionElapsedLabel(startedAt: Date, now: Date) -> String {
+        let minutes = Int(max(0, now.timeIntervalSince(startedAt)) / secondsPerMinute)
+        return "\(minutes) min"
+    }
+
+    private func accessibilityValue(elapsed: String?) -> String {
+        if let elapsed {
+            return focused ? "Active pane, \(elapsed) elapsed" : "\(elapsed) elapsed"
+        }
+        return focused ? "Active pane" : ""
     }
 
     private var accessibilityLabel: String {
@@ -349,7 +382,7 @@ public struct SplitPaneHeaderView: View {
                 parts.append("change \(reviewSource.ordinal) of \(reviewSource.total)")
             }
             return parts.joined(separator: ", ")
-        case let .agent(_, title):
+        case let .agent(_, title, _):
             return title.isEmpty ? "Session" : "Session, \(title)"
         }
     }

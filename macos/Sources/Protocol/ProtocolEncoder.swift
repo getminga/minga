@@ -314,6 +314,11 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
             }
             return oversizedString(target.sessionID, limit: Int(UInt16.max))
                 ?? oversizedString(target.requestID, limit: Int(UInt16.max))
+        case .agentReviewOpen(let target):
+            guard target.windowID != 0, target.generation != 0 else {
+                return .invalidPayload("Opening Review requires a displayed Talk pane")
+            }
+            return nil
         case .agentToolApproval(let sessionId, let requestId, let toolCallId, _):
             guard !sessionId.isEmpty, !requestId.isEmpty, !toolCallId.isEmpty else {
                 return .invalidPayload("Tool approval requires session, request, and tool call identity")
