@@ -3838,6 +3838,56 @@ struct CommandDispatcherStagingTests {
         #expect(gui.windowContents.keys.sorted() == [7, 8])
     }
 
+    @Test("a gutter, text presentation or cursor-only frame after a reset-required jump does not reset local scroll again")
+    @MainActor func chromeAndSemanticsFramesDoNotRefireScrollReset() throws {
+        var resetCount = 0
+        let (dispatcher, _) = makeDispatcher { effect in
+            if case .scrollPresentationReset = effect { resetCount += 1 }
+        }
+        // A `G` jump: the BEAM commits the new anchor with reset_required, and the next frames carry the same presentation.
+        let jump = GUIScrollPresentation(
+            windowId: 7, resetRequired: true, anchorTop: 0, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 0, visibleEndLine: 24, overscanStartLine: 0, overscanEndLine: 24,
+            contentEpoch: 42, layoutGeneration: 1
+        )
+        let base = try residentWindowContent(epoch: 42)
+        let content = try GUIWindowContent(
+            windowId: 7, fullRefresh: true, contentEpoch: 42, cursorRow: 0, cursorCol: 0, cursorShape: .block,
+            rowStoreMode: .resident, rows: base.rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            paneGeometry: base.paneGeometry, scrollPresentation: jump
+        )
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
+        dispatcher.deliver(.guiWindowContent(data: content))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
+        #expect(dispatcher.lastCommittedFrameSeq == 1)
+        #expect(resetCount == 1)
+
+        let gutter = Wire.WindowGutter(
+            windowId: 7, contentRow: 0, contentCol: 0, contentHeight: 24, isActive: true, contentWidth: 80,
+            cursorLine: 3, lineNumberStyle: .absolute, lineNumberWidth: 0, signColWidth: 0, entries: []
+        )
+        let cursor = GUIResidentSemanticsUpdate(
+            version: 1, mode: 0, windowId: 7, contentEpoch: 42, baseRevision: 0, revision: 1,
+            targetRowRevision: 1, rowCount: 24, firstRowId: 1, lastRowId: 24,
+            cursor: GUIResidentCursor(eligible: true, row: 3, col: 1), cursorline: nil, selection: nil,
+            tabWidth: 4, activeGuideCol: 0, guideCols: [], rowSplices: [],
+            guideReplacements: [GUIResidentGuideReplacement(start: 0, end: 24, runs: [GUIResidentGuideRun(start: 0, end: 24, level: 0)])],
+            diagnostics: .replace([]), annotations: .replace([])
+        )
+        for (seq, command) in [
+            (UInt32(2), RenderCommand.guiGutter(data: gutter)),
+            (3, .guiTextPresentation(windowID: 7, presentationID: 1)),
+            (4, .guiResidentSemantics(data: cursor)),
+        ] {
+            dispatcher.deliver(.beginFrame(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1))
+            dispatcher.deliver(command)
+            dispatcher.deliver(.commitFrame(frameSeq: seq, seq: 0))
+            #expect(dispatcher.lastCommittedFrameSeq == seq, "frame \(seq) commits")
+            #expect(resetCount == 1, "frame \(seq) keeps the local scroll")
+        }
+    }
+
     @Test("content whose gutter is missing commits as the core accepts it, and draws no gutter")
     @MainActor func missingGutterCommitsWithoutGutter() throws {
         let (dispatcher, gui) = makeDispatcher()

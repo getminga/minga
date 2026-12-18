@@ -925,10 +925,11 @@ package final class CommandDispatcher {
                 // A keyframe projects every window; a delta only when it changed a window.
                 let changed = editor.contentChangedWindowIds.map { $0.union(editor.chromeChangedWindowIds) } ?? snapshot.windowIds
                 if editor.contentChangedWindowIds == nil || !changed.isEmpty {
+                    // Only a frame that sent a window's content or one of its deltas can move its scroll presentation; a gutter, text presentation or resident-semantics change leaves it, so it neither resets nor re-fires a retained reset.
                     projectResidentWindows(
                         from: snapshot,
                         priorSnapshot: priorSnapshot,
-                        changedWindowIds: changed,
+                        scrollChangedWindowIds: editor.contentChangedWindowIds == nil ? snapshot.windowIds : editor.stateChangedWindowIds,
                         effects: &effects
                     )
                 }
@@ -1038,10 +1039,10 @@ package final class CommandDispatcher {
     private func projectResidentWindows(
         from snapshot: CommittedEditorSnapshot,
         priorSnapshot: CommittedEditorSnapshot?,
-        changedWindowIds: Set<UInt16>,
+        scrollChangedWindowIds: Set<UInt16>,
         effects: inout [CommitEffect]
     ) {
-        for surface in snapshot.surfaces where changedWindowIds.contains(surface.windowId) {
+        for surface in snapshot.surfaces where scrollChangedWindowIds.contains(surface.windowId) {
             let previous = priorSnapshot?.content(for: surface.windowId)
             let reset = shouldResetScrollPresentation(previous: previous, next: surface.content)
             recordScrollTransition(windowId: surface.windowId, previous: previous, next: surface.content, reset: reset)
