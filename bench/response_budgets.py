@@ -25,6 +25,8 @@ SURFACES = {
 }
 PERIOD_TOLERANCE = .02
 TAIL_MIN = 100
+MAX_INTERVAL_PERIODS = 1.5  # Nearest refresh count: jitter is allowed, an unresolved second refresh isn't.
+WRONG = {"wrong", "wrong final pixels", "regressed", "superseded"}
 BAD_EVIDENCE = (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration)
 
 
@@ -63,6 +65,20 @@ def work(events):
                 outstanding_gpu_at_end=len(pending), failed_gpu=failed)
 
 
+def widest_interval(start, first, captures):
+    """A timestamped idle callback confirms continuity, not progress. A gap need not have a callback."""
+    widest = 0
+    for i in range(first, -1, -1):
+        current = captures[i]
+        if current["time"] <= start:
+            break
+        if current["missing"]:
+            return None
+        previous = max(start, captures[i - 1]["time"]) if i else start
+        widest = max(widest, (current["time"] - previous) * 1000)
+    return widest
+
+
 def observations(action, rows, group, period, captures):
     """One first response per action, even if several steps were superseded."""
     case = action["case"]
@@ -72,7 +88,9 @@ def observations(action, rows, group, period, captures):
     mode = "visual" if case == "drag" else probe.MODES.get(case)
     editor = "drawer" if case in ("open", "dismiss") else "editor"
     first = next((r["visible"] for r in rows if r["visible"]["status"] == "matched"), None)
-    problem = next((r["visible"]["status"] for r in rows if r["visible"]["status"] not in ("matched", "superseded")), None)
+    failed = [r["visible"]["status"] for r in rows[:-1] if r["visible"]["status"] not in ("matched", "superseded")]
+    failed.append(final["visible"]["status"])
+    problem = next((s for s in failed if s in WRONG), failed[0])
     result = {}
     for endpoint in ([editor, "modeline"] if mode else [editor]):
         if endpoint == "modeline":
@@ -80,16 +98,16 @@ def observations(action, rows, group, period, captures):
             sample = source.get("modeline", {})
             status = sample.get("status", "missing")
             require(not sample or source.get("requested_mode") == mode, "Missing or different modeline target")
-            matches = last and last.get("mode") == mode
+            matches = last and last.get("mode") is not None and last["mode"] == mode
         else:
             sample = first or {}
-            status = problem or final["visible"]["status"]
+            status = problem
             matches = last and not last.get("missing") and probe.matches(last, final["requested"])
+        if status not in WRONG and last and not last.get("missing") and matches is False:
+            status = "wrong final pixels"
         if status == "matched":
-            if not last or last.get("missing"):
+            if not last or last.get("missing") or matches is None:
                 status = "missing final observation"
-            elif not matches:
-                status = "wrong final pixels"
             elif "settled_sample" not in (sample if endpoint == "modeline" else final["visible"]):
                 status = "missing stable tail"
             elif sample.get("missing_samples"):
@@ -108,7 +126,10 @@ def observations(action, rows, group, period, captures):
         if endpoint != "modeline" and group["status"] == "matched":
             require(group["first_sample"] == sample["sample"] and group["first_ms"] == ms, "Different first-response endpoint")
         lost = max(0, math.ceil((ms - action.get("delay", 0)) / period) - 1)
-        result[endpoint] = dict(status=status, ms=ms, missed=lost, refreshes=ms / period)
+        interval = widest_interval(start, sample["sample"], captures)
+        if interval is None or interval >= MAX_INTERVAL_PERIODS * period:
+            status = "gap before first matching window sample"
+        result[endpoint] = dict(status=status, ms=ms, missed=lost, refreshes=ms / period, widest_interval_ms=interval)
         if "delay" in action:
             result[endpoint]["beyond_delay_ms"] = ms - action["delay"]
     if mode and all(item["status"] == "matched" for item in result.values()):
@@ -158,6 +179,8 @@ def read_run(folder, settings, previous, periods):
             and info["input"] == "synthetic AppKit NSWindow.sendEvent, US keys and precise point deltas"
             and info["build"] == "Release, MINGA_VISIBLE_RESPONSE; source BEAM" and info["config"] == replay.CONFIG,
             f"Need a matching full traced Release build and profile: {folder.name}")
+    require(build.get("beam", {}).get("mix_env") == "dev" and build["beam"].get("sha256"),
+            "Missing compiled dev BEAM identity; run --prepare")
     for field in ("model", "chip", "macOS", "build", "config", "input", "fixtures"):
         require(settings.setdefault(field, info[field]) == info[field], f"Incompatible {field}")
     summary = json.loads((folder / "summary.json").read_text())
@@ -200,7 +223,9 @@ def read_run(folder, settings, previous, periods):
 
 def read_pairs(path, controls):
     manifest = json.loads((path / "pairs.json").read_text())
-    require(manifest["controls"] is controls and manifest["displays"] and manifest["ruler"] == response_pairs.ruler(replay.ROOT),
+    screen = manifest["displays"]
+    require(isinstance(screen, dict) and screen.get("count") == 1 and screen.get("sha256"), "Need one identified display")
+    require(manifest["controls"] is controls and manifest["ruler"] == response_pairs.ruler(replay.ROOT),
             "Different display, probe or control role")
     order = list(response_pairs.schedule(manifest["pairs"]))
     require(list(manifest["runs"]) == order, "Expected complete alternating AB/BA pairs")
@@ -222,7 +247,7 @@ def read_pairs(path, controls):
 
 def describe(values):
     result = dict(planned=len(values), failures=[v for v in values if v["status"] != "matched"])
-    for field in ("ms", "refreshes", "missed", "skew_refreshes", "beyond_delay_ms"):
+    for field in ("ms", "refreshes", "missed", "skew_refreshes", "beyond_delay_ms", "widest_interval_ms"):
         if any(field in v for v in values):
             result[field] = probe.stats(v.get(field) for v in values)
     return result
@@ -270,6 +295,7 @@ def decide(controls, pairs=None):
     require(all(math.isclose(p, period, rel_tol=PERIOD_TOLERANCE) for p in periods), "Incompatible measured refresh periods")
     report = dict(reference=controls["builds"]["base"], settings=controls["settings"], refresh_ms=period,
                   minimum_pairs=response_pairs.MIN_PAIRS, minimum_tail_per_run=TAIL_MIN, refresh_tolerance=PERIOD_TOLERANCE,
+                  first_response_interval_must_be_below_periods=MAX_INTERVAL_PERIODS,
                   maximum_outstanding_gpu={name: max(run[name]["peak_outstanding_gpu"] for run in controls["work"].values())
                                            for name in next(iter(controls["work"].values()))},
                   correctness="Every planned action, first matching window sample, stable final pixels and requested mode; zero stale draws or unfinished GPU commands",
@@ -284,7 +310,7 @@ def decide(controls, pairs=None):
             entry["paired"] = trial
         failures = [v["status"] for series in (rows, trial or {}) for run in series.values() for v in run["failures"]]
         if failures:
-            wrong = any(s in ("wrong", "wrong final pixels", "regressed", "superseded") for s in failures)
+            wrong = any(s in WRONG for s in failures)
             entry.update(verdict=REGRESSION if wrong else INSUFFICIENT, reason=dict(Counter(failures)))
             continue
         entry["p50"] = metric(rows, "median", period, trial)

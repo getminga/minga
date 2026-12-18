@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -37,10 +38,47 @@ def fingerprint(paths):
     return digest.hexdigest()
 
 
+def beam_identity(root):
+    """Hash the code paths Mix puts on the dev VM, including dependencies and consolidated protocols."""
+    lib = root / "_build/dev/lib"
+    digest = hashlib.sha256()
+    if not (lib / "minga/ebin/minga.app").is_file():
+        raise ValueError("Missing compiled dev application")
+    for path in sorted([*lib.glob("*/ebin/*.beam"), *lib.glob("*/ebin/*.app"), *lib.glob("*/consolidated/*.beam")]):
+        digest.update(str(path.relative_to(lib)).encode() + b"\0")
+        with path.open("rb") as binary:
+            digest.update(hashlib.file_digest(binary, "sha256").digest())
+    return dict(mix_env="dev", sha256=digest.hexdigest())
+
+
+def clean_revision(root):
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=root):
+        raise ValueError(f"Use a clean benchmark checkout: {root}")
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+
+
+def prepare():
+    root = replay.ROOT
+    commit = clean_revision(root)
+    build = replay.build()
+    # A cloned worktree can have compiled modules from a different revision.
+    subprocess.run(["mix", "compile", "--force"], cwd=root, check=True)
+    if build["commit"] != commit or clean_revision(root) != commit:
+        raise ValueError("Checkout changed while building")
+    build["beam"] = beam_identity(root)
+    replay.RECEIPT.write_text(json.dumps(build, indent=2))
+
+
+def verify(root, build):
+    if build["commit"] != clean_revision(root) or build.get("beam") != beam_identity(root):
+        raise ValueError(f"Checkout or compiled BEAM changed. Run --prepare again in {root}")
+
+
 def ruler(root):
     return fingerprint(root / name for name in (
         "bench/visible_response.py", "bench/visible_response.exs", "bench/visible_response_report.py",
-        "macos/Sources/Driver/VisibleResponse.swift"))
+        "macos/Sources/Driver/VisibleResponse.swift", "scripts/minga-drive",
+        "bench/response_pairs.py", "bench/response_budgets.py"))
 
 
 def receipt(folder):
@@ -55,9 +93,20 @@ def displays():
     # Compare the whole topology and modes, without exporting monitor serial numbers.
     data = json.loads(subprocess.check_output(["system_profiler", "SPDisplaysDataType", "-json"]))
     screens = [s for gpu in data["SPDisplaysDataType"] for s in gpu.get("spdisplays_ndrvs", [])]
-    if not screens:
-        raise ValueError("No display identity")
-    return hashlib.sha256(json.dumps(screens, sort_keys=True).encode()).hexdigest()
+    return display_identity(screens)
+
+
+def display_identity(screens):
+    if len(screens) != 1 or not screens[0]:
+        raise ValueError("Use exactly one display to identify the benchmark screen")
+    return dict(count=1, sha256=hashlib.sha256(json.dumps(screens, sort_keys=True).encode()).hexdigest())
+
+
+def focus_interruption(message):
+    # A responder or size failure is not an external focus interruption.
+    return message == 'Failure(message: "Foreground lost during capture")' or bool(re.fullmatch(
+        r'Failure\(message: "Interrupted at action \d+: foreground=(?:false, prior focus loss=(?:true|false)|true, prior focus loss=true), '
+        r'editor responder=true, size=\(960\.0, 680\.0\)"\)', message))
 
 
 def collect(root, folder, since):
@@ -81,9 +130,8 @@ def collect(root, folder, since):
         if status:
             for fixture in FIXTURES:
                 error = folder / fixture / "error.txt"
-                if error.exists() and any(message in error.read_text() for message in (
-                    "Interrupted at action", "Foreground lost during capture")):
-                    raise InterruptedError(f"Focus lost during {folder.name}/{fixture}")
+                if error.exists() and focus_interruption(reason := error.read_text().strip()):
+                    raise InterruptedError(f"{folder.name}/{fixture}: {reason}")
             raise RuntimeError(f"Incomplete replay in {folder.name}")
     # The reducer checks image count, shape and stride. Read back every reduced ledger before unlinking pixels.
     summary = json.loads((folder / "summary.json").read_text())
@@ -117,13 +165,22 @@ def resume(out, conditions, order):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--out", type=Path)
+    mode.add_argument("--prepare", action="store_true", help="build and bind this clean checkout's Release renderer and dev BEAM")
     parser.add_argument("--pairs", type=int, default=MIN_PAIRS)
     parser.add_argument("--head", type=Path, help="candidate checkout with a prepared Release build")
     parser.add_argument("--resume", action="store_true", help="continue an interrupted foreground session with identical settings")
     args = parser.parse_args()
     os.umask(0o077)
     replay.DRIVE["install_exit_signals"]()
+    # Match minga-drive's private launch, which pins MIX_ENV and omits caller-supplied code paths.
+    for key in ("MIX_BUILD_PATH", "MIX_BUILD_ROOT", "MIX_TARGET", "MIX_DEPS_PATH", "MIX_EXS",
+                "ERL_LIBS", "ERL_FLAGS", "ERL_AFLAGS", "ERL_ZFLAGS", "ELIXIR_ERL_OPTIONS"):
+        os.environ.pop(key, None)
+    os.environ["MIX_ENV"] = "dev"
+    if args.prepare:
+        return prepare()
     base = replay.ROOT
     head = args.head.resolve() if args.head else base
     if ruler(base) != ruler(head):
@@ -131,8 +188,7 @@ def main():
     builds = {}
     for root in {base, head}:
         build = replay.verified_build(root / replay.APP.relative_to(base), root / replay.RECEIPT.relative_to(base))
-        if build["commit"] != subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip():
-            raise ValueError(f"Rebuild at the checkout revision in {root}")
+        verify(root, build)
         builds[root] = build
     out = args.out.resolve()
     order = list(schedule(args.pairs))
@@ -162,8 +218,13 @@ def main():
             if displays() != manifest["displays"] or since() < 0:
                 raise InterruptedError("Input or display change between replays")
             print(name, flush=True)
-            manifest["runs"][name] = collect(head if name.startswith("head") else base, folder, since)
+            root = head if name.startswith("head") else base
+            verify(root, builds[root])
+            manifest["runs"][name] = collect(root, folder, since)
+            verify(root, builds[root])
         except InterruptedError as error:
+            if (folder / "summary.json").exists():
+                raise  # Never discard a completed measurement, even if the desktop changed during reduction.
             if folder.exists():
                 shutil.rmtree(folder)
             manifest["interruptions"].append(dict(before=name, reason=str(error)))

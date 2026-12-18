@@ -150,6 +150,30 @@ class ResponseBudgetTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Release"):
                 budgets.read_run(out, {}, 0, [])
 
+    def test_beam_identity_covers_application_dependencies_and_consolidated_protocols(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = root / "_build/dev/lib"
+            for relative in ("minga/ebin/minga.app", "minga/ebin/Editor.beam", "dep/ebin/Dep.beam", "minga/consolidated/Protocol.beam"):
+                file = lib / relative
+                file.parent.mkdir(exist_ok=True, parents=True)
+                file.write_bytes(b"old")
+                original = response_pairs.beam_identity(root)
+                file.write_bytes(b"new")
+                self.assertNotEqual(response_pairs.beam_identity(root), original, relative)
+
+    def test_two_identically_scaled_displays_do_not_identify_the_screen(self):
+        screen = dict(displayID=1, scale=2)
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            response_pairs.display_identity([screen, dict(screen, displayID=2)])
+
+    def test_responder_and_geometry_failures_cannot_be_retried_as_focus_loss(self):
+        message = 'Failure(message: "Interrupted at action 58: foreground=false, prior focus loss=true, editor responder=true, size=(960.0, 680.0)")'
+        self.assertTrue(response_pairs.focus_interruption(message))
+        for failure in (message.replace("responder=true", "responder=false"), message.replace("960.0", "900.0"),
+                        message.replace("foreground=false", "foreground=true").replace("loss=true", "loss=false")):
+            self.assertFalse(response_pairs.focus_interruption(failure))
+
     def test_a_bad_reference_stays_visible_even_if_the_trial_is_clean(self):
         path = "numbered/cold/drag/editor"
         self.controls["runs"]["head-2"][path][0] = dict(action=6, status="regressed")
@@ -201,6 +225,27 @@ class SampleEvidenceTest(unittest.TestCase):
                 result = budgets.observations(action, [row], dict(status="matched", first_ms=32, first_sample=3), PERIOD, captures)
                 endpoint = "drawer" if "drawer" in final else "editor"
                 self.assertEqual(result[endpoint]["status"], "wrong final pixels")
+
+    def test_an_unobserved_movement_does_not_mask_a_wrong_or_regressed_final_state(self):
+        for case, endpoint in (("scroll", dict(top=7)), ("drag", dict(cursor=[2, 4], selection=[]))):
+            action = next(a for a in replay.plan(False, False) if a["case"] == case)
+            for status in ("wrong", "regressed", "missing"):
+                rows = [dict(visible=dict(status="missing"), sent=1),
+                        dict(visible=dict(status=status), requested=list(probe.requests(action))[-1][1], last_observation=endpoint)]
+                result = budgets.observations(action, rows, dict(status="missing"), PERIOD, [])
+                self.assertIn(result["editor"]["status"], budgets.WRONG)
+
+    def test_idle_callbacks_cover_jitter_but_an_absent_refresh_is_inconclusive(self):
+        action = dict(case="isolated", row=1, col=0, run=1)
+        for middle, expected in (([1.018], "matched"), ([], "gap before first matching window sample")):
+            frames = [dict(id=i, time=t, idle=t in middle, image=i, missing=False, cursor=[int(t >= 1.032), 0])
+                      for i, t in enumerate([.998, *middle, 1.032, 1.048, 1.064])]
+            events = {0: dict(sent=1)}
+            rows = list(probe.sample_action(0, action, events, frames, PERIOD, lambda *_: {}))
+            group = probe.interaction(action, rows, frames, events, PERIOD)
+            obs = budgets.observations(action, rows, group, PERIOD, frames)["editor"]
+            self.assertEqual(obs["status"], expected)
+            self.assertEqual(obs["ms"], 32)
 
     def test_missing_modeline_cannot_be_hidden_by_a_fast_editor(self):
         action = dict(case="escape", run=1)
