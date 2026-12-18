@@ -164,6 +164,7 @@ unsafe fn assert_parity(session: &mut Session, snapshot: *const MingaEditorSnaps
                 window.source_line_shifts_known()
             );
             assert_eq!(header.has_semantics, window.semantics().is_some());
+            assert_line_index(snapshot, id, window, &header);
 
             for index in 0..window.store().len() {
                 let row = window.store().row(index).unwrap();
@@ -611,6 +612,33 @@ unsafe fn assert_parity(session: &mut Session, snapshot: *const MingaEditorSnaps
             assert_eq!(gutter.is_some(), held.gutter.is_some());
             if let (Some(got), Some(g)) = (gutter, held.gutter.as_deref()) {
                 assert_eq!(got.entry_count, g.entries.len());
+                assert_eq!(got.dense_entry_count, g.dense_entries.len());
+                assert!(g.resident.is_none() || g.dense_entries.is_empty());
+                for (index, entry) in g.dense_entries.iter().enumerate() {
+                    let e = read(|out| {
+                        minga_editor_snapshot_gutter_dense_entry(snapshot, id, index, out)
+                    })
+                    .unwrap();
+                    assert_eq!(
+                        (e.buf_line, e.display_type, e.sign_type, e.fold_end_line),
+                        (
+                            entry.buf_line,
+                            entry.display_type,
+                            entry.sign_type,
+                            entry.fold_end_line
+                        )
+                    );
+                    assert_eq!(text(e.sign_text), entry.sign_text);
+                }
+                assert!(
+                    read(|out| minga_editor_snapshot_gutter_dense_entry(
+                        snapshot,
+                        id,
+                        g.dense_entries.len(),
+                        out
+                    ))
+                    .is_none()
+                );
                 for (line, entry) in g.entries.iter() {
                     let e =
                         read(|out| minga_editor_snapshot_gutter_entry(snapshot, id, *line, out))
@@ -734,6 +762,164 @@ unsafe fn assert_parity(session: &mut Session, snapshot: *const MingaEditorSnaps
                 assert_eq!((got.row, got.col, got.width), (h.row, h.col, h.width));
             }
         }
+    }
+}
+
+/// The rows' source-line counts, scanned one by one: the reference the line index accessors are checked against.
+struct LineScan {
+    counts: Vec<u32>,
+    /// `before[i]` is the sum of the counts before row `i`; one more entry holds the total.
+    before: Vec<u64>,
+    /// `lines[i]` is the first line of the group row `i` belongs to: its own when it counts, else the last counting row's before it, else 0.
+    lines: Vec<u64>,
+}
+
+impl LineScan {
+    fn new(window: &Window) -> LineScan {
+        let counts: Vec<u32> = window
+            .store()
+            .rows()
+            .iter()
+            .map(|row| row.source_lines())
+            .collect();
+        let mut before = vec![0u64];
+        let mut lines = Vec::with_capacity(counts.len());
+        let mut group_line = 0;
+        for (index, count) in counts.iter().enumerate() {
+            if *count > 0 {
+                group_line = before[index];
+            }
+            lines.push(group_line);
+            before.push(before[index] + u64::from(*count));
+        }
+        LineScan {
+            counts,
+            before,
+            lines,
+        }
+    }
+
+    fn total(&self) -> u64 {
+        self.before[self.before.len() - 1]
+    }
+
+    /// The counting row whose lines include `line`: the first row whose lines end after it.
+    fn count_row(&self, line: u64) -> Option<usize> {
+        (line < self.total()).then(|| self.before[1..].partition_point(|&end| end <= line))
+    }
+
+    /// The first line of the group row `index` belongs to.
+    fn row_line(&self, index: usize) -> u64 {
+        self.lines[index]
+    }
+}
+
+/// Checks the line index accessors of window `id` against a scan of its rows.
+///
+/// # Safety
+/// `snapshot` must be live and hold `window` as window `id`.
+unsafe fn assert_line_index(
+    snapshot: *const MingaEditorSnapshot,
+    id: u16,
+    window: &Window,
+    header: &MingaEditorWindow,
+) {
+    let scan = LineScan::new(window);
+    let store = window.store();
+    let resident = window.mode() != StoreMode::Windowed;
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        for index in 0..=store.len() {
+            assert_eq!(
+                minga_editor_snapshot_lines_before(snapshot, id, index as u64),
+                scan.before[index]
+            );
+        }
+        assert_eq!(
+            minga_editor_snapshot_lines_before(snapshot, id, u64::MAX),
+            scan.total()
+        );
+        for index in 0..store.len() {
+            let expected = if resident {
+                scan.row_line(index)
+            } else {
+                u64::from(store.row(index).unwrap().sent_buf_line())
+            };
+            assert_eq!(
+                read(|out| minga_editor_snapshot_row_line(snapshot, id, index as u64, out)),
+                Some(expected)
+            );
+        }
+        assert!(
+            read(|out| minga_editor_snapshot_row_line(snapshot, id, store.len() as u64, out))
+                .is_none()
+        );
+        for line in 0..=scan.total() {
+            let group = read(|out| minga_editor_snapshot_line_group(snapshot, id, line, out));
+            match scan.count_row(line) {
+                None => assert!(group.is_none()),
+                Some(row) => {
+                    let group = group.unwrap();
+                    let first_line = scan.before[row];
+                    assert_eq!(
+                        (
+                            group.first_row,
+                            group.count_row,
+                            group.first_line,
+                            group.line_count
+                        ),
+                        (
+                            if first_line == 0 { 0 } else { row as u64 },
+                            row as u64,
+                            first_line,
+                            scan.counts[row]
+                        )
+                    );
+                }
+            }
+            let Ok(line32) = u32::try_from(line) else {
+                continue;
+            };
+            let first_row = minga_editor_snapshot_first_row_of_line(snapshot, id, line32);
+            let expected = if resident {
+                scan.count_row(line).map_or(store.len(), |row| {
+                    if scan.before[row] == 0 { 0 } else { row }
+                })
+            } else {
+                store
+                    .rows()
+                    .iter()
+                    .position(|row| row.sent_buf_line() >= line32)
+                    .unwrap_or(store.len())
+            };
+            assert_eq!(first_row, expected as u64);
+            for offset in 0..4u32 {
+                let resolved = read(|out| {
+                    minga_editor_snapshot_resolve_anchor(snapshot, id, line32, offset, out)
+                });
+                let expected = scan.count_row(line).and_then(|row| {
+                    let first = if scan.before[row] == 0 { 0 } else { row };
+                    let target = first + offset as usize;
+                    (target < store.len() && (row + 1..=target).all(|i| scan.counts[i] == 0))
+                        .then_some(target as u64)
+                });
+                assert_eq!(resolved, expected, "anchor ({line}, {offset})");
+            }
+        }
+        let last_text_line = if !resident {
+            window
+                .geometry()
+                .map_or(0, |g| g.viewport_total_lines.saturating_sub(1))
+        } else if scan.total() <= 1 {
+            0
+        } else {
+            let last = scan.total() - 1;
+            let row = scan.count_row(last).unwrap();
+            let first = if scan.before[row] == 0 { 0 } else { row };
+            let empty = store.row(first).unwrap().text().is_empty();
+            u32::try_from(if empty { last - 1 } else { last }).unwrap()
+        };
+        assert_eq!(header.last_text_line, last_text_line);
     }
 }
 
@@ -964,6 +1150,65 @@ fn ffi_editor_snapshot_reads_the_pane_chrome_and_outlives_the_frames_after_it() 
         assert!(!editor.has_presentation_target);
         minga_editor_snapshot_free(later);
         minga_editor_snapshot_free(first);
+    }
+}
+
+/// A wrapped resident window of `rows` rows that holds every kind of row: virtual lines and blocks before the first line, fold headers standing for several lines, wrap continuations after their lines and virtual lines between them.
+fn varied_window(window_id: u16, rows: usize) -> minga_reference::state::Window {
+    use minga_reference::bugs::text_row;
+    let mut window = text_window(window_id, 1, ReferenceMode::ResidentWrapped, &[]);
+    let mut line = 0u32;
+    for index in 0..rows {
+        let (row_type, count) = match index {
+            0 => (2, 0),
+            1 => (3, 0),
+            _ => match index % 11 {
+                3 => (1, 1 + (index % 5) as u32),
+                4 | 5 => (4, 0),
+                7 => (2, 0),
+                9 => (3, 0),
+                _ => (0, 1),
+            },
+        };
+        let text = if index % 13 == 0 {
+            String::new()
+        } else {
+            format!("row {index}")
+        };
+        let mut row = text_row(window_id, line, &text);
+        row.row_id = index as u64 + 1;
+        row.row_type = row_type;
+        row.source_lines = count;
+        row.content_hash = minga_reference::generate::content_hash(&row);
+        window.rows.push(row);
+        line += count;
+    }
+    window.semantics = None;
+    minga_reference::bugs::set_resident_sections(&mut window);
+    window
+}
+
+#[test]
+fn ffi_editor_snapshot_answers_line_queries_on_a_large_window_as_a_scan_does() {
+    let mut session = Session::new();
+    let window = varied_window(7, 3_000);
+    assert!(session.apply(&keyframe(
+        1,
+        minga_reference::generate::window_commands(&window)
+    )));
+    let snapshot = session.snapshot();
+    // SAFETY: the snapshot is live and was just taken from `session`.
+    unsafe {
+        let header = read(|out| minga_editor_snapshot_window(snapshot, 7, out)).unwrap();
+        assert_eq!(header.row_count, 3_000);
+        // Fold headers stand for several lines and other rows for none, so lines and rows differ.
+        assert_eq!(
+            header.line_total,
+            LineScan::new(session.core().committed().window(7).unwrap()).total()
+        );
+        assert_ne!(header.line_total, 3_000);
+        assert_parity(&mut session, snapshot);
+        minga_editor_snapshot_free(snapshot);
     }
 }
 

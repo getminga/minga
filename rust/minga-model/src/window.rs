@@ -231,6 +231,11 @@ impl Window {
         self.source_line_shifts_known
     }
 
+    /// The document's last line of text, which a scroll may bring to the top: in a resident store the last source line, or the line before it when the last line's row is empty (a newline at the end of the document ends its last line); in a windowed store the viewport's last line. Logarithmic in the row count.
+    pub fn last_text_line(&self) -> u32 {
+        window_last_text_line(self)
+    }
+
     pub(crate) fn set_semantics(&mut self, semantics: ResidentSemantics) {
         self.semantics = Some(semantics);
     }
@@ -522,17 +527,16 @@ fn row_is_empty(store: &RowStore, index: usize) -> bool {
 
 /// The row `resolve_anchor` names for the last source line with no offset: the last counting row, or row 0 when that row also starts the first line.
 ///
-/// It walks back from the end over the rows that count for no line, so it costs the rows after the last line's counting row (its wrap continuations and virtual lines), not the rows between the viewport and the end. Walking forward from the anchor hint, as `resolve_anchor` does, made every rows delta cost the whole document below the viewport (#5815).
+/// The line index finds the last counting row in time logarithmic in the row count, whatever rows follow it, so a rows delta never costs the document below the viewport (#5815).
 fn last_line_first_row(store: &RowStore) -> Option<usize> {
-    let rows = store.rows();
-    let after = rows
-        .iter()
-        .rev()
-        .take_while(|row| row.source_lines() == 0)
-        .count();
-    let group = rows.len().checked_sub(after + 1)?;
-    let lines_before = store.line_total() - u64::from(rows[group].source_lines());
-    Some(if lines_before == 0 { 0 } else { group })
+    let last = store.line_total().checked_sub(1)?;
+    let group = store.group_of_line(last)?;
+    usize::try_from(if group.lines_before == 0 {
+        0
+    } else {
+        group.index
+    })
+    .ok()
 }
 
 fn window_last_text_line(window: &Window) -> u32 {

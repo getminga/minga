@@ -2271,7 +2271,7 @@ typedef struct MingaHorizontalSeparator {
     uint16_t width;
 } MingaHorizontalSeparator;
 
-/** A committed window's scalars and the counts of its lists. `store_mode` is 0 windowed, 1 resident, 2 wrapped resident; `cursor_shape` the wire byte. A `has_*` flag false means the window holds no such section. The anchor is where a resident window's committed top resolved. */
+/** A committed window's scalars and the counts of its lists. `store_mode` is 0 windowed, 1 resident, 2 wrapped resident; `cursor_shape` the wire byte. A `has_*` flag false means the window holds no such section. The anchor is where a resident window's committed top resolved, and `last_text_line` the document's last line of text, which a scroll may bring to the top. */
 typedef struct MingaEditorWindow {
     uint16_t window_id;
     uint32_t content_epoch;
@@ -2300,6 +2300,7 @@ typedef struct MingaEditorWindow {
     bool has_anchor;
     uint64_t anchor_row;
     uint64_t anchor_line;
+    uint32_t last_text_line;
     size_t source_line_shift_count;
     bool source_line_shifts_known;
     bool has_semantics;
@@ -2487,6 +2488,7 @@ typedef struct MingaEditorGutter {
     uint16_t line_number_width;
     uint16_t sign_col_width;
     size_t entry_count;
+    size_t dense_entry_count;
     bool is_resident;
     uint32_t resident_content_epoch;
     uint32_t resident_line_count;
@@ -2596,6 +2598,29 @@ bool minga_editor_snapshot_row_span(const MingaEditorSnapshot *snapshot, uint16_
 /** Writes inline object `object` of store row `index` of window `window_id`. */
 bool minga_editor_snapshot_row_inline_object(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, size_t object, MingaInlineObject *out);
 
+/** The rows source line `first_line`'s group spans in a window's row store: the row that carries the group's count (`count_row`, standing for `line_count` lines from `first_line`) and the rows after it that stand for none. `first_row` is where the group starts: the counting row, or row 0 for the group of line 0, which also holds the rows before its counting row. */
+typedef struct MingaLineGroup {
+    uint64_t first_row;
+    uint64_t count_row;
+    uint64_t first_line;
+    uint32_t line_count;
+} MingaLineGroup;
+
+/** The number of source lines in the rows of `window_id` before store row `index`, or the line total for an index at or past the end; 0 for a window the snapshot does not hold. Logarithmic in the row count. */
+uint64_t minga_editor_snapshot_lines_before(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint64_t index);
+
+/** Writes the group that holds source line `line` of `window_id`. False when the store holds no more than `line` lines. Logarithmic in the row count. */
+bool minga_editor_snapshot_line_group(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint64_t line, MingaLineGroup *out);
+
+/** Writes the store row the resident anchor (`line`, `offset`) names: the first row of the line's group plus `offset` rows, while still on the group's first line. False when the store has no such line or the offset leaves it. */
+bool minga_editor_snapshot_resolve_anchor(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t line, uint32_t offset, uint64_t *out);
+
+/** Writes the source line store row `index` of `window_id` is on now: the line it was sent with in a windowed store, the first line of its group in a resident one. False for a row the store does not hold. Logarithmic in the row count. */
+bool minga_editor_snapshot_row_line(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint64_t index, uint64_t *out);
+
+/** The first store row of source line `line` in `window_id`, or the row count when no row has it; 0 for a window the snapshot does not hold. */
+uint64_t minga_editor_snapshot_first_row_of_line(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t line);
+
 /** Writes window `window_id`'s resident semantics. Returns false when it holds none. */
 bool minga_editor_snapshot_semantics(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaResidentSemantics *out);
 
@@ -2632,6 +2657,9 @@ bool minga_editor_snapshot_gutter(const MingaEditorSnapshot *snapshot, uint16_t 
 
 /** Writes the gutter entry window `window_id`'s gutter holds for source line `line`. */
 bool minga_editor_snapshot_gutter_entry(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t line, MingaGutterEntry *out);
+
+/** Writes entry `index` of `window_id`'s dense gutter, in the order sent: the entry for store row `index` of its windowed rows. False for a resident gutter. */
+bool minga_editor_snapshot_gutter_dense_entry(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaGutterEntry *out);
 
 /** Writes diagnostic overview mark `index` of window `window_id`'s gutter, ascending by line. */
 bool minga_editor_snapshot_overview_mark(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaOverviewMark *out);
