@@ -369,6 +369,13 @@ defmodule MingaAgent.SessionManager do
     GenServer.call(manager, {:get_session, session_id})
   end
 
+  @doc "Looks up the Session for a halt check, distinguishing absence from an unsettled shutdown or restart."
+  @spec session_for_halt(GenServer.server(), String.t()) ::
+          {:ok, pid()} | {:error, :not_found | :unsettled}
+  def session_for_halt(manager, session_id) when is_binary(session_id) do
+    GenServer.call(manager, {:session_for_halt, session_id})
+  end
+
   @doc "Returns the broker token for a live session. Used by the remote API bootstrap path."
   @spec session_token(String.t()) :: {:ok, String.t()} | {:error, :not_found}
   def session_token(session_id) when is_binary(session_id) do
@@ -618,14 +625,14 @@ defmodule MingaAgent.SessionManager do
   end
 
   def handle_call({:get_session, session_id}, _from, state) do
-    case Map.fetch(state.sessions, session_id) do
-      {:ok, %{monitor_ref: ref, pid: pid, stop_pending?: false}} when is_reference(ref) ->
-        {:reply, {:ok, pid}, state}
-
-      _ ->
-        {:reply, {:error, :not_found}, state}
+    case session_registration(state, session_id) do
+      {:ok, _pid} = session -> {:reply, session, state}
+      {:error, _reason} -> {:reply, {:error, :not_found}, state}
     end
   end
+
+  def handle_call({:session_for_halt, session_id}, _from, state),
+    do: {:reply, session_registration(state, session_id), state}
 
   def handle_call({:session_token, session_id}, _from, state) do
     case Map.fetch(state.sessions, session_id) do
@@ -1603,6 +1610,21 @@ defmodule MingaAgent.SessionManager do
 
       {session_id, Handle.with_parent_session_id(handle, parent_session_id)}
     end)
+  end
+
+  @spec session_registration(state(), String.t()) ::
+          {:ok, pid()} | {:error, :not_found | :unsettled}
+  defp session_registration(state, session_id) do
+    case Map.fetch(state.sessions, session_id) do
+      {:ok, %{monitor_ref: ref, pid: pid, stop_pending?: false}} when is_reference(ref) ->
+        {:ok, pid}
+
+      {:ok, _entry} ->
+        {:error, :unsettled}
+
+      :error ->
+        {:error, :not_found}
+    end
   end
 
   @spec active_session_entry?(session_entry()) :: boolean()

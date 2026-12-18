@@ -28,7 +28,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
           opts: keyword()
         }
   @type replay :: %{
-          messages: [MingaAgent.Message.t()],
+          transcript: MingaAgent.Session.editor_transcript_snapshot(),
           snapshot: MingaAgent.Session.editor_snapshot(),
           events: [MingaAgent.EventLog.EventRecord.t()],
           latest_event_id: non_neg_integer()
@@ -342,7 +342,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
     remote = RemoteSession.new(server, id, :connected, applied)
 
     {Conversation.set_remote_session(entry(id, session), remote),
-     Map.take(result, [:messages, :snapshot, :events, :latest_event_id])}
+     Map.take(result, [:transcript, :snapshot, :events, :latest_event_id])}
   end
 
   @spec entry(String.t(), pid()) :: Conversation.t()
@@ -733,12 +733,12 @@ defmodule MingaEditor.Agent.ConversationRestore do
   defp present_attached(
          state,
          {%Conversation{id: id, session: session},
-          %{messages: messages, snapshot: snapshot, latest_event_id: latest}}
+          %{transcript: transcript, snapshot: snapshot, latest_event_id: latest}}
        ) do
     case Conversations.fetch(state, id) do
       {:ok, %Conversation{session: ^session, pending_catchup_events: events}} ->
         state
-        |> AgentLifecycle.cache_messages(messages)
+        |> AgentLifecycle.restore_remote_transcript(transcript)
         |> EventReplay.replay_active(session, events)
         |> AgentLifecycle.apply_session_snapshot(session, snapshot)
         |> Conversations.update(id, &mark_replay_applied(&1, latest))

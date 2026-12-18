@@ -1912,6 +1912,8 @@ defmodule Minga.Test.Storyboard.Session do
 
   @spec run_verified_source_turn(EditorCase.editor_ctx(), pid(), conversation()) :: :ok
   defp run_verified_source_turn(ctx, session, conversation) do
+    options_server = EditorCase.editor_state(ctx).interaction.options_server
+    {:ok, _} = Minga.Config.Options.set(options_server, :agent_tool_approval, :destructive)
     :ok = MingaAgent.Session.send_prompt(session, conversation[:prompt])
 
     EditorCase.wait_until(
@@ -2003,6 +2005,10 @@ defmodule Minga.Test.Storyboard.Session do
     source = MingaAgent.Session.session_id(session)
     ^source = EditorCase.editor_state(ctx).last_conversation
     goal = conversation[:prompt]
+
+    # This scenario asserts approval-card behavior, so opt into the beta explicitly.
+    options_server = EditorCase.editor_state(ctx).interaction.options_server
+    {:ok, _} = Minga.Config.Options.set(options_server, :agent_tool_approval, :destructive)
 
     Call.replace_state(ctx.editor, fn state ->
       {next, _row, _conversation} =

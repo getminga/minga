@@ -16,6 +16,7 @@ defmodule MingaEditor.Commands.EditingRejectTest do
   alias MingaEditor.Shell.Traditional.BlockedReviewWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.RejectWorkflow
+  alias MingaEditor.Shell.Traditional.TaskRejectWrite
 
   test "Cancel changes nothing and confirmation rejects only the named task" do
     buffer = start_buffer("a\nb\nc\n")
@@ -53,7 +54,7 @@ defmodule MingaEditor.Commands.EditingRejectTest do
 
     assert PromptUI.open?(state)
     assert BufferProcess.content(buffer) == "after\n"
-    state = PromptUI.activate(state, generation(second), "Yes")
+    state = confirm(state)
     refute PromptUI.open?(state)
     assert BufferProcess.content(buffer) == "before\n"
   end
@@ -170,7 +171,9 @@ defmodule MingaEditor.Commands.EditingRejectTest do
        }),
        do: generation
 
-  defp confirm(state), do: PromptUI.activate(state, generation(state), "Yes")
+  defp confirm(state) do
+    state |> PromptUI.activate(generation(state), "Yes") |> settle_effects(TaskRejectWrite)
+  end
 
   defp replace(buffer, position, length, text, source) do
     {:ok, _version} =

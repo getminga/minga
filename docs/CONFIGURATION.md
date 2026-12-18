@@ -51,7 +51,7 @@ That's it. Save the file and Minga offers to reload it: choose **Reload** on tha
 | `:agent_thinking_level` | string or `nil` | `nil` | Default thinking level for the configured agent model, when supported by that route |
 | `:agent_thinking_level_model_overrides` | map or `nil` | `nil` | Per-model thinking levels keyed by `"provider/model"`, for example `%{"anthropic/claude-sonnet-4-5" => "high"}`. Switching to a model starts at its level here, otherwise at `:agent_thinking_level`, otherwise at the level in use, limited to the levels the model supports. Choosing a model and level from the model pill or `/model` writes that model's entry here |
 | `:agent_model_favorites` | list of strings | `[]` | Stable model-route IDs or named hosted `provider:model` IDs pinned to the top of the picker |
-| `:agent_tool_approval` | `:destructive`, `:all`, `:none` | `:destructive` | When to prompt before executing agent tools |
+| `:agent_tool_approval` | `:destructive`, `:all`, `:none` | `:none` | When to prompt before executing agent tools |
 | `:agent_destructive_tools` | list of strings | `["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename", "set_worktree"]` | Which tools are classified as destructive |
 | `:agent_session_retention_days` | positive integer | `30` | Days to keep saved agent sessions before auto-pruning |
 | `:agent_session_idle_timeout_ms` | non-negative integer | `14_400_000` | Milliseconds before an idle detached remote agent session is reclaimed; `0` disables idle reclamation |
@@ -302,7 +302,7 @@ When enabled, the agent chat gets the file, position, and diagnostic message. Th
 
 ## Agent tool approval
 
-When the AI agent wants to run a destructive tool (writing a file, editing a file, or running a shell command), Minga pauses and shows a confirmation prompt:
+When the approval beta is enabled, Minga pauses before a destructive tool (writing a file, editing a file, or running a shell command) and shows a confirmation prompt:
 
 ```
 ⚠ Execute shell: mix test?  [y]es  [a]ll for session  [t]his turn  [n]o
@@ -319,10 +319,10 @@ Use `/trust list` to inspect trusted tools, `/trust revoke <tool>` to remove one
 
 ### Controlling when approval is required
 
-The `:agent_tool_approval` option controls the gate. Set it to `:destructive` to prompt only for destructive tools, `:all` to prompt for every tool call, or `:none` to auto-approve tools. Changing the working root with `set_worktree` always requires approval:
+Approvals are off by default, and the approval system is a beta you can opt into. Set `:agent_tool_approval` to `:destructive` to prompt for destructive tools, `:all` to prompt for every tool call, or `:none` to turn prompts off. Changing the working root with `set_worktree` always requires approval:
 
 ```elixir
-# Default: prompt only for destructive tools
+# Opt in to beta approvals: prompt for destructive tools
 set :agent_tool_approval, :destructive
 
 # Prompt for every tool call (read_file, list_directory, etc.)
@@ -350,7 +350,7 @@ set :agent_destructive_tools, ["write_file", "edit_file", "delete_file", "shell"
 set :agent_destructive_tools, []
 ```
 
-Approval never changes what a command can access. With `:agent_sandbox_enabled` on, every command the agent runs is confined by an operating-system sandbox (no network, writes only to the project and a temp directory), whatever the approval mode. The sandbox is off by default. With it on, a shell command that stays inside the sandbox runs without asking, and one that needs network, an extra write path or to run without the sandbox asks with a card that names the access and offers to trust that kind of command. `:agent_allow_unsandboxed_commands` (default `true`) set to `false` refuses every request to run without the sandbox. See [Agent command sandbox](AGENT-COMMAND-SANDBOX.md).
+Approval controls prompting, not access. `:agent_sandbox_enabled` is off by default. When it is on, commands that run inside the operating-system sandbox have no network access and writes limited to the project and a temp directory; it does not guarantee every command is confined. Commands listed in `:agent_sandbox_excluded_commands`, commands that fall back when the sandbox is unavailable, and requests allowed to run without the sandbox can run unconfined. Those paths follow `:agent_tool_approval`, which defaults to no prompts; the approval beta shows cards when enabled. Set `:agent_sandbox_fail_if_unavailable` to `true` to refuse fallback when the sandbox cannot start, and set `:agent_allow_unsandboxed_commands` to `false` to refuse requests to run without the sandbox. See [Agent command sandbox](AGENT-COMMAND-SANDBOX.md).
 
 The two options are orthogonal. `:agent_tool_approval` controls *whether* to prompt. `:agent_destructive_tools` controls *which tools* count as destructive when the mode is `:destructive`.
 

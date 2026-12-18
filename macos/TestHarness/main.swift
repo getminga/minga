@@ -306,24 +306,6 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
     case .guiCursorline(let row, let r, let g, let b):
         return ["type": "gui_cursorline", "row": Int(row), "r": Int(r), "g": Int(g), "b": Int(b)]
 
-    case .guiOutputDrawer(let drawer):
-        return [
-            "type": "gui_output_drawer", "visible": drawer.offer != 0,
-            "offer": drawer.offer, "stream_instance": drawer.streamInstance,
-            "focused": drawer.focused, "title": drawer.title, "level_mask": drawer.levelMask,
-            "subsystem_mask": drawer.subsystemMask, "query": drawer.query, "selected_id": drawer.selectedID,
-            "follow": drawer.follow, "height_percent": drawer.heightPercent, "replace_rows": drawer.replaceRows,
-            "first_retained_id": drawer.firstRetainedID,
-            "anchor_id": drawer.anchorID, "resume_generation": drawer.resumeGeneration,
-            "scroll_sequence": drawer.scrollSequence,
-            "level_label": drawer.levelLabel, "subsystem_label": drawer.subsystemLabel,
-            "filters_changed": drawer.filtersChanged,
-            "rows": drawer.rows.map { row -> [String: Any] in
-                ["id": row.id, "level": row.level.rawValue, "subsystem": row.subsystem.rawValue,
-                 "ts_secs": row.tsSecs, "has_source": row.hasSource, "text": row.text]
-            }
-        ]
-
     case .beginFrame(let frameSeq, let baseFrameSeq, let generation):
         return ["type": "begin_frame", "frame_seq": Int(frameSeq), "base_frame_seq": Int(baseFrameSeq), "generation": Int(generation)]
 

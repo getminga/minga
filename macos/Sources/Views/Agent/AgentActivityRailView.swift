@@ -8,7 +8,6 @@ struct AgentActivityRailView: View {
     let state: AgentChatState
     let isActivePhase: Bool
     let followedByProse: Bool
-    let animateIncremental: Bool
     var canStop = false
     let sendAction: ViewActionHandler<AgentToolCallCard.Action>?
 
@@ -16,7 +15,17 @@ struct AgentActivityRailView: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.motionPaused) private var motionPaused
 
+    static let liveAnimation = Animation.easeOut(duration: 0.12)
+
+    private struct StepMotion: Equatable {
+        let id: ChatMessageEntry.ID
+        let state: SpineState
+    }
+
     private var reduceMotion: Bool { systemReduceMotion || motionPaused }
+    private var activityAnimation: Animation? {
+        isWorking && !reduceMotion ? Self.liveAnimation : nil
+    }
 
     private var toolEntries: [ChatMessageEntry] {
         entries.filter {
@@ -68,6 +77,13 @@ struct AgentActivityRailView: View {
 
     private var runningToolEntry: ChatMessageEntry? {
         toolEntries.last { Self.spineState(of: $0) == .working }
+    }
+
+    private var showsWorkingFooter: Bool {
+        isActivePhase && liveThinkingEntry == nil && !toolEntries.contains {
+            let state = Self.spineState(of: $0)
+            return state == .waiting || state == .working
+        }
     }
 
     private var isWorking: Bool {
@@ -123,6 +139,12 @@ struct AgentActivityRailView: View {
         let visibleTools: ArraySlice<ChatMessageEntry> = folded || showAllSteps
             ? [] : toolEntries.suffix(ConversationMetrics.railRollingStepLimit)
         let shape = RoundedRectangle(cornerRadius: ConversationMetrics.railCornerRadius)
+        let animation = activityAnimation
+        let movingSteps = if animation != nil && !folded {
+            (showAllSteps ? toolEntries[...] : visibleTools).map {
+                StepMotion(id: $0.id, state: Self.spineState(of: $0))
+            }
+        } else { [StepMotion]() }
 
         VStack(alignment: .leading, spacing: 0) {
             headerBar(info: info, folded: folded, showAllSteps: showAllSteps, visibleTools: visibleTools)
@@ -145,7 +167,9 @@ struct AgentActivityRailView: View {
                 .allowsHitTesting(false)
         )
         .clipShape(shape)
-        .animation(animateIncremental ? .easeOut(duration: 0.16) : nil, value: entries.count)
+        .animation(animation, value: movingSteps)
+        .animation(animation, value: liveThinkingEntry?.id)
+        .animation(animation, value: showsWorkingFooter)
     }
 
     // MARK: - Header
@@ -248,7 +272,7 @@ struct AgentActivityRailView: View {
     // MARK: - Bodies
 
     private func rollingBody(visibleTools: ArraySlice<ChatMessageEntry>) -> some View {
-        let showWaitingRow = isActivePhase && runningToolEntry == nil && liveThinkingEntry == nil
+        let showWaitingRow = showsWorkingFooter
         let scrollTailID: String? = {
             if showWaitingRow { return "rail-working-tail" }
             if let live = liveThinkingEntry { return "entry-\(live.id)" }
@@ -282,8 +306,9 @@ struct AgentActivityRailView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxHeight: ConversationMetrics.railRollingMaxHeight)
-            .onChange(of: scrollTailID) { _, id in
-                if let id {
+            .onChange(of: scrollTailID, initial: true) { previous, id in
+                guard let id else { return }
+                withAnimation(previous == id ? nil : activityAnimation) {
                     proxy.scrollTo(id, anchor: .bottom)
                 }
             }
@@ -291,7 +316,7 @@ struct AgentActivityRailView: View {
     }
 
     private var expandedBody: some View {
-        let showWaitingRow = isActivePhase && runningToolEntry == nil && liveThinkingEntry == nil
+        let showWaitingRow = showsWorkingFooter
         return VStack(alignment: .leading, spacing: Spacing.xs) {
             ForEach(entries) { entry in
                 let isLive = liveThinkingEntry?.id == entry.id
@@ -603,7 +628,7 @@ enum AgentActivityRailSummary {
             return .edit(1)
         case "grep", "find":
             return .search(1)
-        case "tool_group":
+        case "minga_tool_group", "tool_group":
             if sentence.hasPrefix("Searched") || sentence.hasPrefix("Searching") {
                 return .search(leadingCount(in: sentence) ?? 1)
             }

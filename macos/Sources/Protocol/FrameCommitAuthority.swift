@@ -23,7 +23,7 @@ package protocol FrameCommitAuthority: AnyObject {
     func acknowledge()
     /// The effects queued so far, in order, each delivered once.
     func takeEffects() -> [MingaCoreEffect]
-    /// The chrome the last committed frame left: focus owner, search state, gutter authorship, the keyboard overlays, the status bar and the agent-workflow surfaces (tasks drawer, agent queue, agent help, surface layout and task review) the editor popups (completion with its selection, hover with its offer, signature help and the float popup) and the sidebar surfaces (the file tree with its selection, git status, the sidebar host and the Observatory). Nil when the authority has no core.
+    /// The chrome the last committed frame left: focus owner, search state, gutter authorship, the keyboard overlays, the status bar and the agent-workflow surfaces (tasks drawer, agent queue, agent help, surface layout and task review) the editor popups (completion with its selection, hover with its offer, signature help and the float popup) and the sidebar surfaces (the file tree with its selection, git status, the sidebar host and the Observatory) and the list drawers (diagnostics, quickfix and output, with the rows the core kept for each). Nil when the authority has no core.
     func chromeSnapshot() -> MingaChromeSnapshot?
     /// A new BEAM connection replaced the old one.
     func replaceConnection()

@@ -10,6 +10,8 @@ pub struct OutputDrawer {
     pub presentation: GuiOutputDrawer,
     pub rows: Vector<Arc<OutputDrawerRow>>,
     row_generation: Arc<()>,
+    /// Renewed whenever a command replaces, prunes or appends a row, so a reader can tell the very rows it read from changed ones.
+    rows_identity: Arc<()>,
 }
 
 impl OutputDrawer {
@@ -18,9 +20,10 @@ impl OutputDrawer {
             return None;
         }
 
-        let (rows, row_generation) = if update.replace_rows != 0 {
+        let (rows, row_generation, rows_identity) = if update.replace_rows != 0 {
             (
                 update.rows.iter().cloned().map(Arc::new).collect(),
+                Arc::new(()),
                 Arc::new(()),
             )
         } else {
@@ -32,10 +35,13 @@ impl OutputDrawer {
                     && current.subsystem_mask == update.subsystem_mask
                     && current.query == update.query
             })?;
-            (
-                previous.retain_rows(update),
-                previous.row_generation.clone(),
-            )
+            let (rows, changed) = previous.retain_rows(update);
+            let rows_identity = if changed {
+                Arc::new(())
+            } else {
+                previous.rows_identity.clone()
+            };
+            (rows, previous.row_generation.clone(), rows_identity)
         };
 
         Some(Self {
@@ -62,23 +68,26 @@ impl OutputDrawer {
             },
             rows,
             row_generation,
+            rows_identity,
         })
     }
 
-    fn retain_rows(&self, update: &GuiOutputDrawer) -> Vector<Arc<OutputDrawerRow>> {
+    /// The rows `update` leaves, and whether it pruned or appended any.
+    fn retain_rows(&self, update: &GuiOutputDrawer) -> (Vector<Arc<OutputDrawerRow>>, bool) {
         let mut rows = self.rows.clone();
-        if rows
+        let pruned = rows
             .front()
-            .is_some_and(|row| row.id < update.first_retained_id)
-        {
+            .is_some_and(|row| row.id < update.first_retained_id);
+        if pruned {
             rows = rows.split_off(self.lower_bound(update.first_retained_id));
         }
 
         // A replay can include rows the drawer has already appended.
         let last_id = rows.back().map_or(0, |row| row.id);
         let append_from = update.rows.partition_point(|row| row.id <= last_id);
+        let appended = append_from < update.rows.len();
         rows.extend(update.rows[append_from..].iter().cloned().map(Arc::new));
-        rows
+        (rows, pruned || appended)
     }
 
     /// The index of the exact row ID, if it is still in this output offer.
@@ -94,6 +103,11 @@ impl OutputDrawer {
     pub fn clamped_index(&self, id: u32) -> Option<usize> {
         let last = self.rows.len().checked_sub(1)?;
         Some(self.lower_bound(id).min(last))
+    }
+
+    /// Whether these are the very rows `old` holds: no command between them replaced, pruned or appended a row.
+    pub fn same_rows(&self, old: &Self) -> bool {
+        Arc::ptr_eq(&self.rows_identity, &old.rows_identity)
     }
 
     /// Whether the rows still derive from the same replacement, including after a prune or append.

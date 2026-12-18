@@ -282,7 +282,7 @@ struct AgentConversationList: View {
             peekState: peekState,
             showWorkingTail: showWorkingTail
         )
-        let animateIncremental = state.hasActiveTurn && state.lastTranscriptWasIncremental && !animationsDisabled
+        let liveRailID = segmentation.segments.last.flatMap { $0.isLiveActivity ? $0.id : nil }
 
         ZStack {
             ScrollView(.vertical) {
@@ -296,16 +296,16 @@ struct AgentConversationList: View {
                         segmentRow(
                             segment,
                             messages: messages,
-                            activeUserID: segmentation.activeUserID,
-                            animateIncremental: animateIncremental
+                            activeUserID: segmentation.activeUserID
                         )
                         .id(segment.id)
+                        .transition(segment.isLiveActivity && !animationsDisabled ? .opacity : .identity)
                     }
                 }
                 .padding(.horizontal, ConversationMetrics.outerInset)
                 .padding(.top, Spacing.lg)
                 .padding(.bottom, Spacing.xl)
-                .animation(animateIncremental ? .easeOut(duration: 0.16) : nil, value: state.transcriptRevision)
+                .animation(liveRailID != nil && !animationsDisabled ? AgentActivityRailView.liveAnimation : nil, value: liveRailID)
             }
             .coordinateSpace(name: "transcriptScroll")
             .scrollPosition($position)
@@ -426,8 +426,7 @@ struct AgentConversationList: View {
     private func segmentRow(
         _ segment: AgentTranscriptSegment,
         messages: AgentTranscriptMessages,
-        activeUserID: Int?,
-        animateIncremental: Bool
+        activeUserID: Int?
     ) -> some View {
         let placement = segment.placement
         if placement.speaker == .system {
@@ -456,7 +455,6 @@ struct AgentConversationList: View {
                         state: state,
                         isActivePhase: isActivePhase,
                         followedByProse: followedByProse,
-                        animateIncremental: animateIncremental,
                         canStop: state.stopTarget?.keyHint != nil,
                         sendAction: toolCallAction
                     )
@@ -468,7 +466,6 @@ struct AgentConversationList: View {
                         state: state,
                         isActivePhase: true,
                         followedByProse: false,
-                        animateIncremental: animateIncremental,
                         sendAction: nil
                     )
                 }
@@ -1275,6 +1272,14 @@ struct AgentTranscriptSegment: Identifiable {
 
     let timestamp: String?
     let footer: Wire.AgentReplyFooter?
+
+    var isLiveActivity: Bool {
+        switch kind {
+        case .rail(_, let active, _): active
+        case .workingPlaceholder: true
+        default: false
+        }
+    }
 }
 
 /// Groups contiguous non-prose activity (`Thought` and `Tool` steps) between narrative replies into

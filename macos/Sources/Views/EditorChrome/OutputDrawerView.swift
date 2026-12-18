@@ -174,7 +174,7 @@ public struct OutputDrawerView: View {
         case .visit(let id):
             guard state.row(id: id)?.hasSource == true else { return }
         case .select(let id), .scrolledAway(let id, _), .viewport(let id, _):
-            guard state.row(id: id) != nil else { return }
+            guard state.contains(id: id) else { return }
         default: break
         }
         sendAction?(Action(offer: presented.offer, streamInstance: presented.streamInstance, intent: intent))
@@ -222,19 +222,19 @@ struct OutputDrawerScroll {
         if previous == nil {
             readingAnchor = next.follow || next.anchorID == 0 ? nil : state.clampedAnchor(next.anchorID)
             if let readingAnchor { return .top(readingAnchor) }
-            return state.rows.last.map { .bottom($0.id) }
+            return state.rows.lastID.map { .bottom($0) }
         }
 
         let settled = next.scrollSequence == scrollSequence
         if next.follow, settled, next.resumeGeneration != appliedResume {
             appliedResume = next.resumeGeneration
             readingAnchor = nil
-            return state.rows.last.map { .bottom($0.id) }
+            return state.rows.lastID.map { .bottom($0) }
         }
 
         if let previous, !next.follow, settled, next.resumeGeneration == previous.resumeGeneration,
            next.selectedID != previous.selectedID, next.hasSameFilter(as: previous),
-           state.row(id: previous.selectedID) != nil, state.row(id: next.selectedID) != nil,
+           state.contains(id: previous.selectedID), state.contains(id: next.selectedID),
            !selectionVisible {
             readingAnchor = next.selectedID
             return .top(next.selectedID)
@@ -250,7 +250,7 @@ struct OutputDrawerScroll {
             return nil
         }
         if newestChanged, !isUserScrolling {
-            return state.rows.last.map { .bottom($0.id) }
+            return state.rows.lastID.map { .bottom($0) }
         }
         return nil
     }
@@ -284,12 +284,14 @@ private struct OutputDrawerRows: View {
                 .padding(.horizontal, Spacing.md)
                 .padding(.vertical, Spacing.sm)
         } else {
-            let target = Target(presentation: presentation, first: state.rows.first?.id, newest: state.rows.last?.id)
+            // Rows are read from the committed snapshot; only the rows the lazy stack draws read their text.
+            let rows = state.rows
+            let target = Target(presentation: presentation, first: rows.firstID, newest: rows.lastID)
             ScrollView {
                 // A hairline of the drawer's background between rows keeps each row's fill separate.
                 LazyVStack(alignment: .leading, spacing: ListDrawerMetrics.rowGap) {
-                    ForEach(state.rows) { row in
-                        rowView(row)
+                    ForEach(rows.refs) { ref in
+                        rowView(rows[ref.index])
                     }
                 }
                 .scrollTargetLayout()
@@ -328,13 +330,13 @@ private struct OutputDrawerRows: View {
     private func reportReadingAnchor() {
         guard !presentation.follow || !atBottom,
               let id = visibleIDs.min() ?? position.viewID(type: UInt32.self),
-              state.row(id: id) != nil, let sequence = scroll.hold(at: id) else { return }
+              state.contains(id: id), let sequence = scroll.hold(at: id) else { return }
         send(.scrolledAway(id, sequence: sequence))
     }
 
     private func reportObservedViewport() {
         guard !isUserScrolling, let id = visibleIDs.min(),
-              state.row(id: id) != nil, scroll.observe(at: id, presentation: presentation) else { return }
+              state.contains(id: id), scroll.observe(at: id, presentation: presentation) else { return }
         send(.viewport(id, resumeGeneration: presentation.resumeGeneration))
     }
 

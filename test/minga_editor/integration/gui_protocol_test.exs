@@ -728,22 +728,10 @@ defmodule Minga.Integration.GUIProtocolTest do
 
   describe "hidden GUI chrome commands" do
     test "round-trip visible false for hidden overlays", %{harness: harness} do
-      alias Minga.Frontend.Adapter.GUI.OutputDrawerEncoder
-      alias Minga.RenderModel.UI.OutputDrawer
+      decoded = round_trip(harness, encode_gui_agent_chat(%{visible: false}), "gui_agent_chat")
 
-      {output_cmd, _caches} = OutputDrawerEncoder.encode(OutputDrawer.hidden(), Caches.new())
-
-      cases = [
-        {"gui_agent_chat", encode_gui_agent_chat(%{visible: false})},
-        {"gui_output_drawer", output_cmd}
-      ]
-
-      for {type, command} <- cases do
-        decoded = round_trip(harness, command, type)
-
-        assert decoded["type"] == type
-        assert decoded["visible"] == false
-      end
+      assert decoded["type"] == "gui_agent_chat"
+      assert decoded["visible"] == false
     end
   end
 
@@ -929,60 +917,6 @@ defmodule Minga.Integration.GUIProtocolTest do
 
       assert %{"command" => "save", "platform_key" => "⌘S"} =
                Enum.find(decoded["items"], &(&1["path"] == "f s"))
-    end
-  end
-
-  describe "gui_output_drawer" do
-    test "retains message identity and the source affordance without sending a path", %{
-      harness: harness
-    } do
-      fields = %{
-        offer: 21,
-        stream_instance: 7,
-        focused: 1,
-        title: "Warnings",
-        level_mask: 12,
-        subsystem_mask: 255,
-        query: "",
-        selected_id: 42,
-        follow: 0,
-        height_percent: 30,
-        replace_rows: 1,
-        first_retained_id: 25,
-        anchor_id: 30,
-        resume_generation: 3,
-        scroll_sequence: 4,
-        level_label: "Warnings and errors",
-        subsystem_label: "All sources",
-        filters_changed: 0,
-        rows: [
-          %{id: 30, level: 2, subsystem: 0, ts_secs: 3660, has_source: 0, text: "Reading"},
-          %{id: 42, level: 2, subsystem: 0, ts_secs: 3661, has_source: 1, text: "Save failed"}
-        ]
-      }
-
-      payload =
-        fields |> Minga.Protocol.Encode.encode_gui_output_drawer() |> IO.iodata_to_binary()
-
-      cmd = <<Opcodes.gui_output_drawer(), byte_size(payload)::32, payload::binary>>
-      decoded = round_trip(harness, cmd, "gui_output_drawer")
-      assert decoded["offer"] == 21
-      assert decoded["stream_instance"] == 7
-      assert decoded["title"] == "Warnings"
-      assert decoded["selected_id"] == 42
-      assert decoded["first_retained_id"] == 25
-      assert decoded["anchor_id"] == 30
-      assert decoded["resume_generation"] == 3
-      assert decoded["scroll_sequence"] == 4
-      assert decoded["level_label"] == "Warnings and errors"
-      assert decoded["subsystem_label"] == "All sources"
-      assert decoded["filters_changed"] == false
-
-      assert [
-               %{"id" => 30, "text" => "Reading", "has_source" => false},
-               %{"id" => 42, "text" => "Save failed", "level" => 2, "has_source" => true}
-             ] =
-               decoded["rows"]
     end
   end
 

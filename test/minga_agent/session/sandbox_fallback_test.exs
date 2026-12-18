@@ -133,6 +133,8 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
 
       assert_receive {:agent_event, ^session, {:warning, warning}}
       assert warning =~ "running without the sandbox"
+      assert warning =~ "agent_tool_approval setting"
+      assert warning =~ "defaults to no prompts"
       assert warning =~ "agent_sandbox_fail_if_unavailable"
 
       assert_receive {:minga_event, :log_message, %{text: ^warning}}

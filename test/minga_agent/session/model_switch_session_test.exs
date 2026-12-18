@@ -57,6 +57,64 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert second =~ "other-model"
   end
 
+  for compact? <- [false, true] do
+    @tag compact_before_resume: compact?
+    test "finished reads stay live across a model switch (compaction: #{compact?})", context do
+      compact? = context.compact_before_resume
+
+      if compact? do
+        assert {:ok, _} =
+                 Options.set(context.options_name, :agent_compaction_reserve_tokens, 49_950)
+
+        assert {:ok, _} =
+                 Options.set(context.options_name, :agent_compaction_keep_recent_tokens, 1)
+      end
+
+      paths = ["a.ex", "b.ex"]
+      Enum.each(paths, &File.write!(Path.join(context.project, &1), "# fixture\n"))
+      calls = Enum.map(paths, &{"read_file", %{"path" => &1}, &1})
+      context = if compact?, do: with_small_model(context), else: context
+      next_model = if compact?, do: "small-model", else: "other-model"
+
+      session =
+        start_session(context,
+          provider_opts: [llm_client: client(hold: [1, 2, 3], tool_calls: calls)]
+        )
+
+      assert :ok = Session.send_prompt(session, "read both files")
+      assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
+      {start, {:replace, _, _, _}} = Session.editor_transcript(session, :snapshot)
+      assert is_integer(start)
+
+      assert :ok = Session.set_model(session, "openai:#{next_model}", Call.timeout())
+      release_request(1)
+
+      assert_receive {:transport_request, 2, ^next_model, messages}
+      {^start, {:replace, _, snapshot, _}} = Session.editor_transcript(session, :snapshot)
+
+      assert for(
+               %{
+                 ordinal: ordinal,
+                 message: {:tool_call, %{name: "read_file", id: id, status: :complete}}
+               } <- snapshot.entries,
+               ordinal >= start,
+               do: id
+             ) == paths
+
+      release_request(2)
+
+      if compact? do
+        assert hd(hd(messages).content).text =~ "context summarization assistant"
+        assert_receive {:transport_request, 3, ^next_model, _messages}
+        {^start, {:replace, _, _, _}} = Session.editor_transcript(session, :snapshot)
+        release_request(3)
+      end
+
+      await_finished(session)
+      assert {nil, {:replace, _, _, _}} = Session.editor_transcript(session, :snapshot)
+    end
+  end
+
   test "a switch while the final response streams applies when that response finishes", context do
     session =
       start_session(context, provider_opts: [llm_client: client(hold: 1, tool_call?: false)])
@@ -536,6 +594,11 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     send(task.pid, :release_transport)
   end
 
+  defp release_request(count) do
+    assert_receive {:held_request, ^count, pid}
+    send(pid, :release_transport)
+  end
+
   # Reports each model request with the model it went to. The request numbered `hold` waits
   # for `send_release/1`; the first response calls the write tool unless `tool_call?: false`.
   defp client(opts) do
@@ -554,7 +617,9 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     send(owner, {:transport_request, count, model.id, messages})
     send(owner, {:transport_options, count, options})
 
-    if Keyword.get(opts, :hold) == count do
+    if count in List.wrap(Keyword.get(opts, :hold)) do
+      send(owner, {:held_request, count, self()})
+
       receive do
         :release_transport -> :ok
       after
@@ -564,7 +629,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
 
     with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
       call? = Keyword.get(opts, :tool_call?, true) and count == 1
-      stream_response(model, response_chunks(call?, count, []))
+      stream_response(model, response_chunks(call?, count, Keyword.take(opts, [:tool_calls])))
     end
   end
 

@@ -210,7 +210,7 @@ bind <span class="tok-atom">:normal</span>, <span class="tok-str">"SPC o h"</spa
           <ul>
             <li><strong>Agent hooks.</strong> A shell command that Minga runs at a point in an agent's work, such as before a tool call, where a non-zero exit stops the call. <a href="/docs/hooks.html">Hooks guide</a></li>
             <li><strong>MCP servers.</strong> External tool servers the agent can call over the Model Context Protocol (MCP); if one exits, only its tools drop out. <a href="/docs/mcp.html">MCP guide</a></li>
-            <li><strong>Model routes.</strong> Send the agent's model requests to your company's gateway or to a subscription you already pay for, while Minga keeps running the tools and asking for your approval. <a href="/docs/extension_api.html#model-routes">Model routes</a></li>
+            <li><strong>Model routes.</strong> Send the agent's model requests to your company's gateway or to a subscription you already pay for, while Minga runs the tools. The beta approval system can be enabled in your config. <a href="/docs/extension_api.html#model-routes">Model routes</a></li>
             <li><strong>Language grammars.</strong> Add syntax highlighting for a language Minga does not ship, using a tree-sitter grammar (tree-sitter is the parser Minga highlights with) that Minga compiles and caches. <a href="/docs/extension_api.html#tree-sitter-grammars">Tree-sitter grammars</a></li>
           </ul>
         </section>

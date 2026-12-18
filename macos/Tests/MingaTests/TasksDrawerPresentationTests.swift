@@ -113,7 +113,6 @@ struct TasksDrawerPresentationTests {
             offer: 7, focused: true, selectedID: 1, currentID: 1,
             title: "Quickfix 2 · from :Minga review",
             hints: [.init(key: "↩", label: "jump"), .init(key: "]q [q", label: "next / prev"), .init(key: "q", label: "close")],
-            replaceRows: true,
             rows: [
                 .init(id: 1, location: "lib/a.ex:12", text: "replaced 1 line with 3"),
                 .init(id: 2, location: "lib/b.ex:40", text: "added 2 lines")

@@ -339,7 +339,7 @@ defmodule Minga.Buffer.RejectWriteTest do
       :ok = GenServer.stop(current)
 
       path = ctx.path
-      assert [{^path, {:error, :stale_review}}] = TaskReject.decide(observed.entries, nil, opts)
+      assert [{^path, {:error, :stale_review}}] = decide_task(observed.entries, nil, opts)
       assert File.read!(path) == "one\nTWO\nTHREE\n"
       await_closed(path)
     end
@@ -371,7 +371,14 @@ defmodule Minga.Buffer.RejectWriteTest do
       end)
       |> Task.await(wait_timeout())
 
-    TaskReject.decide(scope.entries, offer, opts)
+    decide_task(scope.entries, offer, opts)
+  end
+
+  defp decide_task(entries, last, opts) do
+    owner = self()
+
+    Task.async(fn -> TaskReject.decide_confirmed(entries, last, opts, {owner, nil}) end)
+    |> Task.await(wait_timeout())
   end
 
   defp step(id), do: EditSource.minga("task", id)

@@ -66,7 +66,7 @@ defmodule Minga.Config.Completion do
     agent_tool_approval: %{
       destructive: "Ask before the tools in :agent_destructive_tools; run the rest.",
       all: "Ask before every tool call.",
-      none: "Run tools without asking. Changing the working root still asks."
+      none: "Run tools without asking by default. Changing the working root still asks."
     },
     agent_notify_terminal: %{
       off: "No terminal alert.",

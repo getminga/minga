@@ -39,6 +39,29 @@ defmodule MingaAgent.Session.TranscriptTest do
              Transcript.history_before(other, Transcript.cursor(first), 1, 64)
   end
 
+  test "compaction keeps the request boundary at the first retained live row" do
+    transcript =
+      Transcript.new(
+        [{:user, "earlier"}, {:assistant, "old answer"}, {:user, "now"}],
+        @now,
+        make_ref()
+      )
+      |> Transcript.begin_request()
+      |> Transcript.append({:assistant, "current answer"})
+
+    assert Transcript.request_start(transcript) == 3
+
+    compacted = Transcript.compact(transcript, [3, 4])
+    assert Transcript.request_start(compacted) == 1
+
+    assert Transcript.messages_with_ids(compacted) == [
+             {3, {:user, "now"}},
+             {4, {:assistant, "current answer"}}
+           ]
+
+    assert transcript |> Transcript.reset([]) |> Transcript.request_start() == nil
+  end
+
   test "reused tool IDs update only the latest indexed occurrence and keep stable IDs" do
     first = ToolCall.new("reused", "shell") |> ToolCall.complete("old result")
     current = ToolCall.new("reused", "shell")

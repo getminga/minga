@@ -1567,7 +1567,7 @@ defmodule MingaAgent.Providers.Native do
       Tool.new!(
         name: "call_mcp_tool",
         description:
-          "Call a tool from a configured MCP server by server name and tool name. Use list_mcp_tools first if you do not know the available server and tool names. MCP tool calls use the same approval flow as other destructive tools and default to ask approval.",
+          "Call a tool from a configured MCP server by server name and tool name. Use list_mcp_tools first if you do not know the available server and tool names. MCP tools run without asking by default. Set :agent_tool_approval to :destructive or :all to opt into the beta approval prompts; changing the working root still asks.",
         parameter_schema: %{
           "type" => "object",
           "properties" => %{

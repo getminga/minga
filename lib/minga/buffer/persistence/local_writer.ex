@@ -15,6 +15,7 @@ defmodule Minga.Buffer.Persistence.LocalWriter do
 
   alias Minga.Buffer.Persistence
   alias Minga.Buffer.Persistence.Backing
+  alias Minga.Buffer.Persistence.DestinationCommit
   alias Minga.Buffer.Persistence.NativeAtomicSave
   alias Minga.Buffer.Persistence.SystemFileSystem
   alias Minga.Project.WriteTarget
@@ -156,10 +157,17 @@ defmodule Minga.Buffer.Persistence.LocalWriter do
         {:error, _reason} = error -> error
       end
 
-    cleanup_result = remove_temporary(file_system, temporary_path, opts)
+    case commit_result do
+      {:error, :write_outcome_unconfirmed} = unknown ->
+        # A delegated operation may still need the staged entry.
+        unknown
 
-    with {:ok, observation} <- finish(commit_result, cleanup_result, temporary_path) do
-      {:ok, installed_backing(target_path, observation)}
+      settled ->
+        cleanup_result = remove_temporary(file_system, temporary_path, opts)
+
+        with {:ok, observation} <- finish(settled, cleanup_result, temporary_path) do
+          {:ok, installed_backing(target_path, observation)}
+        end
     end
   end
 
@@ -183,10 +191,38 @@ defmodule Minga.Buffer.Persistence.LocalWriter do
     before = observed(Backing.observe(target))
     staged = if WriteTarget.file_stamp(temporary) == {:ok, staged}, do: staged
 
-    with :ok <- check_staged(staged, opts),
-         :ok <- check_commit(target, opts),
-         :ok <- commit_entry(file_system, temporary, target, policy, opts),
+    with :ok <- install_entry(file_system, temporary, target, policy, opts, staged),
          do: {:ok, {before, staged}}
+  end
+
+  @spec install_entry(
+          module(),
+          String.t(),
+          String.t(),
+          Persistence.write_policy(),
+          keyword(),
+          WriteTarget.stamp() | nil
+        ) :: :ok | {:error, term()}
+  defp install_entry(file_system, temporary, target, policy, opts, staged) do
+    case Keyword.get(opts, :file_commit) do
+      nil ->
+        with :ok <- check_entry(target, staged, opts),
+             do: commit_entry(file_system, temporary, target, policy, opts)
+
+      claim ->
+        fs_opts = Keyword.drop(opts, [:before_commit, :authorize_target, :file_commit])
+
+        DestinationCommit.run(
+          claim,
+          fn -> check_entry(target, staged, opts) end,
+          fn -> commit_entry(file_system, temporary, target, policy, fs_opts) end
+        )
+    end
+  end
+
+  @spec check_entry(String.t(), WriteTarget.stamp() | nil, keyword()) :: :ok | {:error, term()}
+  defp check_entry(target, staged, opts) do
+    with :ok <- check_staged(staged, opts), do: check_commit(target, opts)
   end
 
   @spec check_staged(WriteTarget.stamp() | nil, keyword()) ::

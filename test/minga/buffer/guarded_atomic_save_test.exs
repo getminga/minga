@@ -5,9 +5,12 @@ defmodule Minga.Buffer.GuardedAtomicSaveTest do
   import Bitwise, only: [band: 2]
 
   alias Minga.Buffer
+  alias Minga.Buffer.CancellationGate
+  alias Minga.Buffer.EditSource
   alias Minga.Buffer.FileMutation.Receipt
   alias Minga.Buffer.Persistence.Backing
   alias Minga.Buffer.Persistence.LocalWriter
+  alias Minga.Buffer.Persistence.NativeAtomicSave
   alias Minga.Buffer.Persistence.SystemFileSystem
   alias Minga.Frontend.WaitRequests
   alias Minga.Project.Root
@@ -150,6 +153,73 @@ defmodule Minga.Buffer.GuardedAtomicSaveTest do
 
     assert File.read!(target) == "original"
     assert File.ls!(root) == ["destination.txt"]
+  end
+
+  test "an authorized native commit remains a task writer after the buffer owner dies", %{
+    root: root
+  } do
+    target = Path.join(root, "destination.txt")
+    File.write!(target, "original")
+    test = self()
+    task_id = "native-commit-#{System.unique_integer([:positive])}"
+
+    caller =
+      spawn(fn ->
+        commit = CancellationGate.begin_file_commit(EditSource.minga(task_id, "write"), nil)
+
+        LocalWriter.write(target, "new bytes", :replace, SystemFileSystem,
+          file_commit: commit,
+          authorize_target: fn ^target -> :ok end,
+          before_commit: fn ->
+            send(test, {:prepared, self()})
+
+            receive do
+              :approve -> :ok
+            end
+          end
+        )
+      end)
+
+    assert_receive {:prepared, ^caller}
+    assert {:monitors, [{:process, worker}]} = Process.info(caller, :monitors)
+    assert {:links, links} = Process.info(worker, :links)
+    port = Enum.find(links, &is_port/1)
+    assert {:os_pid, os_pid} = Port.info(port, :os_pid)
+    os_arg = Integer.to_string(os_pid)
+    assert {_, 0} = System.cmd("kill", ["-STOP", os_arg])
+
+    monitor = Process.monitor(worker)
+    trace = {NativeAtomicSave, :commit_reply, 2}
+    :erlang.trace_pattern(trace, true, [:local])
+    :erlang.trace(worker, true, [:call])
+
+    try do
+      send(caller, :approve)
+
+      assert_receive {:trace, ^worker, :call,
+                      {NativeAtomicSave, :commit_reply, [^port, owner_ref]}}
+
+      Process.exit(caller, :kill)
+      # The worker observed its owner's death and still awaits the helper.
+      assert_receive {:trace, ^worker, :call,
+                      {NativeAtomicSave, :commit_reply, [^port, ^owner_ref]}}
+
+      assert {:ok, halt} = CancellationGate.begin_task_halt(task_id)
+      assert CancellationGate.file_commit_pending?(halt)
+      assert File.read!(target) == "original"
+
+      assert {_, 0} = System.cmd("kill", ["-CONT", os_arg])
+      assert_receive {:DOWN, ^monitor, :process, ^worker, :normal}
+      refute CancellationGate.file_commit_pending?(halt)
+      assert File.read!(target) == "new bytes"
+      :ok = CancellationGate.end_task_halt(halt)
+    after
+      :erlang.trace_pattern(trace, false, [:local])
+      Process.exit(caller, :kill)
+
+      if Port.info(port, :os_pid) == {:os_pid, os_pid},
+        do: System.cmd("kill", ["-CONT", os_arg], stderr_to_stdout: true)
+    end
   end
 
   test "the native commit neither installs nor removes a substituted staging entry", %{root: root} do

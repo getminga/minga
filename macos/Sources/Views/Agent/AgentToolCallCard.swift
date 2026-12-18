@@ -159,6 +159,7 @@ public struct AgentToolCallCard: View {
 
     private var stepText: some View {
         Text(Self.styledSentence(sentence, state: state, theme: theme))
+            .contentTransition(insideRail && !reduceMotion ? .opacity : .identity)
             .lineLimit(step.folderRecovery == nil ? 1 : nil)
             .truncationMode(.middle)
             .fixedSize(horizontal: false, vertical: step.folderRecovery != nil)

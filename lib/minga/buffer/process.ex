@@ -57,7 +57,6 @@ defmodule Minga.Buffer.Process do
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.KeptReview.{GitEvidence, Ledger, Observation}
   alias Minga.Buffer.Persistence.Backing
-  alias Minga.Buffer.Persistence.LocalWriter
   alias Minga.Buffer.Persistence.SystemFileSystem
   alias Minga.Buffer.Provenance
   alias Minga.Buffer.State.LocalPersistence
@@ -2384,16 +2383,35 @@ defmodule Minga.Buffer.Process do
   @doc "Saves the checked version and returns an offer for only the original units."
   @spec save_task_reject(GenServer.server(), non_neg_integer(), task_reject_offer(), keyword()) ::
           {:ok, task_reject_offer()} | {:error, term()}
-  def save_task_reject(server, version, offer, opts),
-    do: GenServer.call(server, {:save_task_reject, version, offer, opts}, @file_io_call_timeout)
+  def save_task_reject(server, version, offer, opts) do
+    request = {:save_task_reject, version, offer, opts}
 
-  @doc "Rejects the offered units without authorizing edits after observation."
-  @spec reject_task_offer(GenServer.server(), task_reject_offer()) ::
+    case Keyword.get(opts, :reject_step) do
+      nil -> GenServer.call(server, request, @file_io_call_timeout)
+      step -> await_task_write(server, request, step)
+    end
+  end
+
+  @doc "Decides a confirmed task offer from an off-editor worker, retaining a lost write's fence."
+  @spec reject_task_offer(pid(), task_reject_offer(), CancellationGate.reject_step()) ::
           {:ok, nonempty_list(UndoHistory.rejected_unit())}
           | UndoHistory.blocked()
           | {:error, term()}
-  def reject_task_offer(server, offer),
-    do: GenServer.call(server, {:reject_task_offer, offer}, @file_io_call_timeout)
+  def reject_task_offer(server, offer, step),
+    do: await_task_write(server, {:reject_task_offer, offer, step}, step)
+
+  @spec await_task_write(GenServer.server(), tuple(), CancellationGate.reject_step()) :: term()
+  defp await_task_write(server, request, step) when is_pid(server) and node(server) == node() do
+    if Process.alive?(server),
+      do: GenServer.call(server, request, :infinity),
+      else: {:error, :buffer_closed}
+  catch
+    :exit, _reason ->
+      CancellationGate.await_reject_writers(step)
+      {:error, :write_outcome_unconfirmed}
+  end
+
+  defp await_task_write(_server, _request, _step), do: {:error, :remote_reject_unfenced}
 
   @doc "Prepares a menu decision for whole units contained in a visual selection, with its source, selection and reversal extents."
   @spec prepare_review_with_extent(GenServer.server(), review_selection()) ::
@@ -3629,13 +3647,15 @@ defmodule Minga.Buffer.Process do
   end
 
   def handle_call({:save_task_reject, version, offer, opts}, _from, state) do
-    with :ok <- check_expected_save_identity(state, opts),
-         :ok <- check_reject_save_version(state, version, offer),
-         {:ok, _target} <- reissue_task_reject(state, offer) do
-      save_task_reject_reply(state, offer, opts)
-    else
-      {:error, reason} -> {:reply, {:error, reason}, state}
-    end
+    with_reject_write(state, Keyword.get(opts, :reject_step), fn persistence ->
+      with :ok <- check_expected_save_identity(state, opts),
+           :ok <- check_reject_save_version(state, version, offer),
+           {:ok, _target} <- reissue_task_reject(state, offer) do
+        save_task_reject_reply(state, offer, opts, persistence)
+      else
+        {:error, reason} -> {:reply, {:error, reason}, state}
+      end
+    end)
   end
 
   def handle_call(:force_save, _from, %{buffer_type: bt} = state)
@@ -4926,19 +4946,10 @@ defmodule Minga.Buffer.Process do
   def handle_call({:task_reject_current?, offer}, _from, state),
     do: {:reply, live_task_reject?(state, offer), state}
 
-  def handle_call({:reject_task_offer, offer}, _from, state) do
-    case authorize_task_reject(state, offer) do
-      :ok ->
-        reject_to_disk(
-          state,
-          &reject_offered_task(&1, offer.target),
-          &install_review_reject/4,
-          before_commit: fn -> check_reject_disk(state) end
-        )
-
-      {:error, _reason} = error ->
-        {:reply, error, state}
-    end
+  def handle_call({:reject_task_offer, offer, step}, _from, state) do
+    with_reject_write(state, step, fn persistence ->
+      reject_task_offer_reply(state, offer, persistence)
+    end)
   end
 
   def handle_call({:decide_review, {owner, target}, :keep}, from, state) when owner == self(),
@@ -5635,24 +5646,47 @@ defmodule Minga.Buffer.Process do
        else: {:error, :stale_review}
   end
 
-  @spec save_task_reject_reply(state(), task_reject_offer(), keyword()) :: tuple()
-  defp save_task_reject_reply(state, offer, opts) do
+  @spec with_reject_write(state(), CancellationGate.reject_step() | nil, (keyword() -> tuple())) ::
+          tuple()
+  defp with_reject_write(_state, nil, reply), do: reply.([])
+
+  defp with_reject_write(%{storage: :local} = state, step, reply) do
+    :ok = CancellationGate.join_file_commit(step)
+    check = fn -> CancellationGate.authorize_reject_step(step) end
+
+    try do
+      case check.() do
+        :ok -> reply.(file_commit: step, before_commit: check)
+        {:error, _reason} = error -> {:reply, error, state}
+      end
+    after
+      CancellationGate.end_file_commit(step)
+    end
+  end
+
+  defp with_reject_write(state, _step, _reply),
+    do: {:reply, {:error, :remote_reject_unfenced}, state}
+
+  @spec save_task_reject_reply(state(), task_reject_offer(), keyword(), keyword()) :: tuple()
+  defp save_task_reject_reply(state, offer, opts, persistence) do
     case apply_save_transforms(state, opts) do
       {:ok, transformed} ->
-        save_transformed_task_reject(transformed, offer, Keyword.get(opts, :drop_minga_waits, []))
+        drop_tasks = Keyword.get(opts, :drop_minga_waits, [])
+        save_transformed_task_reject(transformed, offer, drop_tasks, persistence)
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
     end
   end
 
-  @spec save_transformed_task_reject(state(), task_reject_offer(), [Author.id()]) :: tuple()
-  defp save_transformed_task_reject(state, offer, drop_tasks) do
+  @spec save_transformed_task_reject(state(), task_reject_offer(), [Author.id()], keyword()) ::
+          tuple()
+  defp save_transformed_task_reject(state, offer, drop_tasks, persistence) do
     case reissue_task_reject(state, offer) do
       {:ok, _exact} ->
         state = Enum.reduce(drop_tasks, state, &drop_task_waits/2)
 
-        state |> save_current_reply() |> reissue_saved_task_reject(offer)
+        state |> save_current_reply(persistence) |> reissue_saved_task_reject(offer)
 
       {:error, _reason} = error ->
         {:reply, error, state}
@@ -5702,31 +5736,34 @@ defmodule Minga.Buffer.Process do
     end
   end
 
-  defp save_current_reply(%{buffer_type: bt} = state) when bt in [:nofile, :nowrite] do
+  defp save_current_reply(state, persistence \\ [])
+
+  defp save_current_reply(%{buffer_type: bt} = state, _persistence)
+       when bt in [:nofile, :nowrite] do
     {:reply, {:error, :buffer_not_saveable}, state}
   end
 
-  defp save_current_reply(%{file_path: nil} = state) do
+  defp save_current_reply(%{file_path: nil} = state, _persistence) do
     {:reply, {:error, :no_file_path}, state}
   end
 
-  defp save_current_reply(state) do
+  defp save_current_reply(state, persistence) do
     {disk_mtime, disk_size} = Persistence.file_metadata(state, state.file_path)
 
     if BufState.save_conflict_blocked?(state) or
          Persistence.changed_since_saved?(state, disk_mtime, disk_size) do
       {:reply, {:error, :file_changed}, state}
     else
-      save_file_reply(state, state.file_path)
+      save_file_reply(state, state.file_path, persistence)
     end
   end
 
-  @spec save_file_reply(state(), String.t()) ::
+  @spec save_file_reply(state(), String.t(), keyword()) ::
           {:reply, :ok, state(), {:continue, :retry_minga_waits}}
           | {:reply, {:error, term()}, state()}
-  defp save_file_reply(state, path) do
+  defp save_file_reply(state, path, persistence \\ []) do
     content = Document.content(state.document)
-    write = fn -> Persistence.write_content(state, path, content) end
+    write = fn -> Persistence.write_content(state, path, content, :replace, persistence) end
 
     case write_and_mark_saved(state, path, content, write) do
       {:ok, new_state} ->
@@ -6201,21 +6238,41 @@ defmodule Minga.Buffer.Process do
         {{:ok, receipt}, state}
 
       disk_edit ->
-        case EffectAdmission.claim(admission) do
-          :ok ->
-            state
-            |> write_admitted_minga_edit(
-              target,
-              disk_edit,
-              source,
-              geometry,
-              {disk_check(state, checked, source, admission), admission}
-            )
-            |> report_minga_write(target, source, admission, receipt)
-
-          {:error, :stopped} = error ->
-            {error, state}
+        case commit_task_disk_edit(
+               state,
+               target,
+               disk_edit,
+               source,
+               geometry,
+               {checked, admission}
+             ) do
+          {:error, :stopped} = error -> {error, state}
+          result -> report_minga_write(result, target, source, admission, receipt)
         end
+    end
+  end
+
+  @spec commit_task_disk_edit(
+          state(),
+          FileMutation.destination(),
+          {binary(), disk_operation()},
+          BufState.edit_source(),
+          FileMutation.geometry(),
+          checked_write()
+        ) :: {:ok, state()} | {:error, term(), state()} | {:error, :stopped}
+  defp commit_task_disk_edit(state, target, disk_edit, source, geometry, {checked, admission}) do
+    # A writer is either visible under the editor's halt, or sees the halt before claiming.
+    commit = CancellationGate.begin_file_commit(source, admission)
+
+    try do
+      with :ok <- CancellationGate.check_mutation(self(), source, admission),
+           :ok <- EffectAdmission.claim(admission) do
+        opts = disk_check(state, checked, source, admission)
+        opts = if commit, do: Keyword.put(opts, :file_commit, commit), else: opts
+        write_admitted_minga_edit(state, target, disk_edit, source, geometry, {opts, admission})
+      end
+    after
+      CancellationGate.end_file_commit(commit)
     end
   end
 
@@ -6470,8 +6527,7 @@ defmodule Minga.Buffer.Process do
   end
 
   defp write_disk(state, {entry, _content, :delete}, opts) do
-    with :ok <- LocalWriter.check_commit(entry, opts),
-         :ok <- Persistence.delete_content(state, entry) do
+    with :ok <- Persistence.delete_content(state, entry, opts) do
       {:ok, {:deleted, deleted_backing(state.storage, entry)}}
     end
   end
@@ -6564,6 +6620,30 @@ defmodule Minga.Buffer.Process do
           {:reply, reply, refused}
       end
     end
+  end
+
+  @spec reject_task_offer_reply(state(), task_reject_offer(), keyword()) :: tuple()
+  defp reject_task_offer_reply(state, offer, persistence) do
+    case authorize_task_reject(state, offer) do
+      :ok ->
+        check = Keyword.fetch!(persistence, :before_commit)
+        before_commit = fn -> check_task_reject_commit(state, check) end
+
+        reject_to_disk(
+          state,
+          &reject_offered_task(&1, offer.target),
+          &install_review_reject/4,
+          Keyword.put(persistence, :before_commit, before_commit)
+        )
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  @spec check_task_reject_commit(state(), (-> :ok | {:error, term()})) :: :ok | {:error, term()}
+  defp check_task_reject_commit(state, check) do
+    with :ok <- check_reject_disk(state), do: check.()
   end
 
   @spec writes_rejects?(state()) :: boolean()
@@ -10545,6 +10625,9 @@ defmodule Minga.Buffer.Process do
           {:ok, commit} ->
             next = %{next | backing: Backing.committed(next.backing, commit)}
             {:ok, mark_saved_staged(next, Persistence.file_metadata(next, path), content)}
+
+          {:error, :write_outcome_unconfirmed} ->
+            {:error, :write_outcome_unconfirmed, previous}
 
           {:error, reason} ->
             {:error, reason, drop_pending_checkpoint(previous)}

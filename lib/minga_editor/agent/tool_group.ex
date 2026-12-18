@@ -2,7 +2,7 @@ defmodule MingaEditor.Agent.ToolGroup do
   @moduledoc """
   A run of finished reads and searches shown as one tool row (`docs/design/surfaces.md`, Conversation and composer).
 
-  The transcript keeps every call. The conversation's projection shows a run of two or more adjacent calls that only read or search, each finished without error, as the first call's row: one sentence that counts what Minga did ("Read 3 files and searched for 2 patterns"), with each call's own sentence as the row's output. Opening and folding the row opens and folds the first call, so the row keeps the first call's identity.
+  The transcript keeps every call. Once a turn ends, the conversation's projection shows a run of two or more adjacent calls that only read or search, each finished without error, as the first call's row: one sentence that counts what Minga did ("Read 3 files and searched for 2 patterns"), with each call's own sentence as the row's output. Opening and folding the row opens and folds the first call, so the row keeps the first call's identity.
 
   The row is an ordinary finished tool call on the wire, so no frontend learns what a group is.
   """

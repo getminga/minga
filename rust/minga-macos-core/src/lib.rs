@@ -1973,6 +1973,336 @@ mod ffi_tests {
     }
 
     #[test]
+    fn ffi_drawer_accessors_borrow_from_the_snapshot() {
+        use minga_wire::generated::messages::{
+            DiagnosticsDrawerRow, EmptyList, EmptyListAction, GuiDiagnosticsDrawer,
+            GuiOutputDrawer, GuiQuickfixDrawer, OutputDrawerRow, QuickfixDrawerRow,
+            TasksDrawerHint,
+        };
+        use minga_wire::{Command, encode_command};
+
+        fn encoded(commands: &[Command]) -> Vec<u8> {
+            let mut out = Vec::new();
+            for command in commands {
+                encode_command(command, &mut out).unwrap();
+            }
+            out
+        }
+        fn output(replace: bool, first_retained_id: u32, ids: &[u32]) -> Command {
+            Command::GuiOutputDrawer(GuiOutputDrawer {
+                offer: 41,
+                stream_instance: 7,
+                focused: 1,
+                title: b"Messages".to_vec(),
+                level_mask: 14,
+                subsystem_mask: 255,
+                query: b"q".to_vec(),
+                selected_id: 3,
+                follow: 0,
+                height_percent: 30,
+                replace_rows: u8::from(replace),
+                first_retained_id,
+                rows: ids
+                    .iter()
+                    .map(|&id| OutputDrawerRow {
+                        id,
+                        level: 3,
+                        subsystem: 5,
+                        ts_secs: 3661,
+                        has_source: 1,
+                        text: format!("m{id}").into_bytes(),
+                    })
+                    .collect(),
+                anchor_id: 3,
+                resume_generation: 2,
+                scroll_sequence: 4,
+                level_label: b"Errors".to_vec(),
+                subsystem_label: b"LSP".to_vec(),
+                filters_changed: 1,
+            })
+        }
+        let hint = TasksDrawerHint {
+            key: b"q".to_vec(),
+            label: b"close".to_vec(),
+        };
+
+        let keyframe = build_valid_keyframe();
+        let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
+        frame.extend(encoded(&[
+            Command::GuiDiagnosticsDrawer(GuiDiagnosticsDrawer {
+                offer: 5,
+                focused: 1,
+                selected_id: 2,
+                title: b"Diagnostics".to_vec(),
+                hints: vec![hint.clone()],
+                empty: EmptyList {
+                    title: b"Nothing here.".to_vec(),
+                    actions: vec![EmptyListAction {
+                        id: b"open_file".to_vec(),
+                        key: b"SPC f f".to_vec(),
+                        label: b"Open a file".to_vec(),
+                    }],
+                    ..EmptyList::default()
+                },
+                replace_rows: 1,
+                rows: vec![DiagnosticsDrawerRow {
+                    id: 2,
+                    severity: 3,
+                    message: b"unused".to_vec(),
+                    location: b"1:5".to_vec(),
+                    producer: b"elixir".to_vec(),
+                }],
+            }),
+            Command::GuiQuickfixDrawer(GuiQuickfixDrawer {
+                offer: 9,
+                focused: 0,
+                selected_id: 1,
+                current_id: 2,
+                title: b"grep".to_vec(),
+                hints: vec![hint],
+                replace_rows: 1,
+                rows: vec![QuickfixDrawerRow {
+                    location: b"lib/a.ex:3".to_vec(),
+                    text: b"found".to_vec(),
+                }],
+            }),
+            output(true, 1, &[1, 3]),
+        ]));
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+
+        // A delta that prunes row 1 and appends row 4, and moves the diagnostics selection without new rows.
+        let mut delta = vec![opcodes::BEGIN_FRAME];
+        write_u32(&mut delta, 2);
+        write_u32(&mut delta, 1);
+        write_u32(&mut delta, 1);
+        delta.extend(encoded(&[
+            Command::GuiDiagnosticsDrawer(GuiDiagnosticsDrawer {
+                offer: 5,
+                selected_id: 0,
+                ..GuiDiagnosticsDrawer::default()
+            }),
+            output(false, 2, &[3, 4]),
+        ]));
+        delta.push(opcodes::COMMIT_FRAME);
+        write_u32(&mut delta, 2);
+        write_u32(&mut delta, 0);
+
+        // SAFETY: every pointer is valid for this test, and borrows are read before the snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let empty = minga_core_chrome_snapshot(handle);
+            assert!(!minga_chrome_snapshot_diagnostics_drawer(
+                empty,
+                &mut MingaDiagnosticsDrawer::default()
+            ));
+            assert!(!minga_chrome_snapshot_output_drawer(
+                empty,
+                &mut MingaOutputDrawer::default()
+            ));
+            let mut status = MingaFeedStatus::default();
+            let mut snapshots = Vec::new();
+            for bytes in [&frame, &delta] {
+                let packet = packet4(bytes);
+                assert!(minga_core_feed_bytes(
+                    handle,
+                    packet.as_ptr(),
+                    packet.len(),
+                    &mut status
+                ));
+                assert_eq!((status.frames_committed, status.frames_rejected), (1, 0));
+                snapshots.push(minga_core_chrome_snapshot(handle));
+            }
+            let (first, second) = (snapshots[0], snapshots[1]);
+            minga_core_free(handle);
+
+            let text = |b: MingaBytes| slice::from_raw_parts(b.ptr, b.len).to_vec();
+
+            let mut diagnostics = MingaDiagnosticsDrawer::default();
+            assert!(minga_chrome_snapshot_diagnostics_drawer(
+                first,
+                &mut diagnostics
+            ));
+            assert_eq!(
+                (
+                    diagnostics.offer,
+                    diagnostics.focused,
+                    diagnostics.selected_id,
+                    text(diagnostics.title),
+                    diagnostics.hint_count,
+                    diagnostics.row_count
+                ),
+                (5, 1, 2, b"Diagnostics".to_vec(), 1, 1)
+            );
+            assert!(minga_chrome_snapshot_diagnostics_drawer(
+                second,
+                &mut diagnostics
+            ));
+            assert_eq!(
+                (
+                    diagnostics.selected_id,
+                    diagnostics.row_count,
+                    diagnostics.hint_count
+                ),
+                (0, 1, 0)
+            );
+            let mut row = MingaDiagnosticsDrawerRow::default();
+            assert!(minga_chrome_snapshot_diagnostics_drawer_row(
+                second, 0, &mut row
+            ));
+            assert_eq!(
+                (
+                    row.id,
+                    row.severity,
+                    text(row.message),
+                    text(row.location),
+                    text(row.producer)
+                ),
+                (
+                    2,
+                    3,
+                    b"unused".to_vec(),
+                    b"1:5".to_vec(),
+                    b"elixir".to_vec()
+                )
+            );
+            assert!(!minga_chrome_snapshot_diagnostics_drawer_row(
+                second, 1, &mut row
+            ));
+            let mut hint = MingaTasksDrawerHint::default();
+            assert!(minga_chrome_snapshot_diagnostics_drawer_hint(
+                first, 0, &mut hint
+            ));
+            assert_eq!(
+                (text(hint.key), text(hint.label)),
+                (b"q".to_vec(), b"close".to_vec())
+            );
+            let mut list = MingaEmptyList::default();
+            assert!(minga_chrome_snapshot_diagnostics_drawer_empty(
+                first, &mut list
+            ));
+            assert_eq!(
+                (text(list.title), list.action_count),
+                (b"Nothing here.".to_vec(), 1)
+            );
+            let mut action = MingaEmptyListAction::default();
+            assert!(minga_chrome_snapshot_diagnostics_drawer_empty_action(
+                first,
+                0,
+                &mut action
+            ));
+            assert_eq!(text(action.key), b"SPC f f".to_vec());
+
+            let mut quickfix = MingaQuickfixDrawer::default();
+            assert!(minga_chrome_snapshot_quickfix_drawer(second, &mut quickfix));
+            assert_eq!(
+                (
+                    quickfix.offer,
+                    quickfix.focused,
+                    quickfix.selected_id,
+                    quickfix.current_id,
+                    text(quickfix.title),
+                    quickfix.hint_count,
+                    quickfix.row_count
+                ),
+                (9, 0, 1, 2, b"grep".to_vec(), 1, 1)
+            );
+            assert!(minga_chrome_snapshot_quickfix_drawer_hint(
+                second, 0, &mut hint
+            ));
+            let mut entry = MingaQuickfixDrawerRow::default();
+            assert!(minga_chrome_snapshot_quickfix_drawer_row(
+                second, 0, &mut entry
+            ));
+            assert_eq!(
+                (text(entry.location), text(entry.text)),
+                (b"lib/a.ex:3".to_vec(), b"found".to_vec())
+            );
+
+            let mut drawer = MingaOutputDrawer::default();
+            assert!(minga_chrome_snapshot_output_drawer(second, &mut drawer));
+            assert_eq!(
+                (
+                    (
+                        drawer.offer,
+                        drawer.stream_instance,
+                        drawer.focused,
+                        text(drawer.title),
+                        drawer.level_mask,
+                        drawer.subsystem_mask,
+                        text(drawer.query),
+                        drawer.selected_id,
+                        drawer.follow,
+                    ),
+                    (
+                        drawer.height_percent,
+                        drawer.first_retained_id,
+                        drawer.row_count,
+                        drawer.anchor_id,
+                        drawer.resume_generation,
+                        drawer.scroll_sequence,
+                        text(drawer.level_label),
+                        text(drawer.subsystem_label),
+                        drawer.filters_changed
+                    )
+                ),
+                (
+                    (41, 7, 1, b"Messages".to_vec(), 14, 255, b"q".to_vec(), 3, 0),
+                    (30, 2, 2, 3, 2, 4, b"Errors".to_vec(), b"LSP".to_vec(), 1)
+                )
+            );
+            let mut message = MingaOutputDrawerRow::default();
+            assert!(minga_chrome_snapshot_output_drawer_row(
+                second,
+                1,
+                &mut message
+            ));
+            assert_eq!(
+                (
+                    message.id,
+                    message.level,
+                    message.subsystem,
+                    message.ts_secs,
+                    message.has_source,
+                    text(message.text)
+                ),
+                (4, 3, 5, 3661, 1, b"m4".to_vec())
+            );
+            assert!(!minga_chrome_snapshot_output_drawer_row(
+                second,
+                2,
+                &mut message
+            ));
+
+            for same in [
+                minga_chrome_snapshot_same_diagnostics_drawer,
+                minga_chrome_snapshot_same_diagnostics_drawer_rows,
+                minga_chrome_snapshot_same_quickfix_drawer,
+                minga_chrome_snapshot_same_quickfix_drawer_rows,
+                minga_chrome_snapshot_same_output_drawer,
+                minga_chrome_snapshot_same_output_drawer_rows,
+            ] {
+                assert!(same(second, second) && !same(second, empty));
+            }
+            assert!(minga_chrome_snapshot_same_output_drawer(empty, ptr::null()));
+            // The metadata update keeps the diagnostics rows; the delta changed the output rows; quickfix was not sent.
+            assert!(!minga_chrome_snapshot_same_diagnostics_drawer(
+                second, first
+            ));
+            assert!(minga_chrome_snapshot_same_diagnostics_drawer_rows(
+                second, first
+            ));
+            assert!(minga_chrome_snapshot_same_quickfix_drawer(second, first));
+            assert!(!minga_chrome_snapshot_same_output_drawer_rows(
+                second, first
+            ));
+
+            minga_chrome_snapshot_free(first);
+            minga_chrome_snapshot_free(second);
+            minga_chrome_snapshot_free(empty);
+        }
+    }
+
+    #[test]
     fn ffi_sidebar_accessors_borrow_from_the_snapshot() {
         use minga_wire::codec::write_string8;
         use minga_wire::generated::enums::{

@@ -49,6 +49,7 @@ pub struct RailAnalysis<'a> {
     pub tool_entries: Vec<&'a Arc<TranscriptMessage>>,
     pub live_thinking: Option<&'a Arc<TranscriptMessage>>,
     pub running_tool: Option<&'a Arc<TranscriptMessage>>,
+    shows_working_footer: bool,
     pub is_working: bool,
     pub has_failure: bool,
     pub has_stopped: bool,
@@ -74,6 +75,7 @@ impl<'a> RailAnalysis<'a> {
         let mut has_source_offer = false;
         let mut has_expanded_output = false;
         let mut running_tool: Option<&'a Arc<TranscriptMessage>> = None;
+        let mut has_waiting_tool = false;
 
         for msg in entries {
             if let Some(parts) = extract_tool_parts(&msg.body) {
@@ -82,6 +84,7 @@ impl<'a> RailAnalysis<'a> {
                     SpineState::Failed => has_failure = true,
                     SpineState::Stopped => has_stopped = true,
                     SpineState::Working => running_tool = Some(msg),
+                    SpineState::Waiting => has_waiting_tool = true,
                     _ => {}
                 }
                 if parts.folder_recovery.is_some() {
@@ -142,6 +145,10 @@ impl<'a> RailAnalysis<'a> {
             tool_entries,
             live_thinking,
             running_tool,
+            shows_working_footer: is_active_phase
+                && running_tool.is_none()
+                && !has_waiting_tool
+                && live_thinking.is_none(),
             is_working,
             has_failure,
             has_stopped,
@@ -439,17 +446,11 @@ pub fn render_activity_rail(
             root.append(&build_expanded_body(
                 entries,
                 &analysis,
-                is_active_phase,
                 actions_enabled,
                 sink,
             ));
         } else {
-            root.append(&build_rolling_body(
-                &analysis,
-                is_active_phase,
-                actions_enabled,
-                sink,
-            ));
+            root.append(&build_rolling_body(&analysis, actions_enabled, sink));
         }
     }
 
@@ -573,15 +574,12 @@ fn build_header_bar(
 
 fn build_rolling_body(
     analysis: &RailAnalysis<'_>,
-    is_active_phase: bool,
     actions_enabled: bool,
     sink: &IntentSink,
 ) -> gtk::ScrolledWindow {
     let limit = metrics::conversation::RAIL_ROLLING_STEP_LIMIT;
     let start = analysis.tool_entries.len().saturating_sub(limit);
     let visible_tools = &analysis.tool_entries[start..];
-    let show_waiting_row =
-        is_active_phase && analysis.running_tool.is_none() && analysis.live_thinking.is_none();
 
     let vbox = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -596,7 +594,7 @@ fn build_rolling_body(
     if let Some(live) = analysis.live_thinking {
         vbox.append(&render_rail_entry(live, true, actions_enabled, sink));
     }
-    if show_waiting_row {
+    if analysis.shows_working_footer {
         vbox.append(&build_working_footer_row());
     }
 
@@ -622,12 +620,9 @@ fn build_rolling_body(
 fn build_expanded_body(
     entries: &[Arc<TranscriptMessage>],
     analysis: &RailAnalysis<'_>,
-    is_active_phase: bool,
     actions_enabled: bool,
     sink: &IntentSink,
 ) -> gtk::Box {
-    let show_waiting_row =
-        is_active_phase && analysis.running_tool.is_none() && analysis.live_thinking.is_none();
     let vbox = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(metrics::spacing::XS as i32)
@@ -640,7 +635,7 @@ fn build_expanded_body(
         let is_live = Some(entry.id) == live_id;
         vbox.append(&render_rail_entry(entry, is_live, actions_enabled, sink));
     }
-    if show_waiting_row {
+    if analysis.shows_working_footer {
         vbox.append(&build_working_footer_row());
     }
     vbox
@@ -859,6 +854,24 @@ mod tests {
         assert_eq!(running_summary.title, "Running cargo test\u{2026}");
         assert_eq!(running_summary.trailing, "2 steps");
         assert_eq!(running_summary.state, SpineState::Working);
+    }
+
+    #[test]
+    fn a_waiting_step_takes_the_place_of_the_working_footer() {
+        let mut entries = vec![tool(1, b"read_file", "Read a.ex", 6, 120)];
+        assert!(RailAnalysis::inspect(&entries, true, false).shows_working_footer);
+
+        entries.push(tool(2, b"read_file", "Waiting to read b.ex", 3, 0));
+        let analysis = RailAnalysis::inspect(&entries, true, false);
+        assert!(!analysis.shows_working_footer);
+        assert_eq!(
+            analysis
+                .tool_entries
+                .iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
     }
 
     #[test]

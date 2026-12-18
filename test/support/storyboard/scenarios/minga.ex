@@ -63,6 +63,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       turn_events: [
         %ToolStart{tool_call_id: "t1", name: "read_file", args: %{"path" => "lib/native.ex"}},
         %ToolEnd{tool_call_id: "t1", name: "read_file", outcome: :complete, result: "ok"},
+        %ToolStart{tool_call_id: "t5", name: "grep", args: %{"pattern" => "429"}},
+        %ToolEnd{tool_call_id: "t5", name: "grep", outcome: :complete, result: "ok"},
         %ToolStart{tool_call_id: "t2", name: "edit_file", args: %{"path" => "lib/retry.ex"}},
         %ToolEnd{tool_call_id: "t2", name: "edit_file", outcome: :complete, result: "ok"},
         %ToolStart{tool_call_id: "t4", name: "find", args: %{"pattern" => "lib/other.ex"}}
@@ -434,15 +436,21 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   end
 
   @spec expected_steps(:working | :stopped) :: [{atom(), String.t()}]
-  defp expected_steps(turn) do
-    finished = [
+  defp expected_steps(:working) do
+    [
       {:done, "Read lib/native.ex"},
-      {:done, "Edited lib/retry.ex"}
+      {:done, "Searched for 429"},
+      {:done, "Edited lib/retry.ex"},
+      {:working, "Finding lib/other.ex"}
     ]
+  end
 
-    if turn == :stopped,
-      do: finished ++ [{:stopped, "Stopped while finding lib/other.ex"}],
-      else: finished ++ [{:working, "Finding lib/other.ex"}]
+  defp expected_steps(:stopped) do
+    [
+      {:done, "Read 1 file and searched for 1 pattern"},
+      {:done, "Edited lib/retry.ex"},
+      {:stopped, "Stopped while finding lib/other.ex"}
+    ]
   end
 
   # A deliberate stop reads as a stop: the step it interrupted is stopped, the
