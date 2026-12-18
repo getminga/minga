@@ -428,6 +428,41 @@ struct SwiftRustDifferentialTests {
         var gutter: Wire.WindowGutter?
         var hasIndentGuides = false
         var presentationID: UInt64?
+        /// The window's accessibility section (0x0C) as Swift decoded it: label, generation and selection ranges, with the accessible cursor beside it.
+        var accessibilityLabel = ""
+        var accessibilityGeneration: UInt64 = 0
+        var accessibilityRanges: [GUIAccessibilityRange] = []
+        var accessibilityCursor: GUIAccessibilityCursor?
+
+        /// Takes the accessibility a decoded window holds.
+        mutating func takeAccessibility(of content: GUIWindowContent) {
+            accessibilityLabel = content.accessibilityLabel
+            accessibilityGeneration = content.accessibilityGeneration
+            accessibilityRanges = content.accessibilitySelectionRanges
+            accessibilityCursor = content.accessibilityCursor
+        }
+
+        /// Whether a decoded rows or viewport delta carried no accessibility section. Swift's decoded delta cannot say so directly; a section the BEAM sends always has a nonzero generation, so all-default fields mean no section.
+        static func carriesNoAccessibility(_ content: GUIWindowContent) -> Bool {
+            content.accessibilityGeneration == 0 && content.accessibilityLabel.isEmpty
+                && content.accessibilitySelectionRanges.isEmpty && content.accessibilityCursor == nil
+        }
+    }
+
+    /// The editor-wide facts Swift's `PreparedFrameTransaction.preparedMetadata` and `CommandDispatcher` keep: the cursor shape (a setting kept across keyframes), the last `gui_gutter_sep` and split separators since the last keyframe, and the frame's own presentation target.
+    private struct SwiftEditorWideState: Equatable {
+        var cursorShape: UInt8?
+        var gutterSeparator: (col: UInt16, rgb: UInt32)?
+        var splitSeparators: (rgb: UInt32, verticals: [[UInt16]], horizontals: [[UInt16]])?
+        var presentationTarget: PresentationTarget?
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.cursorShape == rhs.cursorShape
+                && lhs.gutterSeparator?.col == rhs.gutterSeparator?.col && lhs.gutterSeparator?.rgb == rhs.gutterSeparator?.rgb
+                && lhs.splitSeparators?.rgb == rhs.splitSeparators?.rgb && lhs.splitSeparators?.verticals == rhs.splitSeparators?.verticals
+                && lhs.splitSeparators?.horizontals == rhs.splitSeparators?.horizontals
+                && lhs.presentationTarget == rhs.presentationTarget
+        }
     }
 
     private struct SwiftReferenceState {
@@ -444,6 +479,7 @@ struct SwiftRustDifferentialTests {
         var lineSpacingX100: UInt16 = 100
         var openSurfacesMask: UInt32 = 0
         var committedSubagentPeekPane = false
+        var editorWide = SwiftEditorWideState()
 
         mutating func applyOutOfBand(data: Data) throws {
             let decoded = try decodeFrame(from: data, includeCoreShellEffects: true)
@@ -507,6 +543,13 @@ struct SwiftRustDifferentialTests {
             var nextLineSpacing = lineSpacingX100
             var nextMask = isKeyframe ? UInt32(0) : openSurfacesMask
             var nextPeekPane = isKeyframe ? false : committedSubagentPeekPane
+            var nextEditorWide = editorWide
+            // A presentation target names only its own frame; a keyframe drops the gutter separator and split separators but keeps the cursor shape.
+            nextEditorWide.presentationTarget = nil
+            if isKeyframe {
+                nextEditorWide.gutterSeparator = nil
+                nextEditorWide.splitSeparators = nil
+            }
             // Swift steps over gui_agent_chat, which the core commits, so the reference reads each chat's visibility from the bytes itself.
             guard let chats = SwiftRustDifferentialTests.agentChatVisibility(in: data) else { return false }
             for visible in chats { setSurface(&nextMask, .agentChat, open: visible) }
@@ -539,17 +582,28 @@ struct SwiftRustDifferentialTests {
                     touchedWindows.insert(content.windowId)
                     var wc = nextWinChrome[content.windowId] ?? SwiftWindowChromeState()
                     wc.presentationID = nextWinChrome[content.windowId]?.presentationID
+                    wc.takeAccessibility(of: content)
                     nextWinChrome[content.windowId] = wc
                 case .guiWindowOverlayDelta(let delta):
                     guard let existing = nextWindows[delta.windowId],
                           let updated = existing.applyingOverlayDelta(delta) else { return false }
                     nextWindows[delta.windowId] = updated
                     touchedWindows.insert(delta.windowId)
+                    // An overlay delta moves only the accessible cursor, in Swift and in the core.
+                    var wc = nextWinChrome[delta.windowId] ?? SwiftWindowChromeState()
+                    wc.accessibilityCursor = updated.accessibilityCursor
+                    nextWinChrome[delta.windowId] = wc
                 case .guiWindowViewportDelta(let delta), .guiWindowRowsDelta(let delta):
                     guard let existing = nextWindows[delta.windowId],
                           case .success(let updated) = existing.applyingRowsDeltaChecked(delta) else { return false }
                     nextWindows[delta.windowId] = updated
                     touchedWindows.insert(delta.windowId)
+                    // Divergence (documented): a delta without an accessibility section keeps the window's accessibility in the core, where Swift cleared it to empty. The reference keeps it too, so the comparison checks everything else exactly.
+                    var wc = nextWinChrome[delta.windowId] ?? SwiftWindowChromeState()
+                    if !SwiftWindowChromeState.carriesNoAccessibility(updated) {
+                        wc.takeAccessibility(of: updated)
+                    }
+                    nextWinChrome[delta.windowId] = wc
                 case .guiGutter(let update):
                     guard guttersSeen.insert(update.windowId).inserted else { return false }
                     referencedWindows.insert(update.windowId)
@@ -582,6 +636,18 @@ struct SwiftRustDifferentialTests {
                     nextWinChrome[windowID] = wc
                 case .guiCursorAnimation(let enabled):
                     nextCursorAnim = enabled
+                case .setCursorShape(let shape):
+                    nextEditorWide.cursorShape = shape.rawValue
+                case .guiGutterSeparator(let col, let r, let g, let b):
+                    nextEditorWide.gutterSeparator = (col, (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b))
+                case .guiSplitSeparators(let borderColor, let verticals, let horizontals):
+                    nextEditorWide.splitSeparators = (
+                        borderColor,
+                        verticals.map { [$0.col, $0.startRow, $0.endRow] },
+                        horizontals.map { [$0.row, $0.col, $0.width] }
+                    )
+                case .presentationTarget(let target):
+                    nextEditorWide.presentationTarget = target
                 case .guiLineSpacing(let spacing):
                     nextLineSpacing = UInt16((spacing * 100.0).rounded())
                 case .guiInstallOutputDrawer(let drawer):
@@ -628,6 +694,7 @@ struct SwiftRustDifferentialTests {
             lineSpacingX100 = nextLineSpacing
             openSurfacesMask = nextMask
             committedSubagentPeekPane = nextPeekPane
+            editorWide = nextEditorWide
             return true
         }
 
@@ -844,6 +911,9 @@ struct SwiftRustDifferentialTests {
             }
         }
 
+        // 6. The editor snapshot the renderer reads holds the same panes.
+        Self.assertEditorSnapshotParity(swift: swift, snapshot: rust.editorSnapshot(), chrome: chromeSnapshot, context: context)
+
         // 4. Chrome summary
         let chrome = rust.chromeSummary
         // The snapshot the shell reads and the session's own summary describe the same committed owner.
@@ -881,6 +951,157 @@ struct SwiftRustDifferentialTests {
         #expect(chrome.lineSpacingX100 == swift.lineSpacingX100, "\(context): lineSpacingX100")
         #expect(chrome.cursorAnimationEnabled == swift.cursorAnimationEnabled, "\(context): cursorAnimationEnabled")
         #expect(chrome.lastInputSeq == swift.lastInputSeq, "\(context): lastInputSeq")
+    }
+
+    // MARK: - Editor snapshot parity
+
+    /// Every per-window fact the editor pane draws, read from the immutable editor snapshot, against what Swift's retired window decoding committed for the same bytes.
+    private static func assertEditorSnapshotParity(
+        swift: SwiftReferenceState,
+        snapshot: MingaEditorSnapshot,
+        chrome: MingaChromeSnapshot,
+        context: String
+    ) {
+        #expect(snapshot.windowIDs == swift.windows.keys.sorted(), "\(context): snapshot window IDs")
+        #expect(snapshot.activeWindowID == swift.activeWindowID(focusOwner: chrome.focusOwner), "\(context): snapshot active window")
+        for (id, content) in swift.windows {
+            let label = "\(context): snapshot window \(id)"
+            guard let window = snapshot.window(id: id) else {
+                Issue.record("\(label) missing")
+                continue
+            }
+            #expect(window.contentEpoch == content.contentEpoch, "\(label) contentEpoch")
+            #expect(window.cursorVisible == content.cursorVisible, "\(label) cursorVisible")
+            #expect(window.cursorRow == content.cursorRow && window.cursorCol == content.cursorCol, "\(label) cursor")
+            #expect(window.cursorShape == content.cursorShape.rawValue, "\(label) cursorShape")
+            #expect(window.scrollLeft == content.scrollLeft, "\(label) scrollLeft")
+            #expect(window.rowCount == content.rowStore.count, "\(label) rowCount")
+
+            for index in 0..<window.rowCount {
+                guard let row = content.rowStore.row(at: index) else {
+                    Issue.record("\(label) Swift row \(index)")
+                    break
+                }
+                let same = snapshot.withRow(windowID: id, index: index) { view, bytes in
+                    view.rowID == row.rowId && view.bufLine == row.bufLine && view.contentHash == row.contentHash
+                        && view.rowType == row.rowType.rawValue && bytes.elementsEqual(row.text.utf8)
+                }
+                if same != true { Issue.record("\(label) row \(index)") }
+                let spans = snapshot.rowSpans(windowID: id, index: index).map { [$0.startCol, $0.endCol, UInt16($0.attrs), UInt16($0.fontWeight), UInt16($0.fontID)] + [$0.fg, $0.bg].map { UInt16($0 & 0xFFFF) } }
+                let swiftSpans = row.spans.map { [$0.startCol, $0.endCol, UInt16($0.attrs), UInt16($0.fontWeight), UInt16($0.fontId)] + [$0.fg, $0.bg].map { UInt16($0 & 0xFFFF) } }
+                if spans != swiftSpans { Issue.record("\(label) row \(index) spans") }
+                let objects = snapshot.inlineObjects(windowID: id, index: index)
+                let sameObjects = objects.count == row.inlineObjects.count && zip(objects, row.inlineObjects).allSatisfy {
+                    $0.startCol == $1.startCol && $0.endCol == $1.endCol && $0.kind == $1.kind.rawValue
+                        && $0.objectID == $1.objectId && $0.label == $1.label && $0.accessibilityLabel == $1.accessibilityLabel
+                }
+                if !sameObjects { Issue.record("\(label) row \(index) inline objects") }
+            }
+
+            #expect(window.selection.map { [UInt16($0.type), $0.startRow, $0.startCol, $0.endRow, $0.endCol] }
+                == content.selection.map { [UInt16($0.type.rawValue), $0.startRow, $0.startCol, $0.endRow, $0.endCol] }, "\(label) selection")
+            #expect(snapshot.searchMatches(windowID: id).map { [$0.startRow, $0.startCol, $0.endCol, UInt16($0.kind)] }
+                == content.searchMatches.map { [$0.row, $0.startCol, $0.endCol, $0.isCurrent ? 1 : 0] }, "\(label) search matches")
+            #expect(snapshot.diagnostics(windowID: id).map { [$0.startRow, $0.startCol, $0.endRow, $0.endCol, UInt16($0.kind)] }
+                == content.diagnosticUnderlines.map { [$0.startRow, $0.startCol, $0.endRow, $0.endCol, UInt16($0.severity.rawValue)] }, "\(label) diagnostics")
+            #expect(snapshot.documentHighlights(windowID: id).map { [$0.startRow, $0.startCol, $0.endRow, $0.endCol, UInt16($0.kind)] }
+                == content.documentHighlights.map { [$0.startRow, $0.startCol, $0.endRow, $0.endCol, UInt16($0.kind.rawValue)] }, "\(label) document highlights")
+            #expect(snapshot.annotations(windowID: id).map { "\($0.row) \($0.kind) \($0.fg) \($0.bg) \($0.text)" }
+                == content.lineAnnotations.map { "\($0.row) \($0.kind.rawValue) \($0.fg) \($0.bg) \($0.text)" }, "\(label) annotations")
+            #expect(window.cursorline.map { "\($0.row) \($0.rgb)" } == content.cursorline.map { "\($0.row) \($0.bg)" }, "\(label) cursorline")
+            #expect(snapshot.hiddenRanges(windowID: id).map { Int($0.startRow)..<Int($0.startRow + $0.rowCount) } == content.hiddenRows.storeRanges, "\(label) hidden rows")
+            #expect(snapshot.sourceLineShifts(windowID: id).map { "\($0.startLine) \($0.deletedLines) \($0.insertedLines) \($0.previousLastTextLine)" }
+                == content.sourceLineShifts.map { "\($0.startLine) \($0.deletedLines) \($0.insertedLines) \($0.previousLastTextLine)" }, "\(label) source line shifts")
+
+            let geometry = snapshot.geometry(windowID: id)
+            #expect((geometry == nil) == (content.paneGeometry == nil), "\(label) geometry presence")
+            if let geometry, let pane = content.paneGeometry {
+                let rects = [geometry.totalRect, geometry.contentRect, geometry.textRect, geometry.gutterRect, geometry.clipRect].map { [$0.row, $0.col, $0.width, $0.height] }
+                let swiftRects = [pane.totalRect, pane.contentRect, pane.textRect, pane.gutterRect, pane.clipRect].map { [$0.row, $0.col, $0.width, $0.height] }
+                #expect(rects == swiftRects, "\(label) geometry rects")
+                #expect(geometry.viewportTop == pane.viewport.top && geometry.viewportLeft == pane.viewport.left
+                    && geometry.viewportRows == pane.viewport.rows && geometry.viewportCols == pane.viewport.cols
+                    && geometry.viewportTotalLines == pane.viewport.totalLines
+                    && geometry.viewportVisualRowOffset == pane.viewport.visualRowOffset
+                    && geometry.viewportTotalVisualRows == pane.viewport.totalVisualRows, "\(label) viewport")
+                #expect(geometry.lineNumberWidth == pane.gutterMetrics.lineNumberWidth && geometry.signColWidth == pane.gutterMetrics.signColWidth, "\(label) gutter metrics")
+                #expect(geometry.hitRegions.count == pane.hitRegions.count, "\(label) hit regions")
+            }
+
+            let scroll = snapshot.scrollPresentation(windowID: id)
+            #expect((scroll == nil) == (content.scrollPresentation == nil), "\(label) scroll presentation presence")
+            if let scroll, let presentation = content.scrollPresentation {
+                #expect([scroll.flags & 0x01 != 0, scroll.flags & 0x02 != 0, scroll.flags & 0x04 != 0]
+                    == [presentation.resetRequired, presentation.isWrapped, presentation.canPanHorizontally], "\(label) scroll flags")
+                #expect([scroll.anchorTop, UInt32(scroll.anchorLeft), UInt32(scroll.anchorVisualRowOffset), scroll.visibleStartLine, scroll.visibleEndLine,
+                         scroll.overscanStartLine, scroll.overscanEndLine, scroll.contentEpoch, scroll.layoutGeneration, scroll.scrollSeq,
+                         scroll.horizontalPanAck, UInt32(scroll.horizontalPanLimit), scroll.scrollAck, scroll.authoritativeScrollSeq, scroll.foldGeneration]
+                    == [presentation.anchorTop, UInt32(presentation.anchorLeft), UInt32(presentation.anchorVisualRowOffset), presentation.visibleStartLine,
+                        presentation.visibleEndLine, presentation.overscanStartLine, presentation.overscanEndLine, presentation.contentEpoch,
+                        presentation.layoutGeneration, presentation.scrollSeq, presentation.horizontalPanAck, UInt32(presentation.horizontalPanLimit),
+                        presentation.scrollAck, presentation.authoritativeScrollSeq, presentation.foldGeneration], "\(label) scroll presentation")
+                #expect(scroll.bufferSequence == presentation.bufferSequence, "\(label) buffer sequence")
+            }
+
+            let swiftChrome = swift.windowChrome[id] ?? SwiftWindowChromeState()
+            let gutter = snapshot.gutter(windowID: id)
+            #expect((gutter == nil) == (swiftChrome.gutter == nil), "\(label) gutter presence")
+            if let gutter, let swiftGutter = swiftChrome.gutter {
+                #expect(gutter.isActive == swiftGutter.isActive, "\(label) gutter active")
+                #expect(gutter.lineNumberWidth == UInt16(swiftGutter.lineNumberWidth) && gutter.signColWidth == UInt16(swiftGutter.signColWidth), "\(label) gutter widths")
+                #expect(gutter.lineNumberStyle == swiftGutter.lineNumberStyle.rawValue, "\(label) gutter style")
+                #expect(gutter.hasAuthorship == (snapshot.authorship(windowID: id) != nil), "\(label) gutter authorship")
+                if let overrides = swiftGutter.entries.residentOverrides {
+                    for entry in overrides {
+                        #expect(snapshot.gutterEntry(windowID: id, line: entry.bufLine)?.signText == entry.signText, "\(label) gutter override \(entry.bufLine)")
+                    }
+                }
+            }
+            if let gutter, let swiftGutter = swiftChrome.gutter {
+                // The cursor diagnostic is display text: one that is not UTF-8 reads with U+FFFD from the core (documented), so only valid text is compared byte for byte.
+                if !(gutter.cursorDiagnostic ?? "").contains("\u{FFFD}") {
+                    #expect(gutter.cursorDiagnostic == swiftGutter.cursorDiagnostic, "\(label) gutter cursor diagnostic")
+                }
+                #expect(gutter.overviewRevision == swiftGutter.diagnosticOverview?.revision, "\(label) gutter overview revision")
+                #expect(gutter.overviewMarks.map { "\($0.line) \($0.severity)" }
+                    == (swiftGutter.diagnosticOverview?.marks ?? []).map { "\($0.line) \($0.severity.rawValue)" }, "\(label) gutter overview marks")
+                // Swift keys review marks by row id; the core keeps them in the order sent (documented), so they are compared as the same map.
+                let reviewMarks = Dictionary(gutter.reviewMarks.map { ($0.rowID, $0.kind) }, uniquingKeysWith: { _, last in last })
+                #expect(reviewMarks == swiftGutter.reviewMarks.mapValues(\.rawValue), "\(label) gutter review marks")
+            }
+            #expect((snapshot.indentGuides(windowID: id) != nil) == swiftChrome.hasIndentGuides, "\(label) indent guides")
+            let pane = snapshot.paneChrome(windowID: id)
+            #expect(pane?.presentationID == swiftChrome.presentationID, "\(label) presentation id")
+
+            // Accessibility: the core holds no section as nil, Swift as empty defaults. A label that is not UTF-8 reads with U+FFFD from the core (documented), so only valid labels are compared.
+            let accessibility = pane?.accessibility
+            if !(accessibility?.label ?? "").contains("\u{FFFD}") {
+                #expect((accessibility?.label ?? "") == swiftChrome.accessibilityLabel, "\(label) accessibility label")
+            }
+            #expect((accessibility?.ranges ?? []).map { [UInt32($0.row), $0.startUTF16, $0.endUTF16] }
+                == swiftChrome.accessibilityRanges.map { [UInt32($0.row), $0.startUTF16, $0.endUTF16] }, "\(label) accessibility ranges")
+            #expect((pane?.accessibilityGeneration ?? 0) == swiftChrome.accessibilityGeneration, "\(label) accessibility generation")
+            #expect(pane?.accessibleCursor.map { "\($0.row) \($0.utf16)" } == swiftChrome.accessibilityCursor.map { "\($0.row) \($0.utf16)" }, "\(label) accessible cursor")
+
+            // Task cursors: primary first, then the extra list, in both.
+            #expect((pane?.taskCursors ?? []).map { "\($0.rowID) \($0.column) \($0.labelColumn) \($0.title) \($0.label)" }
+                == content.mingaCursors.map { "\($0.rowID) \($0.column) \($0.labelColumn) \($0.title) \($0.label)" }, "\(label) task cursors")
+            #expect((pane?.taskCursors ?? []).map(\.target) == content.mingaCursors.map { Data($0.target.utf8) }, "\(label) task cursor targets")
+        }
+
+        // Editor-wide facts. Divergence (documented): Swift's frame state keeps the gutter separator colour across a keyframe and the core drops it with the keyframe; the reference follows Swift's committed metadata, which resets the separator column on a keyframe, so both are compared as "since the last keyframe".
+        let editor = snapshot.editorChrome
+        let held = SwiftEditorWideState(
+            cursorShape: editor.cursorShape,
+            gutterSeparator: editor.gutterSeparator.map { ($0.col, $0.rgb) },
+            splitSeparators: editor.splitSeparators.map { ($0.rgb, $0.verticals.map { [$0.col, $0.startRow, $0.endRow] }, $0.horizontals.map { [$0.row, $0.col, $0.width] }) },
+            presentationTarget: editor.presentationTarget.map {
+                PresentationTarget(token: $0.token, windowID: $0.windowID, applicationRevision: $0.revision, focusRequired: $0.focusRequired)
+            }
+        )
+        if swift.hasCommitted {
+            #expect(held == swift.editorWide, "\(context): editor-wide facts")
+        }
     }
 
     // MARK: - Suite 1: Full Conformance Corpus Differential Replay
@@ -5870,5 +6091,231 @@ extension SwiftRustDifferentialTests {
         _ = rust.drainOutbound()
         #expect(rust.chromeSnapshot().subagentPeek == nil && rust.conversationSnapshot().transcript(.peek) == nil)
         #expect(first.transcript(.peek)?.messageCount == 2, "an earlier snapshot keeps its peek")
+    }
+
+    // MARK: - Suite 3m: editor panes
+
+    private static func editorPaneKeyframe(frameSeq: UInt32, rows: [String]) -> Data {
+        var frame = beginFrameCmd(frameSeq: frameSeq, baseFrameSeq: 0, generation: 1)
+        frame.append(fullThemeCmd())
+        frame.append(windowContentCmd(
+            windowID: 1, resident: false,
+            rows: rows.enumerated().map { (rowID: UInt64($0.offset + 1), bufLine: UInt32($0.offset), text: $0.element) }
+        ))
+        frame.append(guiGutterCmd(windowID: 1, cursorLine: 1, lineNumberStyle: 1, resident: nil))
+        frame.append(guiIndentGuidesCmd(windowID: 1))
+        var presentation = Data([OP_GUI_TEXT_PRESENTATION])
+        appendU16(&presentation, 1)
+        appendU64(&presentation, 42)
+        frame.append(presentation)
+        // Split separators: bg, one vertical and one horizontal line.
+        var separators = Data([OP_GUI_SPLIT_SEPARATORS, 0x22, 0x22, 0x22, 1])
+        for value: UInt16 in [40, 0, 20] { appendU16(&separators, value) }
+        separators.append(1)
+        for value: UInt16 in [10, 0, 40] { appendU16(&separators, value) }
+        frame.append(separators)
+        frame.append(Data([OP_SET_CURSOR_SHAPE, 1]))
+        var gutterSeparator = Data([OP_GUI_GUTTER_SEP])
+        appendU16(&gutterSeparator, 6)
+        gutterSeparator.append(contentsOf: [0x12, 0x34, 0x56])
+        frame.append(gutterSeparator)
+        var target = Data([OP_PRESENTATION_TARGET])
+        appendU64(&target, 5)
+        appendU16(&target, 1)
+        appendU32(&target, 2)
+        target.append(1)
+        frame.append(target)
+        frame.append(commitFrameCmd(frameSeq: frameSeq, inputSeq: 0))
+        return frame
+    }
+
+    @Test("Suite 3m: the editor snapshot holds each pane's rows, gutter, guides, text presentation and the editor-wide settings the core committed, and never changes under later frames")
+    func editorSnapshotHoldsTheCommittedPanes() throws {
+        var rust = MingaCoreSession()
+        #expect(rust.editorSnapshot().windowIDs.isEmpty)
+        #expect(rust.editorSnapshot().editorChrome.cursorShape == nil)
+
+        #expect(rust.feedData(Self.packet4(Self.editorPaneKeyframe(frameSeq: 1, rows: ["one", "two", "three"]))).framesCommitted == 1)
+        let first = rust.editorSnapshot()
+        #expect(first.windowIDs == [1])
+        #expect(first.activeWindowID == 1)
+        let window = try #require(first.window(id: 1))
+        #expect(window.rowCount == 3 && window.storeMode == 0 && window.cursorVisible)
+        #expect(window == first.window(id: 1))
+        #expect(first.window(id: 2) == nil)
+
+        // Rows are the session's, in place.
+        for index in 0..<window.rowCount {
+            let fromSnapshot = first.withRow(windowID: 1, index: index) { view, bytes in "\(view.rowID) \(String(decoding: bytes, as: UTF8.self))" }
+            let fromSession = rust.withWindowRow(windowID: 1, rowIndex: index) { view, bytes in "\(view.rowID) \(String(decoding: bytes, as: UTF8.self))" }
+            #expect(fromSnapshot != nil && fromSnapshot == fromSession)
+        }
+        #expect(first.withRow(windowID: 1, index: 3) { _, _ in true } == nil)
+        #expect(first.row(windowID: 1, rowID: 2)?.bufLine == 1)
+
+        let geometry = try #require(first.geometry(windowID: 1))
+        #expect(geometry.viewportRows == 24 && geometry.lineNumberWidth == 4 && geometry.hitRegions.isEmpty)
+
+        let gutter = try #require(first.gutter(windowID: 1))
+        #expect(gutter.isActive && gutter.cursorLine == 1 && gutter.lineNumberStyle == 1 && gutter.resident == nil)
+        #expect(gutter.overviewMarks.isEmpty && gutter.reviewMarks.isEmpty && gutter.cursorDiagnostic == nil)
+        let guides = try #require(first.indentGuides(windowID: 1))
+        #expect(guides.tabWidth == 2 && guides.activeGuideCol == 2 && guides.guideCols == [2] && guides.indentLevels == nil)
+        #expect(first.paneChrome(windowID: 1)?.presentationID == 42)
+
+        let editor = first.editorChrome
+        #expect(editor.cursorShape == 1)
+        #expect(editor.gutterSeparator?.col == 6 && editor.gutterSeparator?.rgb == 0x123456)
+        let separators = try #require(editor.splitSeparators)
+        #expect(separators.rgb == 0x222222)
+        #expect(separators.verticals.map { [$0.col, $0.startRow, $0.endRow] } == [[40, 0, 20]])
+        #expect(separators.horizontals.map { [$0.row, $0.col, $0.width] } == [[10, 0, 40]])
+        let target = try #require(editor.presentationTarget)
+        #expect(target.token == 5 && target.windowID == 1 && target.revision == 2 && target.focusRequired)
+
+        // A later keyframe replaces the session's panes; the snapshot taken before it still reads its own frame.
+        #expect(rust.feedData(Self.packet4(Self.editorPaneKeyframe(frameSeq: 2, rows: ["uno"]))).framesCommitted == 1)
+        var delta = Self.beginFrameCmd(frameSeq: 3, baseFrameSeq: 2, generation: 1)
+        delta.append(Self.commitFrameCmd(frameSeq: 3, inputSeq: 0))
+        #expect(rust.feedData(Self.packet4(delta)).framesCommitted == 1)
+        #expect(first.window(id: 1)?.rowCount == 3)
+        #expect(first.withRow(windowID: 1, index: 0) { _, bytes in String(decoding: bytes, as: UTF8.self) } == "one")
+        #expect(first.editorChrome.presentationTarget != nil)
+
+        let later = rust.editorSnapshot()
+        #expect(later.window(id: 1)?.rowCount == 1)
+        #expect(later.withRow(windowID: 1, index: 0) { _, bytes in String(decoding: bytes, as: UTF8.self) } == "uno")
+        // A presentation target names only its own frame; the cursor shape and the separators stay.
+        #expect(later.editorChrome.presentationTarget == nil)
+        #expect(later.editorChrome.cursorShape == 1 && later.editorChrome.gutterSeparator != nil)
+    }
+
+    /// `command` (opcode, u32 length, section count, sections) with `sections` appended.
+    private static func appendingWindowSections(_ command: Data, _ sections: [(UInt8, Data)]) -> Data {
+        var payload = Data(command.dropFirst(5))
+        payload[payload.startIndex] += UInt8(sections.count)
+        for (id, body) in sections {
+            payload.append(id)
+            appendU32(&payload, UInt32(body.count))
+            payload.append(body)
+        }
+        return len32Command(command[command.startIndex], payload)
+    }
+
+    /// `command` (opcode, section count, sections with u16 lengths) with `sections` appended.
+    private static func appendingGutterSections(_ command: Data, _ sections: [(UInt8, Data)]) -> Data {
+        var out = command
+        out[out.startIndex + 1] += UInt8(sections.count)
+        for (id, body) in sections {
+            out.append(id)
+            appendU16(&out, UInt16(body.count))
+            out.append(body)
+        }
+        return out
+    }
+
+    private static func taskCursorBytes(rowID: UInt64, title: String) -> Data {
+        var out = Data()
+        appendU64(&out, rowID)
+        appendU32(&out, 1)
+        appendU32(&out, 3)
+        appendString16(&out, title)
+        appendString16(&out, "task")
+        appendString16(&out, "Minga")
+        return out
+    }
+
+    /// A keyframe whose window carries an accessibility section and task cursors, whose gutter carries a cursor diagnostic, a diagnostic overview with marks and review marks, and the editor-wide cursor shape, gutter separator and presentation target.
+    private static func decoratedEditorKeyframe(frameSeq: UInt32) -> Data {
+        var accessibility = Data()
+        appendU64(&accessibility, 9) // generation
+        appendU16(&accessibility, 1) // cursor row
+        appendU32(&accessibility, 2) // cursor UTF-16
+        appendU16(&accessibility, 1) // one range
+        appendU16(&accessibility, 1)
+        appendU32(&accessibility, 0)
+        appendU32(&accessibility, 3)
+        appendString16(&accessibility, "main.rs, editor")
+        var extra = Data()
+        appendU16(&extra, 1)
+        extra.append(taskCursorBytes(rowID: 3, title: "second"))
+        let window = appendingWindowSections(
+            windowContentCmd(windowID: 1, resident: false, rows: [(1, 0, "one"), (2, 1, "two"), (3, 2, "three")]),
+            [(0x0C, accessibility), (0x11, taskCursorBytes(rowID: 2, title: "first")), (0x12, extra)]
+        )
+
+        var diagnostic = Data()
+        appendString16(&diagnostic, "unused variable")
+        var overview = Data()
+        appendU64(&overview, 7)
+        overview.append(0) // replace
+        var overviewMarks = Data()
+        appendU16(&overviewMarks, 2)
+        appendU32(&overviewMarks, 0)
+        overviewMarks.append(0)
+        appendU32(&overviewMarks, 2)
+        overviewMarks.append(1)
+        var reviewMarks = Data()
+        appendU16(&reviewMarks, 2)
+        appendU64(&reviewMarks, 3)
+        reviewMarks.append(2)
+        appendU64(&reviewMarks, 1)
+        reviewMarks.append(2)
+        let gutter = appendingGutterSections(
+            guiGutterCmd(windowID: 1, cursorLine: 1, resident: nil),
+            [(0x09, diagnostic), (0x0A, overview), (0x0B, overviewMarks), (0x0C, reviewMarks)]
+        )
+
+        var frame = beginFrameCmd(frameSeq: frameSeq, baseFrameSeq: 0, generation: 1)
+        frame.append(fullThemeCmd())
+        frame.append(window)
+        frame.append(gutter)
+        frame.append(Data([OP_SET_CURSOR_SHAPE, 1]))
+        var gutterSeparator = Data([OP_GUI_GUTTER_SEP])
+        appendU16(&gutterSeparator, 6)
+        gutterSeparator.append(contentsOf: [0x12, 0x34, 0x56])
+        frame.append(gutterSeparator)
+        var target = Data([OP_PRESENTATION_TARGET])
+        appendU64(&target, 5)
+        appendU16(&target, 1)
+        appendU32(&target, 2)
+        target.append(1)
+        frame.append(target)
+        frame.append(commitFrameCmd(frameSeq: frameSeq, inputSeq: 0))
+        return frame
+    }
+
+    @Test("Suite 3m: accessibility, task cursors, gutter marks and cursor diagnostic, cursor shape, gutter separator and presentation target read from the editor snapshot as Swift decodes them, frame by frame")
+    func editorSnapshotFactsMatchSwiftDecoding() throws {
+        var swift = SwiftReferenceState()
+        var rust = MingaCoreSession()
+        var plainKeyframe = Self.beginFrameCmd(frameSeq: 3, baseFrameSeq: 0, generation: 1)
+        plainKeyframe.append(Self.fullThemeCmd())
+        plainKeyframe.append(Self.windowContentCmd(windowID: 1, resident: false, rows: [(1, 0, "one")]))
+        plainKeyframe.append(Self.commitFrameCmd(frameSeq: 3, inputSeq: 0))
+        var emptyDelta = Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1)
+        emptyDelta.append(Self.commitFrameCmd(frameSeq: 2, inputSeq: 0))
+        // The decorated keyframe, a delta that sends nothing (the target goes, the rest stays), and a keyframe without any of it (the separator goes, the cursor shape stays).
+        for (step, frame) in [Self.decoratedEditorKeyframe(frameSeq: 1), emptyDelta, plainKeyframe].enumerated() {
+            let swiftCommitted = swift.applyFramedPacket(frame)
+            let rustStatus = rust.feedData(Self.packet4(frame))
+            #expect(swiftCommitted, "step \(step): Swift commits")
+            #expect(rustStatus.framesCommitted == 1, "step \(step): core commits")
+            try Self.assertDifferentialParity(swift: swift, rust: rust, context: "decorated#\(step)")
+            let snapshot = rust.editorSnapshot()
+            if step == 0 {
+                // The comparison above is not vacuous: every fact is present.
+                let pane = try #require(snapshot.paneChrome(windowID: 1))
+                #expect(pane.accessibility?.label == "main.rs, editor" && pane.accessibility?.ranges.count == 1)
+                #expect(pane.accessibleCursor?.utf16 == 2 && pane.taskCursors.map(\.title) == ["first", "second"])
+                let gutter = try #require(snapshot.gutter(windowID: 1))
+                #expect(gutter.cursorDiagnostic == "unused variable" && gutter.overviewRevision == 7)
+                #expect(gutter.overviewMarks.count == 2 && gutter.reviewMarks.map(\.rowID) == [3, 1])
+                let editor = snapshot.editorChrome
+                #expect(editor.cursorShape == 1 && editor.gutterSeparator?.col == 6 && editor.presentationTarget?.token == 5)
+            }
+        }
+        #expect(rust.editorSnapshot().editorChrome.cursorShape == 1)
+        #expect(rust.editorSnapshot().paneChrome(windowID: 1)?.accessibility == nil)
     }
 }

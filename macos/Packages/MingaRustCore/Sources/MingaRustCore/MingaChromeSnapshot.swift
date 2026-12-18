@@ -51,7 +51,7 @@ public final class MingaChromeSnapshot: @unchecked Sendable {
     /// `windowID`'s committed authorship, or `nil` when its gutter carries none.
     public func authorship(windowID: UInt16) -> MingaAuthorship? {
         guard let pointer = minga_chrome_snapshot_authorship(handle, windowID) else { return nil }
-        return MingaAuthorship(snapshot: self, pointer: pointer)
+        return MingaAuthorship(owner: self, pointer: pointer)
     }
 }
 
@@ -83,12 +83,12 @@ public struct MingaSearchState: Sendable, Equatable {
 
 /// One window's committed authored regions, borrowed from the snapshot it keeps alive.
 public struct MingaAuthorship: @unchecked Sendable {
-    // Keeps the snapshot, and so the borrowed Rust value, alive.
-    private let snapshot: MingaChromeSnapshot
+    // Keeps the snapshot it borrows from (a chrome or editor snapshot), and so the borrowed Rust value, alive.
+    private let owner: AnyObject
     private let pointer: OpaquePointer
 
-    fileprivate init(snapshot: MingaChromeSnapshot, pointer: OpaquePointer) {
-        self.snapshot = snapshot
+    init(owner: AnyObject, pointer: OpaquePointer) {
+        self.owner = owner
         self.pointer = pointer
     }
 
