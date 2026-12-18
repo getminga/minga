@@ -5525,7 +5525,6 @@ struct CommandDispatcherStagingTests {
             dispatcher.onTransactionResult = { results.append($0) }
 
             dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-            dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
             dispatcher.dispatch(drawer(offer: 7, replace: true, [1, 2]))
             dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
@@ -5546,7 +5545,6 @@ struct CommandDispatcherStagingTests {
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
         dispatcher.dispatch(drawer(offer: 7, replace: true, [1, 2]))
         dispatcher.dispatch(drawer(offer: 7, replace: false, [3]))
         dispatcher.dispatch(drawer(offer: 7, replace: false, first: 2, [4, 5]))
