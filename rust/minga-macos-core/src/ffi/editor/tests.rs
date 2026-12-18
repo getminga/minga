@@ -159,11 +159,6 @@ unsafe fn assert_parity(session: &mut Session, snapshot: *const MingaEditorSnaps
                     .then_some((header.anchor_row, header.anchor_line)),
                 window.anchor().map(|a| (a.row, a.line))
             );
-            let hint = window.anchor_hint();
-            assert_eq!(
-                (header.hint_index, header.hint_lines_before),
-                (hint.index, hint.lines_before)
-            );
             assert_eq!(
                 header.source_line_shifts_known,
                 window.source_line_shifts_known()

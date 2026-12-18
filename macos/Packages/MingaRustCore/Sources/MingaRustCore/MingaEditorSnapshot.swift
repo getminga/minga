@@ -258,7 +258,7 @@ extension MingaText {
 
 // MARK: - Values
 
-/// A committed window's scalars and the counts of its lists. `storeMode` is 0 windowed, 1 resident, 2 wrapped resident; `cursorShape` the wire byte. `anchor` is where a resident window's committed top resolved, and `hint` a counting row whose `linesBefore` is exact, where a walk to another source line starts.
+/// A committed window's scalars and the counts of its lists. `storeMode` is 0 windowed, 1 resident, 2 wrapped resident; `cursorShape` the wire byte. `anchor` is where a resident window's committed top resolved.
 public struct MingaEditorWindow: Sendable, Equatable {
     public struct Selection: Sendable, Equatable {
         public let type: UInt8
@@ -291,8 +291,6 @@ public struct MingaEditorWindow: Sendable, Equatable {
     public let selection: Selection?
     public let cursorline: Cursorline?
     public let anchor: Anchor?
-    public let hintIndex: UInt64
-    public let hintLinesBefore: UInt64
     public let sourceLineShiftsKnown: Bool
     public let hasSemantics: Bool
     public let hiddenRangeCount: Int
@@ -318,8 +316,6 @@ public struct MingaEditorWindow: Sendable, Equatable {
             : nil
         cursorline = raw.has_cursorline ? Cursorline(row: raw.cursorline_row, rgb: raw.cursorline_rgb) : nil
         anchor = raw.has_anchor ? Anchor(row: raw.anchor_row, line: raw.anchor_line) : nil
-        hintIndex = raw.hint_index
-        hintLinesBefore = raw.hint_lines_before
         sourceLineShiftsKnown = raw.source_line_shifts_known
         hasSemantics = raw.has_semantics
         hiddenRangeCount = raw.hidden_range_count

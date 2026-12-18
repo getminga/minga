@@ -2234,7 +2234,7 @@ typedef struct MingaHorizontalSeparator {
     uint16_t width;
 } MingaHorizontalSeparator;
 
-/** A committed window's scalars and the counts of its lists. `store_mode` is 0 windowed, 1 resident, 2 wrapped resident; `cursor_shape` the wire byte. A `has_*` flag false means the window holds no such section. The anchor is where a resident window's committed top resolved, and `hint_*` a counting row whose `lines_before` is exact, where a walk to another source line starts. */
+/** A committed window's scalars and the counts of its lists. `store_mode` is 0 windowed, 1 resident, 2 wrapped resident; `cursor_shape` the wire byte. A `has_*` flag false means the window holds no such section. The anchor is where a resident window's committed top resolved. */
 typedef struct MingaEditorWindow {
     uint16_t window_id;
     uint32_t content_epoch;
@@ -2263,8 +2263,6 @@ typedef struct MingaEditorWindow {
     bool has_anchor;
     uint64_t anchor_row;
     uint64_t anchor_line;
-    uint64_t hint_index;
-    uint64_t hint_lines_before;
     size_t source_line_shift_count;
     bool source_line_shifts_known;
     bool has_semantics;

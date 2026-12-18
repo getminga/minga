@@ -330,7 +330,7 @@ pub unsafe extern "C" fn minga_editor_snapshot_horizontal_separator(
 
 // --- One window ---
 
-/// A committed window's scalars and the counts of its lists. `store_mode` is 0 windowed, 1 resident, 2 wrapped resident; `cursor_shape` the wire byte. A `has_*` flag false means the window holds no such section. The anchor is where a resident window's committed top resolved, and `hint_*` a counting row whose `lines_before` is exact, where a walk to another source line starts.
+/// A committed window's scalars and the counts of its lists. `store_mode` is 0 windowed, 1 resident, 2 wrapped resident; `cursor_shape` the wire byte. A `has_*` flag false means the window holds no such section. The anchor is where a resident window's committed top resolved.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MingaEditorWindow {
@@ -361,8 +361,6 @@ pub struct MingaEditorWindow {
     pub has_anchor: bool,
     pub anchor_row: u64,
     pub anchor_line: u64,
-    pub hint_index: u64,
-    pub hint_lines_before: u64,
     pub source_line_shift_count: usize,
     pub source_line_shifts_known: bool,
     pub has_semantics: bool,
@@ -491,7 +489,6 @@ pub unsafe extern "C" fn minga_editor_snapshot_window(
         read_into(snapshot, out, |s| {
             let window = s.window(window_id)?;
             let cursor = window.cursor();
-            let hint = window.anchor_hint();
             let mut value = MingaEditorWindow {
                 window_id,
                 content_epoch: window.content_epoch(),
@@ -512,8 +509,6 @@ pub unsafe extern "C" fn minga_editor_snapshot_window(
                 diagnostic_count: window.diagnostic_ranges().len(),
                 document_highlight_count: window.document_highlights().len(),
                 annotation_count: window.annotations().len(),
-                hint_index: hint.index,
-                hint_lines_before: hint.lines_before,
                 source_line_shift_count: window.source_line_shifts().len(),
                 source_line_shifts_known: window.source_line_shifts_known(),
                 has_semantics: window.semantics().is_some(),
