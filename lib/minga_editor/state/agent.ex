@@ -75,7 +75,11 @@ defmodule MingaEditor.State.Agent do
     )
   end
 
-  @doc "Sets the agent status (delegates to RuntimeState)."
+  @doc """
+  Sets the agent status (delegates to RuntimeState).
+
+  A working status also drops a Continue offer. The Session withdraws its offer before a resumed turn reports working, so an offer still held when a working status arrives belongs to a turn the Session has already let go, as after a session reset.
+  """
   @spec set_status(t(), status()) :: t()
   def set_status(%__MODULE__{} = agent, status) do
     runtime =
@@ -83,7 +87,9 @@ defmodule MingaEditor.State.Agent do
       |> RuntimeState.set_status(status)
       |> maybe_clear_active_tool_name(status)
 
-    %{agent | runtime: runtime}
+    agent = %{agent | runtime: runtime}
+
+    if RuntimeState.busy?(runtime), do: %{agent | continue_target: nil}, else: agent
   end
 
   @doc "Returns the active tool name from RuntimeState."

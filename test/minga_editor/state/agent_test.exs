@@ -48,6 +48,21 @@ defmodule MingaEditor.State.AgentTest do
       assert agent.runtime.active_tool_name == "read_file"
     end
 
+    test "a working status drops a Continue offer the Session has let go, and a stopped one keeps it" do
+      offered =
+        new_agent()
+        |> AgentState.project_continue_target(self(), {"session", "stopped-request"})
+
+      assert offered |> AgentState.set_status(:stopped) |> Map.fetch!(:continue_target) ==
+               {self(), {"session", "stopped-request"}}
+
+      for status <- [:thinking, :tool_executing] do
+        working = AgentState.set_status(offered, status)
+        assert working.continue_target == nil
+        assert AgentState.composer_working?(working)
+      end
+    end
+
     test "set_error sets status to :error and stores the message" do
       agent = new_agent() |> AgentState.set_error("something broke")
       assert agent.runtime.status == :error

@@ -807,16 +807,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     snapshot =
       case session do
         pid when is_pid(pid) ->
-          pid
-          |> Session.editor_snapshot()
-          |> Map.take([
-            :status,
-            :display_status,
-            :error,
-            :stop_target,
-            :continue_target,
-            :queue_target
-          ])
+          session_snapshot(pid)
 
         nil ->
           nil
@@ -838,6 +829,15 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
       latest messages: #{inspect(notices)}
       session snapshot: #{inspect(snapshot)}
     """
+  end
+
+  # The report must still print when the Session has already exited.
+  defp session_snapshot(session) do
+    session
+    |> Session.editor_snapshot()
+    |> Map.take([:status, :display_status, :error, :stop_target, :continue_target, :queue_target])
+  catch
+    :exit, reason -> {:session_exited, reason}
   end
 
   # The mock provider reports no model selection, so the panel would block sends as
