@@ -1,6 +1,6 @@
 //! The rules for the agent conversation: what `gui_agent_transcript` (0x86), `gui_subagent_peek_transcript` (0xB0), `gui_subagent_peek` (0xAF) and `gui_agent_chat` (0x78) do to `crate::state::Conversation`.
 //!
-//! Each function here is one rule, and `crate::reference` calls them while it stages a frame. The authority is `docs/GUI_PROTOCOL.md` first and the macOS frontend second; where the two differ the rule follows macOS and `README.md` says so. Every rule taken from macOS names the Swift file and line it came from, as of the commit this was written against.
+//! Each function here is one rule, and `crate::reference` calls them while it stages a frame. The authority is `docs/GUI_PROTOCOL.md` first and the macOS frontend second; where the two differ the rule follows macOS and `README.md` says so. Every rule taken from macOS names the Swift file and line it came from, as of `5a2ad7c4f`, the commit this was written against; read them with `git show 5a2ad7c4f:<path>`. `ProtocolDecoder+Agent.swift` is `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder+Agent.swift`, which #5953 deleted when the shared Rust core took over decoding the agent conversation, so it exists only at that commit and before.
 
 use minga_wire::Command;
 use minga_wire::generated::enums::AgentApprovalDecision;
@@ -94,13 +94,13 @@ pub fn apply_peek_transcript(held: &Option<Peek>, update: &Transcript) -> Option
 
 /// The chat one `gui_agent_chat` (0x78) describes. The command is the whole chat: nothing of the chat held before it survives.
 ///
-/// The sections are read in wire order onto `Chat::default()` (`ProtocolDecoder+Agent.swift:12-38` for the values an absent section takes, and `:40-300` for the loop):
+/// The sections are read in wire order onto `Chat::default()` (`ProtocolDecoder+Agent.swift:12-38` at `5a2ad7c4f` for the values an absent section takes, and `:40-300` for the loop):
 ///
 /// - **An absent section** leaves its default. A command with no header is therefore hidden.
 /// - **A repeated section** takes its last value, for sections 0x01, 0x02, 0x03, 0x08, 0x09, 0x0A, 0x0F, 0x10, 0x12, 0x13, 0x14, 0x15, 0x16 and 0x17. Sections 0x0B, 0x0C, 0x0D, 0x0E and 0x11 may not repeat (`chat_is_refused`), so here they are read once.
-/// - **The completion (0x07)** takes the last visible one. A hidden completion sets nothing, so it does not take back a visible one earlier in the same command (`ProtocolDecoder+Agent.swift:78-103`).
+/// - **The completion (0x07)** takes the last visible one. A hidden completion sets nothing, so it does not take back a visible one earlier in the same command (`ProtocolDecoder+Agent.swift:78-103` at `5a2ad7c4f`).
 /// - **The pending approval banner (0x04)** is read and dropped (`CommandDispatcher.swift:1348`, where both of its values are bound to `_`).
-/// - **The header's `visible`** is any byte that is not 0 (`ProtocolDecoder+Agent.swift:50`).
+/// - **The header's `visible`** is any byte that is not 0 (`ProtocolDecoder+Agent.swift:50` at `5a2ad7c4f`).
 ///
 /// A chat that is not visible is `Chat::default()`, whatever else the command carried (`CommandDispatcher.swift:1356-1358`, `AgentChatState.swift:1121-1137`). macOS leaves the status, model, thinking level, prompt and completion of a hidden chat as they were; nothing reads them while the chat is hidden and the next visible chat sets all of them, so the neutral form holds the defaults.
 pub fn chat_of(command: &GuiAgentChat) -> Chat {
@@ -188,7 +188,7 @@ pub fn is_refused(command: &Command) -> bool {
 
 /// Whether the macOS decoder refuses a `gui_agent_chat`. A command with no sections is a hidden chat and is never refused. Otherwise every section is checked, visible chat or not:
 ///
-/// - a second question card (0x0B), stop target (0x0C), prompt presentation (0x0D), queue target (0x0E) or continue target (0x11) in one command (`ProtocolDecoder+Agent.swift:130`, `:198`, `:204`, `:212`, `:241`). A repeated one of these could name two targets for one control, so none is granted;
+/// - a second question card (0x0B), stop target (0x0C), prompt presentation (0x0D), queue target (0x0E) or continue target (0x11) in one command (`ProtocolDecoder+Agent.swift:130` at `5a2ad7c4f`, `:198`, `:204`, `:212`, `:241`). A repeated one of these could name two targets for one control, so none is granted;
 /// - a question card `question_is_refused` refuses;
 /// - a stop target or a continue target with an empty session id or request id (`:198`, `:241`);
 /// - a queue target with an empty session id or request id, or sequence 0 (`:212-216`);
@@ -230,7 +230,7 @@ fn lifecycle_is_refused(lifecycle: &ChatLifecycle) -> bool {
     lifecycle.remedy != LifecycleRemedy::None && lifecycle.action_label.is_empty()
 }
 
-/// Whether the macOS decoder refuses a question card (`ProtocolDecoder+Agent.swift:130-187`, and `docs/GUI_PROTOCOL.md`, "Question card section 0x0B"). Lengths are in UTF-8 bytes.
+/// Whether the macOS decoder refuses a question card (`ProtocolDecoder+Agent.swift:130-187` at `5a2ad7c4f`, and `docs/GUI_PROTOCOL.md`, "Question card section 0x0B"). Lengths are in UTF-8 bytes.
 ///
 /// - The offer is 0.
 /// - There are no steps or more than four, `step` is past the step count, or a card of one step names a step other than 0.
@@ -267,14 +267,14 @@ pub fn transcript_is_refused(update: &Transcript) -> bool {
     update.messages.iter().any(message_is_refused)
 }
 
-/// Whether the macOS decoder refuses one transcript message (`ProtocolDecoder+Agent.swift:693-756` for the offers and `:983-1060` for the approval card).
+/// Whether the macOS decoder refuses one transcript message (`ProtocolDecoder+Agent.swift:693-756` at `5a2ad7c4f` for the offers and `:983-1060` for the approval card).
 ///
 /// - Bodies 0x0B to 0x0F carry an offer the frontend echoes with the message id, so their message id must not be 0 (`:704`, `:711`, `:724`).
 /// - The folder recovery offer of body 0x0D must not be all zero (`:714`).
 /// - The source link of bodies 0x0E and 0x0F must have an offer that is not all zero, a label that is not empty, and, when it carries a retained-output offer, one that is not all zero (`:727`, `:730`, `:741`).
 /// - An approval card (0x09) must have a tool call id, a session id and a request id that are not empty (`:991`), and every action must have a key that is not empty (`:1037`) and a decision other than 0 (`:1050-1058`).
 ///
-/// Two bytes are never a reason to refuse, because macOS refuses neither. A tool call's `state` may be any byte: macOS keeps it and draws a state it does not know as working (`ProtocolDecoder+Agent.swift:791`, `AgentToolCallCard.swift:42`). An approval card's `status` may be any byte: macOS skips it (`ProtocolDecoder+Agent.swift:985`, which starts reading after it). Both are held as sent.
+/// Two bytes are never a reason to refuse, because macOS refuses neither. A tool call's `state` may be any byte: macOS keeps it and draws a state it does not know as working (`ProtocolDecoder+Agent.swift:791` at `5a2ad7c4f`, `AgentToolCallCard.swift:42`). An approval card's `status` may be any byte: macOS skips it (`ProtocolDecoder+Agent.swift:985` at `5a2ad7c4f`, which starts reading after it). Both are held as sent.
 ///
 /// The retained-output offer of bodies 0x0B and 0x0C may be all zero: macOS does not check it (`:707`).
 pub fn message_is_refused(message: &TranscriptMessage) -> bool {

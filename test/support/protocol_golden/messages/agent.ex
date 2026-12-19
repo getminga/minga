@@ -139,7 +139,10 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       queue_target: {"session-1", "request-1", 9},
       pending_question: card,
       stop_target: {"session-1", "request-1"},
+      stop_key_hint: "⌘.",
       continue_target: {"session-1", "request-0"},
+      session_started_at_unix_ms: 1_765_432_100_123,
+      reply_review_key: "SPC a r",
       prompt_completion: completion,
       input_focused: true,
       composer_hints: [{"⌥↩", "queue"}, {"esc ↩", "send"}]
@@ -230,6 +233,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
         {0x0B, "pending_question", question_node(m.pending_question)}
       end)
       |> maybe(m.stop_target != nil, fn -> {0x0C, "stop_target", turn_target(m.stop_target)} end)
+      |> maybe(m.stop_key_hint != nil, fn -> s.("stop_key_hint", %{key: m.stop_key_hint}) end)
       |> maybe(m.continue_target != nil, fn ->
         {session, request} = m.continue_target
         s.("continue_target", %{session_id: session, request_id: request})
@@ -267,6 +271,12 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       end)
       |> maybe(m.model_pill not in [nil, ""], fn ->
         s.("model_pill", %{label: m.model_pill})
+      end)
+      |> maybe(m.session_started_at_unix_ms != nil or m.reply_review_key != nil, fn ->
+        s.("reply_chrome", %{
+          session_started_at_unix_ms: m.session_started_at_unix_ms || 0,
+          review_key: m.reply_review_key || ""
+        })
       end)
       |> maybe(m.prompt_presentation != nil, fn ->
         s.("prompt_presentation", %{generation: m.prompt_presentation})

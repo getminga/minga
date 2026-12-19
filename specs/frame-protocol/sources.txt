@@ -34,7 +34,7 @@ macos/Sources/Protocol/FrameCommitAuthority.swift
 macos/Sources/Protocol/ProtocolConnection.swift
 macos/Sources/Protocol/ProtocolReader.swift
 macos/Sources/Protocol/ProtocolEventHandoff.swift
-# The stdout writer queue: macos/Sources/Protocol/ProtocolEncoder.swift today, renamed to ProtocolWriter.swift in #5959. The glob matches either name so this list stays valid across the rename, and excludes ProtocolEventHandoff.swift and ProtocolReader.swift.
+# The stdout writer queue: macos/Sources/Protocol/ProtocolWriter.swift, which was ProtocolEncoder.swift until #5973 renamed it (ticket #5959). The glob was written to match either name across the rename and now matches only ProtocolWriter.swift; it excludes ProtocolEventHandoff.swift and ProtocolReader.swift.
 macos/Sources/Protocol/Protocol[EW][nr]*.swift
 macos/Sources/Recovery/RecoveryManager.swift
 macos/Sources/Views/Overlays/ResyncState.swift
