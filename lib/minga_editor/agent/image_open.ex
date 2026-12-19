@@ -97,11 +97,7 @@ defmodule MingaEditor.Agent.ImageOpen do
     if not DraftImages.empty?(images) do
       paths = images.images |> Map.values() |> Enum.map(&path/1)
 
-      delete = fn ->
-        Minga.Telemetry.span([:minga, :agent, :draft_images_discard], %{paths: paths}, fn ->
-          Enum.each(paths, &File.rm/1)
-        end)
-      end
+      delete = fn -> delete_copies(paths) end
 
       case Process.whereis(Minga.Eval.TaskSupervisor) do
         nil -> delete.()
@@ -110,6 +106,13 @@ defmodule MingaEditor.Agent.ImageOpen do
     end
 
     :ok
+  end
+
+  @spec delete_copies([String.t()]) :: :ok
+  defp delete_copies(paths) do
+    Minga.Telemetry.span([:minga, :agent, :draft_images_discard], %{paths: paths}, fn ->
+      Enum.each(paths, &File.rm/1)
+    end)
   end
 
   @doc "Deletes every opened copy, as the editor does when it starts."
