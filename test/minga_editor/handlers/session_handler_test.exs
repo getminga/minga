@@ -1,6 +1,6 @@
 defmodule MingaEditor.Handlers.SessionHandlerTest do
   @moduledoc """
-  Pure-function tests for `MingaEditor.Handlers.SessionHandler`.
+  Tests for `MingaEditor.Handlers.SessionHandler`.
 
   Uses `RenderPipeline.TestHelpers.base_state/1` to construct state
   without starting a GenServer.
@@ -8,7 +8,13 @@ defmodule MingaEditor.Handlers.SessionHandlerTest do
 
   use ExUnit.Case, async: true
 
+  alias Minga.Session
+  alias Minga.Session.Snapshot
+  alias Minga.Test.EffectProbe
+  alias MingaEditor.Effect.Policy
+  alias MingaEditor.EffectScheduler
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Session.Save
   alias MingaEditor.Handlers.SessionHandler
   alias MingaEditor.State.Frontend
   alias MingaEditor.State.Session, as: SessionState
@@ -115,6 +121,50 @@ defmodule MingaEditor.Handlers.SessionHandlerTest do
 
       refute SessionHandler.restore_enabled?(state)
     end
+  end
+
+  describe "save_now" do
+    @tag :tmp_dir
+    test "stops a save already running for the session file, so its older snapshot cannot land after the direct save",
+         %{tmp_dir: dir} do
+      root = Path.join(dir, "project")
+
+      state =
+        base_state()
+        |> in_project(root)
+        |> Map.put(:session, SessionState.new(session_dir: Path.join(dir, "sessions")))
+        |> Map.put(:effect_scheduler, start_scheduler())
+
+      opts = SessionHandler.project_session_opts(state)
+      older = Save.request(%Snapshot{version: 1, buffers: [], active_file: nil}, opts)
+
+      # Stands in for the older save's worker: it holds the session file's resource and is still running.
+      running = EffectProbe.request(self(), :older_save, older.resource, Policy.coalescing(1))
+
+      assert {:ok, _id, :running} = EffectScheduler.schedule(state.effect_scheduler, running)
+      assert_receive {:effect_started, :older_save, worker, _payloads}
+
+      assert :ok = SessionHandler.save_now(state)
+
+      refute Process.alive?(worker)
+      assert {:ok, %Snapshot{project_root: ^root}} = Session.load(opts)
+    end
+  end
+
+  defp start_scheduler do
+    task_supervisor =
+      start_supervised!(Supervisor.child_spec({Task.Supervisor, []}, id: make_ref()))
+
+    scheduler =
+      start_supervised!(
+        Supervisor.child_spec(
+          {EffectScheduler, task_supervisor: task_supervisor, observer: self()},
+          id: make_ref()
+        )
+      )
+
+    :ok = EffectScheduler.attach(scheduler, self())
+    scheduler
   end
 
   defp in_project(state, root) do
