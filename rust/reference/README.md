@@ -142,7 +142,7 @@ The reference holds no gutter contents (see "Not modelled"), but what a `gui_gut
 
 `gutter::repeated_authorship` builds a valid resident gutter whose authorship revision and label table come twice, the first copies a retain with no base and a stale label, and `tests/rules.rs` checks that a keyframe carrying it is applied and that the command says the last copies. `gutter::every_section_twice` sends every section twice for the reading rule alone.
 
-This is one place where the reference does not follow macOS. The Swift staging decoder refuses a second 0x03, 0x04, 0x06, 0x09, 0x0A or 0x0D as malformed (`macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder+Editor.swift`, the `gui_gutter` section loop), and the macOS core's stream refuses a second 0x06 or 0x0D before it decodes (`repeated_gutter_singleton` in `rust/minga-macos-core/src/stream.rs`), both answered with `decode_failure`. The reference follows the wire crate's decoder instead, because it is the proved one, the Rust core already decodes with it, and the refusals guard against nothing: the committed gutter comes only from the decoded command, which the checks above hold to every protocol rule.
+This was one place where the reference did not follow macOS when the rule was written, at `104990989` (#5841). At that commit the Swift staging decoder refused a second 0x03, 0x04, 0x06, 0x09, 0x0A or 0x0D as malformed (`macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder+Editor.swift` at `104990989`, the `gui_gutter` section loop in `decodeGUIGutterCommand`), and the macOS core's stream refused a second 0x06 or 0x0D before it decoded (`repeated_gutter_singleton` in `rust/minga-macos-core/src/stream.rs` at `104990989`), both answered with `decode_failure`. #5845 later removed both refusals, and #5973 deleted the Swift decoder. The reference follows the wire crate's decoder instead, because it is the proved one, the Rust core already decodes with it, and the refusals guard against nothing: the committed gutter comes only from the decoded command, which the checks above hold to every protocol rule.
 
 ## The agent conversation
 
@@ -153,10 +153,10 @@ The authority is `docs/GUI_PROTOCOL.md` first ("0x78", "0x86", "0xAF", "0xB0") a
 | `AgentChatState.swift` | `macos/Sources/Views/Agent/AgentChatState.swift` |
 | `PreparedFrameTransaction.swift` | `macos/Sources/Renderer/PreparedFrameTransaction.swift` |
 | `CommandDispatcher.swift` | `macos/Sources/Renderer/CommandDispatcher.swift` |
-| `ProtocolDecoder+Agent.swift` | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder+Agent.swift` |
+| `ProtocolDecoder+Agent.swift` | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder+Agent.swift` at `5a2ad7c4f`. #5953 deleted it when the shared Rust core took over decoding the agent conversation, so read it with `git show 5a2ad7c4f:<path>`. |
 | `AgentToolCallCard.swift` | `macos/Sources/Views/Agent/AgentToolCallCard.swift` |
 
-Line numbers are as of the commit this was written against, `5a2ad7c4f`.
+Line numbers are as of the commit this was written against, `5a2ad7c4f`. The other four files still exist, but their lines have moved since, so read them at that commit too.
 
 ### Transcripts: `gui_agent_transcript` (0x86)
 
@@ -307,7 +307,7 @@ Every rejection here has disposition 1 (retryable), which is what the corpus rec
 - **The resource limits on a transcript.** macOS rejects a frame whose transcript is too heavy with `resource_policy`; see "Resource limits" below.
 - **`gui_agent_queue`, `gui_agent_help` and `gui_conversation_rect`,** and every other agent command that is not one of the four named above.
 - **Peek transcripts in the corpus.** The conformance corpus holds no 0xB0, so the subagent peek is checked by the rule tests and the generated frames only.
-- **The running row count of a spliced `gui_resident_semantics` (0xA9).** The reference refuses a delta whose final row count is over 65,536, and while it splices it compares only the rows rebuilt so far with that limit. macOS compares the whole running count after every splice (`macos/Packages/MingaProtocol/Sources/MingaProtocol/ResidentRowStore.swift:409-411`). So macOS refuses an update whose count passes 65,536 partway through and comes back under it by the end, and the reference accepts it. The difference is harmless: the BEAM sends no such update, the generator makes none, and either answer leaves a valid store.
+- **The running row count of a spliced `gui_resident_semantics` (0xA9).** The reference refuses a delta whose final row count is over 65,536, and while it splices it compares only the rows rebuilt so far with that limit. macOS compared the whole running count after every splice (`macos/Packages/MingaProtocol/Sources/MingaProtocol/ResidentRowStore.swift:409-411` at `5a2ad7c4f`; #5968 deleted the file when the shared Rust core took over the editor windows). So macOS refuses an update whose count passes 65,536 partway through and comes back under it by the end, and the reference accepts it. The difference is harmless: the BEAM sends no such update, the generator makes none, and either answer leaves a valid store.
 - **Every command that is not named above:** chrome, popups, the status bar, `set_font` and the rest. A frame is never rejected for them and they are not in the neutral form.
 - **Text encoding.** Row text is bytes here. What a frontend does with text that is not UTF-8 is not decided here.
 - **`input_seq`** on `commit_frame`.

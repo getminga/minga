@@ -26,7 +26,7 @@ lib/minga_editor/state/windows.ex
 lib/minga_editor/viewport.ex
 lib/minga_editor/window.ex
 lib/minga_editor/window_sync.ex
-# The presentation values the scroll model reads (GUIScrollPresentation, GUIViewportSummary, GUIPaneGeometry): WindowContent.swift today, WindowPresentation.swift after #5959 deletes WindowContent.swift. The glob matches either name so this list stays valid across the change.
+# The presentation values the scroll model reads (GUIScrollPresentation, GUIViewportSummary, GUIPaneGeometry): WindowPresentation.swift, which replaced WindowContent.swift in #5973 (ticket #5959). The glob was written to match either name across that change and now matches only WindowPresentation.swift.
 macos/Packages/MingaProtocol/Sources/MingaProtocol/Window*.swift
 macos/Sources/MingaApp.swift
 macos/Sources/Renderer/CommandDispatcher.swift
