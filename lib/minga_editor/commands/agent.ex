@@ -1472,11 +1472,12 @@ defmodule MingaEditor.Commands.Agent do
   end
 
   # A turn that is thinking or running a tool takes queued input after it; any other status sends.
+  # An offer to continue a stopped turn outranks a working status (`AgentState.composer_working?/1`).
   @spec working?(state()) :: boolean()
   defp working?(state),
     do:
-      MingaAgent.RuntimeState.busy?(
-        MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state).runtime
+      AgentState.composer_working?(
+        MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
       )
 
   @doc "Dequeues all pending messages back into the prompt input without aborting."
