@@ -6,6 +6,7 @@ defmodule MingaEditor.WindowTest do
   alias MingaEditor.Viewport
   alias MingaEditor.Window
   alias MingaEditor.Window.RenderCache
+  alias Minga.RenderModel.Window.ScrollAuthority
 
   defp make_window do
     Window.new(1, spawn(fn -> :ok end), 24, 80)
@@ -115,7 +116,7 @@ defmodule MingaEditor.WindowTest do
 
       assert window.viewport.top == 5
       assert window.scroll_echo_anchor == {5, 0, 0}
-      assert Window.authoritative_scroll_seq(marked) == 1
+      assert Window.authoritative_scroll_seq(marked) == ScrollAuthority.pack(1, 0)
       assert %RenderCache{} = marked.render_cache
     end
 

@@ -51,6 +51,7 @@ defmodule MingaEditor.Renderer.WindowCache do
   """
   @type context_fingerprint :: term()
 
+  alias Minga.Buffer.CursorShift
   alias Minga.Buffer.EditDelta
   alias Minga.Buffer.RenderSnapshot
   alias Minga.Buffer.RendererConsume
@@ -63,6 +64,15 @@ defmodule MingaEditor.Renderer.WindowCache do
   alias MingaEditor.Renderer.TextPresentation
   alias MingaEditor.RenderModel.Window.ResidentBuild
   alias MingaEditor.RenderModel.Window.ResidentSemanticState
+
+  @typedoc """
+  The pane facts the last settled frame was drawn under: the editor content epoch that names the pane's attachment, its geometry generation, its fold generation, and the cursor it drew from.
+
+  A later frame whose editor state has not yet seen that frame's authoritative token is a stale pre-reanchor frame only when all four still match (`stalePreReanchor` in `specs/scroll/Scroll.tla`, with the cursor rebased through the edits since).
+  """
+  @type scroll_pane ::
+          {attachment :: non_neg_integer(), geometry_gen :: non_neg_integer(),
+           fold_generation :: non_neg_integer(), cursor :: Minga.Buffer.position()}
 
   @type t :: %__MODULE__{
           fully_dirty?: boolean(),
@@ -104,6 +114,7 @@ defmodule MingaEditor.Renderer.WindowCache do
           scroll_seq_last_anchor: MingaEditor.Viewport.scroll_anchor() | nil,
           scroll_seq_last_sequence: non_neg_integer() | nil,
           scroll_seq_last_authoritative: non_neg_integer(),
+          scroll_seq_last_pane: scroll_pane() | nil,
           scroll_reanchor_auth_seq: non_neg_integer() | nil
         }
 
@@ -143,6 +154,7 @@ defmodule MingaEditor.Renderer.WindowCache do
             scroll_seq_last_anchor: nil,
             scroll_seq_last_sequence: nil,
             scroll_seq_last_authoritative: 0,
+            scroll_seq_last_pane: nil,
             scroll_reanchor_auth_seq: nil
 
   @doc """
@@ -849,9 +861,81 @@ defmodule MingaEditor.Renderer.WindowCache do
   @spec scroll_seq(t()) :: non_neg_integer()
   def scroll_seq(%__MODULE__{scroll_seq: seq}), do: seq
 
-  @doc "Returns the highest authoritative scroll sequence settled by this cache."
+  @doc "Returns the highest authoritative scroll token (`Minga.RenderModel.Window.ScrollAuthority`) settled by this cache, `lastAuth` in the scroll model."
   @spec last_authoritative_seq(t()) :: non_neg_integer()
   def last_authoritative_seq(%__MODULE__{scroll_seq_last_authoritative: seq}), do: seq
+
+  @doc "Returns the pane facts the last settled frame was drawn under, or nil before the first settle."
+  @spec last_scroll_pane(t()) :: scroll_pane() | nil
+  def last_scroll_pane(%__MODULE__{scroll_seq_last_pane: pane}), do: pane
+
+  @doc """
+  Rebases the last settled frame's cursor onto `change_seq`, or returns nil when no frame has settled.
+
+  The cursor moves through the same bounded edits `rebased_last_anchor/7` uses. When those edits are unavailable it is only clamped to `last_text_line`.
+  """
+  @spec rebased_last_cursor(
+          t(),
+          non_neg_integer() | nil,
+          EditHistory.t() | nil,
+          [Minga.Buffer.ChangeLog.bounded_delta() | EditDelta.t()] | nil,
+          non_neg_integer() | nil
+        ) :: Minga.Buffer.position() | nil
+  def rebased_last_cursor(
+        %__MODULE__{scroll_seq_last_pane: nil},
+        _change_seq,
+        _hist,
+        _fallback,
+        _last_text_line
+      ),
+      do: nil
+
+  def rebased_last_cursor(
+        %__MODULE__{
+          scroll_seq_last_pane: {_attachment, _geometry, _fold_gen, cursor},
+          scroll_seq_last_sequence: last_seq
+        },
+        change_seq,
+        edit_history,
+        fallback_deltas,
+        last_text_line
+      )
+      when is_integer(last_seq) and is_integer(change_seq) and change_seq > last_seq do
+    deltas =
+      case EditHistory.bounded_between(edit_history, last_seq, change_seq) do
+        {:ok, entries} -> entries
+        :unavailable -> fallback_deltas
+      end
+
+    case deltas do
+      list when is_list(list) -> Enum.reduce(list, cursor, &shift_cursor/2)
+      nil -> clamp_cursor(cursor, last_text_line)
+    end
+  end
+
+  def rebased_last_cursor(
+        %__MODULE__{scroll_seq_last_pane: {_attachment, _geometry, _fold_gen, cursor}},
+        _change_seq,
+        _hist,
+        _fallback,
+        _last_text_line
+      ),
+      do: cursor
+
+  @spec shift_cursor(
+          Minga.Buffer.ChangeLog.bounded_delta() | EditDelta.t(),
+          Minga.Buffer.position()
+        ) :: Minga.Buffer.position()
+  defp shift_cursor({%EditDelta{} = delta, _old_last, new_last, _source}, cursor) do
+    delta |> CursorShift.from_delta() |> CursorShift.move(cursor) |> clamp_cursor(new_last)
+  end
+
+  defp shift_cursor(%EditDelta{} = delta, cursor),
+    do: delta |> CursorShift.from_delta() |> CursorShift.move(cursor)
+
+  @spec clamp_cursor(Minga.Buffer.position(), non_neg_integer() | nil) :: Minga.Buffer.position()
+  defp clamp_cursor({line, _col}, last) when is_integer(last) and line > last, do: {last, 0}
+  defp clamp_cursor(cursor, _last), do: cursor
 
   @doc "Rebases the cache's last settled anchor onto `change_seq` in current fold coordinates."
   @spec rebased_last_anchor(
@@ -910,10 +994,12 @@ defmodule MingaEditor.Renderer.WindowCache do
 
   `scroll_seq` bumps when EITHER of two independent signals fires:
 
-  * **Authoritative marker (#2652):** `authoritative_seq` (the editor-owned
-    `Window.authoritative_scroll_seq` request counter) moved past the last count
-    this cache settled against. Command handlers increment it for the commands
-    that must discard a frontend offset — at dispatch for always-authoritative
+  * **Authoritative marker (#2652):** `authoritative_seq` (the window's
+    `Minga.RenderModel.Window.ScrollAuthority` token) moved past the largest token
+    this cache settled against. The editor issues a new token for the commands
+    that must discard a frontend offset, and the renderer issues one when it
+    re-anchors to follow the cursor; the two halves of the token keep their
+    values apart. The editor issues one at dispatch for always-authoritative
     viewport commands, and in the success branch of failable jumps (the
     `MingaEditor.Commands` `@authoritative_scroll_commands` comment is the
     source of truth for the set). This is the only signal that catches a jump
@@ -930,10 +1016,13 @@ defmodule MingaEditor.Renderer.WindowCache do
   The two signals are OR-combined into one bump, so a jump that both marks the
   counter and moves the top advances `scroll_seq` exactly once, never twice.
 
-  The marker cannot latch: the render cache overwrites `scroll_seq_last_authoritative`
-  to the observed counter on every settle rather than the counter being cleared on
-  the live window, so a single increment causes at most one bump per rendered
-  lineage. Because the counter (`scroll_seq`) and both baselines live here and the
+  The marker cannot latch: the render cache raises `scroll_seq_last_authoritative`
+  to the observed token on every settle rather than the token being cleared on
+  the live window, so a single new token causes at most one bump per rendered
+  lineage.
+
+  The `:pane` option records the `t:scroll_pane/0` this frame was drawn under, so
+  the next frame can tell whether it is a stale pre-reanchor frame. Because the counter (`scroll_seq`) and both baselines live here and the
   render cache is written back to the live window, the sequence is monotonic per
   rendered lineage; overlapped in-flight frames can emit duplicate or regressing
   values, which the frontend tolerates (strict greater-than check, with anchor-key
@@ -987,7 +1076,9 @@ defmodule MingaEditor.Renderer.WindowCache do
       | scroll_seq: seq,
         scroll_seq_last_anchor: norm_anchor,
         scroll_seq_last_sequence: change_sequence || cache.scroll_seq_last_sequence,
-        scroll_seq_last_authoritative: max(authoritative_seq, cache.scroll_seq_last_authoritative)
+        scroll_seq_last_authoritative:
+          max(authoritative_seq, cache.scroll_seq_last_authoritative),
+        scroll_seq_last_pane: Keyword.get(opts, :pane, cache.scroll_seq_last_pane)
     }
   end
 

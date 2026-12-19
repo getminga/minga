@@ -27,6 +27,7 @@ defmodule MingaEditor.Renderer.RenderWindow do
   alias MingaEditor.RenderPipeline.WindowIntent
   alias MingaEditor.Renderer.WindowCache, as: RenderCache
   alias MingaEditor.Window.ScrollVelocity
+  alias Minga.RenderModel.Window.ScrollAuthority
   alias MingaEditor.UI.Popup.Active, as: PopupActive
 
   @typedoc "Unique identifier for a window."
@@ -183,7 +184,7 @@ defmodule MingaEditor.Renderer.RenderWindow do
   @spec scroll_seq(t()) :: non_neg_integer()
   def scroll_seq(%__MODULE__{render_cache: cache}), do: RenderCache.scroll_seq(cache)
 
-  @doc "Returns the window's authoritative scroll request sequence."
+  @doc "Returns the window's authoritative scroll token (`Minga.RenderModel.Window.ScrollAuthority`)."
   @spec authoritative_scroll_seq(t()) :: non_neg_integer()
   def authoritative_scroll_seq(%__MODULE__{authoritative_scroll_seq: seq}), do: seq
 
@@ -206,12 +207,16 @@ defmodule MingaEditor.Renderer.RenderWindow do
     }
   end
 
-  @doc "Records a cursor-follow re-anchor on the render window and propagates it via observation."
+  @doc """
+  Records a cursor-follow re-anchor on the render window and propagates it via observation.
+
+  The renderer issues its own token (`ScrollAuthority.next_renderer/2`, `NextRendAuth` in the scroll model) above both the editor's token and the last token this cache settled, so it never repeats a token the editor issued or will issue.
+  """
   @spec record_cursor_follow_reanchor(t()) :: t()
   def record_cursor_follow_reanchor(
         %__MODULE__{authoritative_scroll_seq: auth_seq, render_cache: cache} = window
       ) do
-    next_auth = max(auth_seq, RenderCache.last_authoritative_seq(cache)) + 1
+    next_auth = ScrollAuthority.next_renderer(auth_seq, RenderCache.last_authoritative_seq(cache))
 
     %{
       window
@@ -219,6 +224,63 @@ defmodule MingaEditor.Renderer.RenderWindow do
         scroll_echo_anchor: nil,
         scroll_detach_cursor: nil,
         render_cache: RenderCache.put_reanchor_auth_seq(cache, next_auth)
+    }
+  end
+
+  @doc """
+  Records that a buffer edit forced this render window to a new top line while the renderer stepped it through edits the editor had not yet applied.
+
+  It drops the wheel detachment like an editor jump, but the renderer issues the token (`ScrollAuthority.next_renderer/2`), as `StepRecEdit` does for the renderer in the scroll model, so it cannot repeat a token the editor issues.
+  """
+  @spec record_edit_reanchor(t()) :: t()
+  def record_edit_reanchor(
+        %__MODULE__{authoritative_scroll_seq: auth_seq, render_cache: cache} = window
+      ) do
+    %{
+      window
+      | authoritative_scroll_seq:
+          ScrollAuthority.next_renderer(auth_seq, RenderCache.last_authoritative_seq(cache)),
+        scroll_detach_cursor: nil,
+        scroll_echo_anchor: nil,
+        scroll_velocity: ScrollVelocity.new()
+    }
+  end
+
+  @doc """
+  Raises the frame's token to the last token this cache settled when the editor has not caught up with it yet.
+
+  A frame never carries a token below one the renderer already sent for this window, even when the receipt that would have taught the editor that token was superseded (`AuthMax(s.auth, r.lastAuth)` in the scroll model). Otherwise the frontend would stamp its next wheel report with the older token and the renderer would treat that report as sent before its own re-anchor.
+
+  When the editor's token is older than that one (`pre_last_auth?`), the wheel echo is dropped as well, as the model's `echoEff` does: the top this frame keeps was set by a wheel sent before the renderer's last move, so the frontend must be told about it as a renderer move and not have it pass as its own echo.
+  """
+  @spec adopt_settled_authority(t(), boolean()) :: t()
+  def adopt_settled_authority(
+        %__MODULE__{authoritative_scroll_seq: auth_seq, render_cache: cache} = window,
+        pre_last_auth?
+      )
+      when is_boolean(pre_last_auth?) do
+    window = %{
+      window
+      | authoritative_scroll_seq: max(auth_seq, RenderCache.last_authoritative_seq(cache))
+    }
+
+    if pre_last_auth?, do: %{window | scroll_echo_anchor: nil}, else: window
+  end
+
+  @doc """
+  Issues a renderer token for a frame that moves the view away from the last anchor this cache settled, while the editor has not caught up with the last token.
+
+  This is `anchorSuperseded` in the scroll model's `RenderStep`. The frame is not the stale one (the pane's facts changed, for example a resize), so it keeps its own top, and that top differs from where the frontend last drew this window. The move needs a token of its own, because a wheel the frontend sent while it showed the earlier frame carries the last token and the editor only rejects strictly older ones. The wheel echo is dropped for the same reason `adopt_settled_authority/2` drops it.
+  """
+  @spec supersede_settled_anchor(t()) :: t()
+  def supersede_settled_anchor(
+        %__MODULE__{authoritative_scroll_seq: auth_seq, render_cache: cache} = window
+      ) do
+    %{
+      window
+      | authoritative_scroll_seq:
+          ScrollAuthority.next_renderer(auth_seq, RenderCache.last_authoritative_seq(cache)),
+        scroll_echo_anchor: nil
     }
   end
 
@@ -279,13 +341,21 @@ defmodule MingaEditor.Renderer.RenderWindow do
         opts \\ []
       ) do
     anchor = Viewport.scroll_anchor(viewport)
-    opts = Keyword.put_new(opts, :fold_map, fold_map)
+
+    opts =
+      opts
+      |> Keyword.put_new(:fold_map, fold_map)
+      |> Keyword.put_new(:pane, scroll_pane(window))
 
     %{
       window
       | render_cache: RenderCache.settle_scroll_seq(cache, anchor, echo_anchor, auth_seq, opts)
     }
   end
+
+  @spec scroll_pane(t()) :: RenderCache.scroll_pane()
+  defp scroll_pane(%__MODULE__{} = window),
+    do: {window.editor_content_epoch, window.geometry_gen, window.fold_generation, window.cursor}
 
   @doc "Tests whether this frame should follow the cursor without changing the editor's gesture."
   @spec scroll_follow_cursor?(t(), Buffer.position(), integer()) :: boolean()
