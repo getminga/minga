@@ -797,7 +797,8 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     )
   end
 
-  # Names what the editor and Session held when the wait gave up, so a timeout says which of the three facts never arrived and whether the Session refused the request.
+  # What the editor and Session held when the wait gave up: which fact never arrived,
+  # and whether the Session refused the request.
   defp not_working_report(ctx) do
     state = editor_state(ctx)
     agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
