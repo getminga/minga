@@ -821,6 +821,23 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     end
   end
 
+  # The Session announces the Continue offer before the stopped status, and ↩ acts on the offer
+  # (`MingaEditor.Commands.Agent.scope_send_or_queue/1`), so the hint names continue, not queue.
+  test "the focused composer hints ↩ continue while the stopped status is still on its way" do
+    session = fake_session_pid()
+    panel = %{synced_panel([{:assistant, "hi"}]) | input_focused: true}
+
+    agent =
+      %AgentState{}
+      |> AgentState.apply_session_snapshot(session, :thinking, nil, nil, nil)
+      |> AgentState.project_continue_target(session, {"session-A", "stopped-request"})
+
+    model = context(session, panel, agent: agent) |> AgentChatBuilder.build()
+
+    assert {"↩", "continue"} in model.composer_hints
+    refute {"↩", "queue"} in model.composer_hints
+  end
+
   test "build/1 emits semantic assistant markdown blocks in resident transcript when cache has them" do
     session = fake_session_pid()
 

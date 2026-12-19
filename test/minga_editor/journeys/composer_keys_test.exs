@@ -793,8 +793,51 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
         agent.runtime.status in [:thinking, :tool_executing] and agent.queue_target != nil and
           agent.stop_target != nil
       end,
-      message: "expected Minga to be working"
+      message: fn -> not_working_report(ctx) end
     )
+  end
+
+  # What the editor and Session held when the wait gave up: which fact never arrived,
+  # and whether the Session refused the request.
+  defp not_working_report(ctx) do
+    state = editor_state(ctx)
+    agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+    session = MingaEditor.State.Conversations.session(state)
+
+    snapshot =
+      case session do
+        pid when is_pid(pid) ->
+          session_snapshot(pid)
+
+        nil ->
+          nil
+      end
+
+    notices =
+      ctx
+      |> message_store_entries()
+      |> Enum.take(-5)
+
+    """
+    expected Minga to be working
+      status: #{inspect(agent.runtime.status)}
+      queue_target: #{inspect(agent.queue_target)}
+      stop_target: #{inspect(agent.stop_target)}
+      continue_target: #{inspect(agent.continue_target)}
+      pending turn requests: #{inspect(Map.values(state.agent_connection.turn_requests))}
+      notice: #{inspect(notice_message(ctx))}
+      latest messages: #{inspect(notices)}
+      session snapshot: #{inspect(snapshot)}
+    """
+  end
+
+  # The report must still print when the Session has already exited.
+  defp session_snapshot(session) do
+    session
+    |> Session.editor_snapshot()
+    |> Map.take([:status, :display_status, :error, :stop_target, :continue_target, :queue_target])
+  catch
+    :exit, reason -> {:session_exited, reason}
   end
 
   # The mock provider reports no model selection, so the panel would block sends as

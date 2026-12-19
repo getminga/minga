@@ -1081,7 +1081,7 @@ defmodule Minga.Test.EditorCase do
 
   Options:
 
-    * `:message` - the failure message when no handled message ever satisfies the condition
+    * `:message` - the failure message when no handled message ever satisfies the condition: a string, or a zero-arity function called only on failure
     * `:observe` - other servers whose handled messages can change the condition's answer
   """
   @spec wait_until(editor_ctx(), (map() -> boolean()), keyword()) :: map()
