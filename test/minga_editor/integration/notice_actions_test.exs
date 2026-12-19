@@ -5,6 +5,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.FileMutation
   alias Minga.Keymap.Active
+  alias Minga.RenderModel.Window.ScrollAuthority
   alias Minga.Test.Call
   alias Minga.Test.HeadlessPort
   alias Minga.Test.ParserQueryFixture
@@ -534,7 +535,11 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       handled = :sys.get_state(editor.editor, 1_000)
       resynced = Map.fetch!(handled.workspace.windows.map, window.id)
       assert Window.scroll_ack(resynced) == ack
-      assert Window.authoritative_scroll_seq(resynced) == sequence + 1
+
+      # The resync is an editor move, so it raises the token's editor half and clears the renderer half.
+      assert Window.authoritative_scroll_seq(resynced) ==
+               ScrollAuthority.pack(ScrollAuthority.editor_part(sequence) + 1, 0)
+
       assert resynced.viewport == window.viewport
 
       pan_seq = resynced.horizontal_pan_ack + 1
