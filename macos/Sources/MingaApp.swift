@@ -7,7 +7,7 @@
 /// Architecture:
 ///   ProtocolReader (background thread) → decodes commands → dispatches to main thread
 ///   CommandDispatcher (main thread) → updates FrameState + GUIState → triggers CoreTextMetalRenderer
-///   EditorNSView (main thread) → keyboard/mouse → ProtocolEncoder → stdout
+///   EditorNSView (main thread) → keyboard/mouse → ProtocolWriter → stdout
 
 import MingaCore
 import MingaProtocol
@@ -613,7 +613,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var beamManager: BEAMProcessManager?
     private var protocolConnection: ProtocolConnection?
-    private var encoder: ProtocolEncoder? { protocolConnection?.encoder }
+    private var encoder: ProtocolWriter? { protocolConnection?.encoder }
     private var dispatcher: CommandDispatcher?
     private var desktopAgentNotifications: DesktopAgentNotifications?
     /// Mirrors the leader keymap into the menu bar (docs/design/surfaces.md, Mouse).
@@ -637,7 +637,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var coreLifecycle: EditorCoreLifecycle?
     fileprivate private(set) var pendingFileURLs: [URL] = []
     private var acceptsOpenRequests = false
-    private let frameResourcePolicy = FrameResourcePolicy.default
 
     override init() {
         // Holding a key repeats it, as a modal editor needs for `j`/`k`, instead of opening macOS's accent popup. Registering the default (rather than setting it) leaves a user's own `defaults write com.minga.editor ApplePressAndHoldEnabled -bool true` in charge. It must happen before any view takes text input.
@@ -788,7 +787,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // CoreText renderer.
         guard let ctRenderer = CoreTextMetalRenderer(
-            resourcePolicy: frameResourcePolicy.nativeRenderer
+            resourcePolicy: .default
         ) else {
             beamManager?.abortStartup()
             presentStartupFailure("Minga could not initialize Metal. Check that this Mac supports Metal and reinstall Minga if its shader resources are missing.", canRetry: false)
@@ -815,7 +814,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Command dispatcher.
         let disp = CommandDispatcher(
             cols: cols, rows: rows, guiState: appState.gui,
-            resourcePolicy: frameResourcePolicy,
             frameAuthority: core,
             applicationEffectSink: { [weak self] effect in
                 self?.handleApplicationCommitEffect(effect)
@@ -1252,7 +1250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ request: NativeFileDialogRequest,
         response: NSApplication.ModalResponse,
         panel: NSSavePanel?,
-        encoder: ProtocolEncoder
+        encoder: ProtocolWriter
     ) {
         guard response == .OK, let panel else {
             encoder.send(.fileDialogResult(requestID: request.requestID, outcome: 0, paths: []))
@@ -1566,12 +1564,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         readHandle: FileHandle,
         writeHandle: FileHandle
     ) -> ProtocolConnection? {
+        // Every packet this connection's reader hands over is prepared, so the dispatcher treats an unprepared one as a wiring fault.
+        dispatcher?.readerPrepares = true
         let connection = ProtocolConnection.replacing(
             protocolConnection,
             connectionID: connectionID,
             readHandle: readHandle,
             writeHandle: writeHandle,
-            resourcePolicy: frameResourcePolicy,
             invalidate: {
                 self.dismissInputRejection()
                 self.protocolConnection = nil
@@ -1604,6 +1603,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onInitializationFailure: { [weak self] error in
                 self?.presentOutboundTransportInitializationFailure(error)
+            },
+            prepare: { [preparer = dispatcher?.preparer] deliveries in
+                // The reader thread settles each packet ahead of time and prepares it, so the main thread only installs it (#5804).
+                preparer?.prepare(deliveries)
             }
         )
         guard let connection else { return nil }
@@ -1616,16 +1619,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleInboundPacket(_ packet: InboundPacket, connectionID: UInt64) {
-        if case .frame(let frame) = packet.decoded {
-            os_signpost(
-                .event,
-                log: protocolLog,
-                name: "ProtocolPayloadDelivered",
-                "bytes=%{public}d hops=%{public}d",
-                frame.metrics.packetBytes,
-                frame.metrics.actorHopCount
-            )
-        }
+        // The framer measured the packet on the reader thread, and the handoff counted its actor hops.
+        os_signpost(
+            .event,
+            log: protocolLog,
+            name: "ProtocolPayloadDelivered",
+            "bytes=%{public}d hops=%{public}d",
+            packet.packetBytes,
+            packet.actorHopCount
+        )
         guard let dispatcher else { return }
         dispatcher.dispatch(packet, connectionID: connectionID)
         if !appState.hasReceivedFirstFrame, let message = appState.gui.protocolErrorState.message {
@@ -1669,7 +1671,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleOutboundReaderDisconnect(
-        encoder: ProtocolEncoder,
+        encoder: ProtocolWriter,
         connectionID: UInt64,
         disconnect: ProtocolReaderDisconnect
     ) {

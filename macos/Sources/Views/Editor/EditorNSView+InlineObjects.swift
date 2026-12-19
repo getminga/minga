@@ -442,9 +442,9 @@ extension EditorNSView {
         let content = composerShown ? snapshot.content(for: Self.composerWindowID) : nil
         var objects = Set<UInt32>()
         if let content {
-            let store = content.rowStore
-            for row in store.rows(in: 0..<store.count).rows {
-                for object in row.inlineObjects { objects.insert(object.objectId) }
+            for index in 0..<content.rowCount {
+                guard let row = content.row(at: index), row.inlineObjectCount > 0 else { continue }
+                for object in row.inlineObjects { objects.insert(object.objectID) }
             }
         }
         let presentation = content == nil ? nil : snapshot.metadata.textPresentations[Self.composerWindowID]

@@ -6,11 +6,11 @@ import MingaRustCore
 import MingaUI
 import Testing
 
-/// Measures what the shared Rust core adds per frame, on the reader thread and on the main thread.
+/// Measures what each frame costs, on the reader thread and on the main thread, with the shared Rust core settling every frame alone (#5957).
 ///
-/// Reader thread: main's reader framed each packet by its length prefix and ran the Swift decoder; this branch's reader also runs the core's framer, which decodes the packet into deliveries. Both are timed per packet: the Swift decode alone (main) and the Rust framer plus the Swift decode (this branch).
+/// Reader thread: the core's framer reads each packet and decodes it into deliveries; Swift decodes nothing. Then the dispatcher's `FramePreparer` settles the deliveries ahead of time on a fork of the core and prepares each frame's publication (#5804). Both are timed per packet that settles a frame.
 ///
-/// Main thread: each packet is dispatched twice in fresh dispatchers: once with `LocalPreviewFrameAuthority` (Swift staging, freeze and publish only, the pre-#5802 cost) and once with `EditorCoreSession` (the same work plus the core's receive, commit decision and status). Framing and both decodes happen on the reader thread in the app, so they are done before the timed dispatch in both modes.
+/// Main thread: each prepared packet is dispatched in a fresh dispatcher settling through `EditorCoreSession`: installing what the reader settled, assigning what it prepared, and writing the status. Framing and preparation happen on the reader thread in the app, so they are done before the timed dispatch. Run the same benchmark on another commit to compare the two.
 ///
 /// The ordinary unit run replays the conformance corpus once to keep the measurement working, and reports nothing: a skipped test fails that run. `scripts/bench_core_settle_cost` sets `MINGA_CORE_SETTLE_BENCH`, builds with optimization and runs the full measurement; set `MINGA_FRAME_STAGING_CAPTURES` to a directory written by `bench/frame_staging_capture.exs` to add the scroll, typing and agent-stream workloads to the conformance corpus.
 @Suite("Core settle cost benchmark", .serialized)
@@ -28,6 +28,9 @@ struct CoreSettleCostBenchmark {
     private struct Samples {
         var cpu: [Double] = []
         var wall: [Double] = []
+        var prepare: [Double] = []
+        var fallbacks = 0
+        var preparedOnMain = 0
     }
 
     private static let measuring = ProcessInfo.processInfo.environment["MINGA_CORE_SETTLE_BENCH"] != nil
@@ -51,7 +54,7 @@ struct CoreSettleCostBenchmark {
     private static func captureWorkloads() throws -> [Workload] {
         guard measuring, let directory = ProcessInfo.processInfo.environment["MINGA_FRAME_STAGING_CAPTURES"] else { return [] }
         let root = URL(fileURLWithPath: directory, isDirectory: true)
-        return try ["scroll", "typing", "agent_stream"].compactMap { name in
+        return try ["scroll", "typing", "agent_stream", "chrome_heavy", "overview_cursor", "overview_publish"].compactMap { name in
             let packetsURL = root.appendingPathComponent("\(name).packets")
             let manifestURL = root.appendingPathComponent("\(name).json")
             guard FileManager.default.fileExists(atPath: packetsURL.path) else { return nil }
@@ -74,29 +77,43 @@ struct CoreSettleCostBenchmark {
         return packets
     }
 
-    private static func commits(_ packet: InboundPacket) -> Bool {
-        guard case .frame(let frame) = packet.decoded else { return false }
-        return frame.commands.contains { if case .commitFrame = $0.command { true } else { false } }
-    }
-
-    /// Replays one packet sequence through a fresh dispatcher and appends the cost of each measured packet that commits a frame.
-    private static func replay(_ payloads: [Data], measureFrom: Int, core: Bool, into samples: inout Samples) {
+    /// Replays one packet sequence through a fresh dispatcher and appends the cost of each measured packet that settles a frame, applied or rejected.
+    private static func replay(_ payloads: [Data], measureFrom: Int, into samples: inout Samples) {
         let framer = RecordedPacketFramer()
         let packets = payloads.map { framer.packet($0) }
-        let authority: FrameCommitAuthority = core ? EditorCoreSession() : LocalPreviewFrameAuthority()
         let dispatcher = CommandDispatcher(
-            cols: 220, rows: 60, guiState: GUIState(), frameAuthority: authority, applicationEffectSink: { _ in }
+            cols: 220, rows: 60, guiState: GUIState(), frameAuthority: EditorCoreSession(), applicationEffectSink: { _ in }
         )
-        for (index, packet) in packets.enumerated() {
+        var settled = 0
+        dispatcher.onTransactionResult = { _ in settled += 1 }
+        for (index, framed) in packets.enumerated() {
+            let before = settled
+            // The reader thread prepares each packet once the main thread has consumed the one before.
+            let prepareStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            var packet: InboundPacket? = InboundPacket(
+                deliveries: framed.deliveries, prepared: dispatcher.preparer.prepare(framed.deliveries), packetBytes: framed.packetBytes
+            )
+            let prepareEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             let wallStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            dispatcher.dispatch(packet)
+            // Released inside the timer, as the consume closure frees it on the main thread.
+            Self.dispatchReleasing(&packet, to: dispatcher)
             let cpuEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             let wallEnd = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-            guard index >= measureFrom, commits(packet) else { continue }
+            guard index >= measureFrom, settled != before else { continue }
             samples.cpu.append(Double(cpuEnd - cpuStart) / 1_000)
             samples.wall.append(Double(wallEnd - wallStart) / 1_000)
+            samples.prepare.append(Double(prepareEnd - prepareStart) / 1_000)
         }
+        samples.fallbacks += dispatcher.preparedFallbackCount
+        samples.preparedOnMain += dispatcher.preparedOnMainCount
+    }
+
+    @inline(never)
+    private static func dispatchReleasing(_ slot: inout InboundPacket?, to dispatcher: CommandDispatcher) {
+        guard let packet = slot else { return }
+        slot = nil
+        dispatcher.dispatch(packet)
     }
 
     private static func percentile(_ sorted: [Double], _ ratio: Double) -> Double {
@@ -108,71 +125,67 @@ struct CoreSettleCostBenchmark {
         return (percentile(sorted, 0.50), percentile(sorted, 0.95), sorted.last ?? 0)
     }
 
-    private static func line(_ workload: String, _ clock: String, swift: [Double], core: [Double]) -> String {
-        let s = summary(swift)
-        let c = summary(core)
-        func cell(_ a: Double, _ b: Double) -> String {
-            String(format: "%.1f -> %.1f us (%+.1f us, %+.1f%%)", a, b, b - a, a > 0 ? (b - a) / a * 100 : 0)
-        }
-        return "\(workload) \(clock) frames=\(swift.count) p50 \(cell(s.p50, c.p50)) | p95 \(cell(s.p95, c.p95)) | max \(cell(s.max, c.max))"
+    private static func line(_ workload: String, _ clock: String, _ values: [Double]) -> String {
+        let s = summary(values)
+        return "\(workload) \(clock) frames=\(values.count) " + String(format: "p50 %.1f us | p95 %.1f us | max %.1f us", s.p50, s.p95, s.max)
     }
 
-    /// Times the reader thread's work for each packet that commits a frame, as main did it and as this branch does it.
-    private static func readerCost(_ payloads: [Data], measureFrom: Int, main: inout [Double], head: inout [Double]) throws {
+    /// Times the reader thread's work for each packet that settles a frame: the core's framer reading it into deliveries.
+    private static func readerCost(_ payloads: [Data], measureFrom: Int, into samples: inout [Double]) {
         let framer = MingaInboundFramer(maxPacketBytes: Int(UInt32.max))
+        var session = MingaCoreSession()
         for (index, payload) in payloads.enumerated() {
             var framed = Data(capacity: payload.count + 4)
             withUnsafeBytes(of: UInt32(payload.count).bigEndian) { framed.append(contentsOf: $0) }
             framed.append(payload)
             let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             framed.withUnsafeBytes { framer.push($0) }
-            guard case .packet(let bytes, let deliveries) = framer.next() else { preconditionFailure("packet did not frame") }
+            guard case .packet(_, let deliveries) = framer.next() else { preconditionFailure("packet did not frame") }
             let framedAt = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            let decoded = try? decodeFrame(from: bytes)
-            let decodedAt = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            withExtendedLifetime(deliveries) {}
-            guard index >= measureFrom, let frame = decoded, frame.commands.contains(where: { if case .commitFrame = $0.command { true } else { false } }) else { continue }
-            main.append(Double(decodedAt - framedAt) / 1_000)
-            head.append(Double(decodedAt - start) / 1_000)
+            // The packet settles a frame when the core, settling the deliveries untimed, reports a settlement for it.
+            session.receive(deliveries)
+            var settles = false
+            while true {
+                let step = session.settleStep()
+                if step == .exhausted { break }
+                if case .settled = step { settles = true }
+            }
+            while session.takeOutbound() != nil {}
+            _ = session.drainEffects()
+            guard index >= measureFrom, settles else { continue }
+            samples.append(Double(framedAt - start) / 1_000)
         }
     }
 
-    @Test("reports the core's added reader-thread and main-thread cost per frame")
+    @Test("reports the reader-thread and main-thread cost per frame")
     func reportCost() throws {
         var lines: [String] = []
         for workload in try [Self.corpusWorkload()] + Self.captureWorkloads() {
-            var readerMain: [Double] = []
-            var readerHead: [Double] = []
+            var reader: [Double] = []
             for _ in 0..<workload.rounds {
                 for replay in workload.replays {
-                    try Self.readerCost(replay, measureFrom: workload.measureFrom, main: &readerMain, head: &readerHead)
+                    Self.readerCost(replay, measureFrom: workload.measureFrom, into: &reader)
                 }
             }
-            // One unmeasured pass warms caches and the allocator in both modes.
+            // One unmeasured pass warms caches and the allocator.
             var warm = Samples()
             for replay in workload.replays {
-                Self.replay(replay, measureFrom: workload.measureFrom, core: false, into: &warm)
-                Self.replay(replay, measureFrom: workload.measureFrom, core: true, into: &warm)
+                Self.replay(replay, measureFrom: workload.measureFrom, into: &warm)
             }
-            var swiftOnly = Samples()
-            var withCore = Samples()
-            // Alternate the modes so machine drift lands on both.
-            for round in 0..<workload.rounds {
+            var main = Samples()
+            for _ in 0..<workload.rounds {
                 for replay in workload.replays {
-                    if round.isMultiple(of: 2) {
-                        Self.replay(replay, measureFrom: workload.measureFrom, core: false, into: &swiftOnly)
-                        Self.replay(replay, measureFrom: workload.measureFrom, core: true, into: &withCore)
-                    } else {
-                        Self.replay(replay, measureFrom: workload.measureFrom, core: true, into: &withCore)
-                        Self.replay(replay, measureFrom: workload.measureFrom, core: false, into: &swiftOnly)
-                    }
+                    Self.replay(replay, measureFrom: workload.measureFrom, into: &main)
                 }
             }
-            try #require(!swiftOnly.cpu.isEmpty && swiftOnly.cpu.count == withCore.cpu.count)
-            try #require(!readerMain.isEmpty && readerMain.count == readerHead.count)
-            lines.append(Self.line(workload.name, "reader-thread cpu", swift: readerMain, core: readerHead))
-            lines.append(Self.line(workload.name, "main-thread cpu", swift: swiftOnly.cpu, core: withCore.cpu))
-            lines.append(Self.line(workload.name, "main-thread wall", swift: swiftOnly.wall, core: withCore.wall))
+            try #require(!main.cpu.isEmpty && !reader.isEmpty)
+            lines.append(Self.line(workload.name, "reader-thread cpu", reader))
+            lines.append(Self.line(workload.name, "reader-thread prepare cpu", main.prepare))
+            lines.append(Self.line(workload.name, "main-thread cpu", main.cpu))
+            lines.append(Self.line(workload.name, "main-thread wall", main.wall))
+            lines.append("\(workload.name) prepared-fallbacks \(main.fallbacks) prepared-on-main \(main.preparedOnMain)")
+            #expect(main.fallbacks == 0, "every prepared packet installs")
+            #expect(main.preparedOnMain == 0, "the replay prepares every packet off the timed dispatch")
         }
         guard Self.measuring else { return }
         let report = lines.joined(separator: "\n")

@@ -526,6 +526,10 @@ pub struct AgentTranscriptEntryDetails {
     pub edit_filename: Vec<u8>,
     pub started_at_unix_ms: u64,
     pub stop_key: Vec<u8>,
+    pub timestamp: Vec<u8>,
+    pub footer_kind: u8,
+    pub footer_label: Vec<u8>,
+    pub footer_duration: Vec<u8>,
 }
 
 /// The `subagent_peek_step` structure.
@@ -1150,6 +1154,13 @@ pub struct GuiAgentChatPaneLabel {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiAgentChatModelPill {
     pub label: Vec<u8>,
+}
+
+/// Section 25 (`reply_chrome`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatReplyChrome {
+    pub session_started_at_unix_ms: u64,
+    pub review_key: Vec<u8>,
 }
 
 /// Section 24 (`pane_target`) of `gui_agent_chat`.

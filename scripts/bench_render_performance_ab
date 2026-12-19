@@ -70,9 +70,7 @@ ruler_paths=(
 
 generated_protocol_paths=(
   macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift
-  macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift
-  macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift
-  macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift
+  macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolEnums.generated.swift
 )
 
 if (( base_available )) && ! git cat-file -e "$base_sha^{commit}" 2>/dev/null; then

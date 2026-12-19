@@ -14,11 +14,15 @@ BEAM (parent)                              Minga macOS (this process)
 Port.Manager  ──protocol ({:packet,4})──►  ProtocolReader (background thread)
                                               │
                                               ▼
-                                        ProtocolDecoder (binary → RenderCommand enum)
-                                              │
+                                        MingaInboundFramer (shared Rust core:
+                                              │   frames + decodes into deliveries)
                                               ▼ (main thread)
-                                        CommandDispatcher
-                                        ├──► FrameState (cursor, gutter, grid metadata)
+                                        CommandDispatcher ──► EditorCoreSession
+                                              │               (Rust core settles,
+                                              │                commits, publishes)
+                                              ▼
+                                        committed snapshots + effects
+                                        ├──► FrameState / CommittedWindow (panes)
                                         └──► GUIState (SwiftUI @Observable sub-states)
                                               │                    │
                                               ▼                    ▼
@@ -36,23 +40,23 @@ EditorNSView (keyboard/mouse/IME)
 SwiftUI Views (clicks, text input)
       │
       ▼
-ProtocolEncoder ──protocol ({:packet,4})──►  Port.Manager
+ProtocolWriter ──protocol ({:packet,4})──►  Port.Manager
 ```
 
 ### Data flow: BEAM → screen
 
 1. **ProtocolReader** reads the `{:packet, 4}` stream from the protocol transport on a background thread through the shared Rust core's framer (`MingaInboundFramer` in `Packages/MingaRustCore`), which splits it into packets and decodes each into the core's deliveries
-2. **ProtocolDecoder** parses the same packet into `RenderCommand` enum cases (one enum per opcode) for Swift's staging, and both reach the main thread as one `InboundPacket` through `ProtocolEventHandoff`
-3. **CommandDispatcher** routes each command: metadata goes to `FrameState`, chrome data goes to `GUIState` sub-states, content goes to `GUIWindowContent`
-4. **CommandDispatcher** stages commands between `begin_frame` and `commit_frame` and checks their content. The one `EditorCoreSession` (`Protocol/FrameCommitAuthority.swift`, wrapping the Rust `MingaCoreSession`) decides the commit with Swift's verdict as an input; Swift publishes the frozen transaction only when the core applied the frame, then runs the frame's effects, and only then hands the core's `frame_applied` or `frame_rejected` to `ProtocolEncoder`. Swift never checks frame identity and never builds a status. The Metal renderer draws committed window content, and SwiftUI views reactively update from committed `@Observable` state.
-5. Shell effects (window title, background, clipboard, font, protocol errors, the quit response, desktop notifications) come only from the core's effect queue, drained once per settlement; the Swift decoder leaves those opcodes out of the frame it stages.
-6. Chrome the core decodes and Swift does not (the focus owner, search state, gutter authorship strands with their unit labels and revision, which-key, the minibuffer, the act menu, the picker with its selection and preview, the status bar with its modeline, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its offer, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory, and the diagnostics, quickfix and output drawers with the rows the core kept, pruned or appended for them) reaches Swift as an immutable `MingaChromeSnapshot`, taken from the core at the settlement that publishes the frame. The editor snapshot's surfaces borrow their authorship from it and show the open task review on the pane of its window (a review whose window the frame does not hold shows nowhere; a frame that changes only these editor surfaces publishes the committed panes again), and `CommandDispatcher` applies each other surface when the snapshot holds a command the previously published one does not share, which is when a frame sent it, and hides it when the snapshot no longer holds it (the status bar returns to the one a fresh connection starts with). Local picker and file tree navigation still preview from `PickerState` and `FileTreeState`, the last committed picker and tree. Do not add a Swift decoder for these opcodes or sections; `ProtocolDecoder` only steps over them.
+2. The deliveries reach the main thread as one `InboundPacket` through `ProtocolEventHandoff`. The shared Rust core is the only protocol path: no Swift code decodes protocol bytes, and MingaProtocol holds only the values the core's snapshots fill, the presentation values the renderer draws from, the generated opcode constants and enum vocabularies, design tokens and the performance gates.
+3. **CommandDispatcher** hands the packet to the one `EditorCoreSession` (`Protocol/FrameCommitAuthority.swift`, wrapping the Rust `MingaCoreSession`), which settles each frame alone: it checks frame identity, stages the commands between `begin_frame` and `commit_frame`, decides the commit and builds the `frame_applied` or `frame_rejected` status.
+4. When the core applied a frame, Swift publishes what it committed: the editor snapshot (`MingaEditorSnapshot`, read into `CommittedWindow` panes and `FrameState`), the chrome snapshot and the conversation snapshot. It then runs the frame's effects, and only then hands the core's status to `ProtocolWriter`. The Metal renderer draws committed window content, and SwiftUI views reactively update from committed `@Observable` state.
+5. Shell effects (window title, background, clipboard, font, protocol errors, the quit response, desktop notifications) come only from the core's effect queue, drained once per settlement. Extension runtime messages (`gui_extension_runtime`) are effects too, but only of a published frame: each reaches `FrontendExtensionRuntimeRegistry` once, in wire order among the frame's other effects, after the frame published, and the core retains none.
+6. Chrome the core decodes and Swift does not (the focus owner, search state, gutter authorship strands with their unit labels and revision, which-key, the minibuffer, the act menu, the picker with its selection and preview, the status bar with its modeline, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its offer, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory, the diagnostics, quickfix, output and install output drawers with the rows the core kept, pruned or appended for them, notifications, the edit timeline, the project home, settings, the native menu bar, extension overlays and panels, and the committed theme) reaches Swift as an immutable `MingaChromeSnapshot`, taken from the core at the settlement that publishes the frame. The editor snapshot's surfaces borrow their authorship from it and show the open task review on the pane of its window (a review whose window the frame does not hold shows nowhere; a frame that changes only these editor surfaces publishes the committed panes again), and `CommandDispatcher` applies each other surface when the snapshot holds a command the previously published one does not share, which is when a frame sent it, and hides it when the snapshot no longer holds it (the status bar returns to the one a fresh connection starts with). Notifications, the edit timeline, the project home and the extension overlays and panels clear on a keyframe that leaves them out; settings and the menu bar keep their last value across keyframes. A theme the core committed replaces `GUIState`'s theme and the editor snapshot's colours at that frame's publication, and the core alone refuses a keyframe without a theme or a frame with an incomplete one. Local picker and file tree navigation still preview from `PickerState` and `FileTreeState`, the last committed picker and tree. The agent chat (`gui_agent_chat`: the prompt, completion, draft attachments, question card, lifecycle, composer hints, context usage and thinking options) reaches Swift the same way through an immutable `MingaConversationSnapshot` of the core's committed conversation, taken at that same settlement; `CommandDispatcher` applies it when its chat is not the one the previously published snapshot held, and reads the conversation's pane target from the chrome snapshot. The agent transcript (`gui_agent_transcript`) and the subagent peek (`gui_subagent_peek` with its child transcript, `gui_subagent_peek_transcript`) come from the same two snapshots: the core holds every message, decides whether an append fits (a frame whose append does not fit is rejected as `transcript_desync`), and keeps the peek's child transcript while the same child shows. `CoreTranscriptPublisher` keeps the published snapshot alive and builds a Swift entry only for a message whose identity the previous transcript did not hold, so appending to a long transcript copies no unchanged message. The peek's metadata and its child transcript publish together, at the same frame. Do not add a Swift decoder for any opcode or section; extend the shared Rust core and read what it commits.
 
 ### Data flow: user → BEAM
 
 1. **EditorNSView** captures keyboard, mouse, and IME events
 2. **SwiftUI views** capture GUI actions (tab clicks, file tree clicks, picker selection, etc.)
-3. **ProtocolEncoder** encodes events as binary and writes them to the protocol transport
+3. **ProtocolWriter**, the transport writer, queues the packet the shared Rust core's `MingaOutboundEncoder` builds for each event and writes it to the protocol transport
 4. The BEAM's **MingaEditor.Frontend.Manager** decodes and dispatches
 
 ## Rendering Pipeline
@@ -72,7 +76,7 @@ The renderer uses **CoreText line textures** composited by Metal. This is NOT a 
 
 ## Directory Layout
 
-Start in `macos/Packages/MingaProtocol/` and `macos/Sources/`: `macos/Packages/MingaProtocol/Sources/MingaProtocol/` owns the Foundation-only wire types, codecs, and resident row store (tested directly via `swift test --package-path macos/Packages/MingaProtocol`), `macos/Sources/Protocol/` owns AppKit/dispatch protocol transport (`ProtocolConnection`, `ProtocolEncoder`, `ProtocolEventHandoff`), `macos/Sources/Renderer/` owns CoreText and Metal rendering, and `macos/Sources/Font/` owns font loading. Views are grouped under `macos/Sources/Views/Shared/`, `macos/Sources/Views/Editor/`, `macos/Sources/Views/EditorChrome/`, and `macos/Sources/Views/Overlays/`; use the owning surface's State + View pair rather than assuming a flat Views directory. Pure protocol unit tests live in `macos/Packages/MingaProtocol/Tests/MingaProtocolTests/`, bare AppKit/UI unit tests live in `macos/Tests/MingaTests/`, hosted focus tests live in `macos/Tests/MingaHostedTests/`, shared test helpers live in `macos/Tests/SharedTestSupport/`, and `macos/project.yml` defines the generated Xcode project.
+Start in `macos/Packages/MingaProtocol/` and `macos/Sources/`: `macos/Packages/MingaProtocol/Sources/MingaProtocol/` owns the Foundation-only values the shared Rust core's snapshots fill, the pane presentation values the renderer draws from (`WindowPresentation.swift`), the generated opcode constants and enums, design tokens and the performance gates (tested directly via `swift test --package-path macos/Packages/MingaProtocol`), `macos/Packages/MingaRustCore/` wraps the shared Rust core (`rust/minga-macos-core`), which decodes, commits and encodes every protocol packet, `macos/Sources/Protocol/` owns AppKit/dispatch protocol transport (`ProtocolConnection`, `ProtocolWriter`, `ProtocolEventHandoff`), `macos/Sources/Renderer/` owns CoreText and Metal rendering, and `macos/Sources/Font/` owns font loading. Views are grouped under `macos/Sources/Views/Shared/`, `macos/Sources/Views/Editor/`, `macos/Sources/Views/EditorChrome/`, and `macos/Sources/Views/Overlays/`; use the owning surface's State + View pair rather than assuming a flat Views directory. Pure protocol unit tests live in `macos/Packages/MingaProtocol/Tests/MingaProtocolTests/`, bare AppKit/UI unit tests live in `macos/Tests/MingaTests/`, hosted focus tests live in `macos/Tests/MingaHostedTests/`, shared test helpers live in `macos/Tests/SharedTestSupport/`, and `macos/project.yml` defines the generated Xcode project.
 
 ## Code Organization Rules
 
@@ -81,23 +85,23 @@ The same layering principles from the top-level AGENTS.md apply here, adapted fo
 ### Dependencies flow one way
 
 ```
-Protocol/  (Layer 0: pure data types, decoding, encoding)
+Protocol/  (Layer 0: pure data types and the transport around the shared Rust core)
     ↑
 Renderer/  (Layer 1: Metal rendering, texture caching, command dispatch)
     ↑
 Views/     (Layer 2: SwiftUI views, @Observable state, user interaction)
 ```
 
-- **Protocol/** modules never import from `Renderer/` or `Views/`. They decode bytes into value types and encode events into bytes. Pure data transformation.
-- **Renderer/** modules may use Protocol types (they consume `RenderCommand`, `GUIWindowContent`, etc.) but never import SwiftUI views or `@Observable` state. Exception: `CommandDispatcher` writes to `GUIState` sub-states because it's the bridge between protocol and views.
-- **Views/** modules consume `@Observable` state objects and call `ProtocolEncoder` for user actions. They never decode protocol bytes or touch Metal directly.
+- **Protocol/** modules never import from `Renderer/` or `Views/`. They carry packets between the transport and the shared Rust core, which alone decodes and encodes protocol bytes.
+- **Renderer/** modules may use Protocol types (they consume the core's snapshots, `CommittedWindow`, the presentation values, etc.) but never import SwiftUI views or `@Observable` state. Exception: `CommandDispatcher` writes to `GUIState` sub-states because it's the bridge between protocol and views.
+- **Views/** modules consume `@Observable` state objects and call `ProtocolWriter` for user actions. They never decode protocol bytes or touch Metal directly.
 
 ### State ownership
 
 Each SwiftUI chrome element follows the **State + View** pattern:
 
 - `FooState.swift`: an `@Observable` class that holds the data. Updated by `CommandDispatcher` from protocol opcodes. The State is the **single writer**; views only read.
-- `FooView.swift`: a SwiftUI view that reads from the State. Views never mutate state directly; user actions go through `ProtocolEncoder` to the BEAM, which sends back updated state.
+- `FooView.swift`: a SwiftUI view that reads from the State. Views never mutate state directly; user actions go through `ProtocolWriter` to the BEAM, which sends back updated state.
 
 This is the "dumb renderer" principle in practice: the view never decides what to show. It renders what the State says. The State never decides what data to hold. It stores what the BEAM sent.
 
@@ -195,22 +199,22 @@ When designing or polishing a surface, follow [docs/design/style_guide.md](../do
 
 1. **Elixir side**: build the semantic model under `lib/minga_editor/render_model/ui/`, encode it under `lib/minga/frontend/adapter/gui/`, then add the opcode to `docs/protocol_schema.toml` and regenerate with `mix protocol.gen`. Follow the root guide's Semantic UI rule, not the legacy protocol parity encoders.
 2. **Generated Swift opcodes**: use the generated opcode constant from `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift`
-3. **ProtocolDecoder.swift**: add the `RenderCommand` enum case and decoder
+3. **Shared Rust core**: decode the command in `rust/minga-wire`, commit it in `rust/minga-frontend-core` (chrome) or `rust/minga-model`, and expose the committed value through the chrome snapshot's C ABI in `rust/minga-macos-core` and its Swift wrapper in `Packages/MingaRustCore`. Swift never decodes the command
 4. **FooState.swift**: create the `@Observable` state class with an `update(...)` and `hide()` method
 5. **FooView.swift**: create the SwiftUI view that reads from the state
 6. **GUIState.swift**: add `let fooState = FooState()` property
-7. **CommandDispatcher.swift**: add the `case .guiFoo` handler that calls `guiState.fooState.update(...)`
+7. **CommandDispatcher.swift**: apply the surface when the published chrome snapshot holds a command the previous one does not share, and hide it when the snapshot no longer holds it
 8. **Wire it into the view hierarchy** in `MingaApp.swift` or the appropriate container view
-9. **Tests**: add encode/decode round-trip test
+9. **Tests**: a golden test in the Rust core against `test/fixtures/protocol_golden/`, and a MingaRustCore or MingaTests test that reads the committed surface
 
 ### New GUI action (user interaction → BEAM)
 
 1. **Schema first**: add the action to `docs/protocol_schema.toml`, then run `mix protocol.gen`
 2. **Generated Swift opcodes**: use the generated `GUI_ACTION_FOO` constant from `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift`
 3. **OutboundAction.swift**: add one typed action case. Add a consumer-local closure or enum case to the leaf view that originates it, then translate that value at the composition boundary
-4. **ProtocolEncoder.swift**: handle the new case in the exhaustive `send(_:)` encoding path, including an explicit rejection outcome when the payload cannot be encoded
+4. **OutboundWireMessage.swift**: map the case to its `MingaOutboundMessage` in `wireMessage`. The shared Rust core's `MingaOutboundEncoder` builds the bytes and `ProtocolWriter`, the transport writer, queues them; add the message to the core's encoder if it is new, with an explicit rejection outcome when the payload cannot be encoded
 5. **BEAM side**: add decoder clause in `lib/minga_editor/frontend/protocol.ex` and handler in the Editor
-6. **SwiftUI view**: emit its consumer-local semantic action. Do not pass `ProtocolEncoder` or the full `OutboundAction` surface into a leaf view
+6. **SwiftUI view**: emit its consumer-local semantic action. Do not pass `ProtocolWriter` or the full `OutboundAction` surface into a leaf view
 
 ### New render pass or Metal change
 
@@ -231,14 +235,14 @@ Watch for these Metal and CoreText traps:
 Opcode constants are generated from `docs/protocol_schema.toml`.
 
 - Regenerate with `mix protocol.gen`
-- Generated Swift opcodes are written to `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift`
+- Generated Swift opcodes are written to `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift`, and the protocol's enum vocabularies to `ProtocolEnums.generated.swift`. The generator writes no Swift decoder: the shared Rust core's decoders are generated in `rust/minga-wire/src/generated/`
 - `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConstants.swift` keeps the non-opcode constants
 - `lib/minga_editor/frontend/protocol.ex` re-exports the generated opcode values
 - Generated opcode files are ignored build artifacts, not committed source
 
 When adding or changing opcodes, edit the schema and regenerate instead of hand-editing the generated files.
 
-**Common brittleness point:** GUI chrome opcodes encode fields positionally. Adding a field to the middle of an opcode breaks the Swift decoder. Always append new fields at the end. If you need to restructure a message, bump the opcode number and keep the old decoder for backward compatibility during development.
+**Common brittleness point:** GUI chrome opcodes encode fields positionally. Adding a field to the middle of an opcode breaks the decoders in `rust/minga-wire` and every frontend reading the field. Always append new fields at the end. If you need to restructure a message, bump the opcode number and keep the old decoder for backward compatibility during development.
 
 ## Tech Requirements
 

@@ -96,6 +96,7 @@ defmodule Minga.Test.Storyboard.Session do
           | {:picker_item, String.t()}
           | {:queue_row, String.t()}
           | {:queue_hint, Minga.RenderModel.UI.Queue.action()}
+          | :talk_review
 
   @doc """
   Starts a headless editor at the factory's cold start.
@@ -776,6 +777,7 @@ defmodule Minga.Test.Storyboard.Session do
           thinking_change: String.t() | nil,
           native_models?: boolean(),
           open?: boolean(),
+          whole_window?: boolean(),
           review_edits: (String.t() -> [review_edit()]) | nil
         ]
 
@@ -1056,24 +1058,11 @@ defmodule Minga.Test.Storyboard.Session do
         thinking_change: nil,
         native_models?: false,
         open?: false,
+        whole_window?: false,
         review_edits: nil
       )
 
-    EditorCase.send_keys_sync(ctx, "1")
-
-    EditorCase.wait_until(
-      ctx,
-      fn state ->
-        case state.workspace.buffers.active do
-          buffer when is_pid(buffer) -> Minga.Buffer.file_path(buffer) == file
-          nil -> false
-        end
-      end,
-      message: "expected home shortcut 1 to open the conversation fixture file #{file}"
-    )
-
-    await_highlights!(ctx, parser)
-    EditorCase.send_keys_sync(ctx, "<SPC>av")
+    open_conversation_fixture(ctx, parser, file, conversation[:whole_window?])
     session = await_conversation_session!(ctx)
 
     if conversation[:native_models?] do
@@ -1135,6 +1124,36 @@ defmodule Minga.Test.Storyboard.Session do
     if conversation[:tasks_approval?], do: run_tasks_approval_turn(ctx, session, conversation)
 
     peek_parent
+  end
+
+  @spec open_conversation_fixture(
+          EditorCase.editor_ctx(),
+          GenServer.server() | nil,
+          Path.t(),
+          boolean()
+        ) :: :ok
+  defp open_conversation_fixture(ctx, _parser, _file, true) do
+    EditorCase.send_keys_sync(ctx, "<SPC>an")
+    :ok
+  end
+
+  defp open_conversation_fixture(ctx, parser, file, false) do
+    EditorCase.send_keys_sync(ctx, "1")
+
+    EditorCase.wait_until(
+      ctx,
+      fn state ->
+        case state.workspace.buffers.active do
+          buffer when is_pid(buffer) -> Minga.Buffer.file_path(buffer) == file
+          nil -> false
+        end
+      end,
+      message: "expected home shortcut 1 to open the conversation fixture file #{file}"
+    )
+
+    await_highlights!(ctx, parser)
+    EditorCase.send_keys_sync(ctx, "<SPC>av")
+    :ok
   end
 
   @spec seed_conversation_draft(EditorCase.editor_ctx(), String.t() | [draft_piece()], boolean()) ::
@@ -1893,6 +1912,8 @@ defmodule Minga.Test.Storyboard.Session do
 
   @spec run_verified_source_turn(EditorCase.editor_ctx(), pid(), conversation()) :: :ok
   defp run_verified_source_turn(ctx, session, conversation) do
+    options_server = EditorCase.editor_state(ctx).interaction.options_server
+    {:ok, _} = Minga.Config.Options.set(options_server, :agent_tool_approval, :destructive)
     :ok = MingaAgent.Session.send_prompt(session, conversation[:prompt])
 
     EditorCase.wait_until(
@@ -2372,9 +2393,11 @@ defmodule Minga.Test.Storyboard.Session do
         await_file_tree_scan!(ctx, state)
         await_picker_load!(ctx, state)
         mark = transcript_mark(state)
+        approval = approval_mark(state)
         state = press_step(session, state, key_step)
         state = await_parser_command!(ctx, state)
         state = if action_pending?(ctx), do: await_action!(ctx), else: state
+        state = await_answered_approval!(ctx, state, approval)
         await_sent_messages!(ctx, state, mark)
       end)
 
@@ -2466,6 +2489,62 @@ defmodule Minga.Test.Storyboard.Session do
     else
       _unchanged -> state
     end
+  end
+
+  # The conversation's own approval card, as the tool call a key can answer. An agent that asks from the Agents drawer keeps its approval on its task row, so it is not marked here.
+  @spec approval_mark(map()) :: {pid(), String.t()} | nil
+  defp approval_mark(state) do
+    case MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state).pending_approval do
+      %MingaEditor.Agent.PendingApproval{
+        session_pid: session,
+        approval: %{target: %{tool_call_id: id}}
+      } ->
+        {session, id}
+
+      _none ->
+        nil
+    end
+  end
+
+  # A key that answers the card lets the tool call run or refuses it. Either way the call ends, and the frame after the key shows how it ended, so the press waits for that. A scene that shows an approved call still running cannot be reached by pressing the approval key.
+  @spec await_answered_approval!(EditorCase.editor_ctx(), map(), {pid(), String.t()} | nil) ::
+          map()
+  defp await_answered_approval!(_ctx, state, nil), do: state
+
+  defp await_answered_approval!(ctx, state, {session, id} = mark) do
+    # A key that only moves away, such as starting another conversation, leaves the Session still asking.
+    if approval_mark(state) == mark or not Process.alive?(session) or still_asking?(session, id) do
+      state
+    else
+      # The frame is drawn from the Editor's copy of the transcript, which arrives after the Session ends the call, so the wait reads that copy.
+      EditorCase.wait_until(ctx, &shows_ended_tool_call?(&1, id),
+        observe: [session],
+        message: "expected the Editor to show the end of the tool call the key answered"
+      )
+    end
+  end
+
+  @spec still_asking?(pid(), String.t()) :: boolean()
+  defp still_asking?(session, id) do
+    match?(
+      %{pending_approval: %{target: %{tool_call_id: ^id}}},
+      MingaAgent.Session.editor_snapshot(session)
+    )
+  catch
+    :exit, _reason -> false
+  end
+
+  @spec shows_ended_tool_call?(map(), String.t()) :: boolean()
+  defp shows_ended_tool_call?(state, id) do
+    state.workspace.agent_ui.panel.transcript
+    |> MingaEditor.Agent.UIState.TranscriptProjection.presentation()
+    |> Enum.any?(fn
+      {_item, {:tool_call, %MingaAgent.ToolCall{id: ^id, status: status}}, _rendered} ->
+        status != :running
+
+      _other ->
+        false
+    end)
   end
 
   @spec shown_messages(map()) :: non_neg_integer()
@@ -2577,6 +2656,11 @@ defmodule Minga.Test.Storyboard.Session do
     send(editor, {:minga_input, {:gui_action, action}})
     await_action!(ctx)
     record(session, "click #{inspect(action)}")
+  end
+
+  def click(%__MODULE__{} = session, :talk_review) do
+    %{ui: %{agent_chat: %{pane_target: {window, generation}}}} = model(session)
+    click(session, {:gui_action, {:execute_command, "task_review_open:#{window}:#{generation}"}})
   end
 
   def click(%__MODULE__{} = session, {:picker_item, label}) do
@@ -3331,8 +3415,10 @@ defmodule Minga.Test.Storyboard.Session do
     buffer =
       case TaskReviewWorkflow.focused(state) do
         {_, {_, _, parent}} ->
-          %MingaEditor.Window{content: {:buffer, buffer}} = state.workspace.windows.map[parent]
-          buffer
+          case state.workspace.windows.map[parent] do
+            %MingaEditor.Window{content: {:buffer, buffer}} -> buffer
+            %MingaEditor.Window{content: {:agent_chat, _}} -> nil
+          end
 
         nil ->
           state.workspace.buffers.active
@@ -3343,7 +3429,9 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   # The focused file shows spans, so a scenario never passes on a parse that applied none.
-  @spec focused_highlighted?(MingaEditor.State.t(), pid()) :: boolean()
+  @spec focused_highlighted?(MingaEditor.State.t(), pid() | nil) :: boolean()
+  defp focused_highlighted?(_state, nil), do: true
+
   defp focused_highlighted?(state, buffer) do
     not grammar?(buffer) or
       MingaEditor.UI.Highlight.has_line_spans?(

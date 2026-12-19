@@ -1,6 +1,6 @@
 //! The UTF-8 policy: the one place text from the wire is checked.
 //!
-//! The wire crate hands every string over as the bytes the BEAM sent (`rust/AGENTS.md`, "Decoding rules"). The model checks each string once, when the frame that carries it is applied, and stores only `str`, so no surface ever sees bytes that were not checked. The rule is the macOS app's (`macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder+Editor.swift`, `text(at:count:)`, lines 1257 to 1267, and `ProtocolDecoder+BinaryHelpers.swift` `decodeUTF8`, lines 27 to 31): one leading byte order mark is dropped, and bytes that are not UTF-8 do not become text. What replaces them is the caller's decision, as it is on macOS: row text, inline-object labels and window annotation text become empty, and a resident annotation rejects its frame.
+//! The wire crate hands every string over as the bytes the BEAM sent (`rust/AGENTS.md`, "Decoding rules"). The model checks each string once, when the frame that carries it is applied, and stores only `str`, so no surface ever sees bytes that were not checked. The rule is the one macOS's Swift decoder kept until #5959 retired it: one leading byte order mark is dropped, and bytes that are not UTF-8 do not become text. What replaces them is the caller's decision: row text, inline-object labels and window annotation text become empty, and a resident annotation rejects its frame.
 
 /// The UTF-8 encoding of U+FEFF.
 pub const BYTE_ORDER_MARK: [u8; 3] = [0xEF, 0xBB, 0xBF];

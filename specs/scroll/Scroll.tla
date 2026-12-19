@@ -29,7 +29,7 @@
 (*   ConsumeEditNotification: lib/minga_editor/handlers/file_event_handler.ex, state/windows.ex, window.ex (apply_buffer_edit) *)
 (*   Render, RenderIdentityReset, Coalesce: lib/minga_editor/render_pipeline/buffer_prefetch.ex, content.ex (RowSlotExhaustedError rescue), renderer/render_window.ex (reset_content_identity), window_cache.ex, window_observation.ex *)
 (*   Observe: lib/minga_editor/handlers/render_handler.ex, state.ex (integrate_renderer_receipt), renderer/receipt_projection.ex, session/state.ex (observe_window), window.ex (observe_render, sync_observed_epoch) *)
-(*   Receive: macos/Sources/Renderer/CommandDispatcher.swift, MingaApp.swift, EditorNSView+Scroll.swift, WindowContent.swift; rust/minga-model/src/model.rs, window.rs, rust/minga-gtk/src/shell/scroll.rs, source.rs, surface/editor.rs *)
+(*   Receive: macos/Sources/Renderer/CommandDispatcher.swift, MingaApp.swift, EditorNSView+Scroll.swift, WindowPresentation.swift; rust/minga-model/src/model.rs, window.rs, rust/minga-gtk/src/shell/scroll.rs, source.rs, surface/editor.rs *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, TLC
 

@@ -67,9 +67,15 @@ lib/minga_editor/shell/traditional/space_leader.ex
 lib/minga_editor/shell/traditional/deactivation_workflow.ex
 lib/minga_editor/shell/traditional/todo_search_workflow.ex
 lib/minga_editor/shell/traditional/tool_prompt_workflow.ex
-macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder.swift
 macos/Sources/ApplicationQuitCoordinator.swift
 macos/Sources/EditorCoreLifecycle.swift
 macos/Sources/MingaApp.swift
-macos/Sources/Protocol/ProtocolEncoder.swift
+# The stdout writer queue: macos/Sources/Protocol/ProtocolEncoder.swift today, renamed to ProtocolWriter.swift in #5959. The glob matches either name so this list stays valid across the rename, and excludes ProtocolEventHandoff.swift and ProtocolReader.swift.
+macos/Sources/Protocol/Protocol[EW][nr]*.swift
 macos/Sources/Renderer/CommandDispatcher.swift
+# The macOS quit response path through the shared Rust core (#5801, #5808): the Rust framer decodes application_quit_response with minga-wire's hand decoder, effect_of turns it into Effect::QuitResponse, CommandDispatcher drains that effect, and ApplicationQuitCoordinator applies it through the session's quitReceive to the core's ApplicationQuit. Swift's protocol decoder is not on this path.
+rust/minga-wire/src/hand/application_quit_response.rs
+rust/minga-frontend-core/src/chrome.rs
+rust/minga-macos-core/src/ffi.rs
+rust/minga-macos-core/src/quit.rs
+macos/Packages/MingaRustCore/Sources/MingaRustCore/MingaCoreSession.swift

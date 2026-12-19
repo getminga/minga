@@ -5,13 +5,13 @@ import Observation
 /// The rich projection and the immutable logical row store from the same frame.
 public struct TaskReviewPane: Identifiable, Equatable {
     public let document: Wire.TaskReviewDocument
-    public let content: GUIWindowContent
+    public let content: any PaneWindowContent
     private let residentCursor: GUIResidentCursor?
     /// Resolve the actual committed cursor against the same ranks as the body rows.
     var cursorViewportRow: Int? {
         if let cursor = residentCursor {
             guard cursor.eligible,
-                  let rank = content.hiddenRows.visibleRank(ofStoreIndex: Int(cursor.row)),
+                  let rank = content.visibleRank(ofStoreIndex: Int(cursor.row)),
                   rank >= content.presentationRowOrigin else { return nil }
             return rank - content.presentationRowOrigin
         }
@@ -22,12 +22,12 @@ public struct TaskReviewPane: Identifiable, Equatable {
     public var selectedFileID: String? {
         if let selected = document.selectedFileID { return selected }
         guard let cursorRow = cursorViewportRow,
-              let row = content.row(atPresentationRow: cursorRow)?.row,
-              let node = document.nodes[row.bufLine], node.kind == .file else { return nil }
+              let line = content.bufferLine(atPresentationRow: cursorRow),
+              let node = document.nodes[line], node.kind == .file else { return nil }
         return node.id
     }
 
-    public init(document: Wire.TaskReviewDocument, content: GUIWindowContent,
+    public init(document: Wire.TaskReviewDocument, content: any PaneWindowContent,
                 residentCursor: GUIResidentCursor? = nil) {
         self.document = document
         self.content = content
@@ -50,8 +50,7 @@ public struct TaskReviewPane: Identifiable, Equatable {
     /// Use the window store's visible ranks, including its committed folds and anchor.
     public func bodyRows(capacity: Int) -> [TaskReviewBodyRow] {
         let start = content.presentationRowOrigin
-        let presented = content.presentedRows(visibleRanks: start..<(start + max(capacity, 0)))
-        return presented.rows.enumerated().compactMap { offset, row in
+        return content.paneRows(visibleRanks: start..<(start + max(capacity, 0))).enumerated().compactMap { offset, row in
             guard let node = document.nodes[row.bufLine], !node.pinned, row.sourceLineCount > 0 else { return nil }
             return TaskReviewBodyRow(node: node, logicalText: row.text, viewportRow: offset)
         }

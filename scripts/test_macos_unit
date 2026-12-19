@@ -35,9 +35,7 @@ PREBUILT_RUST_CORE_PATHS = (
 )
 GENERATED_PROTOCOL_FILES = (
     "ProtocolOpcodes.generated.swift",
-    "ProtocolConsumers.generated.swift",
-    "ProtocolCommandSize.generated.swift",
-    "ProtocolSemanticDecode.generated.swift",
+    "ProtocolEnums.generated.swift",
 )
 SUITE_NAMES = {POLICY: "Editor focus policy", REPLAY: "Focus corpus in a production window"}
 REPLAY_CASES = {

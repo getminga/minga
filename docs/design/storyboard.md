@@ -64,7 +64,7 @@ python3 design/tools/storyboard/check.py --final   # everything, including mouse
 
 - exits that point at a scenario that does not exist;
 - scenarios you cannot reach from a cold start by keys, and separately by clicks;
-- dead ends: scenarios with no way back to a resting view within 3 presses of `esc` or `q` (or an exit marked `back`, such as `⌃\ ⌃N` in a terminal);
+- dead ends: scenarios with no way back to a resting view within 3 presses of `esc` or `q` (or an exit marked `back = true`, such as `⌃\ ⌃N` in a terminal; `back = false` marks a sequence that starts with `esc` or `q` and then acts, so it does not count as a way back);
 - lists without an empty state;
 - transient surfaces with an exit that has a key but no click, or a click but no key, unless the exit says why with `keyboard_only`.
 

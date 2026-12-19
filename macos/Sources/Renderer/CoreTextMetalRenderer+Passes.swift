@@ -6,6 +6,7 @@ import AppKit
 import os.log
 import os.signpost
 import MingaProtocol
+import MingaRustCore
 
 struct PreparedResidentGuideRow {
     let presentationRow: Int
@@ -55,9 +56,9 @@ struct RenderSurfaceDrawContext {
     let preparedSurface: PreparedPresentedSurface
     let renderingPrompt: Bool
     let transform: AgentPromptPresentationTransform?
-    let content: GUIWindowContent
+    let content: CommittedWindow
     let panningCaret: GUIAccessibilityCursor?
-    let gutter: Wire.WindowGutter
+    let gutter: CommittedGutter
     let windowRowOffset: Float
     let scrollableWindowRowOffset: Float
     let scrollableWindowColOffset: Float
@@ -550,7 +551,7 @@ extension CoreTextMetalRenderer {
                         // The closed header's ellipsis, closer and count, cut from its own texture and faded.
                         let closedRow = command.row.rowId == movingHeader.closedHeader.rowId
                             ? command.row
-                            : ResidentRenderPreparation.clip(row: movingHeader.closedHeader, scrollLeft: 0, viewportCols: Int(frameState.cols) + 2)
+                            : RenderRowPreparation.clip(row: movingHeader.closedHeader, scrollLeft: 0, viewportCols: Int(frameState.cols) + 2)
                         if let entry = wcr.renderRowToAtlas(displayRow: displayRow, row: closedRow, windowId: content.windowId, contentEpoch: content.contentEpoch, atlas: atlas, metrics: &frameMetrics) {
                             let cellPx = cellW * scale
                             // The ellipsis shrinks with its capsule, about the capsule's centre.
@@ -591,12 +592,16 @@ extension CoreTextMetalRenderer {
                     let slice = preparedSurface.slice
                     if let offset = Self.cursorDiagnosticRowOffset(in: slice.rows, cursorLine: content.shownSourceLine(gutter.cursorLine)) {
                         // The next drawn row, which skips any rows a closed fold hides.
-                        let next = offset + 1 < slice.rows.count
-                            ? slice.rows[offset + 1]
-                            : content.rowStore.row(at: content.hiddenRows.firstVisibleStoreIndex(atOrAfter: slice.rowIndices[offset] + 1))
-                        let continues = next?.rowType == .wrapContinuation && next?.bufLine == slice.rows[offset].bufLine
+                        let next: (isWrapContinuation: Bool, bufLine: UInt32)? = if offset + 1 < slice.rows.count {
+                            (slice.rows[offset + 1].rowType == .wrapContinuation, slice.rows[offset + 1].bufLine)
+                        } else {
+                            content.row(at: content.hiddenRows.firstVisibleStoreIndex(atOrAfter: slice.rowIndices[offset] + 1)).map {
+                                ($0.rowType == GUIVisualRowType.wrapContinuation.rawValue, $0.bufLine)
+                            }
+                        }
+                        let continues = next?.isWrapContinuation == true && next?.bufLine == slice.rows[offset].bufLine
                         let row = offset - slice.overscanBeforeRows
-                        let emptyLineIsVisible = slice.rows[offset].text.isEmpty && scrollLeftInt == 0 && scrollableWindowColOffset == 0
+                        let emptyLineIsVisible = slice.rows[offset].isTextEmpty && scrollLeftInt == 0 && scrollableWindowColOffset == 0
                         let end = visibleRowEnds[row] ?? (emptyLineIsVisible ? contentColOffset : -.infinity)
                         let x = end + Float(wcr.annotationGap) * scale
                         let y = Self.viewportLocalRowY(localRow: row, origin: scrollableWindowRowOffset, cellHeight: displayCellH, scale: scale, motion: motion) + textYOffset

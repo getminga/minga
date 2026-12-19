@@ -100,7 +100,7 @@ def observe(start, before, frames, matches, period, *, superseded=False, require
         match = None if frame.get("missing") else matches(frame)
         # Idle confirms a previously observed state. It cannot supply a new match or recovery.
         if match is None or (match and frame.get("idle") and stable is None):
-            # An unreadable row is neither evidence against the target nor proof of stability.
+            # An unreadable sample is neither evidence against the target nor proof of stability.
             missing.append(frame["id"])
             stable = None
             distinct = 0
@@ -339,6 +339,12 @@ def matches(frame, target):
 MODES = dict(insert_mode="insert", visual="visual", normal_mode="normal", escape="normal", drag_escape="normal")
 
 
+def matches_mode(frame, expected):
+    """A complete image can still contain an unreadable mode pill."""
+    mode = frame.get("mode")
+    return None if mode is None else mode == expected
+
+
 def capture_timeline(events):
     """Keep callback order, with separate indices for capture observations and complete BGRA images."""
     samples = []
@@ -454,7 +460,7 @@ def sample_action(index, action, dispatches, frames, period, stages_by_input):
             record["last_observation"] = after[-1]
         if position == 0 and case in MODES:
             mode = MODES[case]
-            modeline = observe(sent, before, after, lambda f: f["mode"] == mode, period)
+            modeline = observe(sent, before, after, lambda f: matches_mode(f, mode), period)
             record.update(requested_mode=mode, modeline=modeline)
             if modeline["status"] != "matched" and record["status"] == "matched":
                 record["status"] = "modeline_" + modeline["status"]
@@ -548,7 +554,7 @@ def interaction(action, records, frames, dispatches, period):
     if case == "drag":
         before = next((f for f in reversed(frames) if f["time"] < sent), None)
         after = [f for f in frames if f["time"] >= sent]
-        mode = observe(sent, before, after, lambda f: f["mode"] == "visual", period)
+        mode = observe(sent, before, after, lambda f: matches_mode(f, "visual"), period)
         result.update(modeline=mode, requested_mode="visual", press_to_first_ms=delta(dispatches[0]["sent"], first["time"]))
         if mode["status"] != "matched":
             result["status"] = "modeline_" + mode["status"]

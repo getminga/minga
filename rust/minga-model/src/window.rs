@@ -18,13 +18,12 @@ use minga_wire::hand::gui_window_rows_delta::GuiWindowRowsDelta;
 use minga_wire::hand::gui_window_viewport_delta::GuiWindowViewportDelta;
 use minga_wire::hand::window_rows::{RowEntryList, RowSplices, WindowSections};
 
-use crate::pure::anchor::{LineCounts, LinePosition, resolve_anchor};
 use crate::pure::rows::{
     HiddenRange, StoreMode, hidden_ranges_are_well_formed, hidden_ranges_fit, is_hidden,
 };
 use crate::pure::text::text_or_empty;
 use crate::semantics::ResidentSemantics;
-use crate::store::{Moved, RowStore, RowsError, move_hint, row_from_wire};
+use crate::store::{Moved, RowStore, RowsError, row_from_wire};
 
 /// Source-line shift produced by an incremental rows delta (`0xA2`), used to rebase pending scroll lines across buffer edits (`Scroll.tla` `ShiftScrollLine`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,11 +103,11 @@ pub struct Cursorline {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowAnnotation {
     pub row: u16,
-    /// The wire byte, as sent. A surface must draw a kind it does not know as an inline pill, as macOS does (`macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder+Editor.swift` line 874, `GUILineAnnotationKind(rawValue:) ?? .inlinePill`).
+    /// The wire byte, as sent. The BEAM sends only kinds 0 to 2; a surface decides how to show any other kind (GTK draws it as an inline pill, macOS skips it).
     pub kind: u8,
     pub fg: u32,
     pub bg: u32,
-    /// UTF-8 without a leading byte order mark; empty when the bytes sent were not UTF-8, as on macOS (`ProtocolDecoder+Editor.swift` line 880).
+    /// UTF-8 without a leading byte order mark; empty when the bytes sent were not UTF-8 (`crate::pure::text`).
     pub text: Box<str>,
 }
 
@@ -140,8 +139,6 @@ pub struct Window {
     cursorline: Option<Cursorline>,
     scroll_presentation: Option<GuiWindowContentScrollPresentation>,
     semantics: Option<ResidentSemantics>,
-    /// A counting row whose `lines_before` is exact, kept from the last anchor and moved by every splice, where the next anchor walk starts.
-    hint: LinePosition,
     anchor: Option<Anchor>,
     /// Ordered source-line shifts produced by the latest `gui_window_rows_delta` splice frame.
     source_line_shifts: Arc<[SourceLineShift]>,
@@ -224,11 +221,6 @@ impl Window {
         self.anchor
     }
 
-    /// A counting row with its exact `lines_before`, useful as an $O(1)$-from-viewport starting point for resident anchor walks.
-    pub fn anchor_hint(&self) -> LinePosition {
-        self.hint
-    }
-
     /// Source-line shifts produced by the frame's splice delta, if any line counts changed.
     pub fn source_line_shifts(&self) -> &[SourceLineShift] {
         &self.source_line_shifts
@@ -237,6 +229,11 @@ impl Window {
     /// Whether [`Self::source_line_shifts`] comes from an exact `0xA2` splice frame rather than a snapshot replacement.
     pub fn source_line_shifts_known(&self) -> bool {
         self.source_line_shifts_known
+    }
+
+    /// The document's last line of text, which a scroll may bring to the top: in a resident store the last source line, or the line before it when the last line's row is empty (a newline at the end of the document ends its last line); in a windowed store the viewport's last line. Logarithmic in the row count.
+    pub fn last_text_line(&self) -> u32 {
+        window_last_text_line(self)
     }
 
     pub(crate) fn set_semantics(&mut self, semantics: ResidentSemantics) {
@@ -293,15 +290,13 @@ impl Window {
         };
         if row_count == 0 {
             self.anchor = None;
-            self.hint = LinePosition::default();
             return true;
         }
-        match resolve_anchor(self.store.rows(), self.hint, line, offset) {
+        match self.store.resolve_anchor(line, offset) {
             Some(resolved) => {
                 if is_hidden(&self.hidden_rows, resolved.row) {
                     return false;
                 }
-                self.hint = resolved.group;
                 self.anchor = Some(Anchor {
                     row: resolved.row,
                     line: resolved.group.lines_before,
@@ -449,7 +444,6 @@ pub fn stage_window_content(
         cursorline: None,
         scroll_presentation: None,
         semantics,
-        hint: LinePosition::default(),
         anchor: None,
         source_line_shifts: Arc::from([]),
         source_line_shifts_known: false,
@@ -504,7 +498,6 @@ fn snapshot_store(window: &Window, list: &RowEntryList) -> Result<RowStore, Faul
 
 fn last_text_line_for_store(
     store: &RowStore,
-    hint: LinePosition,
     mode: StoreMode,
     geometry: Option<&GuiWindowContentGeometry>,
 ) -> u32 {
@@ -517,7 +510,7 @@ fn last_text_line_for_store(
     }
     let Ok(last) = u32::try_from(total - 1) else {
         // A line past `u32::MAX` cannot be named, so the anchor of `u32::MAX` itself is checked, as it always was.
-        return match resolve_anchor(store.rows(), hint, u32::MAX, 0) {
+        return match store.resolve_anchor(u32::MAX, 0) {
             Some(resolved) if row_is_empty(store, resolved.row as usize) => u32::MAX - 1,
             _ => u32::MAX,
         };
@@ -534,31 +527,24 @@ fn row_is_empty(store: &RowStore, index: usize) -> bool {
 
 /// The row `resolve_anchor` names for the last source line with no offset: the last counting row, or row 0 when that row also starts the first line.
 ///
-/// It walks back from the end over the rows that count for no line, so it costs the rows after the last line's counting row (its wrap continuations and virtual lines), not the rows between the viewport and the end. Walking forward from the anchor hint, as `resolve_anchor` does, made every rows delta cost the whole document below the viewport (#5815).
+/// The line index finds the last counting row in time logarithmic in the row count, whatever rows follow it, so a rows delta never costs the document below the viewport (#5815).
 fn last_line_first_row(store: &RowStore) -> Option<usize> {
-    let rows = store.rows();
-    let after = rows
-        .iter()
-        .rev()
-        .take_while(|row| row.source_lines() == 0)
-        .count();
-    let group = rows.len().checked_sub(after + 1)?;
-    let lines_before = store.line_total() - u64::from(rows[group].source_lines());
-    Some(if lines_before == 0 { 0 } else { group })
+    let last = store.line_total().checked_sub(1)?;
+    let group = store.group_of_line(last)?;
+    usize::try_from(if group.lines_before == 0 {
+        0
+    } else {
+        group.index
+    })
+    .ok()
 }
 
 fn window_last_text_line(window: &Window) -> u32 {
-    last_text_line_for_store(
-        &window.store,
-        window.hint,
-        window.mode,
-        window.geometry.as_ref(),
-    )
+    last_text_line_for_store(&window.store, window.mode, window.geometry.as_ref())
 }
 
 fn splice_start_line(
     store: &RowStore,
-    hint: LinePosition,
     mode: StoreMode,
     scroll: &Option<GuiWindowContentScrollPresentation>,
     start_row: u64,
@@ -577,26 +563,10 @@ fn splice_start_line(
         }
         return scroll.as_ref().map_or(0, |s| s.visible_start_line);
     }
-    let rows = store.rows();
-    let target = start_row.min(rows.row_count());
-    let (mut idx, mut lines) =
-        if hint.index <= rows.row_count() && target.abs_diff(hint.index) < target {
-            (hint.index, hint.lines_before)
-        } else {
-            (0u64, 0u64)
-        };
-    while idx < target {
-        lines += u64::from(rows.source_lines_at(idx));
-        idx += 1;
-    }
-    while idx > target {
-        idx -= 1;
-        lines = lines.saturating_sub(u64::from(rows.source_lines_at(idx)));
-    }
-    u32::try_from(lines).unwrap_or(u32::MAX)
+    u32::try_from(store.lines_before(start_row)).unwrap_or(u32::MAX)
 }
 
-/// Finishes a row delta once its new store is known. The window keeps its id, epoch and store mode. The cursor, `scroll_left`, the hidden rows and the sections of `set_replaced_sections` come from the delta, so a section it does not carry is emptied; pane geometry alone is kept when the delta carries none. `moved` is what each splice moved, or `None` for a snapshot, which starts the anchor walk again from row 0.
+/// Finishes a row delta once its new store is known. The window keeps its id, epoch and store mode. The cursor, `scroll_left`, the hidden rows and the sections of `set_replaced_sections` come from the delta, so a section it does not carry is emptied; pane geometry alone is kept when the delta carries none. `moved` is what each splice moved, or `None` for a snapshot.
 fn finish_rows_delta(
     window: &mut Window,
     header: &DeltaHeader,
@@ -614,12 +584,8 @@ fn finish_rows_delta(
     }
     let hidden_rows = checked_hidden(window.mode, &sections.hidden_rows).ok_or(invalid)?;
     let previous_last_text = window_last_text_line(window);
-    window.hint = match moved {
-        Some(moved) => moved.iter().fold(window.hint, move_hint),
-        None => LinePosition::default(),
-    };
     let next_geometry = sections.geometry.as_ref().or(window.geometry.as_ref());
-    let next_last_text = last_text_line_for_store(&store, window.hint, window.mode, next_geometry);
+    let next_last_text = last_text_line_for_store(&store, window.mode, next_geometry);
     let shifts_known = moved.is_some() && window.mode != StoreMode::Windowed;
     let shifts: Arc<[SourceLineShift]> = match moved {
         Some(moved) if window.mode != StoreMode::Windowed => {
@@ -631,7 +597,6 @@ fn finish_rows_delta(
                     out.push(SourceLineShift {
                         start_line: splice_start_line(
                             &store,
-                            window.hint,
                             window.mode,
                             &sections.scroll_presentation,
                             m.start,
@@ -809,6 +774,7 @@ pub fn stage_overlay_delta(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pure::anchor::{LinePosition, resolve_anchor};
     use crate::store::test_row;
 
     /// The kinds of row a wrapped resident store may hold, as (row type, source lines, text): normal rows, fold headers of two lines, virtual lines and wrap continuations, each with and without text.
@@ -836,7 +802,7 @@ mod tests {
         }
     }
 
-    /// Walking back from the end finds the same last text line as resolving the last line's anchor, for every store of up to five rows and every exact hint, including a last line that is also the first, after rows that count for none.
+    /// Walking back from the end finds the same last text line as resolving the last line's anchor, for every store of up to five rows, including a last line that is also the first, after rows that count for none.
     #[test]
     fn the_last_text_line_matches_the_anchor_of_the_last_line() {
         let mut stores = 0;
@@ -852,22 +818,12 @@ mod tests {
                     continue;
                 };
                 stores += 1;
-                let want = by_anchor(&store);
-                let mut hint = LinePosition::default();
-                loop {
-                    assert_eq!(
-                        last_text_line_for_store(&store, hint, StoreMode::ResidentWrapped, None),
-                        want,
-                        "{:?} hint {hint:?}",
-                        store.rows()
-                    );
-                    if hint.index == store.len() as u64 {
-                        break;
-                    }
-                    hint.lines_before +=
-                        u64::from(store.rows()[hint.index as usize].source_lines());
-                    hint.index += 1;
-                }
+                assert_eq!(
+                    last_text_line_for_store(&store, StoreMode::ResidentWrapped, None),
+                    by_anchor(&store),
+                    "{:?}",
+                    store.rows()
+                );
             }
         }
         assert!(stores > 1000, "only {stores} stores were valid");

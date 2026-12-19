@@ -34,7 +34,7 @@ extension ContentViewTests {
                 viewport: GUIViewportSummary(top: 0, left: 0, rows: file.showsLabel ? 6 : 8, cols: width, totalLines: 1, visualRowOffset: 0, totalVisualRows: 1),
                 gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: regions
             )
-            return try GUIWindowContent(
+            return GUIWindowContent(
                 windowId: id, fullRefresh: true, contentEpoch: 1, cursorVisible: false,
                 cursorRow: 0, cursorCol: 0, cursorShape: .block,
                 rows: [GUIVisualRow(kind: .normal, rowId: UInt64(id) * 10, bufLine: 0, contentHash: 1, text: "real text", spans: [])],
@@ -52,7 +52,7 @@ extension ContentViewTests {
             try #require(dispatcher.visibleEditorSnapshot?.frameSeq == frame)
         }
         func keyframe(_ frame: UInt32, panes: [GUIWindowContent], diagnostics: Wire.DiagnosticsDrawer = .hidden) {
-            let content = panes.flatMap { pane -> [RenderCommand] in
+            let content = panes.flatMap { pane -> [FrameCommand] in
                 [.guiWindowContent(data: pane), .guiTextPresentation(windowID: pane.windowId, presentationID: UInt64(frame))]
             }
             harness.send(CoreFrameHarness.keyframe(frameSeq: frame, content), to: dispatcher,
@@ -98,7 +98,7 @@ extension ContentViewTests {
 
         // Focus-only A2 updates change the title and header state without replacing either document.
         let focusedWeb = identity("web", focused: true)
-        var focusDelta: [RenderCommand] = []
+        var focusDelta: [FrameCommand] = []
         for (id, file) in [(UInt16(1), identity("api", focused: false)), (UInt16(2), focusedWeb)] {
             focusDelta.append(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
                 windowId: id, contentEpoch: 1, cursorVisible: false, cursorRow: 0, cursorCol: 0,

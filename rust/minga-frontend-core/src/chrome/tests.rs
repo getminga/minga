@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use minga_model::model::Font;
 use minga_model::{FrameEnd, Model, Status};
 use minga_reference::bugs::text_window;
 use minga_reference::build::{Entry, overlay_delta, theme, viewport_delta};
@@ -35,6 +36,8 @@ use minga_wire::hand::agent_desktop_notification::{AgentDesktopNotification, Not
 use minga_wire::hand::gui_agent_chat::{AgentChatSection, GuiAgentChat};
 use minga_wire::hand::gui_agent_help::{GuiAgentHelp, HelpBinding, HelpGroup};
 use minga_wire::hand::gui_completion_selection::GuiCompletionSelection;
+use minga_wire::hand::gui_drop_result::{DropOutcome, GuiDropResult};
+use minga_wire::hand::gui_file_location_action::{FileLocationKind, GuiFileLocationAction};
 use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
 use minga_wire::hand::gui_hover_action::{GuiHoverAction, HoverOffer};
 use minga_wire::hand::gui_hover_popup::{GuiHoverPopup, HoverPopup};
@@ -42,6 +45,7 @@ use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferMode, MinibufferPanel};
 use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine, PreviewSegment};
 use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
+use minga_wire::hand::gui_request::{GuiRequest, RequestType};
 use minga_wire::hand::gui_signature_help::{GuiSignatureHelp, Signature, SignatureHelp};
 use minga_wire::hand::gui_split_separators::{
     GuiSplitSeparators, HorizontalSeparator, VerticalSeparator,
@@ -52,7 +56,10 @@ use minga_wire::hand::gui_status_bar::{
 use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
 use minga_wire::hand::gui_window_rows_delta::GuiWindowRowsDelta;
+use minga_wire::hand::presentation_operation::{Postcondition, PresentationOperation};
+use minga_wire::hand::register_font::RegisterFont;
 use minga_wire::hand::rich_lines;
+use minga_wire::hand::set_link_cursor::SetLinkCursor;
 use minga_wire::hand::set_title::SetTitle;
 use minga_wire::hand::window_rows::{RowBuffer, RowSplices, WindowSections};
 use minga_wire::{Command, decode_command, encode_command};
@@ -784,6 +791,66 @@ fn desktop_notification_stages_effect_both_in_frame_and_out_of_band() {
         staged.effects,
         vec![Effect::AgentDesktopNotification(notif)]
     );
+}
+
+#[test]
+fn shell_commands_inside_a_frame_stage_their_effects_in_wire_order() {
+    let link = Command::SetLinkCursor(SetLinkCursor { active: true });
+    let font = Command::RegisterFont(RegisterFont {
+        font_id: 3,
+        name: b"Iosevka\xff".to_vec(),
+    });
+    let operation = PresentationOperation {
+        operation_id: 9,
+        target_token: 11,
+        window_id: 1,
+        application_revision: 4,
+        postcondition: Postcondition::EditorVisibleFocused,
+    };
+    let request = GuiRequest {
+        request_id: 5,
+        request_type: RequestType::SaveAs,
+        suggested_path: b"/tmp/\xffnotes.md".to_vec(),
+    };
+    let location = GuiFileLocationAction {
+        kind: FileLocationKind::Terminal,
+        path: b"/tmp".to_vec(),
+    };
+    let drop = GuiDropResult {
+        drop_id: 2,
+        outcome: DropOutcome::Refused,
+        announcement: b"No \xfffiles".to_vec(),
+    };
+    let commands = vec![
+        resident_window(1),
+        link,
+        font,
+        Command::PresentationOperation(operation.clone()),
+        Command::GuiRequest(request.clone()),
+        Command::GuiFileLocationAction(location.clone()),
+        Command::GuiDropResult(drop.clone()),
+    ];
+
+    let mut model = Model::new();
+    let staged = stage(&mut model, &Chrome::default(), &keyframe(1, commands)).unwrap();
+
+    // The core holds what the BEAM sent: a font name that is not UTF-8 is the primary font, as the committed model registers it, and outside content keeps its bytes.
+    let registered = Font {
+        id: 3,
+        family: "".into(),
+    };
+    assert_eq!(
+        staged.effects,
+        vec![
+            Effect::LinkCursor(true),
+            Effect::RegisterFont(registered.clone()),
+            Effect::PresentationOperation(operation),
+            Effect::FileDialog(request),
+            Effect::FileLocation(location),
+            Effect::DropResult(drop),
+        ]
+    );
+    assert_eq!(model.committed().fonts().get(&3), Some(&registered));
 }
 
 #[test]
@@ -1525,6 +1592,130 @@ fn install_output_drawer_appends_prunes_and_starts_over_on_a_new_run() {
     .unwrap();
     assert!(chrome.install_output_drawer().is_none());
     assert!(!chrome.is_open(SurfaceKind::InstallOutputDrawer));
+}
+
+#[test]
+fn install_output_drawer_keeps_the_very_lines_until_a_command_replaces_prunes_or_appends() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let line = |id: u32, text: &[u8]| InstallOutputLine {
+        id,
+        text: text.to_vec(),
+    };
+    let run = GuiInstallOutputDrawer {
+        offer: 7,
+        name: b"minga_org".to_vec(),
+        stage: InstallStage::Compiling,
+        follow: 1,
+        replace_lines: 1,
+        first_retained_id: 1,
+        // Installer output is held as sent, even when it is not UTF-8.
+        lines: vec![line(1, b"Resolving"), line(2, b"caf\xC3(")],
+        ..GuiInstallOutputDrawer::default()
+    };
+    let header = |selected_id, first_retained_id, lines| GuiInstallOutputDrawer {
+        selected_id,
+        follow: 0,
+        replace_lines: 0,
+        first_retained_id,
+        lines,
+        ..run.clone()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiInstallOutputDrawer(run.clone()),
+            ],
+        ),
+    )
+    .unwrap();
+    let first = chrome.clone();
+    assert_eq!(
+        first.install_output_drawer().unwrap().lines[1].text,
+        b"caf\xC3(".to_vec()
+    );
+
+    // A frame that does not send the drawer keeps the very command and lines.
+    publish(&mut model, &mut chrome, &delta(2, vec![])).unwrap();
+    assert!(chrome.same_install_output_drawer_command(&first));
+    assert!(chrome.same_install_output_drawer_lines(&first));
+
+    // A header update that neither prunes nor appends is a new command with the very lines.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            3,
+            vec![Command::GuiInstallOutputDrawer(header(2, 1, vec![]))],
+        ),
+    )
+    .unwrap();
+    let selected = chrome.clone();
+    assert!(!selected.same_install_output_drawer_command(&first));
+    assert!(selected.same_install_output_drawer_lines(&first));
+    assert_eq!(
+        selected
+            .install_output_drawer()
+            .unwrap()
+            .presentation
+            .selected_id,
+        2
+    );
+
+    // An append, and a prune with nothing appended, each renew the lines.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            4,
+            vec![Command::GuiInstallOutputDrawer(header(
+                2,
+                1,
+                vec![line(3, b"ok")],
+            ))],
+        ),
+    )
+    .unwrap();
+    let appended = chrome.clone();
+    assert!(!appended.same_install_output_drawer_lines(&selected));
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            5,
+            vec![Command::GuiInstallOutputDrawer(header(3, 3, vec![]))],
+        ),
+    )
+    .unwrap();
+    assert!(!chrome.same_install_output_drawer_lines(&appended));
+    assert_eq!(chrome.install_output_drawer().unwrap().lines.len(), 1);
+
+    // A replacement renews them, and the hidden drawer holds none.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(6, vec![Command::GuiInstallOutputDrawer(run.clone())]),
+    )
+    .unwrap();
+    let replaced = chrome.clone();
+    assert!(!replaced.same_install_output_drawer_lines(&first));
+    let hidden = GuiInstallOutputDrawer {
+        replace_lines: 1,
+        ..GuiInstallOutputDrawer::default()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(7, vec![Command::GuiInstallOutputDrawer(hidden)]),
+    )
+    .unwrap();
+    assert!(!chrome.same_install_output_drawer_command(&replaced));
+    assert!(!chrome.same_install_output_drawer_lines(&replaced));
+    assert!(chrome.same_install_output_drawer_lines(&Chrome::default()));
 }
 
 #[test]
@@ -2611,6 +2802,152 @@ fn chrome_resource_budget_counts_task_review_nodes_and_retained_copies() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn extension_overlay_and_panel_are_held_until_a_keyframe_leaves_them_out() {
+    use minga_wire::generated::enums::ExtensionOverlayShape;
+    use minga_wire::generated::messages::{ExtensionOverlayEntry, GuiExtensionOverlay};
+    use minga_wire::hand::gui_extension_panel::{
+        Block, ExtensionPanel, GuiExtensionPanel, PanelPosition, PanelSize,
+    };
+
+    let overlay = GuiExtensionOverlay {
+        entries: vec![ExtensionOverlayEntry {
+            extension: b"jump".to_vec(),
+            overlay_id: b"hint".to_vec(),
+            window_id: 1,
+            row: 2,
+            col: 3,
+            shape: ExtensionOverlayShape::Label,
+            fg: 0x112233,
+            opacity: 200,
+            content: b"\xFFab".to_vec(),
+        }],
+    };
+    let panel = GuiExtensionPanel {
+        panels: vec![ExtensionPanel {
+            extension: b"todo".to_vec(),
+            panel_id: b"list".to_vec(),
+            title: b"Todo".to_vec(),
+            position: PanelPosition::Right,
+            size: PanelSize::Lines(12),
+            // A hidden panel is held as sent; the shell decides not to draw it.
+            visible: 0,
+            blocks: vec![Block::Text(b"one".to_vec()), Block::Separator],
+        }],
+    };
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiExtensionOverlay(overlay.clone()),
+                Command::GuiExtensionPanel(panel.clone()),
+            ],
+        ),
+    )
+    .unwrap();
+    assert_eq!(chrome.extension_overlay(), Some(&overlay));
+    assert_eq!(chrome.extension_panel(), Some(&panel));
+    assert!(chrome.is_open(SurfaceKind::Extension));
+
+    // A delta that sends neither keeps the very commands the keyframe sent.
+    let before = chrome.clone();
+    publish(&mut model, &mut chrome, &delta(2, vec![])).unwrap();
+    assert!(chrome.same_extension_overlay_command(&before));
+    assert!(chrome.same_extension_panel_command(&before));
+
+    // Sending the same overlay again is a new command; the panel stays the one the keyframe sent.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(3, vec![Command::GuiExtensionOverlay(overlay.clone())]),
+    )
+    .unwrap();
+    assert!(!chrome.same_extension_overlay_command(&before));
+    assert!(chrome.same_extension_panel_command(&before));
+    assert_eq!(chrome.extension_overlay(), Some(&overlay));
+
+    // A keyframe that leaves them out starts without them.
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(4, vec![resident_window(1)]),
+    )
+    .unwrap();
+    assert_eq!(chrome.extension_overlay(), None);
+    assert_eq!(chrome.extension_panel(), None);
+    assert!(!chrome.is_open(SurfaceKind::Extension));
+    assert!(chrome.same_extension_overlay_command(&Chrome::default()));
+}
+
+#[test]
+fn extension_runtime_messages_are_effects_of_their_frame_in_wire_order() {
+    use minga_wire::hand::clipboard_write::{ClipboardTarget, ClipboardWrite};
+    use minga_wire::hand::gui_extension_runtime::GuiExtensionRuntime;
+
+    let runtime = |channel: &[u8], payload: &[u8]| GuiExtensionRuntime {
+        extension_id: b"board".to_vec(),
+        channel: channel.to_vec(),
+        payload: payload.to_vec(),
+    };
+    let first = runtime(b"open", &[0, 0xFF, 1]);
+    let second = runtime(b"open", &[0, 0xFF, 1]);
+    let title = Command::SetTitle(SetTitle {
+        title: b"draft.txt - Minga".to_vec(),
+    });
+    let clipboard = Command::ClipboardWrite(ClipboardWrite {
+        target: ClipboardTarget::General,
+        text: b"copied".to_vec(),
+    });
+
+    // Outside a frame a runtime message is not an effect: only a published frame delivers one.
+    assert_eq!(
+        effect_of(&Command::GuiExtensionRuntime(first.clone())),
+        None
+    );
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let staged = stage(
+        &mut model,
+        &chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiExtensionRuntime(first.clone()),
+                title,
+                Command::GuiExtensionRuntime(second.clone()),
+                clipboard,
+            ],
+        ),
+    )
+    .unwrap();
+    // Two identical messages are two deliveries, in the order the frame carried them among its other effects.
+    assert_eq!(
+        staged.effects,
+        vec![
+            Effect::ExtensionRuntime(first),
+            Effect::Title("draft.txt - Minga".to_string()),
+            Effect::ExtensionRuntime(second),
+            Effect::Clipboard {
+                target: ClipboardTarget::General,
+                text: "copied".to_string(),
+            },
+        ]
+    );
+    chrome = staged.chrome;
+    assert!(!chrome.is_open(SurfaceKind::Extension));
+
+    // The messages are not retained: the next frame delivers nothing again.
+    let next = stage(&mut model, &chrome, &delta(2, vec![])).unwrap();
+    assert!(next.effects.is_empty());
 }
 
 fn focus(responder: u8, surface: u8) -> Command {
@@ -5131,4 +5468,732 @@ mod drawers {
             assert!(!held.is_open(SurfaceKind::OutputDrawer));
         }
     }
+}
+
+mod shell {
+    use minga_wire::generated::enums::NotificationLevel;
+    use minga_wire::generated::messages::{
+        EditTimelineEntry, EditTimelineFile, GuiNotifications, NotificationCard,
+        NotificationCardAction,
+    };
+    use minga_wire::hand::gui_config_state::{
+        ConfigKeybinding, ConfigOption, GuiConfigState, OptionValue, ThemePreview,
+    };
+    use minga_wire::hand::gui_edit_timeline::{GuiEditTimeline, TimelineVisibility};
+    use minga_wire::hand::gui_empty_state::{
+        EmptyStateHome, EmptyStateItem, EmptyStateSection, GuiEmptyState, ItemKind, SectionId,
+    };
+    use minga_wire::hand::gui_menu_bar::{GuiMenuBar, MenuBarItem, MenuItemKind};
+
+    use super::*;
+
+    fn notifications(version: u8, ids: &[&[u8]]) -> Command {
+        Command::GuiNotifications(GuiNotifications {
+            version,
+            notifications: ids
+                .iter()
+                .map(|id| NotificationCard {
+                    id: id.to_vec(),
+                    level: NotificationLevel::Error,
+                    // Bodies are not refused when they are not UTF-8.
+                    body: b"bad \xFF text".to_vec(),
+                    ..NotificationCard::default()
+                })
+                .collect(),
+        })
+    }
+
+    fn timeline(visible: bool) -> Command {
+        Command::GuiEditTimeline(GuiEditTimeline {
+            viewing_index: 0xFFFF,
+            visibility: if visible {
+                TimelineVisibility::Visible {
+                    generation: 3,
+                    entry_ids: Vec::new(),
+                }
+            } else {
+                TimelineVisibility::Hidden
+            },
+            ..GuiEditTimeline::default()
+        })
+    }
+
+    fn empty_state(visible: bool) -> Command {
+        Command::GuiEmptyState(if visible {
+            GuiEmptyState::Visible(EmptyStateHome {
+                title: b"minga".to_vec(),
+                ..EmptyStateHome::default()
+            })
+        } else {
+            GuiEmptyState::Hidden
+        })
+    }
+
+    fn config(tab_width: i32) -> Command {
+        Command::GuiConfigState(GuiConfigState {
+            options: vec![ConfigOption {
+                name: b"tab_width".to_vec(),
+                value: OptionValue::Integer(tab_width),
+            }],
+            theme_previews: Vec::new(),
+            keybindings: Vec::new(),
+        })
+    }
+
+    fn menu(label: &[u8]) -> Command {
+        Command::GuiMenuBar(GuiMenuBar {
+            items: vec![MenuBarItem {
+                path: b"f".to_vec(),
+                label: label.to_vec(),
+                section: Vec::new(),
+                kind: MenuItemKind::Group,
+                command: Vec::new(),
+                platform_key: Vec::new(),
+            }],
+        })
+    }
+
+    #[test]
+    fn each_shell_surface_is_one_command_until_the_next_and_settings_outlive_a_keyframe() {
+        let mut model = Model::new();
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    notifications(2, &[b"n-1"]),
+                    timeline(true),
+                    empty_state(true),
+                    config(4),
+                    menu(b"File"),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(first.notification_list().unwrap().len(), 1);
+        assert!(matches!(
+            first.edit_timeline().unwrap().visibility,
+            TimelineVisibility::Visible { generation: 3, .. }
+        ));
+        assert!(matches!(
+            first.empty_state(),
+            Some(GuiEmptyState::Visible(_))
+        ));
+        assert_eq!(first.config_state().unwrap().options.len(), 1);
+        assert_eq!(first.menu_bar().unwrap().items[0].label, b"File");
+        for kind in [
+            SurfaceKind::Notifications,
+            SurfaceKind::EditTimeline,
+            SurfaceKind::EmptyState,
+        ] {
+            assert!(first.is_open(kind), "{kind:?} open");
+        }
+        let empty = Chrome::default();
+        assert!(!first.same_notifications_command(&empty));
+        assert!(!first.same_edit_timeline_command(&empty));
+        assert!(!first.same_empty_state_command(&empty));
+        assert!(!first.same_config_state_command(&empty));
+        assert!(!first.same_menu_bar_command(&empty));
+
+        // A frame that sends none keeps the very commands.
+        let kept = stage(&mut model, &first, &delta(2, Vec::new()))
+            .unwrap()
+            .chrome;
+        assert!(kept.same_notifications_command(&first));
+        // GTK reads the cards through `notifications()`, which keeps the very list too.
+        assert!(Arc::ptr_eq(kept.notifications(), first.notifications()));
+        assert!(kept.same_edit_timeline_command(&first));
+        assert!(kept.same_empty_state_command(&first));
+        assert!(kept.same_config_state_command(&first));
+        assert!(kept.same_menu_bar_command(&first));
+
+        // Sent again, even unchanged, each is a new command; the last of a frame wins; hidden ones close their surface.
+        let resent = stage(
+            &mut model,
+            &kept,
+            &delta(
+                3,
+                vec![
+                    notifications(2, &[b"n-1"]),
+                    notifications(2, &[]),
+                    timeline(false),
+                    empty_state(false),
+                    config(4),
+                    config(8),
+                    menu(b"File"),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!resent.same_notifications_command(&kept));
+        assert!(resent.notification_list().unwrap().is_empty());
+        assert!(!resent.same_config_state_command(&kept));
+        assert_eq!(
+            resent.config_state().unwrap().options[0].value,
+            OptionValue::Integer(8)
+        );
+        assert!(!resent.same_menu_bar_command(&kept));
+        assert!(matches!(
+            resent.edit_timeline().unwrap().visibility,
+            TimelineVisibility::Hidden
+        ));
+        assert!(matches!(resent.empty_state(), Some(GuiEmptyState::Hidden)));
+        for kind in [
+            SurfaceKind::Notifications,
+            SurfaceKind::EditTimeline,
+            SurfaceKind::EmptyState,
+        ] {
+            assert!(!resent.is_open(kind), "{kind:?} closed");
+        }
+
+        // A keyframe that sends none clears the frame state and keeps the settings.
+        let cleared = stage(&mut model, &resent, &keyframe(4, Vec::new()))
+            .unwrap()
+            .chrome;
+        assert!(cleared.notification_list().is_none());
+        assert!(cleared.notifications().is_empty());
+        assert!(!Arc::ptr_eq(cleared.notifications(), first.notifications()));
+        assert!(cleared.edit_timeline().is_none());
+        assert!(cleared.empty_state().is_none());
+        assert!(cleared.same_config_state_command(&resent));
+        assert!(cleared.same_menu_bar_command(&resent));
+    }
+
+    #[test]
+    fn notifications_refuse_a_payload_version_the_protocol_does_not_name() {
+        let mut model = Model::new();
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![notifications(2, &[b"n-1"])]),
+        )
+        .unwrap()
+        .chrome;
+        for version in [0, 1, 3] {
+            assert_eq!(
+                stage(
+                    &mut model,
+                    &first,
+                    &delta(2, vec![notifications(version, &[])])
+                )
+                .err(),
+                Some(FrameRejectionReason::DecodeFailure),
+                "version {version}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_theme_is_the_committed_models_and_keeps_its_identity_until_a_frame_sends_one() {
+        let mut model = Model::new();
+        let first = stage(&mut model, &Chrome::default(), &keyframe(1, Vec::new()))
+            .unwrap()
+            .chrome;
+        assert_eq!(first.theme(), model.committed().theme());
+        assert!(!first.theme().colors().is_empty());
+        assert!(!first.same_theme(&Chrome::default()));
+        assert!(Chrome::default().same_theme(&Chrome::default()));
+
+        let kept = stage(&mut model, &first, &delta(2, Vec::new()))
+            .unwrap()
+            .chrome;
+        assert!(kept.same_theme(&first));
+
+        // The same colours sent again are a new theme, which the shell applies again, as it applied every gui_theme.
+        let resent = stage(&mut model, &kept, &delta(3, vec![theme(1)]))
+            .unwrap()
+            .chrome;
+        assert!(!resent.same_theme(&kept));
+        assert_eq!(resent.theme(), kept.theme());
+
+        let changed = stage(&mut model, &resent, &delta(4, vec![theme(9)]))
+            .unwrap()
+            .chrome;
+        assert_eq!(changed.theme(), model.committed().theme());
+        assert_ne!(changed.theme(), resent.theme());
+    }
+
+    /// Bytes that are not UTF-8.
+    const BAD: &[u8] = b"bad \xFF text";
+
+    /// A notification list whose one card has id `id`, display text `BAD` and one action with id `action_id`.
+    fn notification_card(id: &[u8], action_id: &[u8]) -> Command {
+        Command::GuiNotifications(GuiNotifications {
+            version: 2,
+            notifications: vec![NotificationCard {
+                id: id.to_vec(),
+                title: BAD.to_vec(),
+                body: BAD.to_vec(),
+                source: BAD.to_vec(),
+                actions: vec![NotificationCardAction {
+                    id: action_id.to_vec(),
+                    label: BAD.to_vec(),
+                    key: BAD.to_vec(),
+                }],
+                ..NotificationCard::default()
+            }],
+        })
+    }
+
+    /// A visible edit timeline with one entry whose id is `entry_id`, and one file at `path`; the tool name is `BAD`.
+    fn timeline_entry(entry_id: &[u8], path: &[u8]) -> Command {
+        Command::GuiEditTimeline(GuiEditTimeline {
+            viewing_index: 0,
+            entries: vec![EditTimelineEntry {
+                index: 0,
+                tool_name: BAD.to_vec(),
+                timestamp_delta: 5,
+            }],
+            files: vec![EditTimelineFile {
+                path: path.to_vec(),
+                entry_count: 1,
+                ..EditTimelineFile::default()
+            }],
+            visibility: TimelineVisibility::Visible {
+                generation: 2,
+                entry_ids: vec![entry_id.to_vec()],
+            },
+        })
+    }
+
+    /// A visible project home focused on `focused_id` with one item `item_id`; every display string is `BAD`.
+    fn home(focused_id: &[u8], item_id: &[u8]) -> Command {
+        Command::GuiEmptyState(GuiEmptyState::Visible(EmptyStateHome {
+            title: BAD.to_vec(),
+            path: BAD.to_vec(),
+            status: BAD.to_vec(),
+            note: BAD.to_vec(),
+            focused_id: focused_id.to_vec(),
+            sections: vec![EmptyStateSection {
+                section_id: SectionId::RecentFiles,
+                title: BAD.to_vec(),
+                empty: BAD.to_vec(),
+                items: vec![EmptyStateItem {
+                    kind: ItemKind::RecentFile,
+                    id: item_id.to_vec(),
+                    label: BAD.to_vec(),
+                    detail: BAD.to_vec(),
+                    meta: BAD.to_vec(),
+                    jump_key: BAD.to_vec(),
+                    chord: BAD.to_vec(),
+                    icon: BAD.to_vec(),
+                    icon_color: 0x112233,
+                    state: BAD.to_vec(),
+                }],
+            }],
+        }))
+    }
+
+    /// Config state with one option `name` holding a string and an atom value of `BAD`, one theme preview `atom`, and one keybinding whose text is `BAD`.
+    fn settings(name: &[u8], atom: &[u8]) -> Command {
+        Command::GuiConfigState(GuiConfigState {
+            options: vec![
+                ConfigOption {
+                    name: name.to_vec(),
+                    value: OptionValue::String(BAD.to_vec()),
+                },
+                ConfigOption {
+                    name: b"theme".to_vec(),
+                    value: OptionValue::Atom(BAD.to_vec()),
+                },
+            ],
+            theme_previews: vec![ThemePreview {
+                display_name: BAD.to_vec(),
+                atom: atom.to_vec(),
+                editor_bg: 1,
+                editor_fg: 2,
+                accent: 3,
+            }],
+            keybindings: vec![ConfigKeybinding {
+                mode: BAD.to_vec(),
+                key: BAD.to_vec(),
+                command: BAD.to_vec(),
+                description: BAD.to_vec(),
+            }],
+        })
+    }
+
+    /// A menu bar with one command item; its label and section are `BAD`.
+    fn menu_item(path: &[u8], command: &[u8], platform_key: &[u8]) -> Command {
+        Command::GuiMenuBar(GuiMenuBar {
+            items: vec![MenuBarItem {
+                path: path.to_vec(),
+                label: BAD.to_vec(),
+                section: BAD.to_vec(),
+                kind: MenuItemKind::Command,
+                command: command.to_vec(),
+                platform_key: platform_key.to_vec(),
+            }],
+        })
+    }
+
+    #[test]
+    fn shell_chrome_refuses_each_identifier_the_beam_makes_that_is_not_utf8() {
+        let refused = [
+            ("project home focused id", home(BAD, b"recent-1")),
+            ("project home item id", home(b"recent-1", BAD)),
+            ("config option name", settings(BAD, b"doom_one")),
+            ("theme preview atom", settings(b"font_family", BAD)),
+            ("menu bar path", menu_item(BAD, b"save", b"")),
+            ("menu bar command", menu_item(b"f s", BAD, b"")),
+            ("menu bar platform key", menu_item(b"f s", b"save", BAD)),
+        ];
+        for (field, command) in refused {
+            let mut model = Model::new();
+            assert_eq!(
+                stage(&mut model, &Chrome::default(), &keyframe(1, vec![command])).err(),
+                Some(FrameRejectionReason::DecodeFailure),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn shell_chrome_holds_every_other_identity_and_display_text_as_sent() {
+        let mut model = Model::new();
+        let chrome = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    notification_card(BAD, BAD),
+                    timeline_entry(BAD, BAD),
+                    home(b"recent-1", b"recent-1"),
+                    settings(b"font_family", b"doom_one"),
+                    menu_item(b"f s", b"save", "\u{2318}S".as_bytes()),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+
+        let card = &chrome.notification_list().unwrap()[0];
+        assert_eq!(card.id, BAD, "a notification id can carry a root path");
+        assert_eq!(card.actions[0].id, BAD, "as the BEAM's golden sends one");
+        for text in [&card.title, &card.body, &card.source] {
+            assert_eq!(text, BAD);
+        }
+        assert_eq!(card.actions[0].label, BAD);
+        assert_eq!(card.actions[0].key, BAD);
+
+        let timeline = chrome.edit_timeline().unwrap();
+        assert_eq!(timeline.files[0].path, BAD, "a file path is held as sent");
+        assert!(matches!(
+            &timeline.visibility,
+            TimelineVisibility::Visible { entry_ids, .. } if entry_ids == &[BAD.to_vec()]
+        ));
+        assert_eq!(timeline.entries[0].tool_name, BAD);
+
+        let Some(GuiEmptyState::Visible(home)) = chrome.empty_state() else {
+            panic!("the project home shows");
+        };
+        for text in [&home.title, &home.path, &home.status, &home.note] {
+            assert_eq!(text, BAD);
+        }
+        let section = &home.sections[0];
+        assert_eq!(section.title, BAD);
+        assert_eq!(section.empty, BAD);
+        let item = &section.items[0];
+        for text in [
+            &item.label,
+            &item.detail,
+            &item.meta,
+            &item.jump_key,
+            &item.chord,
+            &item.icon,
+            &item.state,
+        ] {
+            assert_eq!(text, BAD);
+        }
+
+        let config = chrome.config_state().unwrap();
+        assert_eq!(config.options[0].value, OptionValue::String(BAD.to_vec()));
+        assert_eq!(config.options[1].value, OptionValue::Atom(BAD.to_vec()));
+        assert_eq!(config.theme_previews[0].display_name, BAD);
+        let binding = &config.keybindings[0];
+        for text in [
+            &binding.mode,
+            &binding.key,
+            &binding.command,
+            &binding.description,
+        ] {
+            assert_eq!(text, BAD);
+        }
+
+        let menu = &chrome.menu_bar().unwrap().items[0];
+        assert_eq!(menu.label, BAD);
+        assert_eq!(menu.section, BAD);
+    }
+}
+
+/// A rows delta for resident window 1 that keeps its rows and carries `sections`.
+fn sections_delta(content_epoch: u32, sections: WindowSections) -> Command {
+    Command::GuiWindowRowsDelta(GuiWindowRowsDelta {
+        header: Some(GuiWindowRowsDeltaHeader {
+            window_id: 1,
+            content_epoch,
+            flags: 1,
+            ..GuiWindowRowsDeltaHeader::default()
+        }),
+        rows: None,
+        row_splices: Some(RowSplices {
+            base_row_count: 3,
+            result_row_count: 3,
+            splices: Vec::new(),
+            entries: Vec::new(),
+            buffer: RowBuffer::default(),
+        }),
+        sections,
+    })
+}
+
+fn task_cursor(row_id: u64, title: &[u8]) -> minga_wire::generated::messages::PaneMingaCursor {
+    minga_wire::generated::messages::PaneMingaCursor {
+        row_id,
+        column: 1,
+        label_column: 3,
+        title: title.to_vec(),
+        target: b"task".to_vec(),
+        label: b"Minga".to_vec(),
+    }
+}
+
+#[test]
+fn a_window_keeps_its_accessibility_text_and_task_cursors_as_sent_and_an_overlay_delta_moves_only_the_accessible_cursor()
+ {
+    use minga_wire::generated::messages::{
+        AccessibilityRange, GuiWindowContentMingaCursor, PaneMingaCursor,
+    };
+    use minga_wire::hand::gui_window_overlay_delta::{CursorShape, GuiWindowOverlayDelta};
+
+    let mut model = Model::new();
+    let mut window = match resident_window(1) {
+        Command::GuiWindowContent(content) => content,
+        other => panic!("expected GuiWindowContent, got {other:?}"),
+    };
+    let epoch = window.header.as_ref().expect("header").content_epoch;
+    // A label that is not UTF-8 is held as sent.
+    let label = vec![b'a', 0xFF, b'b'];
+    window.sections.accessibility = Some(GuiWindowContentAccessibility {
+        generation: 7,
+        cursor_row: 1,
+        cursor_utf16: 4,
+        selection_ranges: vec![AccessibilityRange {
+            row: 1,
+            start_utf16: 0,
+            end_utf16: 2,
+        }],
+        label: label.clone(),
+    });
+    window.sections.minga_cursor = Some(GuiWindowContentMingaCursor {
+        cursor: task_cursor(2, b"first"),
+    });
+    window.sections.minga_cursors = Some(vec![task_cursor(3, b"second")]);
+    let chrome = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![Command::GuiWindowContent(window)]),
+    )
+    .unwrap()
+    .chrome;
+    let held = chrome.window(1).unwrap();
+    let accessibility = held.accessibility.as_deref().unwrap();
+    assert_eq!(accessibility.label, label);
+    assert_eq!(accessibility.selection_ranges.len(), 1);
+    assert_eq!(held.accessibility_cursor, Some((1, 4)));
+    let titles: Vec<&[u8]> = held
+        .minga_cursors
+        .iter()
+        .map(|c| c.title.as_slice())
+        .collect();
+    assert_eq!(titles, [b"first".as_slice(), b"second".as_slice()]);
+
+    // A delta with neither section keeps both.
+    let chrome = stage(
+        &mut model,
+        &chrome,
+        &delta(2, vec![sections_delta(epoch, WindowSections::default())]),
+    )
+    .unwrap()
+    .chrome;
+    let held = chrome.window(1).unwrap();
+    assert_eq!(held.accessibility.as_deref().unwrap().label, label);
+    assert_eq!(held.minga_cursors.len(), 2);
+
+    // An overlay delta moves the accessible cursor to its own row, and u32::MAX takes it away; nothing else changes.
+    let overlay = |utf16: u32| {
+        Command::GuiWindowOverlayDelta(GuiWindowOverlayDelta {
+            window_id: 1,
+            content_epoch: epoch,
+            flags: 0,
+            cursor_row: 2,
+            cursor_col: 0,
+            cursor_shape: CursorShape::Block,
+            cursorline: None,
+            accessibility_cursor_utf16: utf16,
+            hover_source: None,
+        })
+    };
+    let chrome = stage(&mut model, &chrome, &delta(3, vec![overlay(9)]))
+        .unwrap()
+        .chrome;
+    let held = chrome.window(1).unwrap();
+    assert_eq!(held.accessibility_cursor, Some((2, 9)));
+    assert_eq!(held.accessibility.as_deref().unwrap().label, label);
+    let chrome = stage(&mut model, &chrome, &delta(4, vec![overlay(u32::MAX)]))
+        .unwrap()
+        .chrome;
+    assert_eq!(chrome.window(1).unwrap().accessibility_cursor, None);
+
+    // An all-zero primary with no list clears the cursors; a list alone sets them.
+    let clear = WindowSections {
+        minga_cursor: Some(GuiWindowContentMingaCursor {
+            cursor: PaneMingaCursor::default(),
+        }),
+        ..WindowSections::default()
+    };
+    let chrome = stage(
+        &mut model,
+        &chrome,
+        &delta(5, vec![sections_delta(epoch, clear)]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(chrome.window(1).unwrap().minga_cursors.is_empty());
+    let list_only = WindowSections {
+        minga_cursors: Some(vec![task_cursor(1, b"only")]),
+        ..WindowSections::default()
+    };
+    let chrome = stage(
+        &mut model,
+        &chrome,
+        &delta(6, vec![sections_delta(epoch, list_only)]),
+    )
+    .unwrap()
+    .chrome;
+    assert_eq!(chrome.window(1).unwrap().minga_cursors.len(), 1);
+
+    // A window content command without the sections leaves no label and no cursors.
+    let chrome = stage(&mut model, &chrome, &keyframe(7, vec![resident_window(1)]))
+        .unwrap()
+        .chrome;
+    let held = chrome.window(1).unwrap();
+    assert!(held.accessibility.is_none());
+    assert_eq!(held.accessibility_cursor, None);
+    assert!(held.minga_cursors.is_empty());
+}
+
+#[test]
+fn a_gutter_keeps_its_overview_marks_review_marks_and_cursor_diagnostic_and_a_retain_keeps_the_marks()
+ {
+    use minga_wire::generated::messages::GuiGutterCursorDiagnostic;
+
+    let mut model = Model::new();
+    let mut sent = match gutter_with_mark_chunks(
+        Some(GuiGutterDiagnosticOverview {
+            revision: 7,
+            retain: 0,
+        }),
+        &[diagnostic_mark_chunk(&[1, 3]), review_mark_chunk(&[9, 4])],
+    ) {
+        Command::GuiGutter(gutter) => gutter,
+        other => panic!("expected GuiGutter, got {other:?}"),
+    };
+    sent.cursor_diagnostic = Some(GuiGutterCursorDiagnostic {
+        message: vec![b'x', 0xFE],
+    });
+    let staged = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), Command::GuiGutter(sent)]),
+    )
+    .unwrap();
+    let gutter = staged.chrome.window(1).unwrap().gutter.as_deref().unwrap();
+    let lines: Vec<u32> = gutter.overview_marks.iter().map(|m| m.line).collect();
+    assert_eq!(lines, [1, 3]);
+    let rows: Vec<u64> = gutter.review_marks.iter().map(|m| m.row_id).collect();
+    assert_eq!(rows, [9, 4]);
+    assert_eq!(
+        gutter.cursor_diagnostic.as_deref(),
+        Some([b'x', 0xFE].as_slice())
+    );
+
+    // A retain of the same revision keeps the marks; the review marks and the diagnostic are the new command's.
+    let retain = gutter_with_mark_chunks(
+        Some(GuiGutterDiagnosticOverview {
+            revision: 7,
+            retain: 1,
+        }),
+        &[],
+    );
+    let staged = stage(&mut model, &staged.chrome, &delta(2, vec![retain])).unwrap();
+    let gutter = staged.chrome.window(1).unwrap().gutter.as_deref().unwrap();
+    assert_eq!(gutter.overview_marks.len(), 2);
+    assert!(gutter.review_marks.is_empty());
+    assert_eq!(gutter.cursor_diagnostic, None);
+
+    // A gutter without an overview has no marks.
+    let none = gutter_with_mark_chunks(None, &[]);
+    let staged = stage(&mut model, &staged.chrome, &delta(3, vec![none])).unwrap();
+    let gutter = staged.chrome.window(1).unwrap().gutter.as_deref().unwrap();
+    assert!(gutter.overview_marks.is_empty());
+    assert_eq!(gutter.overview_revision, None);
+}
+
+#[test]
+fn the_cursor_shape_is_a_setting_the_gutter_separator_goes_with_a_keyframe_and_a_presentation_target_names_only_its_frame()
+ {
+    use minga_wire::generated::messages::GuiGutterSep;
+    use minga_wire::hand::presentation_target::PresentationTarget;
+    use minga_wire::hand::set_cursor_shape::{CursorShape, SetCursorShape};
+
+    let mut model = Model::new();
+    let target = PresentationTarget {
+        token: 5,
+        window_id: 1,
+        revision: 2,
+        focus_required: true,
+    };
+    let chrome = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::SetCursorShape(SetCursorShape {
+                    shape: CursorShape::Beam,
+                }),
+                Command::GuiGutterSep(GuiGutterSep {
+                    col: 6,
+                    bg: 0x123456,
+                }),
+                Command::PresentationTarget(target.clone()),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert_eq!(chrome.cursor_shape(), Some(CursorShape::Beam));
+    assert_eq!(
+        chrome.gutter_separator().map(|s| (s.col, s.bg)),
+        Some((6, 0x123456))
+    );
+    assert_eq!(chrome.presentation_target(), Some(&target));
+
+    let chrome = stage(&mut model, &chrome, &delta(2, Vec::new()))
+        .unwrap()
+        .chrome;
+    assert_eq!(chrome.presentation_target(), None);
+    assert!(chrome.gutter_separator().is_some());
+
+    let chrome = stage(&mut model, &chrome, &keyframe(3, vec![resident_window(1)]))
+        .unwrap()
+        .chrome;
+    assert_eq!(chrome.cursor_shape(), Some(CursorShape::Beam));
+    assert!(chrome.gutter_separator().is_none());
 }

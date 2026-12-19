@@ -1,6 +1,7 @@
 //! Tests for the model source: how the widget's presented rows map to the store, where a pointer lands in the BEAM's terms, and the text a selection puts on the primary selection.
 
-use minga_reference::bugs::text_window;
+use minga_reference::bugs::{set_resident_sections, text_window};
+use minga_reference::generate::content_hash;
 use minga_reference::state::{HiddenRange, StoreMode, Window as NeutralWindow};
 use minga_wire::generated::messages::GuiWindowContentSelection;
 
@@ -89,4 +90,26 @@ fn rows_a_fold_hides_are_skipped_and_mapped_back_to_the_store() {
     assert_eq!(back, vec![Some(0), None, None, Some(1), None, Some(2)]);
     assert_eq!(source.row(1).unwrap().text, "d");
     assert_eq!(source.hit(2, 0).unwrap().store_index, 5);
+}
+
+/// A resident window's source lines resolve thousands of rows from the top, through the store's line index, where they once stopped 1024 rows from it.
+#[test]
+fn source_lines_resolve_anywhere_in_a_large_resident_window() {
+    let texts: Vec<String> = (0..5_000).map(|line| format!("line {line}")).collect();
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let mut window = text_window(1, 1, StoreMode::Resident, &texts);
+    // Row 10 is a virtual line, which stands for no source line, so every row after it is on the line before its index.
+    window.rows[10].row_type = 2;
+    window.rows[10].source_lines = 0;
+    window.rows[10].content_hash = content_hash(&window.rows[10]);
+    set_resident_sections(&mut window);
+    let source = source(&window);
+    assert_eq!(source.committed_rank(), 0);
+    assert_eq!(source.source_line(9), Some(9));
+    assert_eq!(source.source_line(10), None);
+    assert_eq!(source.source_line(4_000), Some(3_999));
+    assert_eq!(source.source_line(4_999), Some(4_998));
+    assert_eq!(source.scroll_target(4_000), Some((3_999, 0)));
+    assert_eq!(source.resident_clamped_rank(3_999, 0), Some((4_000, 0)));
+    assert_eq!(source.last_text_source_line(), 4_998);
 }

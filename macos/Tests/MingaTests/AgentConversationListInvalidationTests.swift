@@ -1,4 +1,5 @@
 import AppKit
+import MingaCore
 import MingaProtocol
 @testable import MingaUI
 import SwiftUI
@@ -101,18 +102,21 @@ struct AgentConversationListInvalidationTests {
 struct AgentTranscriptFileChangeTests {
     @Test("a file-change frame keeps the draft while SwiftUI processes it at default and narrow width", arguments: [900, 420])
     @MainActor func fileChangeKeepsDraft(width: Int) async throws {
-        let state = AgentChatState(visible: true, model: "test-model")
-        var history: [Wire.ChatMessage] = []
+        // The transcript reaches the chat from the shared Rust core's committed conversation, as in the app.
+        let gui = GUIState()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        let state = gui.agentChatState
+        var history: [ChatMessageEntry] = []
         history.reserveCapacity(10_000)
         for id in 1...10_000 {
-            history.append(Wire.ChatMessage(beamId: UInt32(id), content: id.isMultiple(of: 2) ? .assistant(text: "Reply \(id)") : .user(text: "Question \(id)")))
+            history.append(id.isMultiple(of: 2) ? .assistant(id: id, text: "Reply \(id)") : .user(id: id, text: "Question \(id)"))
         }
-        #expect(state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: history) == .appliedFullReplace)
-        state.update(
-            visible: true, status: .executingTool, model: "test-model", thinkingLevel: "medium",
-            prompt: "unfinished draft", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 16,
-            promptMode: .insert, promptVisibleRows: 1, promptCompletion: nil
-        )
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            status: .executingTool, model: "test-model", thinkingLevel: "medium",
+            prompt: "unfinished draft", promptCursorCol: 16, promptMode: .insert
+        ) + TranscriptWire.agentTranscript(.fullReplace, epoch: 1, history))
+        try #require(state.messages.count == 10_000 && state.prompt == "unfinished draft")
         let transcriptValues = AsyncStream.makeStream(of: Int.self, bufferingPolicy: .bufferingNewest(8))
         var transcripts = transcriptValues.stream.makeAsyncIterator()
         defer { transcriptValues.continuation.finish() }
@@ -131,11 +135,15 @@ struct AgentTranscriptFileChangeTests {
         }
         hostingView.layoutSubtreeIfNeeded()
 
-        let fileChange = Wire.ChatMessage(beamId: 10_001, content: .toolCall(
-            name: "edit_file", summary: "lib/minga/changed.ex", status: 1, isError: false, collapsed: true,
+        let fileChange = ChatMessageEntry.toolCall(
+            id: 10_001, name: "edit_file", summary: "lib/minga/changed.ex", status: 1, isError: false, collapsed: true,
             autoApprovedScope: 0, durationMs: 12, result: "Updated lib/minga/changed.ex", previewKind: 0, previewLines: []
+        )
+        let built = dispatcher.mainTranscript.entriesBuilt
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: TranscriptWire.agentTranscript(
+            .append(trimFront: 0, baseCount: 10_000), epoch: 1, [fileChange]
         ))
-        #expect(state.applyTranscript(mode: 1, epoch: 1, baseCount: 10_000, messages: [fileChange]) == .appliedAppend)
+        #expect(dispatcher.mainTranscript.entriesBuilt == built + 1, "only the added message is built")
         let count = await transcripts.next()
         try #require(count == 10_001, "SwiftUI must process the file-change frame")
         hostingView.layoutSubtreeIfNeeded()
@@ -164,16 +172,13 @@ struct AgentTranscriptRevisionTests {
         )
         #expect(state.transcriptRevision == initial, "Chrome and composer updates must not advance the revision")
 
-        #expect(state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "hi"))]) == .appliedFullReplace)
+        state.publishTranscript(AgentTranscriptMessages(entries: [.user(id: 1, text: "hi")]), epoch: 1, truncated: false)
         #expect(state.transcriptRevision == initial &+ 1)
 
         // Streaming growth keeps the count and still advances the revision.
-        #expect(state.applyTranscript(mode: 1, epoch: 1, baseCount: 0, messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "hi there"))]) == .appliedAppend)
+        state.publishTranscript(AgentTranscriptMessages(entries: [.user(id: 1, text: "hi there")]), epoch: 1, truncated: false)
         #expect(state.messages.count == 1)
         #expect(state.transcriptRevision == initial &+ 2)
-
-        #expect(state.applyTranscript(mode: 1, epoch: 9, baseCount: 1, messages: []) == .droppedEpochMismatch)
-        #expect(state.transcriptRevision == initial &+ 2, "A rejected frame keeps the last-good revision")
 
         state.hide()
         #expect(state.transcriptRevision == initial &+ 3)

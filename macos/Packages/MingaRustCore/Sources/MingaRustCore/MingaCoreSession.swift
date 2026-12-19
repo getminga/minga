@@ -182,26 +182,42 @@ public struct MingaCoreSession: ~Copyable {
         return spans
     }
 
-    /// Takes one packet's deliveries from the reader thread; `settleStep(_:)` settles them in wire order.
+    /// Takes one packet's deliveries from the reader thread; `settleStep()` settles them in wire order.
     public mutating func receive(_ deliveries: MingaInboundDeliveries) {
         minga_core_receive(handle, deliveries.take())
     }
 
-    /// Settles the next waiting delivery. The core alone decides whether a frame commits; `input` is Swift's content verdict for it. The frame's status lands in the outbound queue (`takeOutbound()`) and a committed frame's effects in the effect queue (`takeEffect()`).
-    public mutating func settleStep(_ input: MingaSwiftFrameInput) -> MingaSettleStep {
-        let (mode, generation, frameSeq, verdict): (UInt8, UInt32, UInt32, UInt8)
-        switch input {
-        case .staged(let gen, let seq, let refusal): (mode, generation, frameSeq, verdict) = (0, gen, seq, refusal ?? 0)
-        case .unstaged(let reason): (mode, generation, frameSeq, verdict) = (1, 0, 0, reason)
-        case .coreOnly: (mode, generation, frameSeq, verdict) = (2, 0, 0, 0)
-        }
+    /// Settles the next waiting delivery. The core alone decides whether a frame commits; Swift passes no verdict. The frame's status lands in the outbound queue (`takeOutbound()`) and a committed frame's effects in the effect queue (`takeEffect()`).
+    public mutating func settleStep() -> MingaSettleStep {
         var raw = CMingaMacosCore.MingaSettlement()
-        switch minga_core_settle_step(handle, mode, generation, frameSeq, verdict, &raw) {
+        switch minga_core_settle_step(handle, &raw) {
         case 1: return .outOfBand
         case 2: return .settled(MingaFrameSettlement(raw))
-        case 3: return .unmatched
         default: return .exhausted
         }
+    }
+
+    /// A copy of the session's current state, for the reader thread to settle its next packet on (`MingaCoreFork.prepare(_:)`). It shares everything with the session, so taking it costs a few reference counts.
+    public borrowing func fork() -> MingaCoreFork {
+        guard let fork = MingaCoreFork(minga_core_fork(handle)) else {
+            preconditionFailure("minga_core_fork returned NULL")
+        }
+        return fork
+    }
+
+    /// The token naming the session's current state. Every settlement, reset and replaced connection changes it, and no token repeats, so a fork or prepared step with this token was taken from exactly this state.
+    public var token: UInt64 {
+        minga_core_token(handle)
+    }
+
+    /// Installs step `index` of `packet`: the session takes the state the step left, exactly as if it had settled the step's delivery itself, but only while its own state is the one the step was settled on and no delivery waits to be settled first. Returns whether it did; a refused step changes nothing. The step's statuses and effects stay with `packet` (`MingaPreparedStep`).
+    public mutating func install(_ packet: MingaPreparedPacket, step index: Int) -> Bool {
+        minga_core_install(handle, packet.handle, index)
+    }
+
+    /// Hands the session `packet`'s deliveries from step `index` on, to settle the ordinary way with `settleStep()`: the path for a packet whose steps the session could not install. A delivery is handed over at most once.
+    public mutating func receive(_ packet: MingaPreparedPacket, from index: Int) {
+        minga_core_receive_prepared(handle, packet.handle, index)
     }
 
     /// A new connection replaced the old one: forgets its frames, chrome, waiting deliveries, statuses and effects, and keeps the quit handshake.
@@ -270,6 +286,22 @@ public struct MingaCoreSession: ~Copyable {
         return snapshot
     }
 
+    /// The editor panes the last published frame left, as an immutable snapshot that later frames never change and any thread can read. Take it beside `chromeSnapshot()` at the settlement that publishes the frame, so the panes and the chrome come from the same frame.
+    public borrowing func editorSnapshot() -> MingaEditorSnapshot {
+        guard let snapshot = MingaEditorSnapshot(minga_core_editor_snapshot(handle)) else {
+            preconditionFailure("minga_core_editor_snapshot returned NULL")
+        }
+        return snapshot
+    }
+
+    /// The agent conversation the last published frame left, as an immutable snapshot that later frames never change. Take it beside `chromeSnapshot()` at the settlement that publishes the frame, so the chat and the chrome come from the same frame.
+    public borrowing func conversationSnapshot() -> MingaConversationSnapshot {
+        guard let snapshot = MingaConversationSnapshot(minga_core_conversation_snapshot(handle)) else {
+            preconditionFailure("minga_core_conversation_snapshot returned NULL")
+        }
+        return snapshot
+    }
+
     /// Pops the next queued post-frame or out-of-band effect.
     public mutating func takeEffect() -> MingaCoreEffect? {
         var raw = CMingaMacosCore.MingaCoreEffect()
@@ -277,52 +309,7 @@ public struct MingaCoreSession: ~Copyable {
             return nil
         }
         defer { minga_core_free_effect(raw) }
-
-        let primaryData = Self.copyBuffer(raw.text_buf)
-        let primaryText = String(decoding: primaryData, as: UTF8.self)
-        let detailText = String(decoding: Self.copyBuffer(raw.detail_buf), as: UTF8.self)
-
-        switch raw.kind {
-        case 0:
-            return .title(primaryText)
-        case 1:
-            return .windowBackground(raw.u32_arg)
-        case 2:
-            return .clipboard(target: UInt8(truncatingIfNeeded: raw.u32_arg), text: primaryText)
-        case 3:
-            return .font(
-                family: primaryText,
-                size: UInt16(truncatingIfNeeded: raw.u32_arg),
-                weight: UInt8(truncatingIfNeeded: raw.u32_aux & 0xFF),
-                ligatures: (raw.u32_aux & 0x100) != 0
-            )
-        case 4:
-            let families = primaryText.isEmpty ? [] : primaryText.split(separator: "\n").map(String.init)
-            return .fontFallback(families)
-        case 5:
-            return .protocolError(primaryText)
-        case 6:
-            return .quitResponse(
-                requestID: raw.u32_arg,
-                outcome: UInt8(truncatingIfNeeded: raw.u32_aux & 0xFF),
-                dirtyCount: UInt16(truncatingIfNeeded: (raw.u32_aux >> 8) & 0xFFFF),
-                bufferName: primaryText,
-                detail: detailText
-            )
-        case 7:
-            return .agentDesktopNotification(
-                kind: UInt8(truncatingIfNeeded: raw.u32_aux),
-                identity: primaryData
-            )
-        case 8:
-            return .shutdown
-        case 9:
-            return .needsYouCount(UInt16(truncatingIfNeeded: raw.u32_arg))
-        case 10:
-            return .resetProbe(epoch: raw.u32_arg)
-        default:
-            return nil
-        }
+        return MingaCoreEffect(raw)
     }
 
     /// Drains all queued post-frame or out-of-band effects in FIFO order.
@@ -421,10 +408,95 @@ public struct MingaCoreSession: ~Copyable {
         )
     }
 
-    private static func copyBuffer(_ buf: CMingaMacosCore.MingaByteBuffer) -> Data {
+    static func copyBuffer(_ buf: CMingaMacosCore.MingaByteBuffer) -> Data {
         guard let ptr = buf.ptr, buf.len > 0 else {
             return Data()
         }
         return Data(bytes: ptr, count: Int(buf.len))
+    }
+}
+
+extension MingaCoreEffect {
+    /// The Swift value of one effect the core handed over in C form. The caller still owns and frees `raw`. Nil for a kind this shell does not know.
+    init?(_ raw: CMingaMacosCore.MingaCoreEffect) {
+        guard let effect = Self.converted(raw) else { return nil }
+        self = effect
+    }
+
+    private static func converted(_ raw: CMingaMacosCore.MingaCoreEffect) -> MingaCoreEffect? {
+        let primaryData = MingaCoreSession.copyBuffer(raw.text_buf)
+        let primaryText = String(decoding: primaryData, as: UTF8.self)
+        let detailText = String(decoding: MingaCoreSession.copyBuffer(raw.detail_buf), as: UTF8.self)
+
+        switch raw.kind {
+        case 0:
+            return .title(primaryText)
+        case 1:
+            return .windowBackground(raw.u32_arg)
+        case 2:
+            return .clipboard(target: UInt8(truncatingIfNeeded: raw.u32_arg), text: primaryText)
+        case 3:
+            return .font(
+                family: primaryText,
+                size: UInt16(truncatingIfNeeded: raw.u32_arg),
+                weight: UInt8(truncatingIfNeeded: raw.u32_aux & 0xFF),
+                ligatures: (raw.u32_aux & 0x100) != 0
+            )
+        case 4:
+            let families = primaryText.isEmpty ? [] : primaryText.split(separator: "\n").map(String.init)
+            return .fontFallback(families)
+        case 5:
+            return .protocolError(primaryText)
+        case 6:
+            return .quitResponse(
+                requestID: raw.u32_arg,
+                outcome: UInt8(truncatingIfNeeded: raw.u32_aux & 0xFF),
+                dirtyCount: UInt16(truncatingIfNeeded: (raw.u32_aux >> 8) & 0xFFFF),
+                bufferName: primaryText,
+                detail: detailText
+            )
+        case 7:
+            return .agentDesktopNotification(
+                kind: UInt8(truncatingIfNeeded: raw.u32_aux),
+                identity: primaryData
+            )
+        case 8:
+            return .shutdown
+        case 9:
+            return .needsYouCount(UInt16(truncatingIfNeeded: raw.u32_arg))
+        case 10:
+            return .resetProbe(epoch: raw.u32_arg)
+        case 11:
+            return .extensionRuntime(
+                extensionID: String(data: primaryData, encoding: .utf8) ?? "",
+                channel: String(data: MingaCoreSession.copyBuffer(raw.detail_buf), encoding: .utf8) ?? "",
+                payload: MingaCoreSession.copyBuffer(raw.payload_buf)
+            )
+        case 12:
+            return .linkCursor(raw.u32_arg != 0)
+        case 13:
+            return .registerFont(id: UInt8(truncatingIfNeeded: raw.u32_arg), family: primaryText)
+        case 14:
+            return .presentationOperation(
+                operationID: raw.u64_arg,
+                targetToken: raw.u64_aux,
+                windowID: UInt16(truncatingIfNeeded: raw.u32_aux & 0xFFFF),
+                applicationRevision: raw.u32_arg,
+                postcondition: UInt8(truncatingIfNeeded: raw.u32_aux >> 16)
+            )
+        case 15:
+            return .fileDialog(
+                requestID: raw.u32_arg,
+                kind: UInt8(truncatingIfNeeded: raw.u32_aux & 0xFF),
+                suggestedPath: primaryText,
+                suggestedPathIsExact: (raw.u32_aux & 0x100) != 0
+            )
+        case 16:
+            return .fileLocation(kind: UInt8(truncatingIfNeeded: raw.u32_arg), path: primaryText, openable: raw.u32_aux == 1)
+        case 17:
+            return .dropResult(dropID: raw.u32_arg, outcome: UInt8(truncatingIfNeeded: raw.u32_aux), announcement: primaryText)
+        default:
+            return nil
+        }
     }
 }

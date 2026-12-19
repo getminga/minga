@@ -30,6 +30,8 @@ macos/.generated/
 macos/Packages/*/.build/
 macos/Packages/*/.swiftpm/
 macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift
+macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolEnums.generated.swift
+# Decode outputs of earlier generators; `mix protocol.gen` deletes them.
 macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift
 macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift
 macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift
@@ -53,7 +55,6 @@ erl_crash.dump
 /priv/minga-clone-tree
 /priv/minga-apple-inference
 /priv/minga-apple-inference.next-*
-/priv/minga-test-harness
 /priv/extensions
 
 # Editor / OS
@@ -105,6 +106,8 @@ go/mcp/minga-mcp
 !/bench/gtk_response.py
 !/bench/compare_response.py
 !/bench/latency_budgets.json
+!/bench/response_pairs.py
+!/bench/response_budgets.py
 !/bench/fixtures/
 !/bench/baselines/
 !/bench/gtk_editor_surface/

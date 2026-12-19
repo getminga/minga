@@ -462,7 +462,10 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
             request_id: "r",
             filename: "λ.ex",
             diff_counts: {0, 2}
-          }}}
+          }}, %{timestamp: nil, footer: {:waiting, "Waiting for you"}}},
+        {4, {:user, "Retry read"}, %{timestamp: "8:55 PM", footer: nil}},
+        {5, {:assistant, "Retry updated"},
+         %{timestamp: "8:56 PM", footer: {:changed, "1 file changed", "12 s"}}}
       ]
     }
 
@@ -484,7 +487,11 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
               lines_removed: 1,
               edit_filename: "",
               started_at_unix_ms: 0,
-              stop_key: ""
+              stop_key: "",
+              timestamp: "",
+              footer_kind: 0,
+              footer_label: "",
+              footer_duration: ""
             },
             %{
               id: 2,
@@ -493,7 +500,11 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
               lines_removed: 0,
               edit_filename: "",
               started_at_unix_ms: 1_800_000_000_000,
-              stop_key: "⌘."
+              stop_key: "⌘.",
+              timestamp: "",
+              footer_kind: 0,
+              footer_label: "",
+              footer_duration: ""
             },
             %{
               id: 3,
@@ -502,7 +513,37 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
               lines_removed: 2,
               edit_filename: "λ.ex",
               started_at_unix_ms: 0,
-              stop_key: ""
+              stop_key: "",
+              timestamp: "",
+              footer_kind: 1,
+              footer_label: "Waiting for you",
+              footer_duration: ""
+            },
+            %{
+              id: 4,
+              has_diff: 0,
+              lines_added: 0,
+              lines_removed: 0,
+              edit_filename: "",
+              started_at_unix_ms: 0,
+              stop_key: "",
+              timestamp: "8:55 PM",
+              footer_kind: 0,
+              footer_label: "",
+              footer_duration: ""
+            },
+            %{
+              id: 5,
+              has_diff: 0,
+              lines_added: 0,
+              lines_removed: 0,
+              edit_filename: "",
+              started_at_unix_ms: 0,
+              stop_key: "",
+              timestamp: "8:56 PM",
+              footer_kind: 2,
+              footer_label: "1 file changed",
+              footer_duration: "12 s"
             }
           ]
         })

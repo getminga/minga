@@ -1974,6 +1974,19 @@ pub fn encode_agent_transcript_entry_details(value: &AgentTranscriptEntryDetails
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    match write_string16(out, &value.timestamp) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.footer_kind);
+    match write_string16(out, &value.footer_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.footer_duration) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
@@ -3005,6 +3018,16 @@ pub fn encode_gui_agent_chat_pane_label(value: &GuiAgentChatPaneLabel, out: &mut
 /// Encodes one `GuiAgentChatModelPill`.
 pub fn encode_gui_agent_chat_model_pill(value: &GuiAgentChatModelPill, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiAgentChatReplyChrome`.
+pub fn encode_gui_agent_chat_reply_chrome(value: &GuiAgentChatReplyChrome, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u64(out, value.session_started_at_unix_ms);
+    match write_string16(out, &value.review_key) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }

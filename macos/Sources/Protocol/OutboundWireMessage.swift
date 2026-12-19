@@ -245,6 +245,8 @@ extension OutboundAction {
             return .guiAction(GUI_ACTION_AGENT_QUESTION_ACTION, u8s: [step, action.rawValue, index], u64s: [offer])
         case .agentStopTurn(let target):
             return .guiAction(GUI_ACTION_AGENT_STOP_TURN, bytes: [Data(target.sessionID.utf8), Data(target.requestID.utf8)])
+        case .agentReviewOpen(let target):
+            return .guiAction(GUI_ACTION_EXECUTE_COMMAND, bytes: [Data("task_review_open:\(target.windowID):\(target.generation)".utf8)])
         case .agentContinueTurn(let target):
             return .guiAction(GUI_ACTION_AGENT_CONTINUE_TURN, bytes: [Data(target.sessionID.utf8), Data(target.requestID.utf8)])
         case .agentStartRemedy(let kind):

@@ -81,7 +81,7 @@ struct AgentQueueTests {
         #expect(gui.focusOwnerState.decodedOwner?.responderKind == .editorView)
 
         // An incomplete theme refuses the frame, so it never publishes.
-        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiTheme(slots: [])]), to: dispatcher, coreOnly: framed([0]))
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: framed([0]), theme: CoreFrameHarness.theme([]))
         #expect(gui.agentQueueState.snapshot == queue)
         harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher, coreOnly: framed([0]))
         #expect(gui.agentQueueState.snapshot == nil)
@@ -127,7 +127,7 @@ struct AgentQueueTests {
         #expect(empty.request(for: .pasteAfter) == nil)
 
         let pipe = Pipe()
-        let encoder = try ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try ProtocolWriter(output: pipe.fileHandleForWriting)
         for request in [select, paste, close, composer] {
             #expect(encoder.send(FrontendActionComposition.outbound(AgentChatView.Action.queue(request))) == .accepted)
         }
@@ -153,11 +153,11 @@ struct AgentQueueTests {
         #expect(raw.prefix(expectedActions.count) == expectedActions)
         // Invalid payloads report a diagnostic frame, not a GUI action.
         try #require(raw.count > expectedActions.count)
-        var diagnostic = try ByteCursor(raw, range: expectedActions.count..<raw.count)
-        let diagnosticLength = try diagnostic.readUInt32()
-        let diagnosticOpcode = try diagnostic.readUInt8()
-        #expect(diagnosticLength == diagnostic.remaining + 1)
-        #expect(diagnosticOpcode == OP_LOG_MESSAGE)
+        let diagnostic = raw.dropFirst(expectedActions.count)
+        try #require(diagnostic.count > 5)
+        let diagnosticLength = diagnostic.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+        #expect(diagnosticLength == diagnostic.count - 4)
+        #expect(diagnostic[diagnostic.startIndex + 4] == OP_LOG_MESSAGE)
     }
 
     /// The queue the dispatcher shows after the core commits one keyframe holding `commands`.

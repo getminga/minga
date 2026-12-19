@@ -8,6 +8,12 @@ defmodule Minga.Mix.ProtocolGeneratorTest do
 
   @fixture_path "test/fixtures/protocol_encoder_bounds.toml"
   @encoder Minga.ProtocolFixture.Encode
+  @enum_line_shapes [
+    ~r/^public enum GeneratedProtocol \{$/,
+    ~r/^    public enum \w+: UInt(8|16|32), Equatable, Sendable \{$/,
+    ~r/^        case [`\w]+ = \d+$/,
+    ~r/^ {0,4}\}$/
+  ]
 
   setup_all do
     {:ok, schema} = @fixture_path |> File.read!() |> Toml.decode()
@@ -52,6 +58,67 @@ defmodule Minga.Mix.ProtocolGeneratorTest do
       assert_raise Mix.Error, ~r/fixture_command/, fn ->
         ProtocolGenerator.validate_consumers!(consumer_schema(declaration))
       end
+    end
+  end
+
+  describe "Swift outputs" do
+    setup do
+      %{swift: swift_outputs(ProtocolGenerator.generated_files(ProtocolGenerator.load_schema!()))}
+    end
+
+    test "are the opcode constants and the enum vocabularies, never a decoder", %{swift: swift} do
+      assert Map.keys(swift) == [
+               "ProtocolEnums.generated.swift",
+               "ProtocolOpcodes.generated.swift"
+             ]
+
+      assert Enum.sort(
+               Enum.filter(ProtocolGenerator.generated_paths(), &String.ends_with?(&1, ".swift"))
+             ) ==
+               Enum.map(
+                 Map.keys(swift),
+                 &"macos/Packages/MingaProtocol/Sources/MingaProtocol/#{&1}"
+               )
+
+      enum_lines =
+        swift
+        |> Map.fetch!("ProtocolEnums.generated.swift")
+        |> declarations()
+
+      assert Enum.all?(enum_lines, fn line -> Enum.any?(@enum_line_shapes, &(line =~ &1)) end)
+    end
+
+    test "the opcode file holds only constants", %{swift: swift} do
+      declarations =
+        swift
+        |> Map.fetch!("ProtocolOpcodes.generated.swift")
+        |> declarations()
+
+      assert Enum.all?(
+               declarations,
+               &(&1 =~ ~r/^public let (PROTOCOL_VERSION|OP_\w+|GUI_ACTION_\w+): UInt(8|16) = /)
+             )
+
+      assert "public let OP_GUI_WINDOW_CONTENT: UInt8 = 0x80" in declarations
+    end
+
+    test "each schema enum keeps its wire values", %{swift: swift} do
+      enums = Map.fetch!(swift, "ProtocolEnums.generated.swift")
+
+      assert enums =~ "public enum FrameRejectionReason: UInt8, Equatable, Sendable {"
+      assert enums =~ "        case resourcePolicy = 15\n"
+    end
+  end
+
+  defp declarations(content) do
+    content
+    |> String.split("\n")
+    |> Enum.reject(&(&1 == "" or &1 =~ ~r/^\s*\/\//))
+  end
+
+  defp swift_outputs(files) do
+    for {path, content} <- files, String.ends_with?(path, ".swift"), into: %{} do
+      {Path.basename(path), content}
     end
   end
 
@@ -245,5 +312,37 @@ defmodule Minga.Mix.ProtocolGeneratorTest do
     |> Code.compile_string()
 
     :ok
+  end
+end
+
+defmodule Minga.Mix.ProtocolGeneratorRetiredOutputsTest do
+  # `run/1` writes relative to the working directory, which is global to the VM.
+  use ExUnit.Case, async: false
+
+  alias Minga.Mix.ProtocolGenerator
+
+  @moduletag :tmp_dir
+
+  test "generating deletes the Swift decode outputs of earlier generators and writes every current output",
+       %{
+         tmp_dir: dir
+       } do
+    schema = Path.join(dir, "docs/protocol_schema.toml")
+    File.mkdir_p!(Path.dirname(schema))
+    File.cp!("docs/protocol_schema.toml", schema)
+
+    for path <- ProtocolGenerator.retired_paths() do
+      File.mkdir_p!(Path.join(dir, Path.dirname(path)))
+      File.write!(Path.join(dir, path), "// stale decoder\n")
+    end
+
+    File.cd!(dir, fn -> ProtocolGenerator.run([]) end)
+
+    for path <- ProtocolGenerator.retired_paths(), do: refute(File.exists?(Path.join(dir, path)))
+
+    for path <- ProtocolGenerator.generated_paths(),
+        do: assert(File.regular?(Path.join(dir, path)))
+
+    File.cd!(dir, fn -> ProtocolGenerator.run(["--check"]) end)
   end
 end

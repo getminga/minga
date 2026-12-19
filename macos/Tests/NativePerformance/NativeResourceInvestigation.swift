@@ -48,13 +48,6 @@ private struct InvestigationFrameMetrics: Codable {
     let atlasEvictions: Int
     let editorRowsVisited: Int
     let decorationsVisited: Int
-    let residentRowsVisited: Int
-    let residentChunksTouched: Int
-    let residentIDsResolved: Int
-    let residentSplices: Int
-    let residentChangedRowsValidated: Int
-    let residentLocatorNodesCopied: Int
-    let residentFullResets: Int
 
     init(_ metrics: FrameMetrics) {
         bufferRowsRasterized = metrics.bufferRowsRasterized
@@ -68,13 +61,6 @@ private struct InvestigationFrameMetrics: Codable {
         atlasEvictions = metrics.atlasEvictions
         editorRowsVisited = metrics.editorRowsVisited
         decorationsVisited = metrics.decorationsVisited
-        residentRowsVisited = metrics.residentRowsVisited
-        residentChunksTouched = metrics.residentChunksTouched
-        residentIDsResolved = metrics.residentIDsResolved
-        residentSplices = metrics.residentSplices
-        residentChangedRowsValidated = metrics.residentChangedRowsValidated
-        residentLocatorNodesCopied = metrics.residentLocatorNodesCopied
-        residentFullResets = metrics.residentFullResets
     }
 }
 
@@ -283,29 +269,64 @@ private struct InvestigationFixture {
     let contents: [UInt16: GUIWindowContent]
     let rows: [UInt16: [GUIVisualRow]]
     let gutters: [UInt16: Wire.WindowGutter]
-    let metadata: EditorSnapshotMetadata
     let visibleRowsPlusOverscanBound: Int
 
-    func snapshot(
-        generation: UInt32,
-        frameSeq: UInt32,
-        contents replacement: [UInt16: GUIWindowContent]? = nil,
-        frameState replacementFrameState: FrameState? = nil
-    ) throws -> CommittedEditorSnapshot {
-        switch CommittedEditorSnapshot.make(
-            generation: generation,
-            frameSeq: frameSeq,
-            frameState: replacementFrameState ?? frameState,
-            themeColors: nil,
-            windowContents: replacement ?? contents,
-            windowGutters: gutters,
-            windowIndentGuides: [:],
-            metadata: metadata
-        ) {
-        case .success(let snapshot): return snapshot
-        case .failure(let rejection):
-            throw InvestigationError.invalidSnapshot(String(describing: rejection))
+    /// A keyframe of `replacement` (the fixture's windows when nil) with the fixture's gutters, committed by a core of its own.
+    @MainActor
+    func snapshot(contents replacement: [UInt16: GUIWindowContent]? = nil) throws -> CommittedEditorSnapshot {
+        try InvestigationSession(fixture: self).keyframe(contents: replacement ?? contents)
+    }
+}
+
+/// Commits investigation frames through the production path: wire bytes framed by the core as the reader thread does, then settled by the shared Rust core in `CommandDispatcher`.
+@MainActor
+private final class InvestigationSession {
+    private let fixture: InvestigationFixture
+    private let dispatcher: CommandDispatcher
+    private let framer = RecordedPacketFramer()
+    private var frameSeq: UInt32 = 0
+
+    init(fixture: InvestigationFixture) {
+        self.fixture = fixture
+        dispatcher = CommandDispatcher(
+            cols: fixture.frameState.cols, rows: fixture.frameState.rows, guiState: GUIState(),
+            frameAuthority: EditorCoreSession { _ in }, applicationEffectSink: { _ in }
+        )
+    }
+
+    /// A keyframe holding `contents` and the fixture's gutters.
+    func keyframe(contents: [UInt16: GUIWindowContent]) throws -> CommittedEditorSnapshot {
+        var body = Data([OP_GUI_THEME, UInt8(CommandDispatcher.requiredThemeSlots.count)])
+        for slot in CommandDispatcher.requiredThemeSlots { body.append(contentsOf: [slot, 0x1E, 0x1E, 0x1E]) }
+        for windowID in contents.keys.sorted() {
+            guard let content = contents[windowID] else { continue }
+            body.append(WindowWire.content(content))
+            if let gutter = fixture.gutters[windowID] {
+                body.append(WindowWire.gutter(Wire.WindowGutterUpdate(replacing: gutter)))
+            }
         }
+        return try commit(base: 0, body: body)
+    }
+
+    /// A delta frame applying `deltas`, each an A2 row splice to its window.
+    func delta(_ deltas: [GUIWindowRowsDelta]) throws -> CommittedEditorSnapshot {
+        var body = Data()
+        for delta in deltas { body.append(WindowWire.rowsDelta(delta, viewport: false)) }
+        return try commit(base: frameSeq, body: body)
+    }
+
+    private func commit(base: UInt32, body: Data) throws -> CommittedEditorSnapshot {
+        frameSeq += 1
+        var payload = Data([OP_BEGIN_FRAME])
+        for value: UInt32 in [frameSeq, base, 1] { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
+        payload.append(body)
+        payload.append(OP_COMMIT_FRAME)
+        for value: UInt32 in [frameSeq, 0] { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
+        dispatcher.dispatch(framer.packet(payload))
+        guard let snapshot = dispatcher.committedEditorSnapshot, snapshot.frameSeq == frameSeq else {
+            throw InvestigationError.invalidSnapshot("the core refused frame \(frameSeq)")
+        }
+        return snapshot
     }
 }
 
@@ -313,7 +334,6 @@ private enum InvestigationError: Error {
     case rendererUnavailable
     case drawableUnavailable
     case invalidSnapshot(String)
-    case rowMutationFailed
 }
 
 @MainActor
@@ -440,7 +460,7 @@ private func investigationFixture(paneCount: Int, cols: UInt16 = investigationCo
             overscanStartLine: 0, overscanEndLine: UInt32(overscanEnd),
             contentEpoch: 1, layoutGeneration: 1, scrollSeq: 1
         )
-        contents[windowID] = try GUIWindowContent(
+        contents[windowID] = GUIWindowContent(
             windowId: windowID, fullRefresh: true, contentEpoch: 1,
             cursorVisible: index == 0, cursorRow: 20, cursorCol: 8,
             cursorShape: .block, rows: rows, selection: nil,
@@ -466,34 +486,32 @@ private func investigationFixture(paneCount: Int, cols: UInt16 = investigationCo
     var frameState = FrameState(cols: cols, rows: investigationRows)
     frameState.defaultBg = 0x1E1E1E
     frameState.totalLineCount = UInt32(investigationResidentRows)
-    var metadata = EditorSnapshotMetadata.empty
-    metadata.gutterCol = gutterWidth
     return InvestigationFixture(
         frameState: frameState, contents: contents, rows: sourceRows,
-        gutters: gutters, metadata: metadata,
+        gutters: gutters,
         visibleRowsPlusOverscanBound: visibleBound
     )
 }
 
-private func replacementContent(
+private func replacementDelta(
     _ content: GUIWindowContent,
     version: Int,
     rowIndex: Int = 20
-) throws -> GUIWindowContent {
+) -> GUIWindowRowsDelta {
     let row = GUIVisualRow(
         kind: .normal,
-        rowId: UInt64(rowIndex + 1),
+        rowId: content.rows[rowIndex].rowId,
         bufLine: UInt32(rowIndex),
         contentHash: UInt32(1_000_000 + version),
         text: "row \(rowIndex) let measuredValue = \(version)",
         spans: []
     )
-    let delta = GUIWindowRowsDelta(
+    return GUIWindowRowsDelta(
         windowId: content.windowId, contentEpoch: content.contentEpoch,
         cursorVisible: true, cursorRow: UInt16(rowIndex), cursorCol: 8,
         cursorShape: .block, scrollLeft: 0,
-        baseRowCount: UInt32(content.rowStore.count),
-        resultRowCount: UInt32(content.rowStore.count),
+        baseRowCount: UInt32(content.rows.count),
+        resultRowCount: UInt32(content.rows.count),
         rowSplices: [GUIWindowRowSplice(
             startIndex: UInt32(rowIndex), deleteCount: 1,
             insertEntries: [.full(row)]
@@ -503,10 +521,6 @@ private func replacementContent(
         paneGeometry: content.paneGeometry, cursorline: nil,
         scrollPresentation: content.scrollPresentation
     )
-    guard let next = content.applyingRowsDelta(delta) else {
-        throw InvestigationError.rowMutationFailed
-    }
-    return next
 }
 
 @MainActor
@@ -623,7 +637,7 @@ private func steadyWorkload(
     let probe = InvestigationProbe()
     let renderer = try investigationRenderer(probe: probe, fontManager: fontManager)
     let drawable = try investigationDrawable(renderer: renderer)
-    let snapshot = try fixture.snapshot(generation: 1, frameSeq: 1)
+    let snapshot = try fixture.snapshot()
     for index in 0..<investigationWarmupFrames {
         _ = await measureInvestigationFrame(
             renderer: renderer, snapshot: snapshot, fontManager: fontManager,
@@ -657,7 +671,7 @@ private func coldStartWorkload(
     let probe = InvestigationProbe()
     let renderer = try investigationRenderer(probe: probe, fontManager: fontManager)
     let drawable = try investigationDrawable(renderer: renderer)
-    let snapshot = try fixture.snapshot(generation: 1, frameSeq: 1)
+    let snapshot = try fixture.snapshot()
     let sample = await measureInvestigationFrame(
         renderer: renderer, snapshot: snapshot, fontManager: fontManager,
         drawable: drawable, probe: probe, cursorBlinkVisible: true,
@@ -682,9 +696,8 @@ private func oneRowEditWorkload(
     let probe = InvestigationProbe()
     let renderer = try investigationRenderer(probe: probe, fontManager: fontManager)
     let drawable = try investigationDrawable(renderer: renderer)
-    var contents = fixture.contents
-    var sequence: UInt32 = 1
-    let baseline = try fixture.snapshot(generation: 1, frameSeq: sequence, contents: contents)
+    let session = InvestigationSession(fixture: fixture)
+    let baseline = try session.keyframe(contents: fixture.contents)
     for index in 0..<investigationWarmupFrames {
         _ = await measureInvestigationFrame(
             renderer: renderer, snapshot: baseline, fontManager: fontManager,
@@ -694,16 +707,12 @@ private func oneRowEditWorkload(
     }
     var samples: [InvestigationFrameSample] = []
     for index in 0..<investigationMeasuredFrames {
-        for windowID in contents.keys.sorted().prefix(editedWindowCount) {
-            guard let content = contents[windowID] else { continue }
-            contents[windowID] = try replacementContent(
-                content, version: index * editedWindowCount + Int(windowID)
-            )
+        let deltas = fixture.contents.keys.sorted().prefix(editedWindowCount).compactMap { windowID in
+            fixture.contents[windowID].map {
+                replacementDelta($0, version: index * editedWindowCount + Int(windowID))
+            }
         }
-        sequence += 1
-        let snapshot = try fixture.snapshot(
-            generation: sequence, frameSeq: sequence, contents: contents
-        )
+        let snapshot = try session.delta(deltas)
         samples.append(await measureInvestigationFrame(
             renderer: renderer, snapshot: snapshot, fontManager: fontManager,
             drawable: drawable, probe: probe, cursorBlinkVisible: true,
@@ -734,7 +743,7 @@ private func keyframeWorkload(
         for windowID in fixture.rows.keys.sorted() {
             guard let rows = fixture.rows[windowID],
                   let prior = fixture.contents[windowID] else { continue }
-            contents[windowID] = try GUIWindowContent(
+            contents[windowID] = GUIWindowContent(
                 windowId: windowID, fullRefresh: true, contentEpoch: UInt32(index + 2),
                 cursorVisible: windowID == 1, cursorRow: 20, cursorCol: 8,
                 cursorShape: .block, rows: rows, selection: nil,
@@ -757,9 +766,7 @@ private func keyframeWorkload(
             )
         }
         let sequence = UInt32(index + 1)
-        let snapshot = try fixture.snapshot(
-            generation: sequence, frameSeq: sequence, contents: contents
-        )
+        let snapshot = try fixture.snapshot(contents: contents)
         samples.append(await measureInvestigationFrame(
             renderer: renderer, snapshot: snapshot, fontManager: fontManager,
             drawable: drawable, probe: probe, cursorBlinkVisible: true,
@@ -867,7 +874,7 @@ func runNativeResourceInvestigation(outputURL: URL) async throws {
         physicalMemoryBytes: processInfo.physicalMemory,
         thermalState: thermalStateName(processInfo.thermalState),
         lowPowerModeEnabled: processInfo.isLowPowerModeEnabled,
-        compilerFlags: ["-O", "-DMINGA_SNAPSHOT_RENDERER", "-DMINGA_TRANSCRIPT_ACCOUNTING"],
+        compilerFlags: ["-O", "-DMINGA_SNAPSHOT_RENDERER"],
         workloadOrder: workloads.map(\.name)
     )
     let report = NativeResourceInvestigationReport(

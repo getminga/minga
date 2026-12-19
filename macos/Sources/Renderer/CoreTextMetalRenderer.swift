@@ -20,6 +20,7 @@ import AppKit
 import os.log
 import os.signpost
 import MingaProtocol
+import MingaRustCore
 
 private let rendererLog = Logger(subsystem: PortLogger.subsystem, category: "Renderer")
 
@@ -88,13 +89,13 @@ package struct RenderCursor: Equatable {
 /// cursor, and scroll-indicator passes. No pass rejoins per-window state from
 /// separate keyed collections after the transaction freeze.
 package struct PreparedPresentedSurface {
-    let surface: PresentedWindowSurface
-    let prepared: ResidentRenderPreparationResult
+    package let surface: PresentedWindowSurface
+    package let prepared: RenderPreparationResult
     package let slice: RendererRowSlice
     package let residentSemanticSlice: ResidentSemanticSlice?
     package let residentSemanticRows: [PreparedResidentSemanticRow]
 
-    package init(surface: PresentedWindowSurface, prepared: ResidentRenderPreparationResult) {
+    package init(surface: PresentedWindowSurface, prepared: RenderPreparationResult) {
         self.surface = surface
         self.prepared = prepared
         self.slice = RendererSignposts.rowSlice(for: prepared)
@@ -112,8 +113,8 @@ package struct PreparedPresentedSurface {
         } ?? []
     }
 
-    var content: GUIWindowContent { surface.content }
-    var renderGutter: Wire.WindowGutter { surface.renderGutter }
+    var content: CommittedWindow { surface.content }
+    var renderGutter: CommittedGutter { surface.renderGutter }
     var paneGeometry: GUIPaneGeometry { surface.paneGeometry }
     var indentGuides: IndentGuideData? { surface.residentSemantics == nil ? surface.indentGuides : nil }
     var windowId: UInt16 { surface.windowId }
@@ -160,7 +161,7 @@ package final class CoreTextMetalRenderer {
 
     package let device: MTLDevice
     package let commandQueue: MTLCommandQueue
-    private let resourcePolicy: FrameResourcePolicy.NativeRendererLimits
+    private let resourcePolicy: NativeRendererLimits
     private let factories: NativeRenderFactories
     private var presentationGeneration = NativePresentationGeneration()
     /// Advances whenever font/scale-dependent renderer resources are rebuilt.
@@ -185,6 +186,8 @@ package final class CoreTextMetalRenderer {
     /// Generation of the last GPU-completed presentation whose candidate resources were promoted.
     package private(set) var lastCompletedPresentationGeneration: UInt64 = 0
     private var lastDisplayedInteractionGeneration: UInt64 = 0
+    /// The rows each window drew last, so a draw that shows the same committed rows reads nothing from the core. It only memoizes what preparation computes from a committed window, so a draw that fails after preparing leaves nothing stale in it.
+    private var preparedRowCaches: [UInt16: PreparedRowCache] = [:]
     let bgPipeline: MTLRenderPipelineState
     let linePipeline: MTLRenderPipelineState
 
@@ -259,7 +262,7 @@ package final class CoreTextMetalRenderer {
     var currentThemeColors: ThemeColors?
 
     package init?(device: MTLDevice? = MTLCreateSystemDefaultDevice(),
-                  resourcePolicy: FrameResourcePolicy.NativeRendererLimits = .default,
+                  resourcePolicy: NativeRendererLimits = .default,
                   factories: NativeRenderFactories = .production) {
         guard let device else { return nil }
         self.device = device
@@ -371,7 +374,6 @@ package final class CoreTextMetalRenderer {
     /// Per-frame render metrics emitted through os_signpost.
     var frameMetrics = FrameMetrics()
     /// Last immutable content value whose staging counters were reported.
-    private var residentMetricContentIdentities: [UInt16: ObjectIdentifier] = [:]
     /// Last successfully presented full-refresh value invalidated in each window's atlas namespace.
     private var atlasFullRefreshIdentities: [UInt16: UUID] = [:]
 
@@ -493,16 +495,12 @@ package final class CoreTextMetalRenderer {
 #endif
         defer {
             os_signpost(.end, log: renderLog, name: "Frame", signpostID: renderSignpostID,
-                        "buffer_rows_rasterized=%{public}d buffer_rows_reused=%{public}d other_textures_rasterized=%{public}d other_textures_reused=%{public}d texture_uploads=%{public}d texture_upload_bytes=%{public}d atlas_new_keys=%{public}d atlas_hash_changes=%{public}d atlas_evictions=%{public}d editor_rows_visited=%{public}d decorations_visited=%{public}d resident_rows_visited=%{public}d resident_chunks_touched=%{public}d resident_ids_resolved=%{public}d resident_splices=%{public}d resident_changed_rows=%{public}d resident_locator_nodes_copied=%{public}d resident_full_resets=%{public}d",
+                        "buffer_rows_rasterized=%{public}d buffer_rows_reused=%{public}d other_textures_rasterized=%{public}d other_textures_reused=%{public}d texture_uploads=%{public}d texture_upload_bytes=%{public}d atlas_new_keys=%{public}d atlas_hash_changes=%{public}d atlas_evictions=%{public}d editor_rows_visited=%{public}d decorations_visited=%{public}d",
                         frameMetrics.bufferRowsRasterized, frameMetrics.bufferRowsReused,
                         frameMetrics.otherTexturesRasterized, frameMetrics.otherTexturesReused,
                         frameMetrics.textureUploads, frameMetrics.textureUploadBytes,
                         frameMetrics.atlasNewKeys, frameMetrics.atlasHashChanges, frameMetrics.atlasEvictions,
-                        frameMetrics.editorRowsVisited, frameMetrics.decorationsVisited,
-                        frameMetrics.residentRowsVisited, frameMetrics.residentChunksTouched,
-                        frameMetrics.residentIDsResolved, frameMetrics.residentSplices,
-                        frameMetrics.residentChangedRowsValidated,
-                        frameMetrics.residentLocatorNodesCopied, frameMetrics.residentFullResets)
+                        frameMetrics.editorRowsVisited, frameMetrics.decorationsVisited)
         }
 
         // The window that owns the current presentation scroll offset. During a live gesture this
@@ -579,26 +577,25 @@ package final class CoreTextMetalRenderer {
             // A moving fold's tail slides left by up to `foldTailReachCols`, so every row keeps that many more columns than the
             // pane shows. It applies at rest too: the closed header's texture is cached by its identity, so the frame before a
             // fold opens must already hold the ink the slide brings into view.
-            let prepared = ResidentRenderPreparation.prepare(
-                content: content,
+            let prepared = RenderRowPreparation.prepare(
+                window: content,
                 fallbackVisibleRows: fallbackRows,
                 overscanRows: RendererSignposts.configuredOverscanRows,
                 localOffsetRows: Double(localOffset.y / (displayCellH * scale)),
                 scrollLeft: clipLeft,
-                viewportCols: contentCols + 2 + Self.foldTailReachCols
+                viewportCols: contentCols + 2 + Self.foldTailReachCols,
+                cache: &preparedRowCaches[content.windowId, default: PreparedRowCache()]
             )
             let preparedSurface = PreparedPresentedSurface(surface: surface, prepared: prepared)
             preparedSurfaces.append(preparedSurface)
             // This is the sole production resident traversal counter update.
             RendererSignposts.recordVisibleSlice(preparedSurface.slice, in: &frameMetrics)
             frameMetrics.decorationsVisited += prepared.decorationsVisited
-            RendererSignposts.recordOperation(
-                RendererSignposts.operationCounters(
-                    for: content,
-                    lastContentIdentities: &residentMetricContentIdentities
-                ),
-                in: &frameMetrics
-            )
+        }
+        // A window this draw did not show lets go of its rows and the snapshots they borrow from.
+        if preparedRowCaches.count > preparedSurfaces.count {
+            let drawn = Set(preparedSurfaces.map(\.windowId))
+            preparedRowCaches = preparedRowCaches.filter { drawn.contains($0.key) }
         }
 
         // Every attempt receives a private logical generation, including reuse-only
@@ -936,7 +933,7 @@ package final class CoreTextMetalRenderer {
         // slice travel together, so no per-window state is rejoined here.
         for preparedSurface in preparedSurfaces {
             let windowGutter = preparedSurface.renderGutter
-            guard windowGutter.lineNumberWidth > 0 || windowGutter.signColWidth > 0 || !windowGutter.entries.isEmpty else { continue }
+            guard windowGutter.lineNumberWidth > 0 || windowGutter.signColWidth > 0 || windowGutter.hasEntries else { continue }
             let slice = preparedSurface.slice
             let surfaceBoundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
                 surface: preparedSurface.surface,
@@ -976,8 +973,7 @@ package final class CoreTextMetalRenderer {
                     scrollOffsetPx: smoothScrollOffsetPx
                 ).y,
                 slice: slice,
-                rowStore: preparedSurface.surface.content.rowStore,
-                hiddenRows: preparedSurface.surface.content.hiddenRows,
+                window: preparedSurface.surface.content,
                 shownCursorLine: preparedSurface.surface.content.shownSourceLine(windowGutter.cursorLine),
                 foldMotion: foldMotion?.windowId == windowGutter.windowId ? foldMotion : nil,
                 atlas: candidateAtlas,

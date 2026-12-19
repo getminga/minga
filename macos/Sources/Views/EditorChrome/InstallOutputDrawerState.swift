@@ -1,81 +1,129 @@
-import MingaProtocol
 import Observation
 
-/// The BEAM's committed Show output run (docs/GUI_PROTOCOL.md 0xBA). A replacement installs the lines it carries; an
-/// append for the same offer drops the lines below `first_retained_id` and adds the new ones. The frame transaction has
-/// already checked that an append continues these lines, so `update` only applies it.
+/// The BEAM's committed Show output run (docs/GUI_PROTOCOL.md 0xBA) and the lines the shared Rust core holds for it. The core installs, prunes and appends the lines; the BEAM owns the stage, the hints, the selection and the mark.
 @Observable
 public final class InstallOutputDrawerState {
-    /// The drawer's header, focus, selection and mark from the newest update; its `lines` are not kept.
-    public private(set) var drawer: Wire.InstallOutputDrawer = .hidden
-    /// Every line the frontend holds for the offer, in id order.
-    public private(set) var lines: ArraySlice<Wire.InstallOutputLine> = []
+    /// The drawer's header, focus, selection and mark, separate from its lines so a selection update never touches them.
+    nonisolated public struct Presentation: Equatable, Sendable {
+        /// The install's stage (`install_stage`).
+        public enum Stage: UInt8, Sendable { case waiting = 0, resolving, downloading, compiling, ready, failed }
+
+        /// A footer hint and the action a click on it sends.
+        public struct Hint: Equatable, Sendable {
+            public enum Action: UInt8, Sendable { case close = 0, retry = 1 }
+
+            public let action: Action
+            public let key: String
+            public let label: String
+
+            public init(action: Action, key: String, label: String) {
+                self.action = action
+                self.key = key
+                self.label = label
+            }
+        }
+
+        /// The identity of one install run of one extension; a retry is a new offer.
+        public let offer: UInt64
+        public let focused: Bool
+        public let name: String
+        public let stage: Stage
+        public let stageLabel: String
+        public let caption: String
+        public let hints: [Hint]
+        public let follow: Bool
+        public let selectedID: UInt32
+        public let markedID: UInt32
+
+        public init(
+            offer: UInt64, focused: Bool, name: String, stage: Stage, stageLabel: String, caption: String,
+            hints: [Hint], follow: Bool, selectedID: UInt32, markedID: UInt32
+        ) {
+            self.offer = offer
+            self.focused = focused
+            self.name = name
+            self.stage = stage
+            self.stageLabel = stageLabel
+            self.caption = caption
+            self.hints = hints
+            self.follow = follow
+            self.selectedID = selectedID
+            self.markedID = markedID
+        }
+    }
+
+    /// One line of the installer's output. Its id is its line number in the run, starting at 1.
+    nonisolated public struct Line: Identifiable, Equatable, Sendable {
+        public let id: UInt32
+        public let text: String
+
+        public init(id: UInt32, text: String) {
+            self.id = id
+            self.text = text
+        }
+    }
+
+    /// The run's lines in ascending id order, read where they are held: the committed chrome snapshot's lines, which the core hands out one at a time, or a fixed list for a preview. A frame that appends a line hands over the core's lines without copying the run's output into Swift.
+    nonisolated public struct Lines: RandomAccessCollection, Sendable {
+        private let lineCount: Int
+        private let lineAt: @Sendable (Int) -> Line
+        private let idAt: @Sendable (Int) -> UInt32
+
+        /// Lines read through `line` and `id`, which take an index below `count`.
+        public init(count: Int, line: @escaping @Sendable (Int) -> Line, id: @escaping @Sendable (Int) -> UInt32) {
+            lineCount = count
+            lineAt = line
+            idAt = id
+        }
+
+        /// A fixed list of lines, for a preview or a run with none.
+        public init(_ lines: [Line] = []) {
+            self.init(count: lines.count, line: { lines[$0] }, id: { lines[$0].id })
+        }
+
+        public var startIndex: Int { 0 }
+        public var endIndex: Int { lineCount }
+        public subscript(position: Int) -> Line { lineAt(position) }
+
+        /// The id of line `position`, without reading its text.
+        public func id(at position: Int) -> UInt32 { idAt(position) }
+
+        /// The newest line's id, without reading the line.
+        public var lastID: UInt32? { isEmpty ? nil : idAt(lineCount - 1) }
+
+        /// Each line's position and id, which is what a list needs to lay out and identify lines it has not drawn yet; read a line's text only when drawing it.
+        public var refs: Refs { Refs(lines: self) }
+
+        /// One line's position in these lines and its id.
+        nonisolated public struct Ref: Identifiable, Sendable {
+            public let index: Int
+            public let id: UInt32
+        }
+
+        /// The lines' positions and ids, read without reading any line's text.
+        nonisolated public struct Refs: RandomAccessCollection, Sendable {
+            let lines: Lines
+            public var startIndex: Int { 0 }
+            public var endIndex: Int { lines.count }
+            public subscript(position: Int) -> Ref { Ref(index: position, id: lines.id(at: position)) }
+        }
+    }
+
+    /// The shown run, or nil while the drawer is hidden.
+    public private(set) var presentation: Presentation?
+    public private(set) var lines = Lines()
 
     public init() {}
 
-    /// The offer the frontend shows and the id the next append must start at, which the frame transaction checks.
-    public var cursor: InstallOutputCursor {
-        InstallOutputCursor(offer: drawer.offer, nextLineID: drawer.nextLineID(after: lines.last?.id))
+    /// Shows the committed run. `lines` replaces the held lines when the frame changed them; `nil` keeps them.
+    public func update(_ next: Presentation, lines: Lines?) {
+        if let lines { self.lines = lines }
+        if presentation != next { presentation = next }
     }
 
-    public func update(_ update: Wire.InstallOutputDrawer) {
-        if update.replaceLines {
-            let replaced = update.lines[...]
-            if replaced != lines { lines = replaced }
-        } else {
-            guard update.offer == drawer.offer, update.offer != 0 else { return }
-            let retained = lines.firstIndex { $0.id >= update.firstRetainedID } ?? lines.endIndex
-            if retained != lines.startIndex {
-                lines = lines[retained...]
-                // Reclaim the dropped prefix in bulk rather than shifting the kept lines on every prune.
-                if lines.isEmpty {
-                    lines = []
-                } else if lines.startIndex >= lines.count {
-                    lines = Array(lines)[...]
-                }
-            }
-            if !update.lines.isEmpty { lines.append(contentsOf: update.lines) }
-        }
-        let header = Wire.InstallOutputDrawer(
-            offer: update.offer, focused: update.focused, name: update.name, stage: update.stage,
-            stageLabel: update.stageLabel, caption: update.caption, hints: update.hints, follow: update.follow,
-            selectedID: update.selectedID, markedID: update.markedID, replaceLines: update.replaceLines,
-            firstRetainedID: update.firstRetainedID, lines: []
-        )
-        if header != drawer { drawer = header }
-    }
-
-    /// Clears resident lines when the frontend loses its committed base.
+    /// A hidden drawer keeps neither its run nor its lines.
     public func hide() {
-        update(.hidden)
-    }
-}
-
-/// What the frame transaction needs to check an append: the offer shown and the id its first line must carry.
-public struct InstallOutputCursor: Equatable, Sendable {
-    public let offer: UInt64
-    public let nextLineID: UInt32
-
-    public static let hidden = InstallOutputCursor(offer: 0, nextLineID: 0)
-
-    public init(offer: UInt64, nextLineID: UInt32) {
-        self.offer = offer
-        self.nextLineID = nextLineID
-    }
-
-    /// The cursor after `update` applies, or nil when it is an append that does not continue these lines.
-    public func applying(_ update: Wire.InstallOutputDrawer) -> InstallOutputCursor? {
-        if update.replaceLines {
-            let held = update.lines.last?.id
-            return InstallOutputCursor(offer: update.offer, nextLineID: update.nextLineID(after: held))
-        }
-        guard update.offer != 0, update.offer == offer else { return nil }
-        // Lines below first_retained_id are dropped; the next id is one past the newest kept line, or first_retained_id.
-        let expected = max(nextLineID, update.firstRetainedID)
-        guard let first = update.lines.first else {
-            return InstallOutputCursor(offer: offer, nextLineID: expected)
-        }
-        guard first.id == expected, let last = update.lines.last else { return nil }
-        return InstallOutputCursor(offer: offer, nextLineID: last.id &+ 1)
+        if presentation != nil { presentation = nil }
+        if !lines.isEmpty { lines = Lines() }
     }
 }

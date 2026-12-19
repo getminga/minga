@@ -10,36 +10,9 @@ use crate::generated::command::decode_command;
 use crate::generated::golden::{GoldenValue, golden_decode, golden_roundtrip};
 use crate::generated::opcodes::{HAND_WRITTEN, framing_of};
 use crate::split_commands;
-use crate::test_support::{Json, base64_decode, parse_json, repo_root};
-
-/// Compares a decoded value with the manifest's expected JSON. A JSON null and an empty list are the same, as in the Go test: an absent counted array is written either way. A negative number matches a signed field converted with `i64::from(v) as u64`, a number with a fraction or exponent matches a float field held as its IEEE 754 bits (`f64::to_bits`, or `f32::to_bits` widened), and `{"base64": ...}` holds bytes that are not UTF-8 text.
-fn matches(got: &GoldenValue, want: &Json) -> bool {
-    match (got, want) {
-        (GoldenValue::Int(n), Json::Number(text)) => match want.as_u64() {
-            Some(expected) => expected == *n,
-            None if text.contains(['.', 'e', 'E']) => text
-                .parse::<f64>()
-                .is_ok_and(|v| v.to_bits() == *n || u64::from((v as f32).to_bits()) == *n),
-            None => text.parse::<i64>().is_ok_and(|v| v as u64 == *n),
-        },
-        (GoldenValue::Bytes(bytes), Json::String(text)) => bytes.as_slice() == text.as_bytes(),
-        (GoldenValue::Bytes(bytes), Json::Object(_)) => want
-            .get("base64")
-            .and_then(Json::as_str)
-            .is_some_and(|encoded| base64_decode(encoded).as_deref() == Ok(bytes.as_slice())),
-        (GoldenValue::List(items), Json::Null) => items.is_empty(),
-        (GoldenValue::List(items), Json::Array(wants)) => {
-            items.len() == wants.len() && items.iter().zip(wants).all(|(g, w)| matches(g, w))
-        }
-        (GoldenValue::Map(fields), Json::Object(wants)) => {
-            fields.len() == wants.len()
-                && fields
-                    .iter()
-                    .all(|(key, value)| want.get(key).is_some_and(|w| matches(value, w)))
-        }
-        _ => false,
-    }
-}
+use crate::test_support::{
+    Json, base64_decode, load_fixtures, matches, name_of, opcode_of, parse_json, payload_of,
+};
 
 /// Decodes one fixture and checks its values, that it consumed every byte, and that its decoded value survives an encode and a second decode.
 fn check(fixture: &Json) -> Result<(), String> {
@@ -99,45 +72,6 @@ fn failures(
         }
     }
     failures
-}
-
-/// The fixtures in one file under `test/fixtures/protocol_golden/`.
-fn load_fixtures(file: &str) -> Vec<Json> {
-    let path = repo_root().join("test/fixtures/protocol_golden").join(file);
-    let text =
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let fixtures = parse_json(&text)
-        .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
-        .as_array()
-        .unwrap_or_else(|| panic!("{} is not a list of fixtures", path.display()))
-        .to_vec();
-    assert!(!fixtures.is_empty(), "{} is empty", path.display());
-    fixtures
-}
-
-fn name_of(fixture: &Json) -> String {
-    fixture
-        .get("name")
-        .and_then(Json::as_str)
-        .unwrap_or("?")
-        .to_string()
-}
-
-fn payload_of(fixture: &Json) -> Result<Vec<u8>, String> {
-    base64_decode(
-        fixture
-            .get("payload")
-            .and_then(Json::as_str)
-            .ok_or("fixture has no payload")?,
-    )
-}
-
-fn opcode_of(fixture: &Json) -> Result<u8, String> {
-    fixture
-        .get("opcode")
-        .and_then(Json::as_u64)
-        .and_then(|op| u8::try_from(op).ok())
-        .ok_or_else(|| "fixture has no opcode".to_string())
 }
 
 /// Decodes one `beam_to_frontend.json` fixture as a whole command and checks its values.

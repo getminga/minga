@@ -3,7 +3,7 @@ import CoreText
 import MingaProtocol
 import SwiftUI
 
-/// The overlay and its separate resident child reader are published by the same frame.
+/// The peek overlay and its child's transcript, both from the shared Rust core's committed frame: the metadata from its chrome snapshot and the transcript from its conversation snapshot, published by the same frame.
 @Observable
 public final class SubagentPeekState {
     public private(set) var metadata: Wire.SubagentPeek = .empty
@@ -16,16 +16,22 @@ public final class SubagentPeekState {
 
     public init() {}
 
-    public func publish(metadata next: Wire.SubagentPeek?, transcript source: AgentTranscriptSnapshot?) {
-        if let next, next != metadata {
-            if metadata.steps != next.steps || metadata.parentWindowID != next.parentWindowID {
-                stepsByEntryID.removeAll(keepingCapacity: true)
-                for step in next.steps { stepsByEntryID[Int(step.entryID)] = step }
-                if !next.steps.contains(where: { $0.token == selectedStep }) { selectedStep = nil }
-            }
-            metadata = next
+    /// Publishes the peek a frame sent; the frame publishes the child's transcript on `transcript`.
+    public func publish(metadata next: Wire.SubagentPeek) {
+        guard next != metadata else { return }
+        if metadata.steps != next.steps || metadata.parentWindowID != next.parentWindowID {
+            stepsByEntryID.removeAll(keepingCapacity: true)
+            for step in next.steps { stepsByEntryID[Int(step.entryID)] = step }
+            if !next.steps.contains(where: { $0.token == selectedStep }) { selectedStep = nil }
         }
-        if let source { transcript.publishTranscript(source) }
+        metadata = next
+    }
+
+    /// Closes the peek and empties its child transcript for a replacement BEAM connection, which knows nothing of the old one's children. The core's fresh session holds no peek, so no frame on the new connection would otherwise publish one.
+    public func resetProtocolConnection() {
+        publish(metadata: .empty)
+        selectedStep = nil
+        transcript.hide()
     }
 
     /// Previews page navigation in the mounted Result while the editor forwards the key to the BEAM.
@@ -348,6 +354,11 @@ struct SubagentPeekView: View {
             .padding(.trailing, Spacing.hairline)
             .contentShape(Rectangle())
             .onTapGesture { point in
+                // A draft shown with U+FFFD has no byte offset that names a byte of the BEAM's draft, so the click keeps the BEAM's cursor.
+                guard !pane.promptIsLossy else {
+                    send(.compose, row: pane.cursorRow, column: pane.cursorColumn)
+                    return
+                }
                 let character = CTLineGetStringIndexForPosition(layout, point)
                 let byte = Self.byteIndex(atUTF16: character == kCFNotFound ? text.utf16.count : character, in: text)
                 send(.compose, row: UInt32(clamping: row), column: UInt32(clamping: byte))

@@ -9,8 +9,10 @@ use imbl::OrdMap;
 use crate::connection::{Delivery, FailureCause};
 use crate::conversation::Conversation;
 use crate::frame::{Decision, Frame, FrameEnd, Status, status, validate};
+use crate::pure::text::checked_text;
 use crate::window::Window;
 use minga_wire::generated::enums::FrameRejectionReason;
+use minga_wire::hand::register_font::RegisterFont;
 use minga_wire::outbound::Outbound;
 
 pub use crate::pure::admission::Identity;
@@ -69,6 +71,16 @@ pub struct Font {
     pub id: u8,
     /// The family name, checked as UTF-8; empty when the bytes sent were not, which means the primary font.
     pub family: Box<str>,
+}
+
+impl Font {
+    /// The font a `register_font` registers: its family is the name checked as UTF-8, or empty when the bytes are not UTF-8, which a surface reads as "use the primary font".
+    pub fn registered(font: &RegisterFont) -> Font {
+        Font {
+            id: font.font_id,
+            family: checked_text(&font.name).unwrap_or("").into(),
+        }
+    }
 }
 
 /// Everything a frame can change and a later frame can depend on. `Committed::default()` is a new process's: no frame, no theme, no fonts, no windows, and `Conversation::default()`.

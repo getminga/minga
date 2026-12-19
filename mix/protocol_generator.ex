@@ -4,7 +4,7 @@ defmodule Minga.Mix.ProtocolGenerator do
   @moduledoc """
   Generates protocol opcode artifacts from `docs/protocol_schema.toml`.
 
-  The schema is the source of truth. Elixir and Rust consume checked-in outputs. Swift generates its ignored build inputs on demand.
+  The schema is the source of truth. Elixir and Rust consume checked-in outputs. Swift generates its ignored build inputs on demand: the opcode and GUI action constants the outbound transport and tests name, and the schema's enum vocabularies. The macOS app decodes nothing itself, because the shared Rust core decodes every packet, so no Swift decoder is generated.
   """
 
   @schema_path "docs/protocol_schema.toml"
@@ -13,9 +13,15 @@ defmodule Minga.Mix.ProtocolGenerator do
   @generated_golden_fields_path Path.join(@generated_root, "golden_fields.ex")
   @generated_encode_path Path.join(@generated_root, "encode.ex")
   @generated_swift_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift"
-  @generated_swift_consumers_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift"
-  @generated_swift_command_size_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift"
-  @generated_swift_semantic_decode_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift"
+  @generated_swift_enums_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolEnums.generated.swift"
+
+  # Swift decode outputs the generator wrote before the shared Rust core decoded every command. They are ignored
+  # build inputs, so a checkout still holds them, and they name types MingaProtocol no longer has.
+  @retired_swift_paths [
+    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift",
+    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift",
+    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift"
+  ]
   @allowed_opcode_categories [
     "input",
     "render",
@@ -49,8 +55,13 @@ defmodule Minga.Mix.ProtocolGenerator do
       check_files!(files)
     else
       write_files!(files)
+      Enum.each(@retired_swift_paths, &File.rm_rf!/1)
     end
   end
+
+  @doc "Swift outputs of earlier generators that `run/1` deletes, because MingaProtocol no longer compiles with them."
+  @spec retired_paths() :: [Path.t()]
+  def retired_paths, do: @retired_swift_paths
 
   @doc "Every artifact written by `run/1`."
   @spec generated_paths() :: [Path.t()]
@@ -64,8 +75,9 @@ defmodule Minga.Mix.ProtocolGenerator do
     end
   end
 
+  @doc "Loads, annotates and validates `docs/protocol_schema.toml`."
   @spec load_schema!() :: schema()
-  defp load_schema! do
+  def load_schema! do
     case @schema_path |> File.read!() |> Toml.decode() do
       {:ok, schema} -> schema |> validate_schema!() |> attach_enum_reprs()
       {:error, reason} -> Mix.raise("Failed to parse #{@schema_path}: #{inspect(reason)}")
@@ -191,8 +203,9 @@ defmodule Minga.Mix.ProtocolGenerator do
     |> List.flatten()
   end
 
+  @doc "Every artifact `run/1` writes, as `{path, content}`, rendered from a loaded `schema`."
   @spec generated_files(schema()) :: [generated_file()]
-  defp generated_files(schema) do
+  def generated_files(schema) do
     Enum.map(renderers(), fn {path, render} -> {path, render.(schema)} end)
   end
 
@@ -204,9 +217,7 @@ defmodule Minga.Mix.ProtocolGenerator do
       {@generated_golden_fields_path, &golden_fields_elixir_file/1},
       {@generated_encode_path, &encode_elixir_file/1},
       {@generated_swift_path, &swift_file/1},
-      {@generated_swift_consumers_path, &swift_consumers_file/1},
-      {@generated_swift_command_size_path, &swift_command_size_file/1},
-      {@generated_swift_semantic_decode_path, &swift_semantic_decode_file/1}
+      {@generated_swift_enums_path, &swift_enums_file/1}
     ] ++
       Enum.map(Minga.Mix.ProtocolGenerator.Rust.paths(), fn path ->
         {path, &Minga.Mix.ProtocolGenerator.Rust.render(path, &1)}
@@ -306,7 +317,6 @@ defmodule Minga.Mix.ProtocolGenerator do
   defp swift_file(schema) do
     opcodes = Map.fetch!(schema, "opcodes")
     actions = Map.fetch!(schema, "gui_actions")
-    structures = Map.get(schema, "structures", [])
 
     [
       "/// Generated protocol opcode constants.\n",
@@ -315,72 +325,10 @@ defmodule Minga.Mix.ProtocolGenerator do
       "// MARK: - Protocol version\n\n",
       "public let PROTOCOL_VERSION: UInt16 = #{protocol_version(schema)}\n\n",
       swift_opcodes(opcodes),
-      "\npackage let beamToFrontendOpcodes: Set<UInt8> = [\n",
-      Enum.map(framing_opcodes(schema), &"\t#{hex(&1["value"])},\n"),
-      "]\n",
-      "\n// MARK: - GUI action sub-opcodes\n\n",
-      Enum.map(actions, &swift_gui_action_line/1),
-      swift_structure_sizes(structures)
+      "// MARK: - GUI action sub-opcodes\n\n",
+      Enum.map(actions, &swift_gui_action_line/1)
     ]
     |> IO.iodata_to_binary()
-  end
-
-  @spec swift_consumers_file(schema()) :: String.t()
-  defp swift_consumers_file(schema) do
-    opcodes = framing_opcodes(schema)
-    skips = Enum.filter(opcodes, &get_in(&1, ["skip", "swift"]))
-
-    [
-      "/// Generated from `docs/protocol_schema.toml` by `mix protocol.gen`. Do not edit.\n",
-      "public enum SwiftRequiredOpcode: UInt8, CaseIterable {\n",
-      for opcode <- opcodes, "swift" in Map.get(opcode, "consumers", []) do
-        "\tcase #{swift_enum_case_name(opcode["name"])} = #{hex(opcode["value"])}\n"
-      end,
-      "}\n\npackage let swiftSkippedOpcodes: [UInt8: String] = [\n",
-      Enum.map(skips, fn opcode ->
-        reason = get_in(opcode, ["skip", "swift"])
-        "\t#{hex(opcode["value"])}: #{swift_string_literal(reason)},\n"
-      end),
-      if(skips == [], do: ":", else: ""),
-      "]\n"
-    ]
-    |> IO.iodata_to_binary()
-  end
-
-  @spec swift_string_literal(String.t()) :: String.t()
-  defp swift_string_literal(text) do
-    escaped =
-      text
-      |> String.to_charlist()
-      |> Enum.map(fn
-        ?" -> "\\\""
-        ?\\ -> "\\\\"
-        char when char < 32 -> "\\u{#{Integer.to_string(char, 16)}}"
-        char -> <<char::utf8>>
-      end)
-
-    IO.iodata_to_binary(["\"", escaped, "\""])
-  end
-
-  @spec swift_structure_sizes([map()]) :: iodata()
-  defp swift_structure_sizes([]), do: []
-
-  defp swift_structure_sizes(structures) do
-    structs_map = Map.new(structures, fn s -> {s["name"], s} end)
-
-    size_lines =
-      structures
-      |> Enum.filter(fn s -> fixed_structure_size(s["name"], structs_map) != nil end)
-      |> Enum.map(fn s ->
-        size = fixed_structure_size(s["name"], structs_map)
-        name = constant_name(s["name"])
-        "public let WIRE_#{name}_SIZE: Int = #{size}\n"
-      end)
-
-    case size_lines do
-      [] -> []
-      lines -> ["\n// MARK: - Wire structure sizes (from schema)\n\n" | lines]
-    end
   end
 
   @spec swift_opcodes([opcode()]) :: iodata()
@@ -526,13 +474,14 @@ defmodule Minga.Mix.ProtocolGenerator do
   #   sectioned32 opcode(1) + section_count(u8) + sections => 2 + sum(5 + section_len)
   #   custom     bespoke layout; the frontend's decoder owns sizing
   #
-  # The generated `command_size` functions size every generic framing and report
-  # `custom` for the rest. New opcodes at 0x90+ are also handled by the
-  # forward-compatible len16 fallback even before a frontend learns to size them.
+  # The framing is the schema's statement of each command's layout; the decoders
+  # in `rust/minga-wire` and the Go TUI follow it. This generator emits no command
+  # sizer of its own.
 
   @allowed_simple_framings ~w(len16 len32 sectioned sectioned32 custom)
 
-  # Every frontend that decodes beam_to_frontend opcodes.
+  # Every frontend that receives beam_to_frontend opcodes. `swift` names the macOS
+  # app, whose traffic the shared Rust core decodes on its behalf.
   # Each opcode names each one exactly once, in `consumers` or in `skip`.
   @frontends ["swift", "go", "rust"]
 
@@ -585,11 +534,6 @@ defmodule Minga.Mix.ProtocolGenerator do
   defp valid_framing?(framing) when framing in @allowed_simple_framings, do: true
   defp valid_framing?("fixed:" <> rest), do: match?({_int, ""}, Integer.parse(rest))
   defp valid_framing?(_framing), do: false
-
-  @spec framing_kind(opcode()) ::
-          {:fixed, pos_integer()} | :len16 | :len32 | :sectioned | :sectioned32 | :custom
-  defp framing_kind(%{"framing" => "fixed:" <> rest}), do: {:fixed, String.to_integer(rest)}
-  defp framing_kind(%{"framing" => framing}), do: String.to_atom(framing)
 
   # ── Enums ─────────────────────────────────────────────────────────────────
   #
@@ -735,138 +679,6 @@ defmodule Minga.Mix.ProtocolGenerator do
     |> Map.fetch!("opcodes")
     |> Enum.filter(&(Map.get(&1, "direction") == "beam_to_frontend"))
     |> Enum.sort_by(& &1["value"])
-  end
-
-  @spec parser_command_opcodes(schema()) :: [opcode()]
-  defp parser_command_opcodes(schema) do
-    schema
-    |> Map.fetch!("opcodes")
-    |> Enum.filter(&(Map.get(&1, "direction") == "beam_to_parser"))
-    |> Enum.sort_by(& &1["value"])
-  end
-
-  @spec opcodes_of_kind([opcode()], term()) :: [opcode()]
-  defp opcodes_of_kind(opcodes, kind), do: Enum.filter(opcodes, &(framing_kind(&1) == kind))
-
-  @spec fixed_sizes([opcode()]) :: [pos_integer()]
-  defp fixed_sizes(opcodes) do
-    opcodes
-    |> Enum.map(&framing_kind/1)
-    |> Enum.flat_map(fn
-      {:fixed, n} -> [n]
-      _other -> []
-    end)
-    |> Enum.uniq()
-    |> Enum.sort()
-  end
-
-  @spec swift_const_name(opcode()) :: String.t()
-  defp swift_const_name(%{"name" => name}), do: "OP_#{constant_name(name)}"
-
-  # ── Swift: ProtocolCommandSize.generated.swift ────────────────────────────
-
-  @spec swift_command_size_file(schema()) :: String.t()
-  defp swift_command_size_file(schema) do
-    ops = framing_opcodes(schema)
-    swift_custom_ops = opcodes_of_kind(ops, :custom) ++ parser_command_opcodes(schema)
-    cn = &swift_const_name/1
-
-    fixed_cases =
-      Enum.map(fixed_sizes(ops), fn n ->
-        names = ops |> opcodes_of_kind({:fixed, n}) |> Enum.map_join(", ", cn)
-        "    case #{names}:\n        return fixedCommandSize(payload, #{n})\n"
-      end)
-
-    swift_case = fn kind, call ->
-      names = ops |> opcodes_of_kind(kind) |> Enum.map_join(", ", cn)
-      "    case #{names}:\n        return #{call}\n"
-    end
-
-    swift_custom_case = fn ->
-      names = Enum.map_join(swift_custom_ops, ", ", cn)
-      "    case #{names}:\n        return .custom\n"
-    end
-
-    "// Generated protocol command sizing.\n" <>
-      "//\n" <>
-      "// Generated from `docs/protocol_schema.toml` by `mix protocol.gen`. Do not edit by hand.\n\n" <>
-      "import Foundation\n\n" <>
-      "/// Outcome of `commandSize(_:)`.\n" <>
-      "public enum CommandSizeResult: Equatable {\n" <>
-      "    /// Authoritative on-wire byte length of the command.\n" <>
-      "    case sized(Int)\n" <>
-      "    /// Opcode uses bespoke framing; its decoder owns sizing.\n" <>
-      "    case custom\n" <>
-      "    /// Payload is truncated; read more bytes.\n" <>
-      "    case incomplete\n" <>
-      "    /// Opcode is unknown and cannot be sized.\n" <>
-      "    case unknown\n" <>
-      "}\n\n" <>
-      "/// Returns the on-wire byte length of the first command in `payload`,\n" <>
-      "/// derived from each opcode's schema framing. Accepting integer-indexed\n" <>
-      "/// collections lets Data slices be sized without copying packet tails.\n" <>
-      "public func commandSize<C: RandomAccessCollection>(_ payload: C) -> CommandSizeResult where C.Element == UInt8, C.Index == Int {\n" <>
-      "    guard let opcode = payload.first else { return .incomplete }\n" <>
-      "    switch opcode {\n" <>
-      IO.iodata_to_binary(fixed_cases) <>
-      swift_case.(:len16, "len16CommandSize(payload)") <>
-      swift_case.(:len32, "len32CommandSize(payload)") <>
-      swift_case.(:sectioned, "sectionedCommandSize(payload)") <>
-      swift_case.(:sectioned32, "sectioned32CommandSize(payload)") <>
-      swift_custom_case.() <>
-      "    default:\n" <>
-      "        return .unknown\n" <>
-      "    }\n}\n\n" <>
-      swift_command_size_helpers()
-  end
-
-  @spec swift_command_size_helpers() :: String.t()
-  defp swift_command_size_helpers do
-    """
-    private func fixedCommandSize<C: RandomAccessCollection>(_ payload: C, _ size: Int) -> CommandSizeResult where C.Element == UInt8, C.Index == Int {
-        payload.count < size ? .incomplete : .sized(size)
-    }
-
-    private func byte<C: RandomAccessCollection>(_ payload: C, _ offset: Int) -> UInt8 where C.Element == UInt8, C.Index == Int {
-        payload[payload.startIndex + offset]
-    }
-
-    private func len16CommandSize<C: RandomAccessCollection>(_ payload: C) -> CommandSizeResult where C.Element == UInt8, C.Index == Int {
-        if payload.count < 3 { return .incomplete }
-        let size = 3 + (Int(byte(payload, 1)) << 8 | Int(byte(payload, 2)))
-        return payload.count < size ? .incomplete : .sized(size)
-    }
-
-    private func len32CommandSize<C: RandomAccessCollection>(_ payload: C) -> CommandSizeResult where C.Element == UInt8, C.Index == Int {
-        if payload.count < 5 { return .incomplete }
-        let size = 5 + (Int(byte(payload, 1)) << 24 | Int(byte(payload, 2)) << 16 | Int(byte(payload, 3)) << 8 | Int(byte(payload, 4)))
-        return payload.count < size ? .incomplete : .sized(size)
-    }
-
-    private func sectioned32CommandSize<C: RandomAccessCollection>(_ payload: C) -> CommandSizeResult where C.Element == UInt8, C.Index == Int {
-        if payload.count < 2 { return .incomplete }
-        var offset = 2
-        let count = Int(byte(payload, 1))
-        for _ in 0..<count {
-            if payload.count < offset + 5 { return .incomplete }
-            offset += 5 + (Int(byte(payload, offset + 1)) << 24 | Int(byte(payload, offset + 2)) << 16 | Int(byte(payload, offset + 3)) << 8 | Int(byte(payload, offset + 4)))
-            if payload.count < offset { return .incomplete }
-        }
-        return .sized(offset)
-    }
-
-    private func sectionedCommandSize<C: RandomAccessCollection>(_ payload: C) -> CommandSizeResult where C.Element == UInt8, C.Index == Int {
-        if payload.count < 2 { return .incomplete }
-        var offset = 2
-        let count = Int(byte(payload, 1))
-        for _ in 0..<count {
-            if payload.count < offset + 3 { return .incomplete }
-            offset += 3 + (Int(byte(payload, offset + 1)) << 8 | Int(byte(payload, offset + 2)))
-            if payload.count < offset { return .incomplete }
-        }
-        return .sized(offset)
-    }
-    """
   end
 
   # ── Structures & Sections: validation ──────────────────────────────────
@@ -1210,60 +1022,6 @@ defmodule Minga.Mix.ProtocolGenerator do
     "rgb" => 3
   }
 
-  @spec fixed_type_size(String.t(), %{String.t() => structure()}) :: non_neg_integer() | nil
-  defp fixed_type_size(type_name, _smap) when is_map_key(@primitive_sizes, type_name) do
-    Map.fetch!(@primitive_sizes, type_name)
-  end
-
-  defp fixed_type_size("string8", _smap), do: nil
-  defp fixed_type_size("string16", _smap), do: nil
-  defp fixed_type_size("string32", _smap), do: nil
-  defp fixed_type_size("counted_array", _smap), do: nil
-
-  defp fixed_type_size("struct", smap) when is_map(smap) do
-    # This shouldn't be called directly; use fixed_field_size for struct fields
-    nil
-  end
-
-  defp fixed_type_size(_other, _smap), do: nil
-
-  @spec fixed_field_size(map(), %{String.t() => structure()}) :: non_neg_integer() | nil
-  defp fixed_field_size(%{"type" => "struct", "element" => element}, smap) do
-    fixed_structure_size(element, smap)
-  end
-
-  defp fixed_field_size(%{"type" => "counted_array"}, _smap), do: nil
-
-  defp fixed_field_size(%{"type" => "enum", "repr" => repr}, smap),
-    do: fixed_type_size(repr, smap)
-
-  defp fixed_field_size(%{"type" => type_name}, smap), do: fixed_type_size(type_name, smap)
-
-  @spec fixed_structure_size(String.t(), %{String.t() => structure()}) :: non_neg_integer() | nil
-  defp fixed_structure_size(name, smap) do
-    case Map.get(smap, name) do
-      nil ->
-        nil
-
-      structure ->
-        if Map.has_key?(structure, "conditional_tail") do
-          nil
-        else
-          fixed_fields_size(structure["fields"] || [], smap)
-        end
-    end
-  end
-
-  @spec fixed_fields_size([map()], %{String.t() => structure()}) :: non_neg_integer() | nil
-  defp fixed_fields_size(fields, smap) do
-    Enum.reduce_while(fields, 0, fn field, acc ->
-      case fixed_field_size(field, smap) do
-        nil -> {:halt, nil}
-        size -> {:cont, acc + size}
-      end
-    end)
-  end
-
   @spec translate_guard(String.t(), [{String.t(), String.t()}]) :: String.t()
   defp translate_guard(guard, replacements) do
     Enum.reduce(replacements, guard, fn {from, to}, acc ->
@@ -1272,20 +1030,9 @@ defmodule Minga.Mix.ProtocolGenerator do
   end
 
   # A counted_array element is either a named structure or a bare wire type
-  # (primitive or string). This normalizes it to a field-shaped map so the
-  # existing type/size helpers apply, which lets counted_array hold primitives
-  # directly without a single-field wrapper structure.
+  # (primitive or string), which lets counted_array hold primitives directly
+  # without a single-field wrapper structure.
   @element_wire_types ~w(u8 u16 u24 u32 u64 rgb string8 string16 string32)
-  @spec element_field(String.t()) :: map()
-  defp element_field(element) when element in @element_wire_types, do: %{"type" => element}
-  defp element_field(element), do: %{"type" => "struct", "element" => element}
-
-  # Fixed byte size of one counted_array element (nil for variable-size:
-  # strings, or structures that contain strings/arrays).
-  @spec element_fixed_byte_size(String.t(), %{String.t() => structure()}) ::
-          non_neg_integer() | nil
-  defp element_fixed_byte_size(element, smap), do: fixed_field_size(element_field(element), smap)
-
   # Whether a struct/counted_array element reference resolves: counted_array may
   # name a bare wire type (primitive/string) or a structure; a struct field must
   # name a defined structure.
@@ -1435,742 +1182,49 @@ defmodule Minga.Mix.ProtocolGenerator do
   @spec golden_fields_inspect([tuple()]) :: String.t()
   defp golden_fields_inspect(fields), do: inspect(fields, limit: :infinity)
 
-  # ── Swift: ProtocolSemanticDecode.generated.swift ────────────────────────
+  # ── Swift: ProtocolEnums.generated.swift ─────────────────────────────────
   #
-  # Mirrors the Go semantic decoders (semantic_types.go + semantic_decode.go) for
-  # the Swift frontend. Every generated record decoder is the structural twin of
-  # its Go counterpart: same field order, same length guards, same big-endian
-  # reads, same conditional-tail guard, same counted_array prealloc clamp. The two
-  # languages therefore decode byte-identical wire payloads to the same field
-  # values, which the swift_harness integration tests prove against the Elixir
-  # encoder output.
-  #
-  # Everything is namespaced under the `GeneratedProtocol` caseless enum so the
-  # generated struct/enum types (CompletionItem, GuiCompletionFields, …) never
-  # collide with the hand-written `Wire` types or the production decoder's private
-  # read helpers. The production decoder swaps a hand-written body for a call to
-  # `GeneratedProtocol.decodeGui<Opcode>Fields(_:_:)` and maps the result into the
-  # existing `RenderCommand` case, keeping the public decode surface unchanged.
-  #
-  # Enum representation: each schema enum becomes a Swift `enum Name: <repr>` whose
-  # `decode(_:)` maps an unknown byte to the schema `default` value, exactly as the
-  # Go side maps `byte -> typed constant`. The raw value round-trips to the same
-  # integer the hand-written `UInt8` field carried, so the harness JSON projection
-  # (`Int(item.kind)`) is unchanged.
+  # The macOS app decodes no protocol traffic: the shared Rust core (`rust/minga-macos-core`)
+  # frames, decodes and commits every packet, so the schema emits no Swift decoder,
+  # decoded record type or command size table. The app still names a few schema
+  # vocabularies by value (a frame rejection's reason and disposition, an approval
+  # decision it encodes), so each schema enum becomes a Swift `enum Name: <repr>`
+  # under the caseless `GeneratedProtocol` namespace, with the raw value the wire
+  # carries and nothing else.
 
-  @swift_primitive_decode_types %{
+  @swift_enum_repr_types %{
     "u8" => "UInt8",
     "u16" => "UInt16",
-    "u24" => "UInt32",
-    "u32" => "UInt32",
-    "u64" => "UInt64",
-    "rgb" => "UInt32"
+    "u32" => "UInt32"
   }
 
-  @swift_primitive_reads %{
-    "u8" => "data[pos]",
-    "u16" => "decodeU16(data, pos)",
-    "u24" => "decodeU24(data, pos)",
-    "rgb" => "decodeU24(data, pos)",
-    "u32" => "decodeU32(data, pos)",
-    "u64" => "decodeU64(data, pos)"
-  }
-
-  # Window-bounded Swift string readers, mirroring @go_string_window_decoders.
-  @swift_string_window_decoders %{
-    "string8" => "decodeString8Window",
-    "string16" => "decodeString16Window",
-    "string32" => "decodeString32Window"
-  }
-
-  @spec swift_semantic_decode_file(schema()) :: String.t()
-  defp swift_semantic_decode_file(schema) do
-    structures = Map.get(schema, "structures", [])
-    sections = sections_list(schema)
-    command_fields = command_fields_list(schema)
-    smap = structures_map(schema)
-
-    # Default-case lookup for enum zero values in conditional tails, captured here
-    # so swift_zero_value/2 stays a pure name lookup without threading the enums
-    # map through every type helper.
-    enum_defaults =
-      Map.new(enums_list(schema), fn enum ->
-        {enum["name"], swift_enum_default_case(enum)}
-      end)
-
-    Process.put(:swift_enum_defaults, enum_defaults)
-
-    try do
-      swift_semantic_decode_iodata(structures, sections, command_fields, smap, enums_list(schema))
-    after
-      Process.delete(:swift_enum_defaults)
-    end
-  end
-
-  @spec swift_semantic_decode_iodata([map()], [section()], [command_fields()], map(), [enum()]) ::
-          String.t()
-  defp swift_semantic_decode_iodata(structures, sections, command_fields, smap, enums) do
+  @spec swift_enums_file(schema()) :: String.t()
+  defp swift_enums_file(schema) do
     [
-      "// Generated protocol payload decoders.\n",
+      "// Generated protocol enum vocabularies.\n",
       "//\n",
-      "// Generated from `docs/protocol_schema.toml` by `mix protocol.gen`. Do not edit by hand.\n",
-      "//\n",
-      "// Structural twin of the Go semantic decoders. The production ProtocolDecoder\n",
-      "// calls these and maps the result into its `RenderCommand` cases.\n\n",
-      "import Foundation\n\n",
-      "/// Namespace for schema-generated payload decoders, enum types, and struct types.\n",
-      "public enum GeneratedProtocol {\n\n",
-      swift_decode_error(),
-      swift_decode_helpers(),
-      swift_enum_definitions(enums),
-      swift_struct_definitions(structures, smap),
-      swift_section_struct_definitions(sections, smap),
-      swift_command_fields_struct_definitions(command_fields, smap),
-      "\n    // MARK: - Structure decoders\n\n",
-      Enum.map(structures, &swift_decode_structure(&1, smap)),
-      "    // MARK: - Section decoders\n\n",
-      swift_decode_section_functions(sections, smap),
-      "    // MARK: - Command field decoders\n\n",
-      swift_decode_command_fields_functions(command_fields, smap),
+      "// Generated from `docs/protocol_schema.toml` by `mix protocol.gen`. Do not edit by hand.\n\n",
+      "/// Namespace for the schema's enum vocabularies, by the raw values the wire carries.\n",
+      "public enum GeneratedProtocol {\n",
+      enums_list(schema)
+      |> Enum.map(&swift_enum_definition/1)
+      |> Enum.intersperse("\n"),
       "}\n"
     ]
     |> IO.iodata_to_binary()
   end
 
-  @spec swift_decode_error() :: String.t()
-  defp swift_decode_error do
-    """
-        /// Raised when a payload is shorter than a field requires.
-        public enum DecodeError: Error, Equatable {
-            case short(String)
-        }
+  @spec swift_enum_definition(enum()) :: iodata()
+  defp swift_enum_definition(enum) do
+    repr = Map.fetch!(@swift_enum_repr_types, enum["repr"])
 
-    """
-  end
-
-  @spec swift_decode_helpers() :: String.t()
-  defp swift_decode_helpers do
-    """
-        // requireWindow bounds a section read against the section window end
-        // (sectionStart + sectionLen) so a section decoder never reads past its
-        // own section even when the buffer carries more bytes.
-        @inline(__always)
-        public static func requireWindow(_ windowEnd: Int, _ needed: Int, _ label: String) throws {
-            if needed > windowEnd { throw DecodeError.short(label) }
-        }
-
-        @inline(__always)
-        public static func decodeU16(_ data: Data, _ offset: Int) -> UInt16 {
-            UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
-        }
-
-        @inline(__always)
-        public static func decodeU24(_ data: Data, _ offset: Int) -> UInt32 {
-            UInt32(data[offset]) << 16 | UInt32(data[offset + 1]) << 8 | UInt32(data[offset + 2])
-        }
-
-        @inline(__always)
-        public static func decodeU32(_ data: Data, _ offset: Int) -> UInt32 {
-            UInt32(data[offset]) << 24 | UInt32(data[offset + 1]) << 16
-                | UInt32(data[offset + 2]) << 8 | UInt32(data[offset + 3])
-        }
-
-        @inline(__always)
-        public static func decodeU64(_ data: Data, _ offset: Int) -> UInt64 {
-            let hi = UInt64(data[offset]) << 56 | UInt64(data[offset + 1]) << 48
-                | UInt64(data[offset + 2]) << 40 | UInt64(data[offset + 3]) << 32
-            let lo = UInt64(data[offset + 4]) << 24 | UInt64(data[offset + 5]) << 16
-                | UInt64(data[offset + 6]) << 8 | UInt64(data[offset + 7])
-            return hi | lo
-        }
-
-        // Window-bounded string readers: bound both the length header and the
-        // body against the section window end so a section decoder never reads
-        // past its own section.
-        public static func decodeString8Window(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> (String, Int) {
-            try requireWindow(windowEnd, offset + 1, "string8 header")
-            let l = Int(data[offset])
-            let body = offset + 1
-            try requireWindow(windowEnd, body + l, "string8 body")
-            try FrameDecodeAccounting.reserve(.ownedUTF8Bytes, l)
-            let s = String(data: data[body..<(body + l)], encoding: .utf8) ?? ""
-            return (s, body + l)
-        }
-
-        public static func decodeString16Window(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> (String, Int) {
-            try requireWindow(windowEnd, offset + 2, "string16 header")
-            let l = Int(decodeU16(data, offset))
-            let body = offset + 2
-            try requireWindow(windowEnd, body + l, "string16 body")
-            try FrameDecodeAccounting.reserve(.ownedUTF8Bytes, l)
-            let s = String(data: data[body..<(body + l)], encoding: .utf8) ?? ""
-            return (s, body + l)
-        }
-
-        public static func decodeString32Window(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> (String, Int) {
-            try requireWindow(windowEnd, offset + 4, "string32 header")
-            let l = Int(decodeU32(data, offset))
-            let body = offset + 4
-            try requireWindow(windowEnd, body + l, "string32 body")
-            try FrameDecodeAccounting.reserve(.ownedUTF8Bytes, l)
-            let s = String(data: data[body..<(body + l)], encoding: .utf8) ?? ""
-            return (s, body + l)
-        }
-
-    """
-  end
-
-  # Emit one Swift enum per schema enum plus a `decode(_:)` that maps an unknown
-  # byte to the schema `default` value, mirroring Go's byte -> typed constant
-  # mapping. The raw value is the repr primitive so `.rawValue` round-trips to the
-  # same integer the hand-written UInt8 field carried.
-  @spec swift_enum_definitions([enum()]) :: iodata()
-  defp swift_enum_definitions([]), do: []
-
-  defp swift_enum_definitions(enums) do
     [
-      "    // MARK: - Enum types\n\n",
-      Enum.map(enums, fn enum ->
-        type_name = swift_struct_name(enum["name"])
-        repr_type = @swift_primitive_decode_types[enum["repr"]]
-        values = Map.get(enum, "values", [])
-        default_case = swift_enum_default_case(enum)
-
-        [
-          "    public enum #{type_name}: #{repr_type}, Equatable {\n",
-          Enum.map(values, fn v ->
-            "        case #{swift_enum_case_name(v["name"])} = #{v["value"]}\n"
-          end),
-          "\n",
-          "        public static func decode(_ raw: #{repr_type}) -> #{type_name} {\n",
-          "            #{type_name}(rawValue: raw) ?? .#{default_case}\n",
-          "        }\n",
-          "    }\n\n"
-        ]
-      end)
-    ]
-  end
-
-  @spec swift_enum_default_case(enum()) :: String.t()
-  defp swift_enum_default_case(%{"default" => default}) when is_binary(default),
-    do: swift_enum_case_name(default)
-
-  defp swift_enum_default_case(enum) do
-    enum |> Map.get("values", []) |> List.first() |> Map.fetch!("name") |> swift_enum_case_name()
-  end
-
-  @spec swift_struct_definitions([structure()], %{String.t() => structure()}) :: iodata()
-  defp swift_struct_definitions(structures, smap) do
-    [
-      "    // MARK: - Structure types\n\n",
-      Enum.map(structures, fn s ->
-        swift_struct_block(swift_struct_name(s["name"]), entry_fields(s), smap)
-      end)
-    ]
-  end
-
-  @spec swift_section_struct_definitions([section()], %{String.t() => structure()}) :: iodata()
-  defp swift_section_struct_definitions(sections, smap) do
-    blocks =
-      sections
-      |> Enum.reject(&entry_custom_layout?/1)
-      |> Enum.filter(&(Map.has_key?(&1, "fields") or Map.has_key?(&1, "conditional_tail")))
-      |> Enum.map(fn s ->
-        swift_struct_block(swift_section_struct_name(s), entry_fields(s), smap)
-      end)
-
-    case blocks do
-      [] -> []
-      _ -> ["    // MARK: - Section types\n\n", blocks]
-    end
-  end
-
-  @spec swift_command_fields_struct_definitions([command_fields()], %{String.t() => structure()}) ::
-          iodata()
-  defp swift_command_fields_struct_definitions([], _smap), do: []
-
-  defp swift_command_fields_struct_definitions(command_fields, smap) do
-    [
-      "    // MARK: - Command field types\n\n",
-      Enum.map(command_fields, fn cf ->
-        swift_struct_block(swift_struct_name(cf["opcode"]) <> "Fields", entry_fields(cf), smap)
-      end)
-    ]
-  end
-
-  @spec swift_struct_block(String.t(), [map()], %{String.t() => structure()}) :: iodata()
-  defp swift_struct_block(name, fields, smap) do
-    [
-      "    public struct #{name}: Equatable {\n",
-      Enum.map(fields, fn field ->
-        "        public let #{swift_field_name(field["name"])}: #{swift_type(field, smap)}\n"
+      "    public enum #{swift_struct_name(enum["name"])}: #{repr}, Equatable, Sendable {\n",
+      Enum.map(Map.get(enum, "values", []), fn v ->
+        "        case #{swift_enum_case_name(v["name"])} = #{v["value"]}\n"
       end),
-      "    }\n\n"
+      "    }\n"
     ]
-  end
-
-  @spec swift_decode_structure(structure(), %{String.t() => structure()}) :: iodata()
-  defp swift_decode_structure(structure, smap) do
-    struct_name = swift_struct_name(structure["name"])
-    swift_record_decoder("decode#{struct_name}", struct_name, structure, smap)
-  end
-
-  # Emit a Swift decode function for any record (structure, inline section, or
-  # command_fields). Mirrors go_record_decoder: take an explicit window end, bound
-  # every read against it, decode required fields, then the optional-suffix
-  # cascade and the conditional tail, then build the struct. Callers without a
-  # real section window pass `data.count`, so their bound is unchanged.
-  @spec swift_record_decoder(String.t(), String.t(), map(), %{String.t() => structure()}) ::
-          iodata()
-  defp swift_record_decoder(fn_name, struct_name, entry, smap) do
-    fields = entry["fields"] || []
-    {required, optional} = Enum.split_with(fields, &(not field_optional?(&1)))
-
-    optional_decls =
-      Enum.map(optional, fn field ->
-        "        var #{swift_local_name(field["name"])}: #{swift_type(field, smap)} = #{swift_zero_value(field, smap)}\n"
-      end)
-
-    [
-      "    public static func #{fn_name}(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> (#{struct_name}, Int) {\n",
-      "        var pos = offset\n",
-      Enum.map(required, &swift_decode_field_statement(&1, smap)),
-      optional_decls,
-      swift_optional_cascade(optional, smap, "        "),
-      swift_decode_conditional_tail_block(entry, smap),
-      "        return (#{struct_name}(\n",
-      swift_struct_initializer_args(entry_fields(entry)),
-      "        ), pos)\n",
-      "    }\n\n"
-    ]
-  end
-
-  # Mirror of go_optional_cascade: nested if-room blocks that read each optional
-  # field only when the window has space, stopping the tail on the first absent
-  # field (its and later fields keep their pre-declared zero value). A string body
-  # that would exceed the window also stops the tail.
-  @spec swift_optional_cascade([map()], %{String.t() => structure()}, String.t()) :: iodata()
-  defp swift_optional_cascade([], _smap, _indent), do: []
-
-  defp swift_optional_cascade([%{"type" => str} = field | rest], smap, indent)
-       when str in ["string8", "string16", "string32"] do
-    local = swift_local_name(field["name"])
-    {count_read, count_size} = swift_string_count_read(str)
-    inner = indent <> "    "
-    inner2 = inner <> "    "
-
-    [
-      "#{indent}if pos + #{count_size} <= windowEnd {\n",
-      "#{inner}let #{local}Len = Int(#{count_read})\n",
-      "#{inner}if pos + #{count_size} + #{local}Len <= windowEnd {\n",
-      "#{inner2}#{local} = String(data: data[(pos + #{count_size})..<(pos + #{count_size} + #{local}Len)], encoding: .utf8) ?? \"\"\n",
-      "#{inner2}pos += #{count_size} + #{local}Len\n",
-      swift_optional_cascade(rest, smap, inner2),
-      "#{inner}}\n",
-      "#{indent}}\n"
-    ]
-  end
-
-  defp swift_optional_cascade([%{"type" => "enum", "repr" => repr} = field | rest], smap, indent) do
-    local = swift_local_name(field["name"])
-    size = @primitive_sizes[repr]
-    inner = indent <> "    "
-
-    [
-      "#{indent}if pos + #{size} <= windowEnd {\n",
-      "#{inner}#{local} = #{swift_struct_name(field["enum"])}.decode(#{@swift_primitive_reads[repr]})\n",
-      "#{inner}pos += #{size}\n",
-      swift_optional_cascade(rest, smap, inner),
-      "#{indent}}\n"
-    ]
-  end
-
-  defp swift_optional_cascade([%{"type" => type} = field | rest], smap, indent)
-       when is_map_key(@swift_primitive_reads, type) do
-    local = swift_local_name(field["name"])
-    size = @primitive_sizes[type]
-    inner = indent <> "    "
-
-    [
-      "#{indent}if pos + #{size} <= windowEnd {\n",
-      "#{inner}#{local} = #{@swift_primitive_reads[type]}\n",
-      "#{inner}pos += #{size}\n",
-      swift_optional_cascade(rest, smap, inner),
-      "#{indent}}\n"
-    ]
-  end
-
-  @spec swift_string_count_read(String.t()) :: {String.t(), non_neg_integer()}
-  defp swift_string_count_read("string8"), do: {"data[pos]", 1}
-  defp swift_string_count_read("string16"), do: {"decodeU16(data, pos)", 2}
-  defp swift_string_count_read("string32"), do: {"decodeU32(data, pos)", 4}
-
-  @spec swift_struct_initializer_args([map()]) :: iodata()
-  defp swift_struct_initializer_args(fields) do
-    last = Enum.count(fields) - 1
-
-    fields
-    |> Enum.with_index()
-    |> Enum.map(fn {field, idx} ->
-      name = swift_field_name(field["name"])
-      comma = if idx == last, do: "", else: ","
-      "            #{name}: #{swift_local_name(field["name"])}#{comma}\n"
-    end)
-  end
-
-  # A field declared with `let` in the base scope; the conditional tail instead
-  # pre-declares `var` locals and assigns them inside the guard, so they default
-  # to a zero value when the tail is absent (mirroring Go's `var x T` zero value).
-  @spec swift_decode_field_statement(map(), %{String.t() => structure()}) :: iodata()
-  defp swift_decode_field_statement(field, smap),
-    do: swift_decode_field(field, smap, :let, "        ")
-
-  @spec swift_decode_conditional_tail_block(map(), %{String.t() => structure()}) :: iodata()
-  defp swift_decode_conditional_tail_block(entry, smap) do
-    case conditional_tail_fields(entry) do
-      [] ->
-        []
-
-      tail_fields ->
-        [
-          Enum.map(tail_fields, fn field ->
-            "        var #{swift_local_name(field["name"])}: #{swift_type(field, smap)} = #{swift_zero_value(field, smap)}\n"
-          end),
-          "        if #{swift_guard_expression(entry)} {\n",
-          Enum.map(tail_fields, fn field ->
-            swift_decode_field(field, smap, :assign, "            ")
-          end),
-          "        }\n"
-        ]
-    end
-  end
-
-  # Decode one field at `pos`, bind/assign it to its local, advance `pos`. `mode`
-  # is `:let` for base fields (fresh binding) or `:assign` for conditional-tail
-  # fields (pre-declared `var`). Mirrors go_decode_field_statement /
-  # go_decode_field_assignment_statement.
-  @spec swift_decode_field(map(), %{String.t() => structure()}, :let | :assign, String.t()) ::
-          iodata()
-  defp swift_decode_field(
-         %{"name" => name, "type" => "enum", "enum" => enum_name, "repr" => repr},
-         _smap,
-         mode,
-         ind
-       ) do
-    local = swift_local_name(name)
-    size = @primitive_sizes[repr]
-    bind = swift_bind_keyword(mode)
-
-    [
-      "#{ind}try requireWindow(windowEnd, pos + #{size}, \"#{name}\")\n",
-      "#{ind}#{bind}#{local} = #{swift_struct_name(enum_name)}.decode(#{@swift_primitive_reads[repr]})\n",
-      "#{ind}pos += #{size}\n"
-    ]
-  end
-
-  defp swift_decode_field(%{"name" => name, "type" => type}, _smap, mode, ind)
-       when is_map_key(@swift_primitive_reads, type) do
-    local = swift_local_name(name)
-    size = @primitive_sizes[type]
-    bind = swift_bind_keyword(mode)
-
-    [
-      "#{ind}try requireWindow(windowEnd, pos + #{size}, \"#{name}\")\n",
-      "#{ind}#{bind}#{local} = #{@swift_primitive_reads[type]}\n",
-      "#{ind}pos += #{size}\n"
-    ]
-  end
-
-  defp swift_decode_field(%{"name" => name, "type" => type}, _smap, mode, ind)
-       when is_map_key(@swift_string_window_decoders, type) do
-    local = swift_local_name(name)
-    decoder = @swift_string_window_decoders[type]
-
-    case mode do
-      :let ->
-        [
-          "#{ind}let (#{local}, #{local}Pos) = try #{decoder}(data, pos, windowEnd)\n",
-          "#{ind}pos = #{local}Pos\n"
-        ]
-
-      :assign ->
-        [
-          "#{ind}let (#{local}Val, #{local}Pos) = try #{decoder}(data, pos, windowEnd)\n",
-          "#{ind}#{local} = #{local}Val\n",
-          "#{ind}pos = #{local}Pos\n"
-        ]
-    end
-  end
-
-  defp swift_decode_field(
-         %{"name" => name, "type" => "struct", "element" => element},
-         _smap,
-         mode,
-         ind
-       ) do
-    local = swift_local_name(name)
-    decoder = "decode#{swift_struct_name(element)}"
-
-    case mode do
-      :let ->
-        [
-          "#{ind}let (#{local}, #{local}Pos) = try #{decoder}(data, pos, windowEnd)\n",
-          "#{ind}pos = #{local}Pos\n"
-        ]
-
-      :assign ->
-        [
-          "#{ind}let (#{local}Val, #{local}Pos) = try #{decoder}(data, pos, windowEnd)\n",
-          "#{ind}#{local} = #{local}Val\n",
-          "#{ind}pos = #{local}Pos\n"
-        ]
-    end
-  end
-
-  defp swift_decode_field(
-         %{
-           "name" => name,
-           "type" => "counted_array",
-           "count_type" => count_type,
-           "element" => element
-         },
-         smap,
-         mode,
-         ind
-       ) do
-    local = swift_local_name(name)
-    {count_read, count_size} = swift_count_read(count_type)
-    bind = if mode == :let, do: "var ", else: ""
-
-    stride_check =
-      case element_fixed_byte_size(element, smap) do
-        nil ->
-          []
-
-        stride ->
-          ["#{ind}try requireWindow(windowEnd, pos + #{local}Count * #{stride}, \"#{name}\")\n"]
-      end
-
-    [
-      "#{ind}try requireWindow(windowEnd, pos + #{count_size}, \"#{name} count\")\n",
-      "#{ind}let #{local}Count = Int(#{count_read})\n",
-      "#{ind}pos += #{count_size}\n",
-      stride_check,
-      "#{ind}try FrameDecodeAccounting.reserve(.arrayEntries, #{local}Count)\n",
-      "#{ind}#{bind}#{local} = #{swift_array_type(element, smap)}()\n",
-      "#{ind}#{local}.reserveCapacity(#{swift_prealloc("#{local}Count", element, smap)})\n",
-      "#{ind}for _ in 0..<#{local}Count {\n",
-      swift_decode_array_element(element, local, ind <> "    "),
-      "#{ind}}\n"
-    ]
-  end
-
-  # Decode one counted_array element at `pos`, append it onto `vec`, advance `pos`.
-  # Mirrors go_decode_array_element: reads bound against `windowEnd`.
-  @spec swift_decode_array_element(String.t(), String.t(), String.t()) :: iodata()
-  defp swift_decode_array_element(element, vec, ind) do
-    case element_field(element) do
-      %{"type" => "struct", "element" => el} ->
-        swift_decode_array_element_via(
-          "decode#{swift_struct_name(el)}(data, pos, windowEnd)",
-          vec,
-          ind
-        )
-
-      %{"type" => str} when is_map_key(@swift_string_window_decoders, str) ->
-        swift_decode_array_element_via(
-          "#{@swift_string_window_decoders[str]}(data, pos, windowEnd)",
-          vec,
-          ind
-        )
-
-      %{"type" => prim} ->
-        [
-          "#{ind}try requireWindow(windowEnd, pos + #{@primitive_sizes[prim]}, \"element\")\n",
-          "#{ind}#{vec}.append(#{@swift_primitive_reads[prim]})\n",
-          "#{ind}pos += #{@primitive_sizes[prim]}\n"
-        ]
-    end
-  end
-
-  @spec swift_decode_array_element_via(String.t(), String.t(), String.t()) :: iodata()
-  defp swift_decode_array_element_via(call, vec, ind) do
-    [
-      "#{ind}let (item, nextPos) = try #{call}\n",
-      "#{ind}pos = nextPos\n",
-      "#{ind}#{vec}.append(item)\n"
-    ]
-  end
-
-  @spec swift_count_read(String.t()) :: {String.t(), non_neg_integer()}
-  defp swift_count_read("u8"), do: {"data[pos]", 1}
-  defp swift_count_read("u16"), do: {"decodeU16(data, pos)", 2}
-  defp swift_count_read("u32"), do: {"decodeU32(data, pos)", 4}
-
-  @spec swift_decode_section_functions([section()], %{String.t() => structure()}) :: iodata()
-  defp swift_decode_section_functions(sections, smap) do
-    sections
-    |> Enum.group_by(& &1["opcode"])
-    |> Enum.sort_by(fn {opcode, _} -> opcode end)
-    |> Enum.map(fn {opcode, secs} ->
-      swift_decode_opcode_sections(opcode, Enum.sort_by(secs, & &1["id"]), smap)
-    end)
-  end
-
-  @spec swift_decode_opcode_sections(String.t(), [section()], %{String.t() => structure()}) ::
-          iodata()
-  defp swift_decode_opcode_sections(opcode, secs, smap) do
-    Enum.map(secs, fn sec ->
-      cond do
-        entry_custom_layout?(sec) -> []
-        sec["layout"] == "counted_array" -> swift_decode_counted_array_section(opcode, sec, smap)
-        true -> swift_decode_inline_section(opcode, sec, smap)
-      end
-    end)
-  end
-
-  @spec swift_decode_inline_section(String.t(), section(), %{String.t() => structure()}) ::
-          iodata()
-  defp swift_decode_inline_section(_opcode, section, smap) do
-    fn_name = "decode#{swift_struct_name(section["opcode"])}#{swift_struct_name(section["name"])}"
-    swift_record_decoder(fn_name, swift_section_struct_name(section), section, smap)
-  end
-
-  @spec swift_decode_counted_array_section(String.t(), section(), %{String.t() => structure()}) ::
-          iodata()
-  defp swift_decode_counted_array_section(_opcode, section, smap) do
-    element = section["element"]
-    element_type = swift_type(element_field(element), smap)
-    array_type = swift_array_type(element, smap)
-    fn_name = "decode#{swift_struct_name(section["opcode"])}#{swift_struct_name(section["name"])}"
-    count_type = section["count_type"] || "u16"
-    {count_read, count_size} = swift_count_read(count_type)
-
-    stride_check =
-      case element_fixed_byte_size(element, smap) do
-        nil ->
-          []
-
-        stride ->
-          [
-            "        try requireWindow(windowEnd, pos + count * #{stride}, \"#{section["name"]}\")\n"
-          ]
-      end
-
-    [
-      "    public static func #{fn_name}(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> ([#{element_type}], Int) {\n",
-      "        var pos = offset\n",
-      "        try requireWindow(windowEnd, pos + #{count_size}, \"#{section["name"]} count\")\n",
-      "        let count = Int(#{count_read})\n",
-      "        pos += #{count_size}\n",
-      stride_check,
-      "        try FrameDecodeAccounting.reserve(.arrayEntries, count)\n",
-      "        var items = #{array_type}()\n",
-      "        items.reserveCapacity(#{swift_prealloc("count", element, smap)})\n",
-      "        for _ in 0..<count {\n",
-      swift_decode_array_element(element, "items", "            "),
-      "        }\n",
-      "        return (items, pos)\n",
-      "    }\n\n"
-    ]
-  end
-
-  @spec swift_decode_command_fields_functions([command_fields()], %{String.t() => structure()}) ::
-          iodata()
-  defp swift_decode_command_fields_functions(command_fields, smap) do
-    Enum.map(command_fields, fn cf ->
-      struct_name = swift_struct_name(cf["opcode"]) <> "Fields"
-      swift_record_decoder("decode#{struct_name}", struct_name, cf, smap)
-    end)
-  end
-
-  # ── Swift decode: type & name mapping ─────────────────────────────────────
-
-  @spec swift_type(map(), %{String.t() => structure()}) :: String.t()
-  defp swift_type(%{"type" => "enum", "enum" => name}, _smap), do: swift_struct_name(name)
-  defp swift_type(%{"type" => "u8"}, _smap), do: "UInt8"
-  defp swift_type(%{"type" => "u16"}, _smap), do: "UInt16"
-  defp swift_type(%{"type" => "u24"}, _smap), do: "UInt32"
-  defp swift_type(%{"type" => "u32"}, _smap), do: "UInt32"
-  defp swift_type(%{"type" => "u64"}, _smap), do: "UInt64"
-  defp swift_type(%{"type" => "rgb"}, _smap), do: "UInt32"
-  defp swift_type(%{"type" => "string8"}, _smap), do: "String"
-  defp swift_type(%{"type" => "string16"}, _smap), do: "String"
-  defp swift_type(%{"type" => "string32"}, _smap), do: "String"
-
-  defp swift_type(%{"type" => "struct", "element" => element}, _smap),
-    do: swift_struct_name(element)
-
-  defp swift_type(%{"type" => "counted_array", "element" => element}, smap),
-    do: "[#{swift_type(element_field(element), smap)}]"
-
-  @spec swift_array_type(String.t(), %{String.t() => structure()}) :: String.t()
-  defp swift_array_type(element, smap), do: "[#{swift_type(element_field(element), smap)}]"
-
-  # A zero value for a conditional-tail var declaration, mirroring Go's `var x T`.
-  @spec swift_zero_value(map(), %{String.t() => structure()}) :: String.t()
-  defp swift_zero_value(%{"type" => "enum", "enum" => name}, _smap),
-    do: ".#{swift_enum_default_case_by_name(name)}"
-
-  defp swift_zero_value(%{"type" => type}, _smap)
-       when type in ["u8", "u16", "u24", "u32", "u64", "rgb"],
-       do: "0"
-
-  defp swift_zero_value(%{"type" => type}, _smap)
-       when type in ["string8", "string16", "string32"],
-       do: "\"\""
-
-  defp swift_zero_value(%{"type" => "counted_array", "element" => element}, smap),
-    do: "#{swift_array_type(element, smap)}()"
-
-  defp swift_zero_value(%{"type" => "struct", "element" => element}, smap) do
-    args =
-      smap
-      |> Map.fetch!(element)
-      |> entry_fields()
-      |> Enum.map_join(", ", fn field ->
-        "#{swift_field_name(field["name"])}: #{swift_zero_value(field, smap)}"
-      end)
-
-    "#{swift_struct_name(element)}(#{args})"
-  end
-
-  # Resolve an enum's default case name from a field reference; the enums map is
-  # captured at file build time so this stays a pure lookup by enum name.
-  @spec swift_enum_default_case_by_name(String.t()) :: String.t()
-  defp swift_enum_default_case_by_name(name) do
-    case Process.get(:swift_enum_defaults) do
-      %{} = defaults -> Map.get(defaults, name, "unknown")
-      _ -> "unknown"
-    end
-  end
-
-  @spec swift_bind_keyword(:let | :assign) :: String.t()
-  defp swift_bind_keyword(:let), do: "let "
-  defp swift_bind_keyword(:assign), do: ""
-
-  # The conditional-tail guard with each base-field identifier rewritten to its
-  # decoded Swift local, mirroring go_guard_expression. The legal guard grammar
-  # (validate_conditional_tail_guards!) is the cross-language subset, so the
-  # operators carry over verbatim.
-  @spec swift_guard_expression(map()) :: String.t()
-  defp swift_guard_expression(entry) do
-    guard = conditional_tail_guard(entry) || "true"
-
-    translate_guard(
-      guard,
-      Enum.map(Map.get(entry, "fields", []), fn field ->
-        {field["name"], swift_local_name(field["name"])}
-      end)
-    )
-  end
-
-  @spec swift_prealloc(String.t(), String.t(), %{String.t() => structure()}) :: String.t()
-  defp swift_prealloc(count_var, element, smap) do
-    case element_fixed_byte_size(element, smap) do
-      nil -> "min(#{count_var}, data.count - pos)"
-      _ -> count_var
-    end
   end
 
   @spec swift_struct_name(String.t()) :: String.t()
@@ -2180,34 +1234,11 @@ defmodule Minga.Mix.ProtocolGenerator do
     |> Enum.map_join("", &String.capitalize/1)
   end
 
-  @spec swift_section_struct_name(section()) :: String.t()
-  defp swift_section_struct_name(section) do
-    swift_struct_name(section["opcode"]) <> swift_struct_name(section["name"])
-  end
-
   # Swift convention: lowerCamelCase fields. Acronyms stay uppercase only when the
   # whole word is the acronym; mirrors the Go acronym set so field intent reads the
   # same across languages.
-  @swift_reserved_locals ~w(pos offset data item nextPos count)
   # Swift's reserved words, which cannot name a field, local or case without backticks.
   @swift_keywords ~w(associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private precedencegroup protocol public rethrows static struct subscript typealias var break case catch continue default defer do else fallthrough for guard if in repeat return throw switch where while as false is nil self Self super throws true try)
-  # A field named like a Swift keyword (`extension`, for one) is declared and labelled
-  # with backticks; member access after a dot needs none.
-  @spec swift_field_name(String.t()) :: String.t()
-  defp swift_field_name(name) do
-    camel = swift_lower_camel(name)
-    if camel in @swift_keywords, do: "`#{camel}`", else: camel
-  end
-
-  @spec swift_local_name(String.t()) :: String.t()
-  defp swift_local_name(name) do
-    camel = swift_lower_camel(name)
-
-    if camel in @swift_keywords or name in @swift_reserved_locals,
-      do: camel <> "Value",
-      else: camel
-  end
-
   @swift_acronyms %{
     "id" => "ID",
     "fg" => "FG",

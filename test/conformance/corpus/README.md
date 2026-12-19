@@ -105,7 +105,7 @@ Steps run in order against the relevant frontend state. The legacy unframed kind
 
 ### Recovery steps
 
-The recovery family uses production transaction paths: Swift decodes the complete batch into `DecodedFrame` and calls `CommandDispatcher.dispatch`; Go decodes the same batch and enters `Model.applyCommands` through the production-frame fixture. A result is required for every `framed` step, including rejection. Applying a frame that the BEAM oracle rejects is a failure even if a later keyframe restores the same rows.
+The recovery family uses production transaction paths: Swift frames the complete batch through the shared Rust core and calls `CommandDispatcher.dispatch`, which settles it through the core; Go decodes the same batch and enters `Model.applyCommands` through the production-frame fixture. A result is required for every `framed` step, including rejection. Applying a frame that the BEAM oracle rejects is a failure even if a later keyframe restores the same rows.
 
 - **framed** carries `payload_base64`, a complete begin/commit transaction, `command_sizes`, and `expect`. `command_sizes` records the command boundaries observed before Manager admission; concatenating those commands must equal the bytes captured by its `port_commander`. The BEAM oracle uses these boundaries to re-decode the batch through `Frontend.Protocol.decode_recorded_frame/2`. `after_commands_base64` preserves any actual out-of-band batches emitted after that frame, including title and window background, in delivery order.
 - **frame_status** records the frontend return edge: `event` is `frame_applied`, `frame_rejected`, or `window_reference_miss`, with `generation`, `frame_seq`, and the event's `last_applied_frame_seq`, numeric wire `reason`/`disposition`, or `window_id`. Both runners assert the production result emits that exact status. `ack_timeout` means the applied acknowledgement was dropped; the generator sends the outstanding lease's exact timeout identity to the real renderer without sleeping.
@@ -143,11 +143,11 @@ Removing only the handler's force-keyframe setter is a documented wire-equivalen
 
 ### Chat steps (resident agent transcript, 0x86, #2654)
 
-The `chat/*.json` family is a distinct transcript shape for the resident agent-chat transcript stream (`gui_agent_transcript`, 0x86). Its frames are produced by the real `Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder` and folded through each frontend's real store apply (Swift `AgentChatState.applyTranscript`, Go `residentTranscript.apply`), so an encoder change regenerates the corpus and drift is caught. A third leg, the BEAM oracle in `test/conformance/agent_transcript_corpus_test.exs`, re-decodes the same bytes and asserts they carry exactly what the expectations claim.
+The `chat/*.json` family is a distinct transcript shape for the resident agent-chat transcript stream (`gui_agent_transcript`, 0x86). Its frames are produced by the real `Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder` and folded through each frontend's real store apply (on macOS, the shared Rust core's transcript, read back into `AgentChatState` by the dispatcher; in Go, `residentTranscript.apply`), so an encoder change regenerates the corpus and drift is caught. A third leg, the BEAM oracle in `test/conformance/agent_transcript_corpus_test.exs`, re-decodes the same bytes and asserts they carry exactly what the expectations claim.
 
 There are three chat step kinds:
 
-1. **transcript_frame** — a single framed 0x86 message. The runner base64-decodes `payload_base64`, decodes it through the real protocol decoder, applies it through the real resident store, then asserts `expect.transcript` (the shared parity core, asserted identically on both frontends and the BEAM oracle).
+1. **transcript_frame** — a single framed 0x86 message. The runner base64-decodes `payload_base64`, applies it through the real resident store (the macOS runner wraps it in a frame the shared Rust core commits, then reads the transcript the dispatcher published), then asserts `expect.transcript` (the shared parity core, asserted identically on both frontends and the BEAM oracle).
 
    ```json
    { "kind": "transcript_frame", "opcode": 134, "note": "full_replace 8 messages",

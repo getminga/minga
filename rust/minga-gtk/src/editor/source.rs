@@ -190,7 +190,7 @@ impl GutterCell {
 /// A line annotation drawn after a row's text (`docs/GUI_PROTOCOL.md`, 0x80 section 0x07, and 0xA9 annotations).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineAnnotation {
-    /// The wire kind: 0 inline pill, 1 inline text, 2 gutter icon. The widget draws a kind it does not know as a pill, as macOS does (`ProtocolDecoder+Editor.swift` line 874).
+    /// The wire kind: 0 inline pill, 1 inline text, 2 gutter icon. The widget draws a kind it does not know as a pill.
     pub kind: u8,
     pub fg: Rgb,
     pub bg: Rgb,

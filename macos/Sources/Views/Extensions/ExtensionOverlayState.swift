@@ -3,7 +3,7 @@ import MingaProtocol
 
 /// State for extension-registered overlays on the editor surface.
 ///
-/// Updated by `CommandDispatcher` from `gui_extension_overlay` (0x9C) opcode.
+/// Updated by `CommandDispatcher` from the overlays (`gui_extension_overlay`, 0x9C) the shared Rust core's chrome snapshot holds.
 /// Read by `ExtensionOverlayView` to render positioned overlays.
 @Observable
 public final class ExtensionOverlayState {

@@ -45,7 +45,7 @@ private func nativeContentGeometry(windowId: UInt16 = 1, cols: UInt16, rows: UIn
 
 @Suite("Failure-atomic native render demand")
 struct NativeRenderResourcesTests {
-    private let policy = FrameResourcePolicy.NativeRendererLimits(
+    private let policy = NativeRendererLimits(
         rasterBytes: 4_096, atlasBytes: 16_384,
         aggregateDrawBufferBytes: 8_192, renderTargetBytes: 4_096,
         textureWidth: 128, textureHeight: 128
@@ -74,7 +74,7 @@ struct NativeRenderResourcesTests {
 
     @Test("checked aggregate add overflow is a typed local failure")
     func addOverflow() {
-        let permissive = FrameResourcePolicy.NativeRendererLimits(
+        let permissive = NativeRendererLimits(
             rasterBytes: .max, atlasBytes: .max,
             aggregateDrawBufferBytes: .max,
             textureWidth: 1, textureHeight: 1
@@ -176,7 +176,7 @@ struct NativeRenderResourcesTests {
 
     @Test("aggregate may exceed the per-buffer device limit when every buffer fits")
     func aggregateMayExceedDeviceLimit() throws {
-        let boundaryPolicy = FrameResourcePolicy.NativeRendererLimits(
+        let boundaryPolicy = NativeRendererLimits(
             rasterBytes: 4, atlasBytes: 4, aggregateDrawBufferBytes: 400,
             textureWidth: 1, textureHeight: 1
         )
@@ -198,7 +198,7 @@ struct NativeRenderResourcesTests {
 
     @Test("one individual buffer above the device limit fails")
     func individualBufferExceedsDeviceLimit() {
-        let boundaryPolicy = FrameResourcePolicy.NativeRendererLimits(
+        let boundaryPolicy = NativeRendererLimits(
             rasterBytes: 4, atlasBytes: 4, aggregateDrawBufferBytes: 1_000,
             textureWidth: 1, textureHeight: 1
         )
@@ -222,7 +222,7 @@ struct NativeRenderResourcesTests {
 
     @Test("aggregate above product policy fails even when each buffer fits the device")
     func aggregateExceedsProductPolicy() {
-        let boundaryPolicy = FrameResourcePolicy.NativeRendererLimits(
+        let boundaryPolicy = NativeRendererLimits(
             rasterBytes: 4, atlasBytes: 4, aggregateDrawBufferBytes: 319,
             textureWidth: 1, textureHeight: 1
         )
@@ -246,7 +246,7 @@ struct NativeRenderResourcesTests {
 
     @Test("65,536 visible rows retain a fixed exact instance range")
     func fixedVisibleRange65536() throws {
-        let permissive = FrameResourcePolicy.NativeRendererLimits(
+        let permissive = NativeRendererLimits(
             rasterBytes: 1_048_576, atlasBytes: 1_073_741_824,
             aggregateDrawBufferBytes: 1_073_741_824,
             textureWidth: 1, textureHeight: 65_536
@@ -609,7 +609,7 @@ struct NativeRenderResourcesTests {
         guard let drawableTexture = device.makeTexture(descriptor: drawableDescriptor) else { return }
         let row = GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0,
                                contentHash: 1, text: "atomic", spans: [])
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0,
             cursorShape: .block, rows: [row], selection: nil,
             searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
@@ -667,7 +667,7 @@ struct NativeRenderResourcesTests {
         guard let drawableTexture = device.makeTexture(descriptor: drawableDescriptor) else { return }
         let row = GUIVisualRow(kind: .normal, rowId: 2, bufLine: 0,
                                contentHash: 2, text: "fault", spans: [])
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0,
             cursorShape: .block, rows: [row], selection: nil,
             searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
@@ -978,7 +978,7 @@ struct NativeRenderResourcesTests {
         guard let texture = device.makeTexture(descriptor: descriptor) else { return }
         let row = GUIVisualRow(kind: .normal, rowId: 51, bufLine: 0,
                                contentHash: 51, text: "warm", spans: [])
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0,
             cursorShape: .block, rows: [row], selection: nil,
             searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
@@ -1187,7 +1187,7 @@ struct NativeRenderResourcesTests {
         guard let texture = device.makeTexture(descriptor: descriptor) else { return }
         let row = GUIVisualRow(kind: .normal, rowId: 41, bufLine: 0,
                                contentHash: 41, text: "ok", spans: [])
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0,
             cursorShape: .block, rows: [row], selection: nil,
             searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],

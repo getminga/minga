@@ -27,11 +27,9 @@ scripts/test_macos_unit
 
 ## macOS ingestion limits and calibrated headroom
 
-`FrameResourcePolicy.default` is immutable and is sliced at the macOS composition root into wire, decode, staging, and per-window resident limits. The wire payload ceiling remains 64 MiB. Decode and per-window residence permit 131,072 rows (2x the 65,536-row corpus), so an ordinary structural insertion at the supported corpus size does not turn a valid editor action into a terminal resource failure. Decode permits 2,097,152 spans (32 per row at its ceiling) and 1,048,576 overlays. Per-window residence permits 4,194,304 spans, 2,097,152 overlays, 131,072 locator entries, and 256 MiB of owned UTF-8.
+The shared Rust core enforces the macOS ingestion limits; Swift holds no copy of them. The wire payload ceiling is 64 MiB (`minga_wire::MAX_PACKET_BYTES`). A frame may stage 131,072 commands and 64 MiB of owned text, and a window may hold 131,072 rows (2x the 65,536-row corpus), so an ordinary structural insertion at the supported corpus size does not turn a valid editor action into a terminal resource failure (`minga_model::limits::FrameLimits::DEFAULT`). While the framer holds a transaction open across packets it also bounds its rows (1,048,576), spans (4,194,304), overlays (2,097,152), splice entries (131,072) and row locators (1,048,576) (`StructuralWeight::STAGING` in `rust/minga-macos-core/src/weight.rs`); a transaction over any limit is dropped and answered once with a terminal `resource_policy` rejection.
 
-The deterministic no-span fixtures use text `"row <1-based-id>"`. Their exact owned UTF-8 weights are 38,893 bytes for 5,000 rows and 578,718 bytes for 65,536 rows; each owns exactly one locator per row. These values are derived from decimal digit counts, not a wall-clock or allocator measurement. `ResidentRowStoreTests.calibratedCorpusHeadroom` checks both corpus sizes against the shipping multidimensional policy, while replacement/splice tests check cached exact-weight deltas and atomic rejection.
-
-Allocator/RSS calibration is intentionally not claimed by those structural weights. The named Release measurement command is:
+Allocator/RSS calibration is intentionally not claimed by those structural ceilings. The named Release measurement command is:
 
 ```sh
 scripts/check_render_performance
@@ -45,15 +43,14 @@ At both 5,000 and 65,536 resident rows, CI enforces an ordinary one-line edit us
 
 | Stage / metric | Budget | Measurement owner |
 |---|---:|---|
-| Full hydration/reset | exactly 0 | `[:minga, :render, :full_hydration]` / `ResidentRowStoreCounters.fullResets` |
+| Full hydration/reset | exactly 0 | `[:minga, :render, :full_hydration]` |
 | ChangeLog consume | exactly 1 per changed buffer | `[:minga, :render, :buffer_deltas].changelog_consumes` |
 | Logical lines fetched | ≤ 8 | `[:minga, :render, :line_fetch].lines_fetched` |
 | Rows composed | ≤ 8 | `frame_rows_rasterized` / render work telemetry |
-| Swift resident chunks touched | ≤ 4 | `ResidentRowStoreCounters.chunksTouched` |
 | Editor rows visited | ≤ visible + total configured overscan | `FrameMetrics.editorRowsVisited` |
 | Decorations visited | separately reported, not folded into editor rows | BEAM `[:minga, :render, :decorations]` and `FrameMetrics.decorationsVisited` |
 
-`Minga.Perf.ProductionGate`, `RendererComplexityGate`, and the Go render comparator have failure-seam tests that perturb the production counter collector with an extra reset/update, touched chunk, fetched/composed row, fifth Swift chunk, or full-document editor scan and prove the gate fails. Go's window-row authority is a persistent balanced rope of immutable row chunks plus a path-copied radix ID locator. Transaction validation and apply splice that value-semantic store; split leaves share backing rows, and normal count/index/range/ref operations never materialize or scan the resident document. `WindowContent.Rows` is only a compatibility view for small fixtures. Shipping mutation/cache/compose operations record reset, splice update, touched chunks, fetched rows, composed-cache misses, visible traversal, and decorations independently. Position-independent cached lines follow durable row IDs across structural shifts; positional decorations retain the row index in the cache key. Swift keeps visible traversal, semantic update validation, and decoration traversal in distinct counters; they are not summed into a misleading aggregate.
+`Minga.Perf.ProductionGate` and the Go render comparator have failure-seam tests that perturb the production counter collector with an extra reset/update, touched chunk, fetched/composed row, or full-document editor scan and prove the gate fails. On macOS the window rows live in the shared Rust core, so the Swift renderer keeps no row store or store counters of its own. Go's window-row authority is a persistent balanced rope of immutable row chunks plus a path-copied radix ID locator. Transaction validation and apply splice that value-semantic store; split leaves share backing rows, and normal count/index/range/ref operations never materialize or scan the resident document. `WindowContent.Rows` is only a compatibility view for small fixtures. Shipping mutation/cache/compose operations record reset, splice update, touched chunks, fetched rows, composed-cache misses, visible traversal, and decorations independently. Position-independent cached lines follow durable row IDs across structural shifts; positional decorations retain the row index in the cache key. Swift reports visible traversal and decoration traversal in distinct counters; they are not summed into a misleading aggregate.
 
 `Renderer.Submission` and `RenderReceipt` are measured with `:erlang.external_size/1` at the actual Editor↔Renderer process boundary. The `[:minga, :render, :boundary]` event reports `request_bytes` on receipt of a submission, before retained highlights are restored, and `receipt_bytes` when the focused receipt is emitted; each event includes `frame_seq`. Each must be ≤256 KiB for the real 65,536-row ordinary edit, and the same gate runs at 5,000 rows to prove resident document content does not cross that boundary. The payload failure seam uses 256 KiB + 1 byte.
 
@@ -65,10 +62,10 @@ Run:
 scripts/check_render_performance
 ```
 
-The script generates protocol artifacts, then compiles with `swiftc -O`. The `resident-ordinary-edit-v2` fixture runs five independent batches at exactly 65,536 resident rows; each batch warms for 200 iterations and measures 1,000 iterations using the calling thread's CPU time so shared-runner scheduling pauses and unrelated process threads do not count as renderer work. The benchmark sets user-interactive QoS on that calling thread and must remain synchronous without thread hops. If preparation later moves work to other threads, this clock must be replaced with causal wall time or explicit participating-thread accounting. The gate takes each metric's median batch percentile, so a regression must appear in at least three batches while isolated measurement noise cannot decide the result. It reports the per-batch and aggregate p50/p95 for:
+The script generates protocol artifacts, then builds the `RenderPerformance` tool in Release through the Xcode project, because the harness links the shipping `MingaCore` renderer and the shared Rust core. The `resident-ordinary-edit-v2` fixture runs five independent batches at exactly 65,536 resident rows; each batch warms for 200 iterations and measures 1,000 iterations using the calling thread's CPU time so shared-runner scheduling pauses and unrelated process threads do not count as renderer work. The benchmark sets user-interactive QoS on that calling thread and must remain synchronous without thread hops. If preparation later moves work to other threads, this clock must be replaced with causal wall time or explicit participating-thread accounting. The gate takes each metric's median batch percentile, so a regression must appear in at least three batches while isolated measurement noise cannot decide the result. It reports the per-batch and aggregate p50/p95 for:
 
-1. the shipping `ProtocolDecoder` decoding a real protocol-v11 A2 ordinary-edit splice plus `GUIWindowContent.applyingRowsDeltaChecked` / `ResidentRowStore` semantic apply;
-2. `ResidentRenderPreparation`, the same Metal-free CoreText preparation called by `CoreTextMetalRenderer`: resident visible traversal, horizontal clipping, style/span adjustment, gutter source rows, and rasterization-independent row commands (not a digest or precomputed shortcut);
+1. the shared Rust core decoding and settling a real protocol-v11 A2 ordinary-edit splice (`MingaCoreSession.feedData`), and the committed window read back as a `CommittedWindow`;
+2. `RenderRowPreparation`, the same Metal-free CoreText preparation called by `CoreTextMetalRenderer`: visible traversal of the core's rows, horizontal clipping, style/span adjustment, gutter source rows, and rasterization-independent row commands (not a digest or precomputed shortcut);
 3. the combined path.
 
 The harness prints raw JSON percentiles and environment metadata. `performance/baselines/macos_render_release.json` contains versioned references and provenance. Policy remains hard-coded in `RenderPerformanceGate`: each stage must be at or below **4.00 ms p95**, combined preparation at or below **8.00 ms p95**, and every p95 at or below the larger of **1.20x** its checked reference or the reference plus a **0.05 ms** measurement allowance. The fixed allowance matters only for sub-millisecond references where timer and allocator variance can be larger than the ratio margin. Exact boundaries pass; the next representable value fails.
@@ -92,7 +89,7 @@ GPU completion is the closest reliable native callback currently used; it is lat
 
 ## macOS pane accessibility projection
 
-Run `scripts/check_accessibility_performance` to build the shipping projection path with Release optimization and measure calling-thread CPU time. The `accessibility-visible-pane-v1` fixture warms for 200 iterations and measures 1,000 projection builds for one and four panes at 5,000 and 65,536 resident rows. It also measures one row whose source text is 4 KiB below the 64 MiB wire payload ceiling. Each measured iteration builds the pane projection from the visible resident slice and reads its text length, insertion range, and insertion bounds. Production attaches that immutable projection when it atomically promotes the matching visible presentation, so accessibility child queries reuse it. The harness records `ResidentRowStore` row visits and UTF-16 units inspected while mapping the horizontal slice, so a document-size or long-line regression is visible even when timing is noisy.
+Run `scripts/check_accessibility_performance` to build the shipping projection path with Release optimization and measure calling-thread CPU time. The `accessibility-visible-pane-v1` fixture warms for 200 iterations and measures 1,000 projection builds for one and four panes at 5,000 and 65,536 resident rows. It also measures one row whose source text is 4 KiB below the 64 MiB wire payload ceiling. Each measured iteration builds the pane projection from the visible resident slice and reads its text length, insertion range, and insertion bounds. Production attaches that immutable projection when it atomically promotes the matching visible presentation, so accessibility child queries reuse it. The harness records the rows visited and UTF-16 units inspected while mapping the horizontal slice, so a document-size or long-line regression is visible even when timing is noisy.
 
 ## Memory measurement
 
@@ -117,7 +114,7 @@ For native resource ownership, run the optimized production renderer investigati
 ```sh
 make release-mac
 export PATH="$PWD/.tools/xcodegen/bin:$PATH"
-MINGA_NATIVE_RENDER_SWIFT_CONDITIONS="MINGA_SNAPSHOT_RENDERER MINGA_TRANSCRIPT_ACCOUNTING" scripts/check_native_render_performance --build /tmp/minga-native-memory
+MINGA_NATIVE_RENDER_SWIFT_CONDITIONS="MINGA_SNAPSHOT_RENDERER" scripts/check_native_render_performance --build /tmp/minga-native-memory
 scripts/check_native_render_performance --investigate /tmp/minga-native-memory /tmp/minga-native-memory.json
 ```
 

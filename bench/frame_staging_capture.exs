@@ -1,18 +1,21 @@
 defmodule Minga.Bench.FrameStagingCapture do
   @moduledoc """
-  Captures the exact frame packets a real Editor sends to a native GUI frontend for three workloads (#3652).
+  Captures the exact frame packets a real Editor sends to a native GUI frontend for the frame-cost workloads (#3652, #5804).
 
   The macOS `NativeRenderPerformance` target replays each capture through the production `CommandDispatcher` on the main thread, so the measured staging, freeze, and publish work uses real semantic encoder output instead of synthetic Swift values. Capture is deterministic: inputs are fixed, the Agent stream comes from the request-bound provider fixture, and no provider HTTP request is made.
 
-  Each packet is one `Port.command/3` payload: the concatenated command binaries of one frontend admission, which is what the Swift `ProtocolReader` decodes as one `DecodedFrame`. The output file stores packets as `<<byte_size::32-big, payload::binary>>`. A JSON manifest beside it names the first measured packet; earlier packets build the starting state (keyframe, warmup).
+  Each packet is one `Port.command/3` payload: the concatenated command binaries of one frontend admission, which is what the Swift `ProtocolReader` hands the shared Rust core as one packet. The output file stores packets as `<<byte_size::32-big, payload::binary>>`. A JSON manifest beside it names the first measured packet; earlier packets build the starting state (keyframe, warmup).
 
   Workloads (220x60 native GUI, semantic UI):
 
     * `scroll`: a 50,000-line Elixir file, 20 warmup and 300 measured trackpad scroll batches of 3 lines each.
     * `typing`: a 2,000-line Elixir file in Insert mode, 20 warmup and 300 measured printable keys.
     * `agent_stream`: an active Agent session with 10,000 retained transcript entries, 20 warmup and 100 measured streamed text chunks.
+    * `chrome_heavy`: the command palette open over a 2,000-line file, 20 warmup and 300 measured query keys (letters, then as many backspaces), so every frame changes the picker's rows, its selection and the status bar.
+    * `overview_cursor`: a 10,000-line file with 5,000 published diagnostics, one every other line, so the scrollbar carries 5,000 diagnostic overview marks; 20 warmup and 300 measured `j` presses move the cursor.
+    * `overview_publish`: the same file, 20 warmup and 100 measured republications of the 5,000 diagnostics, each moved by one line, so every frame carries the whole overview again.
 
-  Run with: `MIX_ENV=test mix run bench/frame_staging_capture.exs OUTPUT_DIR`
+  Run with: `MIX_ENV=test mix run bench/frame_staging_capture.exs OUTPUT_DIR [WORKLOAD...]`; naming workloads captures only those.
   """
 
   alias Minga.Buffer.Process, as: BufferProcess
@@ -43,6 +46,12 @@ defmodule Minga.Bench.FrameStagingCapture do
   @typing_file_lines 2_000
   @retained_entries 10_000
   @typed_text ~c"the quick brown fox jumps over the lazy dog "
+  @palette_query ~c"elix"
+  @overview_file_lines 10_000
+  @overview_marks 5_000
+  @overview_measured 100
+  @backspace 127
+  @workloads [:scroll, :typing, :agent_stream, :chrome_heavy, :overview_cursor, :overview_publish]
 
   @caps %Capabilities{
     frontend_type: :native_gui,
@@ -54,11 +63,21 @@ defmodule Minga.Bench.FrameStagingCapture do
   @spec run([String.t()]) :: :ok
   def run([output_dir]) do
     File.mkdir_p!(output_dir)
-    Enum.each([:scroll, :typing, :agent_stream], &capture(&1, output_dir))
+    Enum.each(@workloads, &capture(&1, output_dir))
+  end
+
+  def run([output_dir | names]) when names != [] do
+    File.mkdir_p!(output_dir)
+    Enum.each(names, fn name -> capture(workload(name), output_dir) end)
   end
 
   def run(_args),
-    do: raise("usage: MIX_ENV=test mix run bench/frame_staging_capture.exs OUTPUT_DIR")
+    do: raise("usage: MIX_ENV=test mix run bench/frame_staging_capture.exs OUTPUT_DIR [WORKLOAD...]")
+
+  @spec workload(String.t()) :: atom()
+  defp workload(name) do
+    Enum.find(@workloads, &(Atom.to_string(&1) == name)) || raise("unknown workload #{name}")
+  end
 
   @spec capture(atom(), String.t()) :: :ok
   defp capture(workload, output_dir) do
@@ -133,6 +152,26 @@ defmodule Minga.Bench.FrameStagingCapture do
     packet_count(ctx, recorder)
   end
 
+  defp drive_setup(:chrome_heavy, ctx, recorder) do
+    await_frame(ctx, fn ->
+      send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "command_palette"}}})
+    end)
+
+    Enum.each(0..(@warmup - 1), fn index -> key(ctx, palette_key(index)) end)
+    packet_count(ctx, recorder)
+  end
+
+  defp drive_setup(workload, ctx, recorder) when workload in [:overview_cursor, :overview_publish] do
+    publish_overview(ctx, 0)
+
+    case workload do
+      :overview_cursor -> Enum.each(1..@warmup, fn _ -> key(ctx, ?j) end)
+      :overview_publish -> Enum.each(1..@warmup, fn shift -> publish_overview(ctx, rem(shift, 2)) end)
+    end
+
+    packet_count(ctx, recorder)
+  end
+
   @spec drive_measured(atom(), map()) :: map()
   defp drive_measured(:scroll, ctx) do
     window_id = active_window_id(ctx)
@@ -155,6 +194,21 @@ defmodule Minga.Bench.FrameStagingCapture do
     }
   end
 
+  defp drive_measured(:chrome_heavy, ctx) do
+    Enum.each(@warmup..(@warmup + @measured - 1), fn index -> key(ctx, palette_key(index)) end)
+    %{file_lines: @typing_file_lines, palette_query: List.to_string(@palette_query)}
+  end
+
+  defp drive_measured(:overview_cursor, ctx) do
+    Enum.each(1..@measured, fn _ -> key(ctx, ?j) end)
+    %{file_lines: @overview_file_lines, overview_marks: @overview_marks}
+  end
+
+  defp drive_measured(:overview_publish, ctx) do
+    Enum.each(1..@overview_measured, fn shift -> publish_overview(ctx, rem(shift + @warmup, 2)) end)
+    %{file_lines: @overview_file_lines, overview_marks: @overview_marks}
+  end
+
   defp drive_measured(:agent_stream, ctx) do
     producer = Process.get(:frame_staging_producer)
     Enum.each(1..@agent_measured, fn _ -> stream_chunk(ctx, producer) end)
@@ -164,10 +218,37 @@ defmodule Minga.Bench.FrameStagingCapture do
 
   @spec measured_inputs(atom()) :: pos_integer()
   defp measured_inputs(:agent_stream), do: @agent_measured
+  defp measured_inputs(:overview_publish), do: @overview_measured
   defp measured_inputs(_workload), do: @measured
 
   @spec typed(non_neg_integer()) :: char()
   defp typed(index), do: Enum.at(@typed_text, rem(index, length(@typed_text)))
+
+  # The palette query grows by one letter per key, then shrinks by one backspace per key.
+  @spec palette_key(non_neg_integer()) :: char()
+  defp palette_key(index) do
+    position = rem(index, 2 * length(@palette_query))
+    if position < length(@palette_query), do: Enum.at(@palette_query, position), else: @backspace
+  end
+
+  # Publishes one diagnostic on every other line of the open file, starting at `offset`, and waits for the frame that shows them.
+  @spec publish_overview(map(), non_neg_integer()) :: :ok
+  defp publish_overview(ctx, offset) do
+    uri = Minga.LSP.SyncServer.path_to_uri(ctx.path)
+
+    diagnostics =
+      for index <- 0..(@overview_marks - 1) do
+        line = 2 * index + offset
+
+        %Minga.Diagnostics.Diagnostic{
+          range: %{start_line: line, start_col: 0, end_line: line, end_col: 4},
+          severity: Enum.at([:error, :warning, :info, :hint], rem(index, 4)),
+          message: "benchmark diagnostic #{index}"
+        }
+      end
+
+    await_frame(ctx, fn -> :ok = Minga.Diagnostics.publish(:frame_staging_bench, uri, diagnostics) end)
+  end
 
   @spec scroll(map(), non_neg_integer()) :: :ok
   defp scroll(%{editor: editor} = ctx, window_id) do
@@ -326,7 +407,13 @@ defmodule Minga.Bench.FrameStagingCapture do
     {:ok, sidebar} = Sidebar.start_link(name: sidebar_registry, notify: false)
     {:ok, port} = HeadlessPort.start_link(width: @width, height: @height, capabilities: @caps)
     :ok = install_recorder(port, recorder)
-    lines = if workload == :scroll, do: @scroll_file_lines, else: @typing_file_lines
+    lines =
+      case workload do
+        :scroll -> @scroll_file_lines
+        workload when workload in [:overview_cursor, :overview_publish] -> @overview_file_lines
+        _workload -> @typing_file_lines
+      end
+
     # The buffer loads its path from disk, so the fixture document must exist there.
     path = Path.join(System.tmp_dir!(), "minga_frame_staging_#{id}_#{workload}.ex")
     File.write!(path, document(lines))
@@ -349,7 +436,7 @@ defmodule Minga.Bench.FrameStagingCapture do
       )
 
     {:ok, editor} = MingaEditor.GenerationSupervisor.editor_owner(generation)
-    ctx = %{generation: generation, editor: editor, buffer: buffer, port: port, sidebar: sidebar}
+    ctx = %{generation: generation, editor: editor, buffer: buffer, port: port, sidebar: sidebar, path: path}
     ref = HeadlessPort.prepare_await(port)
     send(editor, {:minga_input, {:ready, @width, @height, 0, :new_connection}})
     {:ok, _snapshot} = HeadlessPort.collect_frame(ref, 15_000)

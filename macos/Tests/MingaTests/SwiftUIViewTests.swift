@@ -10,6 +10,7 @@
 /// which text appears) without needing Metal, a window, or pixel output.
 
 @testable import MingaUI
+import MingaCore
 import Testing
 import SwiftUI
 import AppKit
@@ -1218,10 +1219,113 @@ struct AgentChatViewTests {
         return state
     }
 
+    @Test("Timestamps come from the user row and the first row of a Minga reply starting with a rail")
+    @MainActor func turnTimestampsFollowBoxOpenings() throws {
+        let state = chatState()
+        state.publishRows([
+            (.user(id: 1, text: "Inspect the retry delay"), .init(timestamp: "8:55 PM", footer: nil)),
+            (.thinking(id: 2, text: "Read the retry path", collapsed: true), .init(timestamp: "8:56 PM", footer: nil)),
+            (.thinking(id: 3, text: "Check the tests", collapsed: true), .init(timestamp: "8:57 PM", footer: nil)),
+            (.assistant(id: 4, text: "The retries have no cap."), .init(timestamp: "8:58 PM", footer: nil))
+        ])
+
+        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.filter { $0.hasSuffix(" PM") } == ["8:55 PM", "8:56 PM"])
+    }
+
+    @Test("A closing activity rail reviews the displayed Talk pane even without a bound key")
+    @MainActor func completedRailFooterOpensReview() throws {
+        let state = chatState()
+        let displayed = AgentPaneTarget(windowID: 7, generation: 11)
+        state.setPaneTarget(displayed)
+        state.publishRows([
+            (.user(id: 1, text: "Make retries back off"), nil),
+            (.thinking(id: 2, text: "Earlier step", collapsed: true), .init(timestamp: nil, footer: .waiting(label: "Superseded approval notice"))),
+            (.thinking(id: 3, text: "Changed the retry delay", collapsed: true), .init(timestamp: nil, footer: .changed(label: "1 file changed", duration: "12 s"))),
+            (.thinking(id: 4, text: "Check the result", collapsed: true), nil)
+        ])
+        let spy = SpyEncoder()
+        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        })
+        .environment(\.themeColors, ThemeColors())
+        .inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("1 file changed"))
+        #expect(strings.contains("12 s"))
+        #expect(!strings.contains("Superseded approval notice"))
+        #expect(!strings.contains("SPC a r"))
+
+        let buttons = try body.findAll(ViewType.Button.self)
+        let review = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Review changes" })
+        state.setPaneTarget(.init(windowID: 8, generation: 12))
+        try review.tap()
+        #expect(spy.actions == [.agentReviewOpen(displayed)])
+    }
+
+    @Test("A completed reply keeps its Review footer after trailing usage, without leaking into the next reply")
+    @MainActor func completedReplyFooterFollowsUsage() throws {
+        let state = chatState()
+        state.setReplyChrome(.init(sessionStartedAtUnixMs: nil, reviewKey: "SPC c r"))
+        state.publishRows([
+            (.user(id: 1, text: "Make retries back off"), nil),
+            (.assistant(id: 2, text: "I updated the backoff."), .init(timestamp: "8:57 PM", footer: .changed(label: "1 file changed", duration: "12 s"))),
+            (.usage(id: 3, input: 5, output: 5, cacheRead: 0, cacheWrite: 0, costMicros: 0), nil),
+            (.user(id: 4, text: "Thanks"), nil),
+            (.assistant(id: 5, text: "You're welcome."), nil),
+            (.usage(id: 6, input: 10, output: 10, cacheRead: 0, cacheWrite: 0, costMicros: 0), nil)
+        ])
+
+        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors()).inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("1 file changed"))
+        #expect(strings.contains("12 s"))
+        #expect(strings.contains("SPC c r"))
+
+        let segments = AgentTranscriptSegmentation.build(state.messages, peekState: nil, showWorkingTail: false).segments
+        let footers = segments.compactMap(\.footer)
+        #expect(footers == [.changed(label: "1 file changed", duration: "12 s")])
+    }
+
+    @Test("The needs-you footer stays below later steps in the same tool batch")
+    @MainActor func approvalWaitingFooter() throws {
+        let state = chatState()
+        state.status = .approvalWaiting
+        state.publishRows([
+            (.user(id: 1, text: "Make retries back off"), nil),
+            (.approvalToolCall(
+                      id: 2, name: "edit", summary: "Update retry delay", toolCallId: "call", sessionId: "session",
+                      requestId: "request", previewKind: 0, previewLines: [], offer: Self.standardApprovalOffer
+                  ), .init(timestamp: nil, footer: .waiting(label: "Waiting for you"))),
+            (.toolCall(
+                id: 3, name: "read_file", summary: "Verify the edit", status: 0, isError: false, collapsed: true,
+                autoApprovedScope: 0, durationMs: 0, result: "", previewKind: 0, previewLines: []
+            ), nil)
+        ])
+
+        let segments = AgentTranscriptSegmentation.build(state.messages, peekState: nil, showWorkingTail: false).segments
+        #expect(segments.compactMap(\.footer) == [.waiting(label: "Waiting for you")])
+        #expect(segments.last?.footer == .waiting(label: "Waiting for you"))
+
+        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let footer = try body.find(ViewType.HStack.self) { row in
+            row.findAll(ViewType.Text.self).contains { (try? $0.string()) == "Waiting for you" }
+        }
+        #expect(try footer.find(StateMark.self).actualView().state == .needsYou)
+        let buttons = try body.findAll(ViewType.Button.self)
+        #expect(!buttons.contains { (try? $0.accessibilityLabel().string()) == "Review changes" })
+    }
+
     @Test("Truncated transcript offers to browse retained messages")
     @MainActor func truncatedTranscriptOpensHistory() throws {
         let state = chatState()
-        state.applyTranscript(mode: 0, epoch: 1, truncated: true, baseCount: 0, messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "Hello"))])
+        state.publishTranscript(AgentTranscriptMessages(entries: [.user(id: 1, text: "Hello")]), epoch: 1, truncated: true)
         let spy = SpyEncoder()
 
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
@@ -1271,13 +1375,11 @@ struct AgentChatViewTests {
         let output = "Changed content"
         let run = Wire.StyledTextRun(text: output, fgR: 255, fgG: 255, fgB: 255,
                                     bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false)
-        let content: Wire.ChatMessageContent = styled
-            ? .styledToolCall(name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, resultLines: [[run]], previewKind: 0, previewLines: [], step: step)
-            : .toolCall(name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, result: output, previewKind: 0, previewLines: [], step: step)
+        let entry: ChatMessageEntry = styled
+            ? .styledToolCall(id: Int(id), name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, resultLines: [[run]], previewKind: 0, previewLines: [], retainedOutputOffer: retained, sourceOffer: offer, step: step)
+            : .toolCall(id: Int(id), name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, result: output, previewKind: 0, previewLines: [], retainedOutputOffer: retained, sourceOffer: offer, step: step)
         let state = chatState()
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: id, content: content, retainedOutputOffer: retained, sourceOffer: offer)
-        ])
+        state.seed(messages: [entry])
         let spy = SpyEncoder()
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
             .environment(\.themeColors, ThemeColors())
@@ -1309,7 +1411,7 @@ struct AgentChatViewTests {
     @Test("Complete transcript hides the browse earlier messages action")
     @MainActor func nonTruncatedTranscriptIndicatorHidden() throws {
         let state = chatState()
-        state.applyTranscript(mode: 0, epoch: 1, truncated: false, baseCount: 0, messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "Hello"))])
+        state.publishTranscript(AgentTranscriptMessages(entries: [.user(id: 1, text: "Hello")]), epoch: 1, truncated: false)
 
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
@@ -1520,9 +1622,9 @@ struct AgentChatViewTests {
 
         // Keep the rendered closures, then switch to a different session whose
         // pending tool has the same tool-call ID. Current state cannot retarget them.
-        state.applyTranscript(mode: 0, epoch: 2, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: 2, content: .approvalToolCall(name: "shell", summary: "other command", toolCallId: "call-1", sessionId: "session-b", requestId: "request-b", previewKind: 2, previewLines: [], offer: Self.standardApprovalOffer))
-        ])
+        state.publishTranscript(AgentTranscriptMessages(entries: [
+            .approvalToolCall(id: 2, name: "shell", summary: "other command", toolCallId: "call-1", sessionId: "session-b", requestId: "request-b", previewKind: 2, previewLines: [], offer: Self.standardApprovalOffer)
+        ]), epoch: 2, truncated: false)
 
         func tap(_ title: String) throws {
             let button = try #require(buttons.first(where: {
@@ -3139,6 +3241,13 @@ struct AgentToolOutcomeViewTests {
         #expect(label.findAll(ViewType.Button.self).isEmpty, "a label is a name, not a row of controls")
     }
 
+    @Test("The split label counts full minutes from the session start")
+    @MainActor func sessionElapsedLabelUsesWholeMinutes() {
+        let startedAt = Date(timeIntervalSince1970: 1_800_000_012.5)
+        #expect(SplitPaneHeaderView.sessionElapsedLabel(startedAt: startedAt, now: startedAt.addingTimeInterval(239)) == "3 min")
+        #expect(SplitPaneHeaderView.sessionElapsedLabel(startedAt: startedAt, now: startedAt.addingTimeInterval(240)) == "4 min")
+    }
+
     @Test("Motion is paused only where a capture host asks for it: a normal launch animates")
     @MainActor func motionIsNotPausedByDefault() throws {
         #expect(EnvironmentValues().motionPaused == false)
@@ -3188,33 +3297,38 @@ struct BackgroundExtensionInstallChromeTests {
         #expect(!plain.opensMessages)
     }
 
-    @Test("Show output appends a run's lines, drops the ones below first_retained_id, and starts over on a new run")
-    func installOutputDrawerRetainsLines() {
-        func drawer(offer: UInt64, replace: Bool, first: UInt32 = 1, _ lines: [(UInt32, String)]) -> Wire.InstallOutputDrawer {
-            Wire.InstallOutputDrawer(
+    @Test("Show output shows the lines it is given, keeps them for a header update, and a hidden drawer keeps neither its run nor its lines")
+    func installOutputDrawerKeepsOrReplacesLines() {
+        typealias Presentation = InstallOutputDrawerState.Presentation
+        func presentation(offer: UInt64 = 7, selectedID: UInt32 = 0) -> Presentation {
+            Presentation(
                 offer: offer, focused: true, name: "minga_org", stage: .compiling, stageLabel: "Compiling",
-                caption: "install output", hints: [], follow: true, selectedID: 0, markedID: 0,
-                replaceLines: replace, firstRetainedID: first,
-                lines: lines.map { Wire.InstallOutputLine(id: $0.0, text: $0.1) }
+                caption: "install output", hints: [], follow: true, selectedID: selectedID, markedID: 0
             )
         }
         let state = InstallOutputDrawerState()
 
-        state.update(drawer(offer: 7, replace: true, [(1, "Resolving"), (2, "==> minga_org")]))
-        state.update(drawer(offer: 7, replace: false, [(3, "Compiling 4 files")]))
-        #expect(state.lines.map(\.text) == ["Resolving", "==> minga_org", "Compiling 4 files"])
-        #expect(state.cursor == InstallOutputCursor(offer: 7, nextLineID: 4))
+        state.update(presentation(), lines: InstallOutputDrawerState.Lines([.init(id: 1, text: "Resolving"), .init(id: 2, text: "==> minga_org")]))
+        #expect(state.lines.map(\.text) == ["Resolving", "==> minga_org"])
+        #expect(state.lines.refs.map(\.id) == [1, 2] && state.lines.lastID == 2)
 
-        state.update(drawer(offer: 7, replace: false, first: 3, [(4, "Generated minga_org app")]))
-        #expect(state.lines.map(\.id) == [3, 4])
-        #expect(state.drawer.lines.isEmpty)
+        state.update(presentation(selectedID: 2), lines: nil)
+        #expect(state.presentation?.selectedID == 2)
+        #expect(state.lines.map(\.id) == [1, 2])
 
-        state.update(drawer(offer: 8, replace: true, []))
-        #expect(state.lines.isEmpty)
-        #expect(state.cursor == InstallOutputCursor(offer: 8, nextLineID: 1))
+        state.update(presentation(offer: 8), lines: InstallOutputDrawerState.Lines())
+        #expect(state.lines.isEmpty && state.lines.lastID == nil)
 
         state.hide()
-        #expect(state.drawer == .hidden)
-        #expect(state.cursor == InstallOutputCursor(offer: 0, nextLineID: 0))
+        #expect(state.presentation == nil && state.lines.isEmpty)
+    }
+}
+
+private extension AgentChatState {
+    /// Publishes `rows` as one transcript, each entry with the local time and reply footer the core would have attached to it.
+    func publishRows(_ rows: [(ChatMessageEntry, Wire.AgentTurnPresentation?)]) {
+        publishTranscript(
+            AgentTranscriptMessages(entries: rows.map(\.0), presentations: rows.map(\.1)), epoch: 1, truncated: false
+        )
     }
 }

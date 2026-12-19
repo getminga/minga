@@ -1,11 +1,11 @@
-/// Data types decoded from the BEAM's binary protocol.
+/// Values the BEAM's chrome commands carry, as the shared Rust core commits them and the app reads them from its snapshots.
 ///
 /// All types live inside the `Wire` namespace to distinguish them from
 /// SwiftUI view model types that share the same domain names. Protocol
-/// types represent the raw wire format; view model types in `*State.swift`
+/// types hold what the wire carries; view model types in `*State.swift`
 /// files add `Identifiable`, computed properties, and Swift-native types.
 ///
-/// Example: `Wire.ObservatoryNode` is decoded from the binary protocol.
+/// Example: `Wire.ObservatoryNode` is a node the core committed from the Observatory command.
 /// `WorkspacePresentationEntry` is the SwiftUI view model.
 ///
 /// These value types live in the MingaProtocol framework (Metal-free,
@@ -126,6 +126,17 @@ public struct AgentPaneTarget: Sendable, Equatable {
     }
 }
 
+/// Session clock anchor and active Review shortcut (gui_agent_chat section 0x19).
+public struct AgentChatReplyChrome: Sendable, Equatable {
+    public let sessionStartedAtUnixMs: UInt64?
+    public let reviewKey: String?
+
+    public init(sessionStartedAtUnixMs: UInt64?, reviewKey: String?) {
+        self.sessionStartedAtUnixMs = sessionStartedAtUnixMs
+        self.reviewKey = reviewKey
+    }
+}
+
 /// How full the conversation's context is, as the BEAM authors it (gui_agent_chat section 0x13):
 /// the short label the header shows and the detail that separates reported tokens from estimated ones.
 public struct AgentContextUsage: Sendable, Equatable {
@@ -216,7 +227,7 @@ public enum AgentApprovalDecision: Equatable, Sendable {
     case approveRuleProject
 }
 
-/// Namespace for all binary protocol data types decoded from the BEAM.
+/// Namespace for the values the BEAM's protocol carries, read from the shared Rust core's committed snapshots.
 public enum Wire {
 
     /// The displayed parent's activations and its optional, exact child pane.
@@ -284,8 +295,10 @@ public enum Wire {
             public let cursorColumn: UInt32
             public let flags: UInt8
             public let notice: String
+            /// Whether `prompt` shows U+FFFD for bytes the BEAM sent that are not UTF-8, so a byte offset measured in it does not name a byte of the BEAM's draft.
+            public let promptIsLossy: Bool
 
-            public init(windowID: UInt16, parentRect: Rect, peekRect: Rect, token: String, parent: String, title: String, state: UInt8, elapsed: String, index: UInt16, siblings: [Sibling], brief: String, result: String, prompt: String, cursorRow: UInt32, cursorColumn: UInt32, flags: UInt8, notice: String) {
+            public init(windowID: UInt16, parentRect: Rect, peekRect: Rect, token: String, parent: String, title: String, state: UInt8, elapsed: String, index: UInt16, siblings: [Sibling], brief: String, result: String, prompt: String, cursorRow: UInt32, cursorColumn: UInt32, flags: UInt8, notice: String, promptIsLossy: Bool = false) {
                 self.windowID = windowID
                 self.parentRect = parentRect
                 self.peekRect = peekRect
@@ -303,6 +316,7 @@ public enum Wire {
                 self.cursorColumn = cursorColumn
                 self.flags = flags
                 self.notice = notice
+                self.promptIsLossy = promptIsLossy
             }
 
             public var focused: Bool { flags & 1 != 0 }
@@ -521,87 +535,6 @@ public enum Wire {
         )
     }
 
-    /// One line of an extension's install output. Its id is its line number in the run, starting at 1.
-    public struct InstallOutputLine: Identifiable, Equatable, Sendable {
-        public let id: UInt32
-        public let text: String
-
-        public init(id: UInt32, text: String) {
-            self.id = id
-            self.text = text
-        }
-    }
-
-    /// One committed Show output drawer update (`gui_install_output_drawer`, docs/GUI_PROTOCOL.md 0xBA). The offer names
-    /// one run of one install, so a retry is a new offer. With `replaceLines` the lines are every line the BEAM retains;
-    /// without it the frontend drops its lines below `firstRetainedID` and appends `lines`.
-    public struct InstallOutputDrawer: Equatable, Sendable {
-        /// The install's stage (`install_stage`).
-        public enum Stage: UInt8, Sendable { case waiting = 0, resolving, downloading, compiling, ready, failed }
-
-        /// A footer hint and the action a click on it sends.
-        public struct Hint: Equatable, Sendable {
-            public enum Action: UInt8, Sendable { case close = 0, retry = 1 }
-
-            public let action: Action
-            public let key: String
-            public let label: String
-
-            public init(action: Action, key: String, label: String) {
-                self.action = action
-                self.key = key
-                self.label = label
-            }
-        }
-
-        public let offer: UInt64
-        public let focused: Bool
-        public let name: String
-        public let stage: Stage
-        public let stageLabel: String
-        public let caption: String
-        public let hints: [Hint]
-        public let follow: Bool
-        public let selectedID: UInt32
-        public let markedID: UInt32
-        public let replaceLines: Bool
-        public let firstRetainedID: UInt32
-        public let lines: [InstallOutputLine]
-
-        public init(
-            offer: UInt64, focused: Bool, name: String, stage: Stage, stageLabel: String,
-            caption: String, hints: [Hint], follow: Bool, selectedID: UInt32, markedID: UInt32, replaceLines: Bool,
-            firstRetainedID: UInt32, lines: [InstallOutputLine]
-        ) {
-            self.offer = offer
-            self.focused = focused
-            self.name = name
-            self.stage = stage
-            self.stageLabel = stageLabel
-            self.caption = caption
-            self.hints = hints
-            self.follow = follow
-            self.selectedID = selectedID
-            self.markedID = markedID
-            self.replaceLines = replaceLines
-            self.firstRetainedID = firstRetainedID
-            self.lines = lines
-        }
-
-        /// The hidden drawer: offer 0, `replaceLines`, every other field empty.
-        public static let hidden = InstallOutputDrawer(
-            offer: 0, focused: false, name: "", stage: .waiting, stageLabel: "", caption: "", hints: [],
-            follow: false, selectedID: 0, markedID: 0, replaceLines: true, firstRetainedID: 0, lines: []
-        )
-
-        /// The id the first line of the next append must carry, given the lines a frontend holds after this update:
-        /// one past the newest, or `firstRetainedID` when it holds none.
-        public func nextLineID(after held: UInt32?) -> UInt32 {
-            guard let held, held >= firstRetainedID else { return firstRetainedID }
-            return held &+ 1
-        }
-    }
-
     /// Rendered log text and row identity; source authority never leaves the editor.
     public struct OutputDrawerRow: Identifiable, Equatable, Sendable {
         public let id: UInt32
@@ -816,43 +749,26 @@ public enum Wire {
         public let pinned: [TaskReview.Node]
         public let sectionIDs: Set<String>
         public let selectedFileID: String?
-        private let nodeWeight: FrameResourceWeight
 
-        public var resourceWeight: FrameResourceWeight {
-            var weight = nodeWeight
-            weight.arrayEntries += closedGroups.count
-            return weight
-        }
-
-        /// The document `update` makes, on `previous`'s nodes for a metadata update. Nil for a close, a metadata update `previous` cannot take, nodes sharing a line or an id, or nodes whose size overflows the tally. A fold or selection that names no node is left out rather than refusing the review.
+        /// The document `update` makes, on `previous`'s nodes for a metadata update. Nil for a close, a metadata update `previous` cannot take, or nodes sharing a line or an id. A fold or selection that names no node is left out rather than refusing the review.
         public init?(update: TaskReview, previous: Self?) {
             guard update.generation != 0 else { return nil }
             if update.replaceNodes {
                 var nodes: [UInt32: TaskReview.Node] = [:]
                 var identities: Set<String> = []
-                var tally = FrameOwnedPayloadTally()
-                do {
-                    try tally.addEntries(update.nodes.count)
-                    for node in update.nodes {
-                        guard nodes.updateValue(node, forKey: node.line) == nil,
-                              identities.insert(node.id).inserted else { return nil }
-                        try tally.add(node.id)
-                        try tally.add(node.parentID)
-                        try tally.addEntries(node.fields.count)
-                        for field in node.fields { try tally.add(field.text) }
-                    }
-                } catch { return nil }
+                for node in update.nodes {
+                    guard nodes.updateValue(node, forKey: node.line) == nil,
+                          identities.insert(node.id).inserted else { return nil }
+                }
                 self.nodes = nodes
                 pinned = update.nodes.filter(\.pinned).sorted { $0.line < $1.line }
                 sectionIDs = Set(update.nodes.lazy.filter { $0.kind == .section }.map(\.id))
-                nodeWeight = tally.weight
             } else {
                 guard let previous, previous.generation == update.generation,
                       previous.windowID == update.windowID, update.nodes.isEmpty else { return nil }
                 nodes = previous.nodes
                 pinned = previous.pinned
                 sectionIDs = previous.sectionIDs
-                nodeWeight = previous.nodeWeight
             }
             windowID = update.windowID; generation = update.generation; offer = update.offer
             // The core accepts a fold or selection that names no node (the BEAM's own golden folds lines no node starts), so the document shows the review without it: such a fold collapses nothing and such a selection selects nothing.
@@ -1916,12 +1832,6 @@ public enum Wire {
         }
     }
 
-    /// How one gutter command carries the overview: the whole overview, or the committed one of the same revision.
-    public enum DiagnosticOverviewUpdate: Sendable, Equatable {
-        case replace(DiagnosticOverview)
-        case retain(revision: UInt64)
-    }
-
     /// A signed review row's number-column mark, keyed by exact visual row ID.
     public enum GutterReviewMark: UInt8, Sendable {
         case removed = 1
@@ -1981,109 +1891,6 @@ public enum Wire {
             self.entries = entries
             self.diagnosticOverview = diagnosticOverview
             self.reviewMarks = reviewMarks
-        }
-    }
-
-    /// Entry-state transition carried by one decoded gutter command.
-    public enum GutterEntryUpdate: Sendable {
-        case replace(GutterEntries)
-        case retainResident(ResidentGutterIdentity)
-    }
-
-    /// Decoded gutter metadata plus an unresolved replacement or retain transition.
-    ///
-    /// A retain transition is never committed directly. The frame transaction must resolve it
-    /// against a resident gutter with the same window, content epoch, and line count.
-    public struct WindowGutterUpdate: Sendable {
-        public let windowId: UInt16
-        public let contentRow: UInt16
-        public let contentCol: UInt16
-        public let contentHeight: UInt16
-        public let isActive: Bool
-        public let contentWidth: UInt16
-        public let cursorLine: UInt32
-        public let cursorDiagnostic: String?
-        public let lineNumberStyle: LineNumberStyle
-        public let lineNumberWidth: UInt8
-        public let signColWidth: UInt8
-        public let entryUpdate: GutterEntryUpdate
-        public let diagnosticOverviewUpdate: DiagnosticOverviewUpdate?
-        /// Complete visual-mark replacement, independent of resident entry retention.
-        public let reviewMarks: [UInt64: GutterReviewMark]
-
-        /// Creates one unresolved gutter transition from decoded wire fields.
-        public init(windowId: UInt16, contentRow: UInt16, contentCol: UInt16, contentHeight: UInt16, isActive: Bool, contentWidth: UInt16, cursorLine: UInt32, lineNumberStyle: LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, entryUpdate: GutterEntryUpdate, cursorDiagnostic: String? = nil, diagnosticOverviewUpdate: DiagnosticOverviewUpdate? = nil, reviewMarks: [UInt64: GutterReviewMark] = [:]) {
-            self.windowId = windowId
-            self.contentRow = contentRow
-            self.contentCol = contentCol
-            self.contentHeight = contentHeight
-            self.isActive = isActive
-            self.contentWidth = contentWidth
-            self.cursorLine = cursorLine
-            self.cursorDiagnostic = cursorDiagnostic
-            self.lineNumberStyle = lineNumberStyle
-            self.lineNumberWidth = lineNumberWidth
-            self.signColWidth = signColWidth
-            self.entryUpdate = entryUpdate
-            self.diagnosticOverviewUpdate = diagnosticOverviewUpdate
-            self.reviewMarks = reviewMarks
-        }
-
-        /// Creates a replacement transition from resolved gutter state.
-        public init(replacing gutter: WindowGutter) {
-            self.init(
-                windowId: gutter.windowId, contentRow: gutter.contentRow,
-                contentCol: gutter.contentCol, contentHeight: gutter.contentHeight,
-                isActive: gutter.isActive, contentWidth: gutter.contentWidth,
-                cursorLine: gutter.cursorLine, lineNumberStyle: gutter.lineNumberStyle,
-                lineNumberWidth: gutter.lineNumberWidth, signColWidth: gutter.signColWidth,
-                entryUpdate: .replace(gutter.entries),
-                cursorDiagnostic: gutter.cursorDiagnostic,
-                diagnosticOverviewUpdate: gutter.diagnosticOverview.map { .replace($0) },
-                reviewMarks: gutter.reviewMarks
-            )
-        }
-
-        /// Returns replacement entries for decoder and compatibility tests.
-        public var replacementEntries: GutterEntries? {
-            guard case .replace(let entries) = entryUpdate else { return nil }
-            return entries
-        }
-
-        /// Resolves this wire transition into immutable presentation state.
-        public func resolved(reusing previous: WindowGutter?) -> WindowGutter? {
-            let entries: GutterEntries
-            switch entryUpdate {
-            case .replace(let replacement):
-                entries = replacement
-            case .retainResident(let identity):
-                guard previous?.windowId == windowId,
-                      previous?.entries.residentIdentity == identity,
-                      let previousEntries = previous?.entries else { return nil }
-                entries = previousEntries
-            }
-
-            // A retained overview names the revision this window already committed; anything else rejects the frame.
-            let diagnosticOverview: DiagnosticOverview?
-            switch diagnosticOverviewUpdate {
-            case nil:
-                diagnosticOverview = nil
-            case .replace(let overview):
-                diagnosticOverview = overview
-            case .retain(let revision):
-                guard previous?.windowId == windowId, let committed = previous?.diagnosticOverview,
-                      committed.revision == revision else { return nil }
-                diagnosticOverview = committed
-            }
-
-            return WindowGutter(
-                windowId: windowId, contentRow: contentRow, contentCol: contentCol,
-                contentHeight: contentHeight, isActive: isActive, contentWidth: contentWidth,
-                cursorLine: cursorLine, lineNumberStyle: lineNumberStyle,
-                lineNumberWidth: lineNumberWidth, signColWidth: signColWidth,
-                entries: entries, cursorDiagnostic: cursorDiagnostic,
-                diagnosticOverview: diagnosticOverview, reviewMarks: reviewMarks
-            )
         }
     }
 
@@ -2323,39 +2130,21 @@ public enum Wire {
         }
     }
 
-    /// A chat message from gui_agent_transcript, with a stable BEAM-assigned ID.
-    public struct ChatMessage: Sendable {
-        /// Stable uint32 ID assigned by the BEAM. Persists across streaming updates.
-        public let beamId: UInt32
-        public let content: ChatMessageContent
-        public let retainedOutputOffer: RetainedOutputOffer?
-        public let sourceOffer: TranscriptSourceOffer?
-
-        public init(beamId: UInt32, content: ChatMessageContent, retainedOutputOffer: RetainedOutputOffer? = nil, sourceOffer: TranscriptSourceOffer? = nil) {
-            self.beamId = beamId
-            self.content = content
-            self.retainedOutputOffer = retainedOutputOffer
-            self.sourceOffer = sourceOffer
-        }
+    /// The footer projected on the last visible row of a reply.
+    public enum AgentReplyFooter: Sendable, Equatable {
+        case waiting(label: String)
+        case changed(label: String, duration: String)
     }
 
-    /// The payload of a chat message (type-specific data).
-    public enum ChatMessageContent: Sendable {
-        case user(text: String)
-        /// A message you sent into a working turn, which Minga read after a step: drawn inside that reply, marked sent now.
-        case sentNow(text: String)
-        case assistant(text: String)
-        /// Assistant message with pre-styled text runs from tree-sitter.
-        case styledAssistant(lines: [[StyledTextRun]])
-        /// Assistant message with BEAM-authored semantic markdown blocks.
-        case assistantMarkdown(blocks: [AgentMarkdownBlock])
-        case thinking(text: String, collapsed: Bool, durationMs: UInt32 = 0)
-        case toolCall(name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, result: String, previewKind: UInt8, previewLines: [String], step: ToolStep = ToolStep())
-        /// Tool call with pre-styled result runs from tree-sitter.
-        case styledToolCall(name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, resultLines: [[StyledTextRun]], previewKind: UInt8, previewLines: [String], step: ToolStep = ToolStep())
-        case approvalToolCall(name: String, summary: String, toolCallId: String, sessionId: String, requestId: String, previewKind: UInt8, previewLines: [String], offer: ApprovalOffer)
-        case system(text: String, isError: Bool)
-        case usage(input: UInt32, output: UInt32, cacheRead: UInt32, cacheWrite: UInt32, costMicros: UInt32)
+    /// A transcript message's local time and reply footer, from the details companion (0xB9) the core attached to it.
+    public struct AgentTurnPresentation: Sendable, Equatable {
+        public let timestamp: String?
+        public let footer: AgentReplyFooter?
+
+        public init(timestamp: String?, footer: AgentReplyFooter?) {
+            self.timestamp = timestamp
+            self.footer = footer
+        }
     }
 
     // MARK: - Edit timeline
@@ -2396,7 +2185,7 @@ public enum Wire {
 
     // MARK: - Extension overlays
 
-    /// An overlay entry from an extension, decoded from gui_extension_overlay (0x9C).
+    /// An overlay entry from an extension (gui_extension_overlay, 0x9C), as the shell draws it from the shared Rust core's chrome snapshot.
     public struct ExtensionOverlayEntry: Sendable, Identifiable, Equatable {
         public let extensionName: String
         public let overlayID: String

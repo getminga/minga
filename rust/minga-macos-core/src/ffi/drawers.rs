@@ -1,6 +1,6 @@
-//! The list drawers of a [`MingaChromeSnapshot`]: diagnostics (`gui_diagnostics_drawer`, 0xB3), output (`gui_output_drawer`, 0xB4) and quickfix (`gui_quickfix_drawer`, 0xB5).
+//! The list drawers of a [`MingaChromeSnapshot`]: diagnostics (`gui_diagnostics_drawer`, 0xB3), output (`gui_output_drawer`, 0xB4), quickfix (`gui_quickfix_drawer`, 0xB5) and install output (`gui_install_output_drawer`, 0xBA).
 //!
-//! Each drawer has a header accessor that writes its scalars and child counts, indexed child accessors for its hints and rows, a `same_*` check that says whether two snapshots hold the very command one frame sent (Arc identity), so the shell applies each command once, and a `same_*_rows` check that says whether they hold the very rows, so the shell reads the rows again only when a frame changed them. The core already merged each metadata update and output delta into the rows it holds. Every byte pointer borrows from the snapshot and stays valid until `minga_chrome_snapshot_free`. Strings are the bytes the BEAM sent, unchecked.
+//! Each drawer has a header accessor that writes its scalars and child counts, indexed child accessors for its hints and rows, a `same_*` check that says whether two snapshots hold the very command one frame sent (Arc identity), so the shell applies each command once, and a `same_*_rows` (or `same_*_lines`) check that says whether they hold the very rows, so the shell reads the rows again only when a frame changed them. The core already merged each metadata update, output delta and install output append into the rows it holds. Every byte pointer borrows from the snapshot and stays valid until `minga_chrome_snapshot_free`. Strings are the bytes the BEAM sent, unchecked.
 
 use minga_frontend_core::Chrome;
 use minga_wire::generated::messages::EmptyList;
@@ -86,6 +86,41 @@ pub struct MingaOutputDrawerRow {
     pub subsystem: u8,
     pub ts_secs: u32,
     pub has_source: u8,
+    pub text: MingaBytes,
+}
+
+/// The visible install output drawer: one extension's install run. `focused` and `follow` are the wire bytes, and `stage` the `install_stage` byte. Its hints and lines, in ascending, consecutive id order, are read by index.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaInstallOutputDrawer {
+    pub offer: u64,
+    pub focused: u8,
+    pub name: MingaBytes,
+    pub stage: u8,
+    pub stage_label: MingaBytes,
+    pub caption: MingaBytes,
+    pub hint_count: usize,
+    pub follow: u8,
+    pub selected_id: u32,
+    pub marked_id: u32,
+    pub first_retained_id: u32,
+    pub line_count: usize,
+}
+
+/// One install output footer hint. `action` is the `install_output_action` byte a click sends.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaInstallOutputHint {
+    pub action: u8,
+    pub key: MingaBytes,
+    pub label: MingaBytes,
+}
+
+/// One installer output line: the bytes the installer wrote, which may not be valid UTF-8.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaInstallOutputLine {
+    pub id: u32,
     pub text: MingaBytes,
 }
 
@@ -406,4 +441,115 @@ pub unsafe extern "C" fn minga_chrome_snapshot_same_output_drawer_rows(
 ) -> bool {
     // SAFETY: forwarded from the caller.
     unsafe { same(snapshot, previous, Chrome::same_output_drawer_rows) }
+}
+
+// --- Install output ---
+
+/// Writes the visible install output drawer. Returns false while it is hidden.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_install_output_drawer(
+    snapshot: *const MingaChromeSnapshot,
+    out: *mut MingaInstallOutputDrawer,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let held = c.install_output_drawer()?;
+            let d = &held.presentation;
+            Some(MingaInstallOutputDrawer {
+                offer: d.offer,
+                focused: d.focused,
+                name: bytes(&d.name),
+                stage: d.stage.to_wire(),
+                stage_label: bytes(&d.stage_label),
+                caption: bytes(&d.caption),
+                hint_count: d.hints.len(),
+                follow: d.follow,
+                selected_id: d.selected_id,
+                marked_id: d.marked_id,
+                first_retained_id: d.first_retained_id,
+                line_count: held.lines.len(),
+            })
+        })
+    }
+}
+
+/// Writes install output hint `index`. Returns false when there is no such hint.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_install_output_drawer_hint(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaInstallOutputHint,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let hint = c.install_output_drawer()?.presentation.hints.get(index)?;
+            Some(MingaInstallOutputHint {
+                action: hint.action.to_wire(),
+                key: bytes(&hint.key),
+                label: bytes(&hint.label),
+            })
+        })
+    }
+}
+
+/// Writes install output line `index`, in ascending id order. Returns false when there is no such line.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_install_output_drawer_line(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaInstallOutputLine,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let line = c.install_output_drawer()?.lines.get(index)?;
+            Some(MingaInstallOutputLine {
+                id: line.id,
+                text: bytes(&line.text),
+            })
+        })
+    }
+}
+
+/// Whether both hold the install output drawer of the very command one frame sent. NULL `previous` is the empty chrome.
+///
+/// # Safety
+/// Both must be live snapshots or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_same_install_output_drawer(
+    snapshot: *const MingaChromeSnapshot,
+    previous: *const MingaChromeSnapshot,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        same(
+            snapshot,
+            previous,
+            Chrome::same_install_output_drawer_command,
+        )
+    }
+}
+
+/// Whether both hold the very install output lines: no command between them replaced, pruned or appended a line. NULL `previous` is the empty chrome.
+///
+/// # Safety
+/// Both must be live snapshots or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_same_install_output_drawer_lines(
+    snapshot: *const MingaChromeSnapshot,
+    previous: *const MingaChromeSnapshot,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe { same(snapshot, previous, Chrome::same_install_output_drawer_lines) }
 }

@@ -6,7 +6,7 @@ pub mod command;
 pub mod decode;
 pub mod encode;
 pub mod enums;
-#[cfg(test)]
+#[cfg(any(test, feature = "golden"))]
 pub mod golden;
 pub mod messages;
 pub mod opcodes;

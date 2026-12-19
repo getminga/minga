@@ -6,6 +6,7 @@ import AppKit
 import os.log
 import os.signpost
 import MingaProtocol
+import MingaRustCore
 
 // MARK: - Inline objects (#5297)
 
@@ -18,7 +19,7 @@ package struct InlineObjectHover: Equatable, Sendable {
 
 /// One drawn row's inline objects and where this frame draws the row, in pixels before the composer's placement.
 struct InlineObjectRowPass {
-    let row: GUIVisualRow
+    let row: RenderRow
     let textRow: PresentedTextLayout.Row
     let presentationID: UInt64
     let windowID: UInt16
@@ -69,7 +70,7 @@ extension CoreTextMetalRenderer {
     /// `frameMetrics` is the caller's frame counters. The surface pass already holds the renderer's own counters for the whole pass,
     /// so borrowing the property again here is a simultaneous modification that Swift's exclusivity checks abort on.
     func appendInlineObjects(
-        _ pass: InlineObjectRowPass, content: GUIWindowContent, cursorColumn: Int?, defaultBg: SIMD3<Float>, defaultBgRGB: UInt32,
+        _ pass: InlineObjectRowPass, content: CommittedWindow, cursorColumn: Int?, defaultBg: SIMD3<Float>, defaultBgRGB: UInt32,
         hover: InlineObjectHover?, opacity: [UInt32: Float], wcr: WindowContentRenderer, atlas: LineTextureAtlas,
         quads: inout [QuadGPU], lines: inout [LineGPU], metrics frameMetrics: inout FrameMetrics
     ) -> (objects: [PresentedEditorGeometry.InlineObject], cursorFilled: Bool) {

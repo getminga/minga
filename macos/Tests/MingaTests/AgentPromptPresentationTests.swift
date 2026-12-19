@@ -96,7 +96,7 @@ struct AgentPromptPresentationTests {
             viewport: GUIViewportSummary(top: viewportTop, left: 0, rows: UInt16(texts.count), cols: 24, totalLines: bufferLines.map { ($0.max() ?? viewportTop) + 1 } ?? (viewportTop + 1), visualRowOffset: visualRowOffset, totalVisualRows: 19),
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
         )
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: windowID, fullRefresh: true, contentEpoch: 7, cursorVisible: windowID == 65534,
             cursorRow: cursorRow, cursorCol: 0, cursorShape: .beam,
             rows: texts.enumerated().map { index, text in
@@ -113,11 +113,11 @@ struct AgentPromptPresentationTests {
         )
     }
 
-    private func commit(_ content: GUIWindowContent, dispatcher: CommandDispatcher, frame: UInt32 = 1, alongside source: GUIWindowContent? = nil, gutter: Wire.WindowGutter? = nil, conversationRect: GUICellRect? = nil, through harness: CoreFrameHarness? = nil) throws -> CommittedEditorSnapshot {
-        var commands: [RenderCommand] = [.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1)]
-        if frame == 1 {
-            commands.append(.guiTheme(slots: PreviewFixtures.themeSlots))
-        }
+    /// Commits the prompt window through the shared Rust core, which owns the agent chat and the surface layout: the chat with its read-only prompt and as many visible rows as the window has, and the conversation's placement when `conversationRect` names one.
+    private func commit(_ content: GUIWindowContent, dispatcher: CommandDispatcher, frame: UInt32 = 1, alongside source: GUIWindowContent? = nil, gutter: Wire.WindowGutter? = nil, conversationRect: GUICellRect? = nil, through harness: CoreFrameHarness) throws -> CommittedEditorSnapshot {
+        var commands: [FrameCommand] = [.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1)]
+        // The first frame carries the preview theme as bytes the core commits.
+        let theme = frame == 1 ? CoreFrameHarness.theme(PreviewFixtures.themeSlots) : nil
         commands.append(.guiLineSpacing(spacing: 1.25))
         if let source {
             commands.append(.guiWindowContent(data: source))
@@ -126,20 +126,12 @@ struct AgentPromptPresentationTests {
         if let gutter { commands.append(.guiGutter(data: gutter)) }
         commands.append(.guiWindowContent(data: content))
         commands.append(.guiTextPresentation(windowID: 65534, presentationID: generation + UInt64(frame - 1)))
-        commands.append(.guiAgentChat(
-            visible: true, status: .idle, model: "test", thinkingLevel: "medium", prompt: "read-only metadata",
-            promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0, promptMode: .insert,
-            promptVisibleRows: UInt8(content.paneGeometry?.viewport.rows ?? 1), promptCompletion: nil,
-            pendingToolName: nil, pendingToolSummary: ""
-        ))
         commands.append(.commitFrame(frameSeq: frame, seq: 0))
-        if let harness {
-            // The shared Rust core owns the surface layout, so the conversation's placement goes to it as bytes.
-            harness.send(commands, to: dispatcher, coreOnly: conversationRect.map { CoreFrameHarness.surfaceLayout(conversation: $0) } ?? Data())
-        } else {
-            precondition(conversationRect == nil, "a conversation placement needs the core harness")
-            for command in commands { dispatcher.dispatch(command) }
-        }
+        let chat = CoreFrameHarness.agentChat(
+            model: "test", thinkingLevel: "medium", prompt: "read-only metadata", promptMode: .insert,
+            promptVisibleRows: UInt8(content.paneGeometry?.viewport.rows ?? 1)
+        )
+        harness.send(commands, to: dispatcher, coreOnly: chat + (conversationRect.map { CoreFrameHarness.surfaceLayout(conversation: $0) } ?? Data()), theme: theme)
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
         try #require(snapshot.frameSeq == frame, "The fixture must publish the requested frame, not retain an older accepted snapshot")
         return snapshot
@@ -181,13 +173,14 @@ struct AgentPromptPresentationTests {
         let texts = Array(["ordinary soft wrap", "verylongwordcontinuation", "é界👩‍💻é", "", "explicit newline", "[paste 2 lines]", "expanded paste", ""].prefix(count))
         let bufferLines: [UInt32] = Array([0, 0, 0, 1, 2, 2, 3, 4].prefix(count))
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 60, rows: 30, guiState: gui)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: 60, rows: 30, guiState: gui)
         let font = FontManager(name: "Menlo", size: 13, scale: 1)
         dispatcher.fontManager = font
-        let snapshot = try commit(content(texts, cursorRow: UInt16(count - 1), bufferLines: bufferLines), dispatcher: dispatcher)
+        let snapshot = try commit(content(texts, cursorRow: UInt16(count - 1), bufferLines: bufferLines), dispatcher: dispatcher, through: harness)
         let surface = try #require(snapshot.surface(for: 65534))
-        #expect(surface.content.rows.map(\.text) == texts)
-        #expect(surface.content.rowStore.mode == .windowed)
+        #expect(surface.content.renderRows.map(\.text) == texts)
+        #expect(surface.content.rowStoreMode == .windowed)
         #expect(surface.content.scrollLeft == 0)
         #expect(snapshot.metadata.textPresentations[65534] == generation)
         #expect(gui.agentChatState.promptVisibleRows == UInt8(count))
@@ -203,15 +196,16 @@ struct AgentPromptPresentationTests {
     @Test("windowed continuation anchors and reverse caret motion retain the committed row origin")
     func windowedOverflowAndReverseMotion() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 60, rows: 30, guiState: gui)
-        let scrolled = try commit(content(["continued", "tail"], selection: true, cursorRow: 1, viewportTop: 7, visualRowOffset: 4), dispatcher: dispatcher)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: 60, rows: 30, guiState: gui)
+        let scrolled = try commit(content(["continued", "tail"], selection: true, cursorRow: 1, viewportTop: 7, visualRowOffset: 4), dispatcher: dispatcher, through: harness)
         let surface = try #require(scrolled.surface(for: 65534))
         #expect(surface.visibleRanks == 0..<2)
         #expect(surface.paneGeometry.viewport.top == 7)
         #expect(surface.paneGeometry.viewport.visualRowOffset == 4)
         let projection = EditorAccessibilityProjection.build(surface: surface, connectionID: 1, isActivePane: true, localTransform: nil, cellWidth: 10, cellHeight: 25)
         #expect(projection.selectedText == "continuedtail")
-        let reversed = try commit(content(["previous", "continued"], cursorRow: 0, viewportTop: 7, visualRowOffset: 3), dispatcher: dispatcher, frame: 2)
+        let reversed = try commit(content(["previous", "continued"], cursorRow: 0, viewportTop: 7, visualRowOffset: 3), dispatcher: dispatcher, frame: 2, through: harness)
         let reversedSurface = try #require(reversed.surface(for: 65534))
         #expect(reversedSurface.visibleRanks == 0..<2)
         #expect(reversed.metadata.textPresentations[65534] == generation + 1)
@@ -224,10 +218,11 @@ struct AgentPromptPresentationTests {
     @Test("resize clips presented rows and captured drags, without wrapping or moving their caret")
     func resizeAndExactWidthCaret() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 60, rows: 30, guiState: gui)
-        let snapshot = try commit(content([String(repeating: "x", count: 24), ""], cursorRow: 1), dispatcher: dispatcher)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: 60, rows: 30, guiState: gui)
+        let snapshot = try commit(content([String(repeating: "x", count: 24), ""], cursorRow: 1), dispatcher: dispatcher, through: harness)
         let surface = try #require(snapshot.surface(for: 65534))
-        let sourceRows = surface.content.rows.enumerated().map { index, row in
+        let sourceRows = surface.content.renderRows.enumerated().map { index, row in
             PresentedTextLayout.Row(
                 rowIndex: UInt32(index), rowID: row.rowId, presentationRow: index,
                 composedUTF16Start: 0, composedUTF16End: row.text.utf16.count,
@@ -252,29 +247,27 @@ struct AgentPromptPresentationTests {
         #expect(narrow.cursor(windowID: 65534, row: 1, utf16: 0) == nil)
         let edge = try #require(narrow.hit(at: CGPoint(x: 600, y: 400), capturedWindowID: 65534))
         #expect(edge.target.rowID == 1 && edge.scrollY == 1)
-        #expect(surface.content.rows[0].text.count == 24)
-        #expect(surface.content.rows[1].text.isEmpty)
+        #expect(surface.content.renderRows[0].text.count == 24)
+        #expect(surface.content.renderRows[1].text.isEmpty)
     }
 
     @Test("rejected prompt geometry cannot publish new composer height")
     func rejectedFrameRetainsChrome() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 60, rows: 30, guiState: gui)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: 60, rows: 30, guiState: gui)
         let font = FontManager(name: "Menlo", size: 13, scale: 1)
         dispatcher.fontManager = font
-        _ = try commit(content(["first", "second"]), dispatcher: dispatcher)
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiLineSpacing(spacing: 2.5))
-        dispatcher.dispatch(.guiAgentChat(
-            visible: true, status: .idle, model: "test", thinkingLevel: "medium", prompt: "rejected metadata",
-            promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0, promptMode: .insert,
-            promptVisibleRows: 8, promptCompletion: nil, pendingToolName: nil, pendingToolSummary: ""
+        _ = try commit(content(["first", "second"]), dispatcher: dispatcher, through: harness)
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1, [
+            .guiLineSpacing(spacing: 2.5),
+            .guiGutter(data: Wire.WindowGutter(
+                windowId: 42, contentRow: 0, contentCol: 0, contentHeight: 8, isActive: false,
+                contentWidth: 24, cursorLine: 0, lineNumberStyle: .absolute, lineNumberWidth: 0, signColWidth: 0, entries: []
+            )),
+        ]), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            model: "test", thinkingLevel: "medium", prompt: "rejected metadata", promptMode: .insert, promptVisibleRows: 8
         ))
-        dispatcher.dispatch(.guiGutter(data: Wire.WindowGutter(
-            windowId: 42, contentRow: 0, contentCol: 0, contentHeight: 8, isActive: false,
-            contentWidth: 24, cursorLine: 0, lineNumberStyle: .absolute, lineNumberWidth: 0, signColWidth: 0, entries: []
-        )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         #expect(dispatcher.committedEditorSnapshot?.frameSeq == 1)
         #expect(gui.agentChatState.promptVisibleRows == 2)
         #expect(gui.agentChatState.prompt == "read-only metadata")
@@ -286,7 +279,8 @@ struct AgentPromptPresentationTests {
     func caretVisibleBesideGutteredPane() async throws {
         _ = NSApplication.shared
         let font = FontManager(name: "Menlo", size: 13, scale: 1)
-        let dispatcher = CommandDispatcher(cols: 60, rows: 30, guiState: GUIState())
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: 60, rows: 30, guiState: GUIState())
         let source = try content(["source"], sourceRow: 0, windowID: 2)
         let gutterEntries: [Wire.GutterEntry] = [Wire.GutterEntry(bufLine: 0, displayType: .normal, signType: .none)]
         let gutter = Wire.WindowGutter(
@@ -295,7 +289,7 @@ struct AgentPromptPresentationTests {
             // One entry is enough for the editor to add gutter spacing, and the widths still match the fixture pane.
             entries: gutterEntries
         )
-        let snapshot: CommittedEditorSnapshot = try commit(content([""]), dispatcher: dispatcher, alongside: source, gutter: gutter)
+        let snapshot: CommittedEditorSnapshot = try commit(content([""]), dispatcher: dispatcher, alongside: source, gutter: gutter, through: harness)
         let waiter = PresentationWaiter()
         var factories: NativeRenderFactories = offscreenNativeTestFactories()
         factories.reportFailure = { waiter.fail($0) }
@@ -339,9 +333,10 @@ struct AgentPromptPresentationTests {
         _ = NSApplication.shared
         let font = FontManager(name: "Menlo", size: 13, scale: 1)
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 60, rows: 30, guiState: gui)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: 60, rows: 30, guiState: gui)
         let source = try content(["preserved source text"], sourceRow: 0, windowID: 2)
-        let snapshot = try commit(content(["é界👩‍💻", "continuation", ""], selection: true, cursorRow: 2, sourceRow: sourceRow), dispatcher: dispatcher, alongside: source)
+        let snapshot = try commit(content(["é界👩‍💻", "continuation", ""], selection: true, cursorRow: 2, sourceRow: sourceRow), dispatcher: dispatcher, alongside: source, through: harness)
         let waiter = PresentationWaiter()
         var factories = offscreenNativeTestFactories()
         factories.reportFailure = { waiter.fail($0) }
@@ -521,10 +516,10 @@ struct AgentPromptPresentationTests {
                        through: harness)
         let vertical = Wire.VerticalSeparator(col: rect.col - 1, startRow: rect.row, endRow: rect.row + rect.height - 1)
         let horizontal = Wire.HorizontalSeparator(row: rect.row - 1, col: 0, width: 102)
-        func separators(verticals: [Wire.VerticalSeparator]) -> RenderCommand {
+        func separators(verticals: [Wire.VerticalSeparator]) -> FrameCommand {
             .guiSplitSeparators(borderColor: 0x808080, verticals: verticals, horizontals: [horizontal])
         }
-        func publish(_ frame: UInt32, _ commands: RenderCommand...) throws -> CommittedEditorSnapshot {
+        func publish(_ frame: UInt32, _ commands: FrameCommand...) throws -> CommittedEditorSnapshot {
             harness.send(CoreFrameHarness.delta(frameSeq: frame, base: frame - 1, commands), to: dispatcher)
             let snapshot = try #require(dispatcher.committedEditorSnapshot)
             try #require(snapshot.frameSeq == frame)

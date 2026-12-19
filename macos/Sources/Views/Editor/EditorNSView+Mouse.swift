@@ -124,8 +124,7 @@ extension EditorNSView {
             return
         }
         // A focused Show output drawer closes on a click outside it, like Quickfix.
-        let installOutput = dispatcher.guiState.installOutputDrawerState.drawer
-        if installOutput.focused, installOutput.offer != 0 {
+        if let installOutput = dispatcher.guiState.installOutputDrawerState.presentation, installOutput.focused {
             consumeLeftGestureTail = true
             encoder.send(.installOutputDrawerAction(offer: installOutput.offer, kind: 0, line: 0))
             return
@@ -493,7 +492,7 @@ extension EditorNSView {
         }
     }
 
-    private func foldChevronEntry(at point: NSPoint) -> (gutter: Wire.WindowGutter, entry: Wire.GutterEntry)? {
+    private func foldChevronEntry(at point: NSPoint) -> (gutter: CommittedGutter, entry: Wire.GutterEntry)? {
         guard let (gutter, _, entry) = resolvedGutterHit(at: point) else { return nil }
         guard Int(gutter.signColWidth) >= 3 else { return nil }
 
@@ -551,7 +550,7 @@ extension EditorNSView {
         needsDisplay = true
     }
 
-    private func resolvedGutterHit(at point: NSPoint) -> (gutter: Wire.WindowGutter, rowIndex: Int, entry: Wire.GutterEntry)? {
+    private func resolvedGutterHit(at point: NSPoint) -> (gutter: CommittedGutter, rowIndex: Int, entry: Wire.GutterEntry)? {
         guard let (surface, gutter) = gutterHit(at: point) else { return nil }
         if let pane = editorPresentation?.textLayout?.panes.first(where: { $0.windowID == gutter.windowId && $0.foldInMotion }) {
             return foldMotionGutterHit(at: point, pane: pane, surface: surface, gutter: gutter)
@@ -572,14 +571,14 @@ extension EditorNSView {
         }
         // The row counts visible rows and resolves to its store index, so a row a closed fold hides is never hit.
         guard let hit = surface.content.row(atPresentationRow: presentationRow),
-              let entry = gutter.entries.entry(visualRow: hit.row, rowIndex: hit.storeIndex) else { return nil }
+              let entry = gutter.entry(atStoreIndex: hit.storeIndex) else { return nil }
         return (gutter, hit.storeIndex, entry)
     }
 
     /// The gutter row under `point` while a fold moves its pane: the row the frame on screen drew there, read from that frame's rows, which already carry any local scroll.
     private func foldMotionGutterHit(
-        at point: NSPoint, pane: PresentedTextLayout.Pane, surface: PresentedWindowSurface, gutter: Wire.WindowGutter
-    ) -> (gutter: Wire.WindowGutter, rowIndex: Int, entry: Wire.GutterEntry)? {
+        at point: NSPoint, pane: PresentedTextLayout.Pane, surface: PresentedWindowSurface, gutter: CommittedGutter
+    ) -> (gutter: CommittedGutter, rowIndex: Int, entry: Wire.GutterEntry)? {
         guard let row = pane.row(atY: point.y), let entry = surface.gutterEntry(atRowIndex: Int(row.rowIndex)) else { return nil }
         return (gutter, Int(row.rowIndex), entry)
     }
@@ -595,14 +594,14 @@ extension EditorNSView {
               let (surface, gutter) = gutterHit(at: point),
               layout.panes.contains(where: { $0.windowID == gutter.windowId && $0.foldInMotion }) else { return .outsideMovingGutter }
         guard let target = layout.rowStartTarget(windowID: gutter.windowId, atY: point.y),
-              Self.rowStartPressPlacesCursor(surface.content.rowStore.row(at: Int(target.rowIndex))) else { return .dropped }
+              Self.rowStartPressPlacesCursor(surface.content.row(at: Int(target.rowIndex)).map(RenderRow.init)) else { return .dropped }
         textGestureWindows[button] = target.windowID
         encoder.send(.editorText(target: target, button: button, modifiers: modifiers, eventType: MOUSE_PRESS, clickCount: clickCount, scrollX: 0, scrollY: 0))
         return .sent
     }
 
     /// Whether a text press at the start of `row` only places the cursor, as a gutter press does: a virtual, block or wrapped row has no line start there, and a fold header that begins with its capsule would open the fold.
-    package static func rowStartPressPlacesCursor(_ row: GUIVisualRow?) -> Bool {
+    package static func rowStartPressPlacesCursor(_ row: RenderRow?) -> Bool {
         guard let row else { return false }
         switch row.kind {
         case .normal:
@@ -614,7 +613,7 @@ extension EditorNSView {
         }
     }
 
-    private func gutterHit(at point: NSPoint) -> (surface: PresentedWindowSurface, gutter: Wire.WindowGutter)? {
+    private func gutterHit(at point: NSPoint) -> (surface: PresentedWindowSurface, gutter: CommittedGutter)? {
         guard point.x >= 0, point.y >= 0 else { return nil }
         let screenRow = Int(point.y / effectiveCellHeight)
 
@@ -769,7 +768,7 @@ extension EditorNSView {
         return max(0, Int16(gutter.contentCol) + localCol)
     }
 
-    private func gutterForCellPosition(at point: NSPoint, row: Int16) -> Wire.WindowGutter? {
+    private func gutterForCellPosition(at point: NSPoint, row: Int16) -> CommittedGutter? {
         guard row >= 0 else { return nil }
         let rowValue = Int(row)
         guard let snapshot = editorPresentationSnapshot else { return nil }

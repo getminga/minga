@@ -23,8 +23,8 @@ defmodule Minga.Bench.OpenFilePipeline do
     * deterministic counts: renders, full hydrations by reason, resident rows emitted by operation, syntax
       publications, frontend packets and bytes;
     * the frontend packets of the open, as `<<byte_size::32-big, payload::binary>>` with a manifest whose
-      `measure_from_packet` is the first packet of the open. The macOS replays (`--frame-staging-replay`,
-      `--protocol-decode-replay` of the `NativeRenderPerformance` target) and the Go TUI replay
+      `measure_from_packet` is the first packet of the open. The macOS replay (`--frame-staging-replay` of the
+      `NativeRenderPerformance` target) and the Go TUI replay
       (`go test ./internal/ui -run TestOpenFileReplay`) read them.
 
   ## Running

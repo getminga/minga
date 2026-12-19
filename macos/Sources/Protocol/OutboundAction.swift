@@ -96,8 +96,8 @@ nonisolated public enum TextPresentationState: UInt8, Equatable, Sendable {
 
 /// Every event the native frontend can send to the BEAM.
 ///
-/// This is the only production outbound action hierarchy. `ProtocolEncoder`
-/// exhaustively chooses the wire encoding for every case.
+/// This is the only production outbound action hierarchy. `OutboundWireMessage`
+/// maps every case to its wire message, which the shared core encodes.
 nonisolated public enum OutboundAction: Equatable, Sendable {
     /// `textInset` is the columns at the end of every editor pane's text area that the gutter margins cover (`GridFit.textInsetColumns`).
     case ready(cols: UInt16, rows: UInt16, textInset: UInt8 = 0, connEpoch: UInt32? = nil)
@@ -198,6 +198,8 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case subagentPeek(Wire.SubagentPeek.Action, windowID: UInt16, displayed: String, target: String, row: UInt32, column: UInt32)
     case agentQuestionAction(offer: UInt64, step: UInt8, action: AgentQuestionOffer.Action, index: UInt8)
     case agentStopTurn(AgentStopTarget)
+    /// Opens Review for the exact Talk pane displayed by the footer.
+    case agentReviewOpen(AgentPaneTarget)
     case agentContinueTurn(AgentStopTarget)
     /// Runs the remedy the displayed failed Agent start offers; the BEAM ignores it once the tab no longer offers it.
     case agentStartRemedy(AgentStartRemedy.Kind)

@@ -4,7 +4,7 @@ import MingaProtocol
 import Testing
 
 @Suite("Editor pane accessibility projection")
-struct EditorAccessibilityTests {
+@MainActor struct EditorAccessibilityTests {
     @Test("UTF-16 ranges follow exact composed text instead of display columns")
     func unicodeSelectionRange() throws {
         let surface = try makeSurface(
@@ -23,19 +23,17 @@ struct EditorAccessibilityTests {
 
     @Test("a resident selection and its clear use the same Unicode rows without viewport ranges")
     func residentSelectionClear() throws {
-        let pane = try makeSurface(texts: ["é界z"], rowStoreMode: .resident)
-        func project(_ store: ResidentSemanticStore) -> EditorAccessibilityProjection {
-            let surface = PresentedWindowSurface(
-                content: pane.content, residentSemantics: store, gutter: .none,
-                paneGeometry: pane.paneGeometry, indentGuides: nil
-            )
+        let core = CoreEditorFrames()
+        let pane = try makeContent(texts: ["é界z"], rowStoreMode: .resident)
+        func project(_ snapshot: CommittedEditorSnapshot?) throws -> EditorAccessibilityProjection {
+            let surface = try #require(snapshot?.surface(for: 1))
             return EditorAccessibilityProjection.build(
                 surface: surface, connectionID: 1, isActivePane: true, localTransform: nil,
                 cellWidth: 8, cellHeight: 16
             )
         }
         let cursor = GUIResidentCursor(eligible: true, row: 0, col: 3)
-        let selected = try ResidentSemanticStore().applying(GUIResidentSemanticsUpdate(
+        let selected = core.keyframe([.guiWindowContent(data: pane), .guiResidentSemantics(data: GUIResidentSemanticsUpdate(
             version: 1, mode: 0, windowId: 1, contentEpoch: 1, baseRevision: 0, revision: 1,
             targetRowRevision: 1, rowCount: 1, firstRowId: 1, lastRowId: 1,
             cursor: cursor, cursorline: nil,
@@ -45,20 +43,20 @@ struct EditorAccessibilityTests {
                 GUIResidentGuideRun(start: 0, end: 1, level: 0)
             ])],
             diagnostics: .replace([]), annotations: .replace([])
-        ), content: pane.content)
-        let visual = project(selected)
+        ))])
+        let visual = try project(selected)
         #expect(visual.selectedText == "界z")
         #expect(visual.selectedRanges == [NSRange(location: 1, length: 2)])
         #expect(visual.insertionRange == nil)
 
-        let cleared = try selected.applying(GUIResidentSemanticsUpdate(
+        let cleared = core.delta([.guiResidentSemantics(data: GUIResidentSemanticsUpdate(
             version: 1, mode: 1, windowId: 1, contentEpoch: 1, baseRevision: 1, revision: 2,
             targetRowRevision: 1, rowCount: 1, firstRowId: 1, lastRowId: 1,
             cursor: cursor, cursorline: nil, selection: nil,
             tabWidth: 4, activeGuideCol: 0, guideCols: [], rowSplices: [],
             guideReplacements: [], diagnostics: .retain, annotations: .retain
-        ), content: pane.content)
-        let normal = project(cleared)
+        ))])
+        let normal = try project(cleared)
         #expect(normal.selectedText == nil)
         #expect(normal.selectedRanges.isEmpty)
         #expect(normal.insertionRange == NSRange(location: 2, length: 0))
@@ -165,7 +163,7 @@ struct EditorAccessibilityTests {
 
     @Test("horizontal mapping stops at the exposed prefix of a legal payload long line")
     func boundedLongLineMapping() throws {
-        let sourceBytes = FrameResourcePolicy.default.wire.payloadBytes - 4_096
+        let sourceBytes = Int(RESOURCE_MAX_FRAME_BYTES) - 4_096
         let surface = try makeSurface(texts: [String(repeating: "x", count: sourceBytes)], cols: 80)
         let projection = EditorAccessibilityProjection.build(
             surface: surface,
@@ -330,7 +328,7 @@ struct EditorAccessibilityTests {
     }
 
 
-    private func makeSurface(
+    private func makeContent(
         texts: [String],
         rowKinds: [GUIVisualRow.Kind]? = nil,
         selection: GUISelectionOverlay? = nil,
@@ -344,7 +342,7 @@ struct EditorAccessibilityTests {
         cursorRow: UInt16 = 0,
         cursorUTF16: UInt32? = nil,
         rowStoreMode: ResidentRowStoreMode = .windowed
-    ) throws -> PresentedWindowSurface {
+    ) throws -> GUIWindowContent {
         let visibleRows = rows ?? UInt16(clamping: texts.count)
         let geometry = GUIPaneGeometry(
             windowId: 1,
@@ -357,7 +355,7 @@ struct EditorAccessibilityTests {
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0),
             hitRegions: []
         )
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1,
             fullRefresh: true,
             contentEpoch: contentEpoch,
@@ -380,7 +378,26 @@ struct EditorAccessibilityTests {
             accessibilityCursor: rowStoreMode.isResident ? nil : GUIAccessibilityCursor(row: cursorRow, utf16: cursorUTF16 ?? UInt32(GUIDisplayColumnMap(texts[Int(cursorRow)]).utf16Offset(at: Int(cursorCol)))),
             accessibilitySelectionRanges: accessibilitySelectionRanges ?? selectionRanges(selection, texts: texts)
         )
-        return PresentedWindowSurface(content: content, gutter: .none, paneGeometry: geometry, indentGuides: nil)
+        return content
+    }
+
+    /// The pane `makeContent` builds, as the core commits it.
+    private func makeSurface(
+        texts: [String],
+        rowKinds: [GUIVisualRow.Kind]? = nil,
+        selection: GUISelectionOverlay? = nil,
+        cursorCol: UInt16 = 0,
+        scrollLeft: UInt16 = 0,
+        cols: UInt16 = 80,
+        rows: UInt16? = nil,
+        contentEpoch: UInt32 = 1,
+        accessibilitySelectionRanges: [GUIAccessibilityRange]? = nil,
+        bufferLines: [UInt32]? = nil,
+        cursorRow: UInt16 = 0,
+        cursorUTF16: UInt32? = nil,
+        rowStoreMode: ResidentRowStoreMode = .windowed
+    ) throws -> PresentedWindowSurface {
+        committedSurface(content: try makeContent(texts: texts, rowKinds: rowKinds, selection: selection, cursorCol: cursorCol, scrollLeft: scrollLeft, cols: cols, rows: rows, contentEpoch: contentEpoch, accessibilitySelectionRanges: accessibilitySelectionRanges, bufferLines: bufferLines, cursorRow: cursorRow, cursorUTF16: cursorUTF16, rowStoreMode: rowStoreMode))
     }
 
     private func selectionRanges(_ selection: GUISelectionOverlay?, texts: [String]) -> [GUIAccessibilityRange] {

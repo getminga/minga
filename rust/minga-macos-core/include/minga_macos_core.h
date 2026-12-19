@@ -242,12 +242,25 @@ typedef struct MingaAuthorshipStrand {
  * Release buffers with `minga_core_free_effect`.
  */
 typedef struct MingaCoreEffect {
-    /** 0=Title, 1=WindowBackground, 2=Clipboard, 3=Font, 4=FontFallback, 5=ProtocolError, 6=QuitResponse, 7=AgentDesktopNotification, 8=Shutdown, 9=NeedsYouCount, 10=ResetProbe. */
+    /**
+     * 0=Title, 1=WindowBackground, 2=Clipboard, 3=Font, 4=FontFallback, 5=ProtocolError, 6=QuitResponse, 7=AgentDesktopNotification, 8=Shutdown, 9=NeedsYouCount, 10=ResetProbe, 11=ExtensionRuntime,
+     * 12=LinkCursor (`u32_arg` 1 when active),
+     * 13=RegisterFont (`u32_arg` the font id, `text_buf` the family the committed model holds; empty means the primary font),
+     * 14=PresentationOperation (`u64_arg` the operation id, `u64_aux` the target token, `u32_arg` the application revision, `u32_aux` the window id in its low 16 bits and the postcondition wire byte above them),
+     * 15=FileDialog (`u32_arg` the request id, `u32_aux` the request type wire byte, with 0x100 set when `text_buf`, the suggested path, is exactly what the BEAM sent rather than shown with U+FFFD),
+     * 16=FileLocation (`u32_arg` the kind wire byte, `u32_aux` 1 when `text_buf` is a path the shell may act on, 0 when it is only display text: not UTF-8, not absolute, or holding a NUL),
+     * 17=DropResult (`u32_arg` the drop id, `u32_aux` the outcome wire byte, `text_buf` the announcement, with U+FFFD where it was not UTF-8).
+     */
     uint8_t kind;
     uint32_t u32_arg;
     uint32_t u32_aux;
     MingaByteBuffer text_buf;
     MingaByteBuffer detail_buf;
+    /** ExtensionRuntime only: the payload as sent; `text_buf` is the extension id and `detail_buf` the channel. */
+    MingaByteBuffer payload_buf;
+    /** PresentationOperation only. */
+    uint64_t u64_arg;
+    uint64_t u64_aux;
 } MingaCoreEffect;
 
 /**
@@ -338,8 +351,6 @@ typedef struct MingaDeliveries MingaDeliveries;
 typedef struct MingaSettlement {
     /** 0 dropped (no status sent), 1 frame_applied, 2 frame_rejected, 3 window_ref_miss. */
     uint8_t status;
-    /** True when this settles the frame Swift named in `minga_core_settle_step`. */
-    bool paired;
     uint32_t generation;
     uint32_t frame_seq;
     uint32_t base_frame_seq;
@@ -350,15 +361,14 @@ typedef struct MingaSettlement {
     uint8_t disposition;
     /** The missed window for status 3. */
     uint16_t window_id;
-    /** Both validators reached a content verdict and disagreed; the frame was rejected. */
-    bool disagreement;
-    /** The core reached a content verdict (false when the frame's identity decided it). */
-    bool has_core_verdict;
-    /** 0 accepted, otherwise a FrameRejectionReason wire byte. */
-    uint8_t core_verdict;
-    bool has_swift_verdict;
-    /** 0 accepted, otherwise a FrameRejectionReason wire byte. */
-    uint8_t swift_verdict;
+    /** The input_seq the frame's commit_frame echoed; 0 for a failed transaction. */
+    uint32_t input_seq;
+    /** The presentation_target the settled frame sent, whether or not it committed; false for a failed transaction. */
+    bool has_presentation_target;
+    uint64_t presentation_target_token;
+    uint16_t presentation_target_window_id;
+    uint32_t presentation_target_revision;
+    bool presentation_target_focus_required;
 } MingaSettlement;
 
 /** Creates a framer refusing packets longer than `max_packet_bytes` (capped at the wire maximum). */
@@ -377,23 +387,14 @@ typedef struct MingaTransactionLimits {
     uint64_t locator_entries;
 } MingaTransactionLimits;
 
-/** The structural dimensions Swift's decoder charges. */
-typedef struct MingaStructuralWeight {
-    uint64_t rows;
-    uint64_t spans;
-    uint64_t overlays;
-    uint64_t splice_entries;
-    uint64_t locator_entries;
-} MingaStructuralWeight;
-
 /** Writes the production transaction limits to `out`. Safe with NULL. */
 void minga_transaction_limits_default(MingaTransactionLimits *out);
 
-/** Creates a framer whose open transactions may grow only to `*limits` (NULL: the production limits). Tests use it to hold the framer and Swift's staging to the same limits. */
+/** Creates a framer whose open transactions may grow only to `*limits` (NULL: the production limits). Tests use it to reach the limits with small frames. */
 MingaInboundFramer *minga_framer_new_with_limits(size_t max_packet_bytes, const MingaTransactionLimits *limits);
 
-/** Test seam: sums the structural weight of every command in one packet payload. Returns false when the payload does not decode. */
-bool minga_structural_weight(const uint8_t *bytes, size_t len, MingaStructuralWeight *out);
+/** Writes the identity of the transaction the framer holds open, waiting for its commit_frame, and returns true; false between frames or for NULL arguments. */
+bool minga_framer_open_transaction(const MingaInboundFramer *framer, uint32_t *out_generation, uint32_t *out_frame_seq);
 
 /** Frees a framer. Safe with NULL. */
 void minga_framer_free(MingaInboundFramer *framer);
@@ -426,33 +427,82 @@ void minga_core_receive(MingaCoreHandle *handle, MingaDeliveries *deliveries);
 
 /**
  * Settles the next waiting delivery: the core alone decides whether a frame
- * commits and queues its status and effects.
- *
- * `swift_mode` 0: Swift staged frame (`swift_generation`, `swift_frame_seq`)
- * with `swift_verdict` (0 accepted, otherwise a FrameRejectionReason wire
- * byte). 1: Swift staged nothing for the rest of the packet, for reason
- * `swift_verdict`. 2: no Swift check.
+ * commits and queues its status and effects. Swift passes no verdict.
  *
  * Returns 0 when nothing is waiting, 1 when out-of-band commands queued their
- * effects, 2 when a frame was settled into `out`, 3 when the next waiting frame
- * is newer than the one Swift staged (nothing consumed; the core has no frame
- * for Swift's), 255 on invalid arguments.
+ * effects, 2 when a frame was settled into `out`, 255 on invalid arguments.
  */
-uint8_t minga_core_settle_step(
-    MingaCoreHandle *handle,
-    uint8_t swift_mode,
-    uint32_t swift_generation,
-    uint32_t swift_frame_seq,
-    uint8_t swift_verdict,
-    MingaSettlement *out
-);
+uint8_t minga_core_settle_step(MingaCoreHandle *handle, MingaSettlement *out);
 
 /** Drops the replaced connection's committed frames, chrome, deliveries, statuses and effects; keeps the quit handshake. */
 void minga_core_replace_connection(MingaCoreHandle *handle);
 
 /**
+ * Settling a packet ahead of time on the reader thread (#5804).
+ *
+ * The reader thread settles each packet on a MingaCoreFork, a copy of the
+ * session's state, into a MingaPreparedPacket. Nothing is committed there. The
+ * main thread installs each step with minga_core_install, which takes the
+ * step's state only while the session's own state is the one the step was
+ * settled on; otherwise it hands the rest of the packet's deliveries to the
+ * session with minga_core_receive_prepared and settles them with
+ * minga_core_settle_step. A fork never changes, and a prepared packet is used
+ * by one thread at a time.
+ */
+typedef struct MingaCoreFork MingaCoreFork;
+typedef struct MingaPreparedPacket MingaPreparedPacket;
+
+/** A copy of the session's current state, freed with minga_core_fork_free. NULL for NULL. */
+MingaCoreFork *minga_core_fork(const MingaCoreHandle *handle);
+
+/** Frees a fork. Safe with NULL. */
+void minga_core_fork_free(MingaCoreFork *fork);
+
+/** The token naming the state a fork holds (0 for NULL). Every settlement, reset and replaced connection gives a state a new token, and none repeats. */
+uint64_t minga_core_fork_token(const MingaCoreFork *fork);
+
+/** The token naming the session's current state (0 for NULL). */
+uint64_t minga_core_token(const MingaCoreHandle *handle);
+
+/** Settles one packet's deliveries on a copy of `fork`. Takes ownership of `deliveries`. Free the result with minga_prepared_packet_free. */
+MingaPreparedPacket *minga_core_fork_prepare(const MingaCoreFork *fork, MingaDeliveries *deliveries);
+
+/** Frees a prepared packet. Safe with NULL. */
+void minga_prepared_packet_free(MingaPreparedPacket *packet);
+
+/** The number of steps (one per delivery) in the packet. */
+size_t minga_prepared_packet_step_count(const MingaPreparedPacket *packet);
+
+/** What step `index` did: 1 commands outside a transaction, 2 a settled frame written into `out`, 255 invalid arguments. */
+uint8_t minga_prepared_packet_step(const MingaPreparedPacket *packet, size_t index, MingaSettlement *out);
+
+/** Pops the next effect step `index` queued; free it with minga_core_free_effect. False when none is left. */
+bool minga_prepared_packet_take_effect(MingaPreparedPacket *packet, size_t index, struct MingaCoreEffect *out_effect);
+
+/** Pops the next {:packet, 4} status step `index` queued; free it with minga_core_free_bytes. False when none is left. */
+bool minga_prepared_packet_take_outbound(MingaPreparedPacket *packet, size_t index, MingaByteBuffer *out_buf);
+
+/** The chrome step `index` left, freed with minga_chrome_snapshot_free. */
+struct MingaChromeSnapshot *minga_prepared_packet_chrome_snapshot(const MingaPreparedPacket *packet, size_t index);
+
+/** The editor step `index` left, freed with minga_editor_snapshot_free. */
+struct MingaEditorSnapshot *minga_prepared_packet_editor_snapshot(const MingaPreparedPacket *packet, size_t index);
+
+/** The agent conversation step `index` left, freed with minga_conversation_snapshot_free. */
+struct MingaConversationSnapshot *minga_prepared_packet_conversation_snapshot(const MingaPreparedPacket *packet, size_t index);
+
+/** The state the packet's last step left, as a new fork for the reader's next packet. */
+MingaCoreFork *minga_prepared_packet_result_fork(const MingaPreparedPacket *packet);
+
+/** Installs step `index` into the session when the session's state is the one the step was settled on and no delivery waits. Returns whether it did; false changes nothing. */
+bool minga_core_install(MingaCoreHandle *handle, const MingaPreparedPacket *packet, size_t index);
+
+/** Hands the session the packet's deliveries from step `from` on, to settle with minga_core_settle_step. A delivery is handed over at most once. */
+void minga_core_receive_prepared(MingaCoreHandle *handle, MingaPreparedPacket *packet, size_t from);
+
+/**
  * Test seam: feeds raw bytes from BEAM stdout (`{:packet, 4}` stream) into the
- * core and settles every frame with no Swift check. The app frames on its
+ * core and settles every frame. The app frames on its
  * reader thread and settles with `minga_core_settle_step`.
  *
  * Buffers partial packets across calls, decodes complete packets, applies frame
@@ -1430,6 +1480,669 @@ bool minga_chrome_snapshot_same_output_drawer(const MingaChromeSnapshot *snapsho
 /** Whether both hold the very output rows: no command between them replaced, pruned or appended a row. */
 bool minga_chrome_snapshot_same_output_drawer_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
+/** The visible install output drawer (0xBA): one extension's install run. `focused` and `follow` are the wire bytes and `stage` the `install_stage` byte. Its hints and its lines, in ascending, consecutive id order, are read by index. */
+typedef struct MingaInstallOutputDrawer {
+    uint64_t offer;
+    uint8_t focused;
+    MingaBytes name;
+    uint8_t stage;
+    MingaBytes stage_label;
+    MingaBytes caption;
+    size_t hint_count;
+    uint8_t follow;
+    uint32_t selected_id;
+    uint32_t marked_id;
+    uint32_t first_retained_id;
+    size_t line_count;
+} MingaInstallOutputDrawer;
+
+/** One install output footer hint. `action` is the `install_output_action` byte a click sends. */
+typedef struct MingaInstallOutputHint {
+    uint8_t action;
+    MingaBytes key;
+    MingaBytes label;
+} MingaInstallOutputHint;
+
+/** One installer output line: the bytes the installer wrote, which may not be valid UTF-8. */
+typedef struct MingaInstallOutputLine {
+    uint32_t id;
+    MingaBytes text;
+} MingaInstallOutputLine;
+
+/** Writes the visible install output drawer; false while it is hidden. */
+bool minga_chrome_snapshot_install_output_drawer(const MingaChromeSnapshot *snapshot, MingaInstallOutputDrawer *out);
+bool minga_chrome_snapshot_install_output_drawer_hint(const MingaChromeSnapshot *snapshot, size_t index, MingaInstallOutputHint *out);
+bool minga_chrome_snapshot_install_output_drawer_line(const MingaChromeSnapshot *snapshot, size_t index, MingaInstallOutputLine *out);
+bool minga_chrome_snapshot_same_install_output_drawer(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Whether both hold the very install output lines: no command between them replaced, pruned or appended a line. */
+bool minga_chrome_snapshot_same_install_output_drawer_lines(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/* --- Shell chrome: notifications (0x99), edit timeline (0x9B), empty state (0xA5), config state (0x97), menu bar (0xAD) and the committed theme (0x74) ---
+ * Each command replaces its surface. Notifications, the edit timeline and the empty state clear on a keyframe; config state and the menu bar are settings a keyframe keeps. The theme is the committed model's own. Strings are the bytes the BEAM sent, unchecked; every pointer borrows from the snapshot.
+ */
+
+/** The last notification list since the last keyframe: its payload version and card count. */
+typedef struct MingaNotifications {
+    uint8_t version;
+    size_t count;
+} MingaNotifications;
+
+/** One notification card. `level` is the wire byte (0 info to 4 progress); `auto_dismiss_ms` is UINT32_MAX for a card that stays. */
+typedef struct MingaNotification {
+    MingaBytes id;
+    uint8_t level;
+    uint8_t flags;
+    uint64_t created_at;
+    uint64_t updated_at;
+    uint32_t auto_dismiss_ms;
+    MingaBytes title;
+    MingaBytes body;
+    MingaBytes source;
+    uint16_t repeat_count;
+    size_t action_count;
+} MingaNotification;
+
+/** One action on a notification card. */
+typedef struct MingaNotificationAction {
+    MingaBytes id;
+    MingaBytes label;
+    MingaBytes key;
+} MingaNotificationAction;
+
+/** The last edit timeline since the last keyframe. `generation` is 0 while hidden. */
+typedef struct MingaEditTimeline {
+    uint8_t visible;
+    uint16_t viewing_index;
+    uint32_t generation;
+    size_t entry_count;
+    size_t file_count;
+} MingaEditTimeline;
+
+/** One edit timeline entry; `entry_id` is empty while the timeline is hidden. */
+typedef struct MingaEditTimelineEntry {
+    uint8_t index;
+    MingaBytes tool_name;
+    uint32_t timestamp_delta;
+    MingaBytes entry_id;
+} MingaEditTimelineEntry;
+
+/** One file the edit timeline touched. */
+typedef struct MingaEditTimelineFile {
+    MingaBytes path;
+    uint8_t entry_count;
+    uint32_t lines_added;
+    uint32_t lines_removed;
+    uint8_t review_status;
+} MingaEditTimelineFile;
+
+/** The visible project home. */
+typedef struct MingaEmptyState {
+    MingaBytes title;
+    MingaBytes path;
+    MingaBytes status;
+    MingaBytes note;
+    MingaBytes focused_id;
+    size_t section_count;
+} MingaEmptyState;
+
+/** One project home section; `section_id` is the wire byte. */
+typedef struct MingaEmptyStateSection {
+    uint8_t section_id;
+    MingaBytes title;
+    MingaBytes empty;
+    size_t item_count;
+} MingaEmptyStateSection;
+
+/** One project home row; `kind` is the wire byte and `icon_color` 0xRRGGBB. */
+typedef struct MingaEmptyStateItem {
+    uint8_t kind;
+    MingaBytes id;
+    MingaBytes label;
+    MingaBytes detail;
+    MingaBytes meta;
+    MingaBytes jump_key;
+    MingaBytes chord;
+    MingaBytes icon;
+    uint32_t icon_color;
+    MingaBytes state;
+} MingaEmptyStateItem;
+
+/** The last config state's child counts. */
+typedef struct MingaConfigState {
+    size_t option_count;
+    size_t theme_preview_count;
+    size_t keybinding_count;
+} MingaConfigState;
+
+/** One option. `value_type`: 1 boolean (`bool_value`), 2 integer (`int_value`), 3 string and 4 atom (`text`), 5 float (`float_bits`). */
+typedef struct MingaConfigOption {
+    MingaBytes name;
+    uint8_t value_type;
+    bool bool_value;
+    int32_t int_value;
+    uint64_t float_bits;
+    MingaBytes text;
+} MingaConfigOption;
+
+/** One built-in theme preview; colours are 0xRRGGBB. */
+typedef struct MingaThemePreview {
+    MingaBytes display_name;
+    MingaBytes atom;
+    uint32_t editor_bg;
+    uint32_t editor_fg;
+    uint32_t accent;
+} MingaThemePreview;
+
+/** One keybinding the settings panel lists. */
+typedef struct MingaConfigKeybinding {
+    MingaBytes mode;
+    MingaBytes key;
+    MingaBytes command;
+    MingaBytes description;
+} MingaConfigKeybinding;
+
+/** The last menu bar's item count. */
+typedef struct MingaMenuBar {
+    size_t item_count;
+} MingaMenuBar;
+
+/** One menu bar item; `kind` is 0 command or 1 group. */
+typedef struct MingaMenuBarItem {
+    MingaBytes path;
+    MingaBytes label;
+    MingaBytes section;
+    uint8_t kind;
+    MingaBytes command;
+    MingaBytes platform_key;
+} MingaMenuBarItem;
+
+/** The committed theme's slot count. */
+typedef struct MingaTheme {
+    size_t slot_count;
+} MingaTheme;
+
+/** One theme slot and its colour, 0xRRGGBB. */
+typedef struct MingaThemeColor {
+    uint8_t slot;
+    uint32_t rgb;
+} MingaThemeColor;
+
+bool minga_chrome_snapshot_notifications(const MingaChromeSnapshot *snapshot, MingaNotifications *out);
+bool minga_chrome_snapshot_notification(const MingaChromeSnapshot *snapshot, size_t index, MingaNotification *out);
+bool minga_chrome_snapshot_notification_action(const MingaChromeSnapshot *snapshot, size_t index, size_t action, MingaNotificationAction *out);
+bool minga_chrome_snapshot_same_notifications(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_edit_timeline(const MingaChromeSnapshot *snapshot, MingaEditTimeline *out);
+bool minga_chrome_snapshot_edit_timeline_entry(const MingaChromeSnapshot *snapshot, size_t index, MingaEditTimelineEntry *out);
+bool minga_chrome_snapshot_edit_timeline_file(const MingaChromeSnapshot *snapshot, size_t index, MingaEditTimelineFile *out);
+bool minga_chrome_snapshot_same_edit_timeline(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Writes the visible project home; false while it is hidden or not sent since the last keyframe. */
+bool minga_chrome_snapshot_empty_state(const MingaChromeSnapshot *snapshot, MingaEmptyState *out);
+bool minga_chrome_snapshot_empty_state_section(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyStateSection *out);
+bool minga_chrome_snapshot_empty_state_item(const MingaChromeSnapshot *snapshot, size_t index, size_t item, MingaEmptyStateItem *out);
+bool minga_chrome_snapshot_same_empty_state(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_config_state(const MingaChromeSnapshot *snapshot, MingaConfigState *out);
+bool minga_chrome_snapshot_config_option(const MingaChromeSnapshot *snapshot, size_t index, MingaConfigOption *out);
+bool minga_chrome_snapshot_config_theme_preview(const MingaChromeSnapshot *snapshot, size_t index, MingaThemePreview *out);
+bool minga_chrome_snapshot_config_keybinding(const MingaChromeSnapshot *snapshot, size_t index, MingaConfigKeybinding *out);
+bool minga_chrome_snapshot_same_config_state(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_menu_bar(const MingaChromeSnapshot *snapshot, MingaMenuBar *out);
+bool minga_chrome_snapshot_menu_bar_item(const MingaChromeSnapshot *snapshot, size_t index, MingaMenuBarItem *out);
+bool minga_chrome_snapshot_same_menu_bar(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Writes the committed theme; false before the first frame. */
+bool minga_chrome_snapshot_theme(const MingaChromeSnapshot *snapshot, MingaTheme *out);
+bool minga_chrome_snapshot_theme_color(const MingaChromeSnapshot *snapshot, size_t index, MingaThemeColor *out);
+/** Whether both hold the very theme one gui_theme set; a theme sent again, even unchanged, is a new one. */
+bool minga_chrome_snapshot_same_theme(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/* --- Extension overlays (0x9C) and panels (0x9D) --- */
+
+/** The last extension overlay list since the last keyframe: how many overlays it holds. */
+typedef struct MingaExtensionOverlay {
+    size_t count;
+} MingaExtensionOverlay;
+
+/** One extension overlay. `shape` is the wire byte (0 cursor, 1 cursor with label, 2 label, 3 indicator); `fg` is 0xRRGGBB. */
+typedef struct MingaExtensionOverlayEntry {
+    MingaBytes extension;
+    MingaBytes overlay_id;
+    uint16_t window_id;
+    uint16_t row;
+    uint16_t col;
+    uint8_t shape;
+    uint32_t fg;
+    uint8_t opacity;
+    MingaBytes content;
+} MingaExtensionOverlayEntry;
+
+/** The last extension panel list since the last keyframe: how many panels it holds, visible or not. */
+typedef struct MingaExtensionPanels {
+    size_t count;
+} MingaExtensionPanels;
+
+/** One extension panel. `position` is the wire byte (0 bottom, 1 right, 2 floating), `size_type` 0 percent and 1 lines, `visible` 1 when it shows. */
+typedef struct MingaExtensionPanel {
+    MingaBytes extension;
+    MingaBytes panel_id;
+    MingaBytes title;
+    uint8_t position;
+    uint8_t size_type;
+    uint8_t size_value;
+    uint8_t visible;
+    size_t block_count;
+} MingaExtensionPanel;
+
+/** One panel content block. `kind` is the wire byte: 0 text (`text`), 1 styled text (`item_count` runs), 2 table (`item_count` columns, `row_count` rows of that many cells, `selected` 0xFFFF for none), 3 key-value (`item_count` pairs), 4 separator, 5 progress (`text` the label, `percent` hundredths), 6 tree (`item_count` nodes, content not exposed), 255 unknown. */
+typedef struct MingaExtensionPanelBlock {
+    uint8_t kind;
+    MingaBytes text;
+    uint16_t percent;
+    size_t item_count;
+    uint16_t row_count;
+    uint16_t selected;
+} MingaExtensionPanelBlock;
+
+/** One styled run; `fg` is 0xRRGGBB, `bold` and `italic` 1 when set. */
+typedef struct MingaExtensionStyledRun {
+    MingaBytes text;
+    uint32_t fg;
+    uint8_t bold;
+    uint8_t italic;
+} MingaExtensionStyledRun;
+
+/** One key-value pair. */
+typedef struct MingaExtensionKeyValue {
+    MingaBytes key;
+    MingaBytes value;
+} MingaExtensionKeyValue;
+
+bool minga_chrome_snapshot_extension_overlay(const MingaChromeSnapshot *snapshot, MingaExtensionOverlay *out);
+bool minga_chrome_snapshot_extension_overlay_entry(const MingaChromeSnapshot *snapshot, size_t index, MingaExtensionOverlayEntry *out);
+bool minga_chrome_snapshot_same_extension_overlay(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_extension_panels(const MingaChromeSnapshot *snapshot, MingaExtensionPanels *out);
+bool minga_chrome_snapshot_extension_panel(const MingaChromeSnapshot *snapshot, size_t index, MingaExtensionPanel *out);
+bool minga_chrome_snapshot_extension_panel_block(const MingaChromeSnapshot *snapshot, size_t panel, size_t block_index, MingaExtensionPanelBlock *out);
+bool minga_chrome_snapshot_extension_panel_styled_run(const MingaChromeSnapshot *snapshot, size_t panel, size_t block_index, size_t run, MingaExtensionStyledRun *out);
+/** Writes a column title of a table block. */
+bool minga_chrome_snapshot_extension_panel_table_column(const MingaChromeSnapshot *snapshot, size_t panel, size_t block_index, size_t column, MingaBytes *out);
+/** Writes a table cell, counting the rows one after another, each as many cells long as the table has columns. */
+bool minga_chrome_snapshot_extension_panel_table_cell(const MingaChromeSnapshot *snapshot, size_t panel, size_t block_index, size_t cell, MingaBytes *out);
+bool minga_chrome_snapshot_extension_panel_key_value(const MingaChromeSnapshot *snapshot, size_t panel, size_t block_index, size_t pair, MingaExtensionKeyValue *out);
+bool minga_chrome_snapshot_same_extension_panels(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/* --- Agent conversation (gui_agent_chat 0x78) --- */
+
+/**
+ * The agent conversation one published frame left: a clone of the committed conversation, sharing the chat,
+ * the transcript messages and the peek token with it, so later frames never change it. Take it with
+ * `minga_core_chrome_snapshot` at the same settlement so both describe one frame. Every `MingaBytes` and
+ * pointer borrows from it until `minga_conversation_snapshot_free`, even after the session is freed.
+ */
+typedef struct MingaConversationSnapshot MingaConversationSnapshot;
+
+/** The committed chat. `visible` false is a hidden chat with every other field at its default. `status` is the agent status byte, `prompt_vim_mode` the mode byte, `pane_label` 0 when no label was sent, 1 unfocused, 2 focused. Every string is UTF-8. */
+typedef struct MingaAgentChat {
+    bool visible;
+    uint8_t status;
+    MingaBytes model;
+    MingaBytes thinking_level;
+    MingaBytes prompt;
+    uint8_t prompt_line_count;
+    uint16_t prompt_cursor_line;
+    uint16_t prompt_cursor_col;
+    uint8_t prompt_vim_mode;
+    uint8_t prompt_visible_rows;
+    bool input_focused;
+    uint8_t draft_attachment_count;
+    uint64_t draft_attachment_offer;
+    uint64_t prompt_presentation;
+    size_t composer_hint_count;
+    MingaBytes title;
+    MingaBytes pending_model_change;
+    size_t thinking_option_count;
+    uint8_t pane_label;
+    MingaBytes model_pill;
+    /** The Stop shortcut the keyboard scope advertises, as sent; empty for none. */
+    MingaBytes stop_key_hint;
+    /** The live conversation split's clock anchor in Unix milliseconds; zero for none (section 0x19). */
+    uint64_t session_started_at_unix_ms;
+    /** The active Review shortcut, as sent; empty for none (section 0x19). */
+    MingaBytes reply_review_key;
+} MingaAgentChat;
+
+/** The prompt's completion popup; `kind` is 0 an `@` mention, 1 a slash command. */
+typedef struct MingaAgentChatCompletion {
+    uint8_t kind;
+    uint8_t selected;
+    uint16_t anchor_line;
+    uint16_t anchor_col;
+    size_t candidate_count;
+    MingaBytes note;
+} MingaAgentChatCompletion;
+
+/** One completion row; `matches` borrows `match_count` grapheme indices of `name`. */
+typedef struct MingaAgentChatCompletionCandidate {
+    MingaBytes name;
+    MingaBytes detail;
+    MingaBytes id;
+    MingaBytes tag;
+    MingaBytes group;
+    const uint16_t *matches;
+    size_t match_count;
+} MingaAgentChatCompletionCandidate;
+
+/** The pending question card; its steps and options are read by index. */
+typedef struct MingaAgentQuestion {
+    uint64_t offer;
+    bool focused;
+    uint8_t step;
+    size_t step_count;
+    MingaBytes prompt;
+    bool multi_select;
+    size_t option_count;
+    uint8_t highlight;
+    MingaBytes typed;
+    bool editing;
+    uint16_t cursor;
+    MingaBytes submit_label;
+    MingaBytes queue_note;
+} MingaAgentQuestion;
+
+typedef struct MingaAgentQuestionStep {
+    MingaBytes header;
+    bool answered;
+} MingaAgentQuestionStep;
+
+typedef struct MingaAgentQuestionOption {
+    MingaBytes label;
+    MingaBytes description;
+    bool recommended;
+    bool checked;
+} MingaAgentQuestionOption;
+
+/** The turn a Stop, Continue or queue control names; `sequence` is the queue position, 0 for Stop and Continue. */
+typedef struct MingaAgentTurnTarget {
+    MingaBytes session_id;
+    MingaBytes request_id;
+    uint64_t sequence;
+} MingaAgentTurnTarget;
+
+/** What the chat shows instead of a live conversation: `kind` 1 starting, 2 failed, 3 unavailable; `remedy` 0 none, 1 retry, 2 set up a provider. */
+typedef struct MingaAgentChatLifecycle {
+    uint8_t kind;
+    MingaBytes reason;
+    uint8_t remedy;
+    MingaBytes action_label;
+    MingaBytes key_hint;
+    MingaBytes headline;
+    MingaBytes note;
+} MingaAgentChatLifecycle;
+
+/** Two BEAM-authored strings: a composer hint (keys, action), a thinking option (level, label) or the context usage (label, detail). */
+typedef struct MingaAgentChatPair {
+    MingaBytes first;
+    MingaBytes second;
+} MingaAgentChatPair;
+
+/** The window a split conversation's header focuses (section 0x18). */
+typedef struct MingaAgentPaneTarget {
+    uint16_t window_id;
+    uint64_t generation;
+} MingaAgentPaneTarget;
+
+/** Returns the conversation the session's last published frame left as a new snapshot the caller frees with `minga_conversation_snapshot_free`. NULL when `handle` is NULL. */
+MingaConversationSnapshot *minga_core_conversation_snapshot(const MingaCoreHandle *handle);
+/** Frees a snapshot. Safe with NULL. */
+void minga_conversation_snapshot_free(MingaConversationSnapshot *snapshot);
+/** Writes the committed chat, hidden or not. False only for a NULL snapshot or `out`. */
+bool minga_conversation_snapshot_chat(const MingaConversationSnapshot *snapshot, MingaAgentChat *out);
+/** Each optional part writes and returns true when the chat holds it. */
+bool minga_conversation_snapshot_chat_completion(const MingaConversationSnapshot *snapshot, MingaAgentChatCompletion *out);
+bool minga_conversation_snapshot_chat_completion_candidate(const MingaConversationSnapshot *snapshot, size_t index, MingaAgentChatCompletionCandidate *out);
+bool minga_conversation_snapshot_chat_question(const MingaConversationSnapshot *snapshot, MingaAgentQuestion *out);
+bool minga_conversation_snapshot_chat_question_step(const MingaConversationSnapshot *snapshot, size_t index, MingaAgentQuestionStep *out);
+bool minga_conversation_snapshot_chat_question_option(const MingaConversationSnapshot *snapshot, size_t index, MingaAgentQuestionOption *out);
+bool minga_conversation_snapshot_chat_stop_target(const MingaConversationSnapshot *snapshot, MingaAgentTurnTarget *out);
+bool minga_conversation_snapshot_chat_continue_target(const MingaConversationSnapshot *snapshot, MingaAgentTurnTarget *out);
+bool minga_conversation_snapshot_chat_queue_target(const MingaConversationSnapshot *snapshot, MingaAgentTurnTarget *out);
+bool minga_conversation_snapshot_chat_lifecycle(const MingaConversationSnapshot *snapshot, MingaAgentChatLifecycle *out);
+bool minga_conversation_snapshot_chat_composer_hint(const MingaConversationSnapshot *snapshot, size_t index, MingaAgentChatPair *out);
+bool minga_conversation_snapshot_chat_thinking_option(const MingaConversationSnapshot *snapshot, size_t index, MingaAgentChatPair *out);
+bool minga_conversation_snapshot_chat_context_usage(const MingaConversationSnapshot *snapshot, MingaAgentChatPair *out);
+/** Whether both hold the very chat one gui_agent_chat set; a chat sent again, even unchanged, is a new one. A NULL `previous` stands for a fresh session's hidden chat. */
+bool minga_conversation_snapshot_same_chat(const MingaConversationSnapshot *snapshot, const MingaConversationSnapshot *previous);
+/** Writes the pane target of the last gui_agent_chat since the last keyframe; false when that chat was hidden or named none. Read it when the conversation's chat changed. */
+bool minga_chrome_snapshot_agent_pane_target(const MingaChromeSnapshot *snapshot, MingaAgentPaneTarget *out);
+
+/* --- Agent transcripts (gui_agent_transcript 0x86, gui_subagent_peek_transcript 0xB0) --- */
+
+/** The `transcript` argument: the main transcript, or the open subagent peek's child transcript. */
+#define MINGA_TRANSCRIPT_MAIN 0
+#define MINGA_TRANSCRIPT_PEEK 1
+
+/**
+ * One transcript message, borrowed from the conversation snapshot that returned it until that snapshot is freed.
+ * Its address is the message's identity (the shared message's `Arc::as_ptr`): two snapshots return the same pointer
+ * exactly when they share the message, and a message a later frame streamed again is a new one. Keep the older
+ * snapshot alive while comparing identities, so no freed address can be matched.
+ */
+typedef struct MingaTranscriptMessage MingaTranscriptMessage;
+
+/** A transcript's state. */
+typedef struct MingaTranscript {
+    bool seeded;
+    uint32_t epoch;
+    bool truncated;
+    size_t message_count;
+} MingaTranscript;
+
+/** Every message's id, body type byte as sent (0x01 to 0x10), a styled assistant's (0x07) line count and an assistant markdown message's (0x0A) block count. */
+typedef struct MingaTranscriptMessageHeader {
+    uint32_t id;
+    uint8_t kind;
+    size_t line_count;
+    size_t block_count;
+} MingaTranscriptMessageHeader;
+
+/** A user, assistant, thinking, system or sent-now message's text; `collapsed` and `duration_ms` are thinking's, `system_level` (0 info, 1 error) a system message's. */
+typedef struct MingaTranscriptText {
+    MingaBytes text;
+    bool collapsed;
+    uint32_t duration_ms;
+    uint8_t system_level;
+} MingaTranscriptText;
+
+typedef struct MingaTranscriptUsage {
+    uint32_t input;
+    uint32_t output;
+    uint32_t cache_read;
+    uint32_t cache_write;
+    uint32_t cost_micros;
+} MingaTranscriptUsage;
+
+/** A 16-byte opaque offer, as sent. */
+typedef struct MingaOffer {
+    uint8_t bytes[16];
+} MingaOffer;
+
+/** A plain (`styled` false: `result`) or styled (`result_line_count` styled lines) tool call; `status`, `auto_approved` and `preview_kind` are wire bytes, `state` the design-token state byte. Each offer is present when its `has_` flag is. */
+typedef struct MingaTranscriptToolCall {
+    bool styled;
+    uint8_t status;
+    bool error;
+    bool collapsed;
+    uint32_t duration_ms;
+    MingaBytes name;
+    MingaBytes summary;
+    uint8_t state;
+    MingaBytes step;
+    MingaBytes result;
+    size_t result_line_count;
+    uint8_t auto_approved;
+    uint8_t preview_kind;
+    size_t preview_line_count;
+    bool has_retained_output;
+    MingaOffer retained_output_offer;
+    bool has_folder_recovery;
+    MingaOffer folder_recovery_offer;
+    MingaBytes folder_recovery_label;
+    MingaBytes folder_recovery_key_hint;
+    bool has_source;
+    MingaOffer source_offer;
+    MingaBytes source_label;
+} MingaTranscriptToolCall;
+
+/** An approval card (0x09); its preview lines, access lines and actions are read by index. The key hint's keys are empty while the card's own keys answer it. */
+typedef struct MingaTranscriptApproval {
+    uint8_t status;
+    MingaBytes name;
+    MingaBytes summary;
+    MingaBytes tool_call_id;
+    MingaBytes session_id;
+    MingaBytes request_id;
+    uint8_t preview_kind;
+    size_t preview_line_count;
+    size_t access_line_count;
+    MingaBytes rule_text;
+    size_t action_count;
+    MingaBytes key_hint_keys;
+    MingaBytes key_hint_action;
+} MingaTranscriptApproval;
+
+/** One approval control; `decision` is the agent_approval_decision byte. */
+typedef struct MingaTranscriptApprovalAction {
+    MingaBytes key;
+    uint8_t decision;
+    MingaBytes label;
+} MingaTranscriptApprovalAction;
+
+/** One styled run; `fg` and `bg` are 0xRRGGBB, `flags` the byte as sent, `url` present exactly when `has_url`. */
+typedef struct MingaTranscriptRun {
+    MingaBytes text;
+    uint32_t fg;
+    uint32_t bg;
+    uint8_t flags;
+    bool has_url;
+    MingaBytes url;
+} MingaTranscriptRun;
+
+/** One assistant markdown block; `kind` is the kind byte (0x01 to 0x07) and only its own fields are set. Its lines are read by index. */
+typedef struct MingaTranscriptMarkdownBlock {
+    uint32_t block_id;
+    uint8_t kind;
+    uint8_t flags;
+    uint8_t level;
+    uint8_t indent;
+    bool ordered;
+    uint32_t ordinal;
+    uint8_t height;
+    MingaBytes language;
+    MingaBytes label;
+    MingaBytes target_path;
+    uint8_t capability_flags;
+    size_t line_count;
+} MingaTranscriptMarkdownBlock;
+
+/** The details a gui_agent_transcript_details (0xB9) gave one message. `has_diff` is the wire flag 1; the filename and Stop key are held as sent and may not be UTF-8; empty or 0 means absent. */
+typedef struct MingaTranscriptDetails {
+    bool has_diff;
+    uint32_t lines_added;
+    uint32_t lines_removed;
+    MingaBytes edit_filename;
+    uint64_t started_at_unix_ms;
+    MingaBytes stop_key;
+    MingaBytes timestamp;
+    uint8_t footer_kind;
+    MingaBytes footer_label;
+    MingaBytes footer_duration;
+} MingaTranscriptDetails;
+
+/** Writes the details of message `index` of a transcript; false when it has none. */
+bool minga_conversation_snapshot_message_details(
+    const MingaConversationSnapshot *snapshot,
+    uint8_t transcript,
+    size_t index,
+    MingaTranscriptDetails *out);
+
+/** Writes the transcript `transcript` names; false for the peek's while no peek is open. */
+bool minga_conversation_snapshot_transcript(const MingaConversationSnapshot *snapshot, uint8_t transcript, MingaTranscript *out);
+/** Message `index` of the transcript, borrowed from `snapshot`; NULL when there is none. */
+const MingaTranscriptMessage *minga_conversation_snapshot_message(const MingaConversationSnapshot *snapshot, uint8_t transcript, size_t index);
+/** Writes up to `capacity` message pointers from message `start` on into `out`; returns how many it wrote. */
+size_t minga_conversation_snapshot_messages(const MingaConversationSnapshot *snapshot, uint8_t transcript, size_t start, const MingaTranscriptMessage **out, size_t capacity);
+/** Whether both hold the very transcript (constant time); a NULL `previous` is a fresh session's. False may still name equal transcripts. */
+bool minga_conversation_snapshot_same_transcript(const MingaConversationSnapshot *snapshot, const MingaConversationSnapshot *previous, uint8_t transcript);
+/** Writes the run of `previous`'s messages `snapshot`'s transcript starts with: `previous`'s messages `trim_front ..< trim_front + kept` are its first `kept`, each compared. (0, 0) when nothing is shared or `previous` is NULL. */
+bool minga_conversation_snapshot_transcript_overlap(const MingaConversationSnapshot *snapshot, const MingaConversationSnapshot *previous, uint8_t transcript, size_t *out_trim_front, size_t *out_kept);
+/** Writes the open peek's child token; false while no peek is open. */
+bool minga_conversation_snapshot_peek_token(const MingaConversationSnapshot *snapshot, MingaBytes *out);
+bool minga_transcript_message_header(const MingaTranscriptMessage *message, MingaTranscriptMessageHeader *out);
+/** Each kind accessor returns false for a message of another kind, and each indexed one when there is no such child. */
+bool minga_transcript_message_text(const MingaTranscriptMessage *message, MingaTranscriptText *out);
+bool minga_transcript_message_usage(const MingaTranscriptMessage *message, MingaTranscriptUsage *out);
+bool minga_transcript_message_tool_call(const MingaTranscriptMessage *message, MingaTranscriptToolCall *out);
+/** A tool call's or approval card's preview line. */
+bool minga_transcript_message_preview_line(const MingaTranscriptMessage *message, size_t index, MingaBytes *out);
+/** A styled assistant's line, or a styled tool call's result line: its run count, then each run. */
+bool minga_transcript_message_styled_line(const MingaTranscriptMessage *message, size_t line, size_t *out_run_count);
+bool minga_transcript_message_styled_run(const MingaTranscriptMessage *message, size_t line, size_t run, MingaTranscriptRun *out);
+bool minga_transcript_message_approval(const MingaTranscriptMessage *message, MingaTranscriptApproval *out);
+bool minga_transcript_message_approval_access_line(const MingaTranscriptMessage *message, size_t index, MingaBytes *out);
+bool minga_transcript_message_approval_action(const MingaTranscriptMessage *message, size_t index, MingaTranscriptApprovalAction *out);
+bool minga_transcript_message_markdown_block(const MingaTranscriptMessage *message, size_t block, MingaTranscriptMarkdownBlock *out);
+bool minga_transcript_message_markdown_line(const MingaTranscriptMessage *message, size_t block, size_t line, size_t *out_run_count);
+bool minga_transcript_message_markdown_run(const MingaTranscriptMessage *message, size_t block, size_t line, size_t run, MingaTranscriptRun *out);
+
+/* --- Subagent peek metadata (gui_subagent_peek 0xAF) --- */
+
+/** The committed peek: its parent window, its started steps (by index), and whether a pane is open. */
+typedef struct MingaSubagentPeek {
+    uint16_t parent_window_id;
+    size_t step_count;
+    bool has_pane;
+} MingaSubagentPeek;
+
+typedef struct MingaSubagentPeekStep {
+    uint32_t entry_id;
+    MingaBytes token;
+    MingaBytes label;
+    MingaBytes report;
+} MingaSubagentPeekStep;
+
+/** The open pane; `state` is the design-token state byte, `flags` the byte as sent. Its siblings are read by index. */
+typedef struct MingaSubagentPeekPane {
+    uint16_t window_id;
+    MingaRect parent_rect;
+    MingaRect peek_rect;
+    MingaBytes token;
+    MingaBytes parent;
+    MingaBytes title;
+    uint8_t state;
+    MingaBytes elapsed;
+    uint16_t index;
+    size_t sibling_count;
+    MingaBytes brief;
+    MingaBytes result;
+    MingaBytes prompt;
+    uint32_t cursor_row;
+    uint32_t cursor_column;
+    uint8_t flags;
+    MingaBytes notice;
+} MingaSubagentPeekPane;
+
+typedef struct MingaSubagentPeekSibling {
+    MingaBytes token;
+    MingaBytes title;
+    uint8_t state;
+} MingaSubagentPeekSibling;
+
+/** Writes the committed peek; false when none is open (no pane and no step since the last keyframe). */
+bool minga_chrome_snapshot_subagent_peek(const MingaChromeSnapshot *snapshot, MingaSubagentPeek *out);
+bool minga_chrome_snapshot_subagent_peek_step(const MingaChromeSnapshot *snapshot, size_t index, MingaSubagentPeekStep *out);
+bool minga_chrome_snapshot_subagent_peek_pane(const MingaChromeSnapshot *snapshot, MingaSubagentPeekPane *out);
+bool minga_chrome_snapshot_subagent_peek_sibling(const MingaChromeSnapshot *snapshot, size_t index, MingaSubagentPeekSibling *out);
+/** Whether both hold the very peek one frame sent; a NULL `previous` is the empty chrome. */
+bool minga_chrome_snapshot_same_subagent_peek(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
 /** Pops the next queued effect into `out_effect`. Returns false when the effect queue is empty. */
 bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect);
 
@@ -1560,6 +2273,513 @@ bool minga_core_frame_packet(
     size_t len,
     MingaByteBuffer *out_buf
 );
+
+/* --- Editor snapshot (rust/minga-macos-core/src/ffi/editor.rs) --- */
+
+/**
+ * The committed editor panes of one published frame: every window's rows, cursor, overlays,
+ * geometry, scroll presentation and resident semantics, with what the chrome keeps beside each
+ * window and the editor-wide facts. Immutable and safe to read on any thread. Every pointer it
+ * returns borrows from it and stays valid until `minga_editor_snapshot_free`.
+ */
+typedef struct MingaEditorSnapshot MingaEditorSnapshot;
+
+/** What no single window owns. `cursor_shape` is the wire byte (0 block, 1 beam, 2 underline); a `has_*` flag false means no frame since the last keyframe sent the command (the cursor shape: since the connection began). The presentation target is the published frame's own, or none. */
+typedef struct MingaEditorChrome {
+    bool has_cursor_shape;
+    uint8_t cursor_shape;
+    bool has_gutter_separator;
+    uint16_t gutter_separator_col;
+    uint32_t gutter_separator_rgb;
+    bool has_split_separators;
+    uint32_t split_separator_rgb;
+    size_t vertical_separator_count;
+    size_t horizontal_separator_count;
+    bool has_presentation_target;
+    uint64_t presentation_target_token;
+    uint16_t presentation_target_window_id;
+    uint32_t presentation_target_revision;
+    bool presentation_target_focus_required;
+    uint16_t line_spacing_x100;
+    bool has_cursor_animation;
+    bool cursor_animation_enabled;
+} MingaEditorChrome;
+
+/** One vertical split line at `col`, from `start_row` to `end_row`. */
+typedef struct MingaVerticalSeparator {
+    uint16_t col;
+    uint16_t start_row;
+    uint16_t end_row;
+} MingaVerticalSeparator;
+
+/** One horizontal split line on `row`, from `col`, `width` cells long. */
+typedef struct MingaHorizontalSeparator {
+    uint16_t row;
+    uint16_t col;
+    uint16_t width;
+} MingaHorizontalSeparator;
+
+/** A committed window's scalars and the counts of its lists. `store_mode` is 0 windowed, 1 resident, 2 wrapped resident; `cursor_shape` the wire byte. A `has_*` flag false means the window holds no such section. The anchor is where a resident window's committed top resolved, and `last_text_line` the document's last line of text, which a scroll may bring to the top. */
+typedef struct MingaEditorWindow {
+    uint16_t window_id;
+    uint32_t content_epoch;
+    uint8_t store_mode;
+    bool cursor_visible;
+    uint16_t cursor_row;
+    uint16_t cursor_col;
+    uint8_t cursor_shape;
+    uint16_t scroll_left;
+    size_t row_count;
+    uint64_t line_total;
+    size_t hidden_range_count;
+    bool has_selection;
+    uint8_t selection_type;
+    uint16_t selection_start_row;
+    uint16_t selection_start_col;
+    uint16_t selection_end_row;
+    uint16_t selection_end_col;
+    size_t search_match_count;
+    size_t diagnostic_count;
+    size_t document_highlight_count;
+    size_t annotation_count;
+    bool has_cursorline;
+    uint16_t cursorline_row;
+    uint32_t cursorline_rgb;
+    bool has_anchor;
+    uint64_t anchor_row;
+    uint64_t anchor_line;
+    uint32_t last_text_line;
+    size_t source_line_shift_count;
+    bool source_line_shifts_known;
+    bool has_semantics;
+} MingaEditorWindow;
+
+/** A window's pane geometry (section 0x08). Its hit regions are read by index. */
+typedef struct MingaPaneGeometry {
+    uint16_t window_id;
+    MingaRect total_rect;
+    MingaRect content_rect;
+    MingaRect text_rect;
+    MingaRect gutter_rect;
+    MingaRect clip_rect;
+    uint32_t viewport_top;
+    uint16_t viewport_left;
+    uint16_t viewport_rows;
+    uint16_t viewport_cols;
+    uint32_t viewport_total_lines;
+    uint32_t viewport_visual_row_offset;
+    uint32_t viewport_total_visual_rows;
+    uint16_t line_number_width;
+    uint16_t sign_col_width;
+    size_t hit_region_count;
+} MingaPaneGeometry;
+
+/** One pointer hit region of a pane: `kind` is the wire byte, `id` the window it belongs to. */
+typedef struct MingaHitRegion {
+    uint8_t kind;
+    MingaRect rect;
+    uint16_t id;
+} MingaHitRegion;
+
+/** A window's scroll presentation (section 0x0A), as sent. */
+typedef struct MingaScrollPresentation {
+    uint16_t window_id;
+    uint8_t flags;
+    uint32_t anchor_top;
+    uint16_t anchor_left;
+    uint16_t anchor_visual_row_offset;
+    uint32_t visible_start_line;
+    uint32_t visible_end_line;
+    uint32_t overscan_start_line;
+    uint32_t overscan_end_line;
+    uint32_t content_epoch;
+    uint32_t layout_generation;
+    uint32_t scroll_seq;
+    uint32_t horizontal_pan_ack;
+    uint16_t horizontal_pan_limit;
+    uint32_t scroll_ack;
+    uint64_t authoritative_scroll_seq;
+    uint32_t fold_generation;
+    uint64_t buffer_sequence;
+} MingaScrollPresentation;
+
+/** One range of store rows a closed fold hides. */
+typedef struct MingaHiddenRange {
+    uint64_t start_row;
+    uint64_t row_count;
+} MingaHiddenRange;
+
+/** A viewport-relative overlay range: a search match (`kind` is `is_current`), a diagnostic (`kind` is the severity) or a document highlight (`kind` is the highlight kind). A search match is one row, so its end row is its start row. */
+typedef struct MingaOverlayRange {
+    uint16_t start_row;
+    uint16_t start_col;
+    uint16_t end_row;
+    uint16_t end_col;
+    uint8_t kind;
+} MingaOverlayRange;
+
+/** One line annotation of section 0x07. `kind` is the wire byte; `text` is the model's checked text. */
+typedef struct MingaWindowAnnotation {
+    uint32_t row;
+    uint8_t kind;
+    uint32_t fg;
+    uint32_t bg;
+    MingaBytes text;
+} MingaWindowAnnotation;
+
+/** One inline object of a row. `kind` is the wire byte; the labels are the model's checked text. */
+typedef struct MingaInlineObject {
+    uint16_t start_col;
+    uint16_t end_col;
+    uint8_t kind;
+    uint32_t object_id;
+    MingaBytes label;
+    MingaBytes accessibility_label;
+} MingaInlineObject;
+
+/** One source-line shift the window's last row splice made, for rebasing a pending scroll line. */
+typedef struct MingaSourceLineShift {
+    uint32_t start_line;
+    uint32_t deleted_lines;
+    uint32_t inserted_lines;
+    uint32_t previous_last_text_line;
+    uint32_t new_last_text_line;
+} MingaSourceLineShift;
+
+/** What the last `gui_resident_semantics` left for a resident window. Rows are store indices; `selection_type` is the wire byte (0 when there is no selection). */
+typedef struct MingaResidentSemantics {
+    uint32_t content_epoch;
+    uint32_t revision;
+    uint32_t row_revision;
+    uint32_t row_count;
+    uint64_t first_row_id;
+    uint64_t last_row_id;
+    bool cursor_eligible;
+    uint32_t cursor_row;
+    uint16_t cursor_col;
+    bool has_cursorline;
+    uint32_t cursorline_row;
+    uint32_t cursorline_rgb;
+    bool has_selection;
+    uint8_t selection_type;
+    uint32_t selection_start_row;
+    uint16_t selection_start_col;
+    uint32_t selection_end_row;
+    uint16_t selection_end_col;
+    uint8_t tab_width;
+    uint16_t active_guide_col;
+    size_t guide_col_count;
+} MingaResidentSemantics;
+
+/** A resident diagnostic in store rows. `severity` is the wire byte. */
+typedef struct MingaResidentDiagnostic {
+    uint32_t start_row;
+    uint16_t start_col;
+    uint32_t end_row;
+    uint16_t end_col;
+    uint8_t severity;
+} MingaResidentDiagnostic;
+
+/** What the chrome keeps beside window `window_id`, apart from its gutter and guides. A `has_*` flag false means the window holds no such value. The pane label strings are the bytes the BEAM sent; `file_identity_flags` is the wire byte. The accessibility label and ranges are the last whole window command's section, and the accessible cursor the last one an accessibility section or an overlay delta named. */
+typedef struct MingaPaneChrome {
+    bool has_presentation_id;
+    uint64_t presentation_id;
+    bool has_file_identity;
+    uint8_t file_identity_flags;
+    MingaBytes file_basename;
+    MingaBytes file_directory;
+    MingaBytes file_qualifier;
+    bool has_file_icon;
+    MingaBytes file_icon;
+    uint32_t file_icon_rgb;
+    bool has_review_source;
+    uint32_t review_source_ordinal;
+    uint32_t review_source_total;
+    MingaBytes review_source_path;
+    uint64_t accessibility_generation;
+    bool has_accessibility;
+    MingaBytes accessibility_label;
+    size_t accessibility_range_count;
+    bool has_accessibility_cursor;
+    uint16_t accessibility_cursor_row;
+    uint32_t accessibility_cursor_utf16;
+    size_t minga_cursor_count;
+} MingaPaneChrome;
+
+/** One accessibility selection range, row-local UTF-16. */
+typedef struct MingaAccessibilityRange {
+    uint16_t row;
+    uint32_t start_utf16;
+    uint32_t end_utf16;
+} MingaAccessibilityRange;
+
+/** One task cursor, in the row with id `row_id`. Its strings are the bytes the BEAM sent. */
+typedef struct MingaTaskCursor {
+    uint64_t row_id;
+    uint32_t column;
+    uint32_t label_column;
+    MingaBytes title;
+    MingaBytes target;
+    MingaBytes label;
+} MingaTaskCursor;
+
+/** Window `window_id`'s committed gutter. `line_number_style` is the wire byte. A resident gutter's entries are the exceptions to its defaults, keyed by source line; a dense gutter's are keyed by the line each entry names, the first entry for a line winning. The overview and review marks are read in bulk, each with one call; their ids let a reader keep the marks it already read. */
+typedef struct MingaEditorGutter {
+    uint16_t content_row;
+    uint16_t content_col;
+    uint16_t content_height;
+    uint16_t content_width;
+    bool is_active;
+    bool has_config;
+    uint32_t cursor_line;
+    uint8_t line_number_style;
+    uint16_t line_number_width;
+    uint16_t sign_col_width;
+    size_t entry_count;
+    size_t dense_entry_count;
+    bool is_resident;
+    uint32_t resident_content_epoch;
+    uint32_t resident_line_count;
+    bool has_cursor_diagnostic;
+    MingaBytes cursor_diagnostic;
+    bool has_overview;
+    uint64_t overview_revision;
+    size_t overview_mark_count;
+    /** The identity of the committed overview marks. Two snapshots alive at the same time report the same id exactly when they share the marks, as a retain or a frame that sent no gutter keeps them. */
+    size_t overview_marks_id;
+    size_t review_mark_count;
+    /** The identity of the committed review marks, compared as `overview_marks_id` is. */
+    size_t review_marks_id;
+    bool has_authorship;
+} MingaEditorGutter;
+
+/** One gutter entry. `sign_text` is the bytes the BEAM sent. */
+typedef struct MingaGutterEntry {
+    uint32_t buf_line;
+    uint8_t display_type;
+    uint8_t sign_type;
+    uint32_t fold_end_line;
+    uint32_t sign_rgb;
+    MingaBytes sign_text;
+} MingaGutterEntry;
+
+/** One diagnostic overview mark: a source line and the wire severity byte. */
+typedef struct MingaOverviewMark {
+    uint32_t line;
+    uint8_t severity;
+} MingaOverviewMark;
+
+/** One review row mark: the exact row id and the wire kind byte (1 removed, 2 added). */
+typedef struct MingaReviewMark {
+    uint64_t row_id;
+    uint8_t kind;
+} MingaReviewMark;
+
+/** Window `window_id`'s last `gui_indent_guides`: the tab width, the guide that holds the cursor (0xFFFF for none) and the counts of its guide columns and per-line levels. `has_levels` is false when the payload ended after the guide columns. */
+typedef struct MingaIndentGuides {
+    uint8_t tab_width;
+    uint16_t active_guide_col;
+    size_t guide_col_count;
+    bool has_levels;
+    size_t level_count;
+} MingaIndentGuides;
+
+/** Returns the editor panes the session's last published frame left, as a new snapshot the caller owns and frees with `minga_editor_snapshot_free`. NULL when `handle` is NULL. Take it at the same settlement as `minga_core_chrome_snapshot`, so both describe one frame. */
+MingaEditorSnapshot *minga_core_editor_snapshot(const MingaCoreHandle *handle);
+
+/** Frees a snapshot. Safe with NULL. */
+void minga_editor_snapshot_free(MingaEditorSnapshot *snapshot);
+
+/** The number of committed windows. */
+size_t minga_editor_snapshot_window_count(const MingaEditorSnapshot *snapshot);
+
+/** Writes the id of the window at `index`, in ascending id order. */
+bool minga_editor_snapshot_window_id(const MingaEditorSnapshot *snapshot, size_t index, uint16_t *out);
+
+/** Writes the active editor window: the focus owner's window when the snapshot holds it, else the window whose gutter is active. Returns false when neither names one. */
+bool minga_editor_snapshot_active_window_id(const MingaEditorSnapshot *snapshot, uint16_t *out);
+
+/** Writes the editor-wide facts. Returns false only for NULL. */
+bool minga_editor_snapshot_chrome(const MingaEditorSnapshot *snapshot, MingaEditorChrome *out);
+
+/** Writes vertical split separator `index`. */
+bool minga_editor_snapshot_vertical_separator(const MingaEditorSnapshot *snapshot, size_t index, MingaVerticalSeparator *out);
+
+/** Writes horizontal split separator `index`. */
+bool minga_editor_snapshot_horizontal_separator(const MingaEditorSnapshot *snapshot, size_t index, MingaHorizontalSeparator *out);
+
+/** A list of window ids, ascending, borrowed from the snapshot until `minga_editor_snapshot_free`. `ptr` is NULL when `len` is 0. */
+typedef struct MingaWindowIds {
+    const uint16_t *ptr;
+    size_t len;
+} MingaWindowIds;
+
+/**
+ * What the frame the snapshot publishes changed. On a keyframe every window counts as changed whatever the lists hold.
+ * `content_changed`: windows whose content (rows, overlays, viewport or resident semantics) the frame changed.
+ * `chrome_changed`: windows whose gutter, indent guides or text presentation the frame sent.
+ * `full_refresh`: windows the frame last sent whole with `full_refresh` set and no later delta changed.
+ * `rows_changed`: windows whose rows the frame replaced, spliced or changed.
+ * `state_changed`: windows whose rows, overlays or viewport the frame changed.
+ * `editor_changed`: the frame sent an editor-wide command (cursor shape, link cursor, presentation target, gutter separator, cursorline, split separators, cursor animation, line spacing, registered font).
+ * `text_metrics_changed`: the frame sent line spacing or a registered font.
+ * `has_line_spacing` and `has_cursor_animation`: the frame sent the command; the value is the last one it sent.
+ */
+typedef struct MingaFrameFacts {
+    bool keyframe;
+    bool editor_changed;
+    bool text_metrics_changed;
+    bool has_line_spacing;
+    uint16_t line_spacing_x100;
+    bool has_cursor_animation;
+    bool cursor_animation_enabled;
+    MingaWindowIds content_changed;
+    MingaWindowIds chrome_changed;
+    MingaWindowIds full_refresh;
+    MingaWindowIds rows_changed;
+    MingaWindowIds state_changed;
+} MingaFrameFacts;
+
+/** Writes what the snapshot's frame changed. Returns false only for NULL. */
+bool minga_editor_snapshot_frame_facts(const MingaEditorSnapshot *snapshot, MingaFrameFacts *out);
+
+/** Writes window `window_id`'s scalars and list counts. */
+bool minga_editor_snapshot_window(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaEditorWindow *out);
+
+/** Writes window `window_id`'s pane geometry. Returns false when the window holds none. */
+bool minga_editor_snapshot_geometry(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaPaneGeometry *out);
+
+/** Writes hit region `index` of window `window_id`'s pane geometry. */
+bool minga_editor_snapshot_hit_region(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaHitRegion *out);
+
+/** Writes window `window_id`'s scroll presentation. Returns false when the window holds none. */
+bool minga_editor_snapshot_scroll_presentation(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaScrollPresentation *out);
+
+/** Writes hidden range `index` of window `window_id`, ascending. */
+bool minga_editor_snapshot_hidden_range(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaHiddenRange *out);
+
+/** Writes search match `index` of window `window_id`. */
+bool minga_editor_snapshot_search_match(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaOverlayRange *out);
+
+/** Writes diagnostic range `index` of window `window_id`. */
+bool minga_editor_snapshot_diagnostic(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaOverlayRange *out);
+
+/** Writes document highlight `index` of window `window_id`. */
+bool minga_editor_snapshot_document_highlight(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaOverlayRange *out);
+
+/** Writes line annotation `index` of window `window_id`. */
+bool minga_editor_snapshot_annotation(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaWindowAnnotation *out);
+
+/** Writes source-line shift `index` of window `window_id`'s last row splice. */
+bool minga_editor_snapshot_source_line_shift(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaSourceLineShift *out);
+
+/** Writes store row `index` of window `window_id`, hidden rows included. `text_ptr` borrows the row's text, zero-copy. */
+bool minga_editor_snapshot_row(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaWindowRowView *out);
+
+/** Writes the row of window `window_id` whose id is `row_id`. */
+bool minga_editor_snapshot_row_by_id(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint64_t row_id, MingaWindowRowView *out);
+
+/** Writes up to `capacity` of the highlight spans of store row `index` of window `window_id` into `out`, in the order sent, and returns how many it wrote. Size `out` by the row's `span_count`. */
+size_t minga_editor_snapshot_row_spans(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaRowSpan *out, size_t capacity);
+
+/** Writes inline object `object` of store row `index` of window `window_id`. */
+bool minga_editor_snapshot_row_inline_object(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, size_t object, MingaInlineObject *out);
+
+/** The rows source line `first_line`'s group spans in a window's row store: the row that carries the group's count (`count_row`, standing for `line_count` lines from `first_line`) and the rows after it that stand for none. `first_row` is where the group starts: the counting row, or row 0 for the group of line 0, which also holds the rows before its counting row. */
+typedef struct MingaLineGroup {
+    uint64_t first_row;
+    uint64_t count_row;
+    uint64_t first_line;
+    uint32_t line_count;
+} MingaLineGroup;
+
+/** The number of source lines in the rows of `window_id` before store row `index`, or the line total for an index at or past the end; 0 for a window the snapshot does not hold. Logarithmic in the row count. */
+uint64_t minga_editor_snapshot_lines_before(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint64_t index);
+
+/** Writes the group that holds source line `line` of `window_id`. False when the store holds no more than `line` lines. Logarithmic in the row count. */
+bool minga_editor_snapshot_line_group(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint64_t line, MingaLineGroup *out);
+
+/** Writes the store row the resident anchor (`line`, `offset`) names: the first row of the line's group plus `offset` rows, while still on the group's first line. False when the store has no such line or the offset leaves it. */
+bool minga_editor_snapshot_resolve_anchor(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t line, uint32_t offset, uint64_t *out);
+
+/** Writes the source line store row `index` of `window_id` is on now: the line it was sent with in a windowed store, the first line of its group in a resident one. False for a row the store does not hold. Logarithmic in the row count. */
+bool minga_editor_snapshot_row_line(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint64_t index, uint64_t *out);
+
+/** One store row's header: what identifies its rendering, and the source line it is on now. */
+typedef struct MingaRowHeader {
+    uint64_t row_id;
+    /** The source line the row is on now, as `minga_editor_snapshot_row_line` reports it. */
+    uint64_t line;
+    uint32_t content_hash;
+    uint32_t source_lines;
+    /** 0=normal, 1=fold_start, 2=virtual, 3=block_decoration, 4=wrap_continuation. */
+    uint8_t row_type;
+} MingaRowHeader;
+
+/** Writes the headers of up to `capacity` store rows of `window_id`, from store index `start` on, into `out`, and returns how many it wrote, which is fewer at the end of the store. One call reads a run of rows without their text or spans: logarithmic in the row count to find the first, and constant for each row after it. */
+size_t minga_editor_snapshot_row_headers(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t start, MingaRowHeader *out, size_t capacity);
+
+/** The first store row of source line `line` in `window_id`, or the row count when no row has it; 0 for a window the snapshot does not hold. */
+uint64_t minga_editor_snapshot_first_row_of_line(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t line);
+
+/** Writes window `window_id`'s resident semantics. Returns false when it holds none. */
+bool minga_editor_snapshot_semantics(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaResidentSemantics *out);
+
+/** Writes resident guide column `index` of window `window_id`. */
+/** Writes resident guide column `index` of window `window_id`. */
+bool minga_editor_snapshot_semantics_guide_col(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, uint16_t *out);
+
+/** Writes the indent-guide level of store row `row` of window `window_id`. */
+bool minga_editor_snapshot_semantics_guide_level(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t row, uint16_t *out);
+
+/** The number of resident diagnostics that cover store row `row` of window `window_id`; read them with `minga_editor_snapshot_semantics_diagnostics`. */
+size_t minga_editor_snapshot_semantics_diagnostic_count(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t row);
+
+/** Writes up to `capacity` of the resident diagnostics covering store row `row` of window `window_id` into `out`, by first row and then in the order sent, and returns how many it wrote. The covering set is found once per call, so read a row's diagnostics in one call sized by `minga_editor_snapshot_semantics_diagnostic_count`. */
+size_t minga_editor_snapshot_semantics_diagnostics(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t row, MingaResidentDiagnostic *out, size_t capacity);
+
+/** The number of resident annotations on store row `row` of window `window_id`. */
+size_t minga_editor_snapshot_semantics_annotation_count(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t row);
+
+/** Writes resident annotation `index` on store row `row` of window `window_id`. Its `row` is `row`. */
+bool minga_editor_snapshot_semantics_annotation(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t row, size_t index, MingaWindowAnnotation *out);
+
+/** Writes what the chrome keeps beside window `window_id`. Returns false when the chrome holds nothing for it. */
+bool minga_editor_snapshot_pane_chrome(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaPaneChrome *out);
+
+/** Writes accessibility selection range `index` of window `window_id`. */
+bool minga_editor_snapshot_accessibility_range(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaAccessibilityRange *out);
+
+/** Writes task cursor `index` of window `window_id`, primary first. */
+bool minga_editor_snapshot_task_cursor(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaTaskCursor *out);
+
+/** Writes window `window_id`'s gutter. Returns false when the window has none. */
+bool minga_editor_snapshot_gutter(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaEditorGutter *out);
+
+/** Writes the gutter entry window `window_id`'s gutter holds for source line `line`. */
+bool minga_editor_snapshot_gutter_entry(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t line, MingaGutterEntry *out);
+
+/** Writes entry `index` of `window_id`'s dense gutter, in the order sent: the entry for store row `index` of its windowed rows. False for a resident gutter. */
+bool minga_editor_snapshot_gutter_dense_entry(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaGutterEntry *out);
+
+/** Writes up to `capacity` of window `window_id`'s diagnostic overview marks into `out`, ascending by line, and returns how many it wrote. Size `out` by the gutter's `overview_mark_count`. */
+size_t minga_editor_snapshot_overview_marks(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaOverviewMark *out, size_t capacity);
+
+/** Writes up to `capacity` of window `window_id`'s review marks into `out`, in the order sent, and returns how many it wrote. Size `out` by the gutter's `review_mark_count`. */
+size_t minga_editor_snapshot_review_marks(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaReviewMark *out, size_t capacity);
+
+/** Window `window_id`'s committed authorship, or NULL when its gutter carries none. Read it with the `minga_authorship_*` accessors; it borrows from the snapshot. */
+const MingaAuthorship *minga_editor_snapshot_authorship(const MingaEditorSnapshot *snapshot, uint16_t window_id);
+
+/** Writes window `window_id`'s indent guides. Returns false when it has none. */
+bool minga_editor_snapshot_indent_guides(const MingaEditorSnapshot *snapshot, uint16_t window_id, MingaIndentGuides *out);
+
+/** Writes guide column `index` of window `window_id`'s indent guides. */
+bool minga_editor_snapshot_indent_guide_col(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, uint16_t *out);
+
+/** Writes the indent level of visible line `index` of window `window_id`'s indent guides. */
+bool minga_editor_snapshot_indent_level(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, uint8_t *out);
+
 
 #ifdef __cplusplus
 }

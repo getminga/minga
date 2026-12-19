@@ -16,11 +16,11 @@ use minga_wire::hand::gui_status_bar::{AgentSection, GuiStatusBar};
 use minga_wire::hand::gui_which_key::GuiWhichKey;
 use minga_wire::hand::window_rows::{RowBuffer, RowEntry, RowRef, WindowSections};
 
-/// Maximum commands per frame, matching macOS `FrameResourcePolicy.default.staging`.
+/// Maximum commands per frame.
 pub const MAX_FRAME_COMMANDS: usize = 131_072;
-/// Maximum retained or incoming rows per window, matching macOS `FrameResourcePolicy.default.decode`.
+/// Maximum retained or incoming rows per window: twice the 65,536-row corpus, so an ordinary structural insertion at the supported size still fits.
 pub const MAX_WINDOW_ROWS: usize = 131_072;
-/// Maximum staged UTF-8 payload bytes per frame, matching macOS `FrameResourcePolicy.default.staging` (`minga_wire::MAX_PACKET_BYTES`).
+/// Maximum staged UTF-8 payload bytes per frame, the wire payload ceiling (`minga_wire::MAX_PACKET_BYTES`).
 pub const MAX_STAGING_BYTES: usize = 64 * 1024 * 1024;
 
 /// Resource ceilings enforced before staging allocates or indexes frame payloads.
@@ -382,6 +382,8 @@ fn chat_section_staged_bytes(section: &AgentChatSection) -> usize {
             .map(|o| o.level.len().saturating_add(o.label.len()))
             .fold(0usize, usize::saturating_add),
         AgentChatSection::ModelPill(p) => p.label.len(),
+        AgentChatSection::StopKeyHint(h) => h.key.len(),
+        AgentChatSection::ReplyChrome(r) => r.review_key.len(),
         AgentChatSection::Header(_)
         | AgentChatSection::InputFocused(_)
         | AgentChatSection::DraftAttachments(_)

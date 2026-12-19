@@ -30,9 +30,13 @@ enum VisibleTrace {
     static let events = Mutex<[Stamp]>([])
 
     static func record(_ event: Event, always: Bool = false) {
+        record(event, at: CACurrentMediaTime(), always: always)
+    }
+
+    /// Records `event` as having happened at `t`, a `CACurrentMediaTime()` taken earlier.
+    static func record(_ event: Event, at t: Double, always: Bool = false) {
         guard stages || always else { return }
-        let stamp = Stamp(t: CACurrentMediaTime(), event: event)
-        events.withLock { $0.append(stamp) }
+        events.withLock { $0.append(Stamp(t: t, event: event)) }
     }
 
     @MainActor static func draw(_ snapshot: CommittedEditorSnapshot, attempt: UInt64, offset: Float) {

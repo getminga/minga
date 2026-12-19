@@ -141,7 +141,7 @@ struct DisplayColumnMappingTests {
         guard let renderer = makeRenderer() else { return }
         let span = GUIHighlightSpan(startCol: 1, endCol: 3, fg: 0xFF0000, bg: 0, attrs: 0x04, fontWeight: 0, fontId: 0)
         let row = GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: "a😀b", spans: [span])
-        let clipped = ResidentRenderPreparation.clip(row: row, scrollLeft: 0, viewportCols: 2)
+        let clipped = RenderRowPreparation.clip(row: RenderRow(row), scrollLeft: 0, viewportCols: 2)
         let attributed = renderer.buildAttributedString(text: clipped.text, spans: clipped.spans)
         try #require(attributed.string == "a")
         #expect(attributed.attribute(.underlineStyle, at: 0, effectiveRange: nil) == nil)
@@ -166,7 +166,7 @@ struct DisplayColumnMappingTests {
 }
 
 @Suite("Window Content Renderer - Frame Metrics")
-struct WindowContentFrameMetricsTests {
+@MainActor struct WindowContentFrameMetricsTests {
     @MainActor
     private func makeRendererAndAtlas() -> (WindowContentRenderer, LineTextureAtlas)? {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
@@ -178,6 +178,7 @@ struct WindowContentFrameMetricsTests {
         return (renderer, atlas)
     }
 
+    @MainActor
     private func surface(
         content: GUIWindowContent,
         gutter: Wire.WindowGutter,
@@ -197,12 +198,14 @@ struct WindowContentFrameMetricsTests {
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: UInt16(gutter.lineNumberWidth), signColWidth: UInt16(gutter.signColWidth)),
             hitRegions: []
         )
-        return PresentedWindowSurface(content: content, gutter: .present(gutter), paneGeometry: geometry, indentGuides: nil)
+        return committedSurface(
+            content: content.replacingPaneGeometry(geometry), gutter: gutter, frameState: FrameState(cols: 200, rows: 100)
+        )
     }
 
     private func preparedSurface(_ surface: PresentedWindowSurface) -> PreparedPresentedSurface {
-        let prepared = ResidentRenderPreparation.prepare(
-            content: surface.content,
+        let prepared = RenderRowPreparation.prepare(
+            window: surface.content,
             fallbackVisibleRows: Int(surface.paneGeometry.textRect.height),
             overscanRows: RendererSignposts.configuredOverscanRows,
             scrollLeft: Int(surface.content.scrollLeft),
@@ -336,7 +339,7 @@ struct WindowContentFrameMetricsTests {
         #expect(first != nil)
         #expect(metrics.bufferRowsRasterized == 1)
 
-        let content = try GUIWindowContent(windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: [row], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [])
+        let content = GUIWindowContent(windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: [row], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [])
         let gutter = Wire.WindowGutter(windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 1, isActive: true, contentWidth: 80, cursorLine: 0, lineNumberStyle: .none, lineNumberWidth: 0, signColWidth: 0, entries: [])
         let presentedSurface = surface(content: content, gutter: gutter, totalLines: 1)
         var lastIdentities: [UInt16: UUID] = [:]
@@ -403,7 +406,7 @@ struct WindowContentFrameMetricsTests {
         #expect(narrow.text == "abcd")
         #expect(wide.text == "abcdefghij")
         #expect(narrow.contentHash != wide.contentHash)
-        #expect(whole == row)
+        #expect(whole.text == row.text && whole.contentHash == row.contentHash && whole.spans == row.spans)
 
         atlas.beginFrame()
         var metrics = FrameMetrics()
@@ -423,8 +426,8 @@ struct WindowContentFrameMetricsTests {
     @Test("Atlas slot demand accounts for split-window texture entries")
     func atlasDemandCountsSplitWindows() throws {
         let rows = [GUIVisualRow(kind: .normal, rowId: 700, bufLine: 0, contentHash: 1, text: "row", spans: [])]
-        let left = try GUIWindowContent(windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [GUILineAnnotation(row: 0, kind: .inlineText, fg: 0xFFFFFF, bg: 0, text: "hint")])
-        let right = try GUIWindowContent(windowId: 2, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [])
+        let left = GUIWindowContent(windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [GUILineAnnotation(row: 0, kind: .inlineText, fg: 0xFFFFFF, bg: 0, text: "hint")])
+        let right = GUIWindowContent(windowId: 2, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [])
 
         var frameState = FrameState(cols: 80, rows: 2)
         let gutters: [UInt16: Wire.WindowGutter] = [
@@ -574,7 +577,7 @@ struct WindowContentFrameMetricsTests {
             hitRegions: []
         )
 
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], paneGeometry: geometry
@@ -595,7 +598,7 @@ struct WindowContentFrameMetricsTests {
     @Test("extreme pill width fails before raster allocation or atlas reservation")
     @MainActor func extremePillWidthFailsBeforeAllocation() {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
-        let policy = FrameResourcePolicy.NativeRendererLimits(
+        let policy = NativeRendererLimits(
             rasterBytes: 1_048_576, atlasBytes: 16_777_216,
             aggregateDrawBufferBytes: 1_048_576,
             textureWidth: 32, textureHeight: 1_024
@@ -642,7 +645,7 @@ struct WindowContentFrameMetricsTests {
     @Test("pill raster byte excess fails before allocation and partial upload")
     @MainActor func pillRasterBytesFailBeforeAllocation() {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
-        let policy = FrameResourcePolicy.NativeRendererLimits(
+        let policy = NativeRendererLimits(
             rasterBytes: 64, atlasBytes: 16_777_216,
             aggregateDrawBufferBytes: 1_048_576,
             textureWidth: 1_024, textureHeight: 1_024
@@ -716,20 +719,46 @@ struct GUIStateFrameTests {
     @Test("beginFrame preserves windowContents as fallback")
     @MainActor func beginFramePreservesContents() throws {
         let state = GUIState()
-        let content = try GUIWindowContent(
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: state)
+        let rect = GUICellRect(row: 0, col: 0, width: 80, height: 24)
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: [], selection: nil,
             searchMatches: [], diagnosticUnderlines: [],
-            documentHighlights: []
+            documentHighlights: [],
+            paneGeometry: GUIPaneGeometry(
+                windowId: 1, totalRect: rect, contentRect: rect, textRect: rect,
+                gutterRect: GUICellRect(row: 0, col: 0, width: 0, height: 24), clipRect: rect,
+                viewport: GUIViewportSummary(top: 0, left: 0, rows: 24, cols: 80, totalLines: 24, visualRowOffset: 0, totalVisualRows: 24),
+                gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
+            )
         )
-        state.windowContents[1] = content
+        state.replaceTheme(slots: CoreFrameHarness.completeTheme())
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.guiWindowContent(data: content)]), to: dispatcher)
         // Stale window content persists across frames by design: it is the
         // fallback that prevents blank-viewport flashes if frame delivery is
         // interrupted. The guiWindowContent dispatch overwrites per-window
         // data each frame (the cell-era beginFrame no-op was removed with
         // the clear opcode).
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         #expect(state.windowContents.count == 1)
         #expect(state.windowContents[1]?.windowId == 1)
+    }
+}
+
+extension WindowContentRenderer {
+    /// `row` drawn as the renderer draws a committed row with its contents.
+    @MainActor
+    func renderRowToAtlas(displayRow: UInt16, row: GUIVisualRow, windowId: UInt16, contentEpoch: UInt32 = 0,
+                          atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
+        renderRowToAtlas(displayRow: displayRow, row: RenderRow(row), windowId: windowId, contentEpoch: contentEpoch, atlas: atlas, metrics: &metrics)
+    }
+
+    /// `row` clipped as the renderer clips a committed row with its contents.
+    @MainActor
+    func clipRowToViewport(_ row: GUIVisualRow, scrollLeft: Int, viewportCols: Int) -> RenderRow {
+        clipRowToViewport(RenderRow(row), scrollLeft: scrollLeft, viewportCols: viewportCols)
     }
 }

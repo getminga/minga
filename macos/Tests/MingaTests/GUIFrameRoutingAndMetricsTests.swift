@@ -1,5 +1,6 @@
 import MingaCore
 import MingaProtocol
+import MingaRustCore
 @testable import MingaUI
 import Observation
 import Synchronization
@@ -21,7 +22,7 @@ struct GUIFrameRoutingTests {
                 spans: []
             ))
         }
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1,
             fullRefresh: true,
             cursorRow: 0,
@@ -33,11 +34,11 @@ struct GUIFrameRoutingTests {
             diagnosticUnderlines: [],
             documentHighlights: []
         )
-        let gui = GUIState(windowContents: [1: content])
-        let original = try #require(gui.editorInput.windowContent(for: 1)?.rowStore)
+        let gui = GUIState(windowContents: [1: try committed(content)])
+        let original = try #require(gui.editorInput.windowContent(for: 1))
 
-        let afterShell = try #require(gui.editorInput.windowContent(for: 1)?.rowStore)
-        #expect(afterShell.sharesStorage(with: original))
+        let afterShell = try #require(gui.editorInput.windowContent(for: 1))
+        #expect(afterShell === original)
 
         gui.completionState.update(
             visible: false,
@@ -47,37 +48,23 @@ struct GUIFrameRoutingTests {
             rawItems: [],
             documentation: []
         )
-        let afterOverlay = try #require(gui.editorInput.windowContent(for: 1)?.rowStore)
-        #expect(afterOverlay.sharesStorage(with: original))
+        let afterOverlay = try #require(gui.editorInput.windowContent(for: 1))
+        #expect(afterOverlay === original)
     }
 
-    @Test("semantic impact maps focused and implicit cross-region commands")
+    @Test("semantic impact maps what the core reports a frame changed to the regions it redraws")
     func semanticImpact() throws {
-        let content = try GUIWindowContent(
-            windowId: 1,
-            fullRefresh: true,
-            cursorRow: 0,
-            cursorCol: 0,
-            cursorShape: .block,
-            rows: [],
-            selection: nil,
-            searchMatches: [],
-            diagnosticUnderlines: [],
-            documentHighlights: []
-        )
-        let cases: [(String, RenderCommand, GUIFrameImpact)] = [
-            ("theme", .guiTheme(slots: []), .all),
-            ("resident rows and geometry", .guiWindowContent(data: content), [.editor, .editorOverlay]),
-            ("line spacing", .guiLineSpacing(spacing: 1.2), [.editor, .editorOverlay]),
-            ("extension overlay", .guiExtensionOverlay([]), .editorOverlay),
-            ("extension panels", .guiExtensionPanel([]), [.shell, .windowOverlay]),
-            ("resync overlay", .protocolError(message: "mismatch"), .windowOverlay),
-            ("frame marker", .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1), []),
-            ("window callback", .setWindowBg(r: 0, g: 0, b: 0), [])
+        let cases: [(String, MingaFrameFacts, GUIFrameImpact)] = [
+            ("keyframe", MingaFrameFacts(keyframe: true), [.editor, .editorOverlay]),
+            ("resident rows and geometry", MingaFrameFacts(contentChanged: [1]), [.editor, .editorOverlay]),
+            ("gutter", MingaFrameFacts(chromeChanged: [1]), [.editor, .editorOverlay]),
+            ("line spacing", MingaFrameFacts(editorChanged: true, textMetricsChanged: true, lineSpacingX100: 120), [.editor, .editorOverlay]),
+            ("cursor shape", MingaFrameFacts(editorChanged: true), .editor),
+            ("nothing the editor draws", MingaFrameFacts(), [])
         ]
 
-        for (name, command, expected) in cases {
-            #expect(GUIFrameImpact.impact(for: command) == expected, Comment(rawValue: name))
+        for (name, facts, expected) in cases {
+            #expect(GUIFrameImpact.impact(for: facts) == expected, Comment(rawValue: name))
         }
     }
 }

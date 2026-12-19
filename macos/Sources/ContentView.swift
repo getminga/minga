@@ -846,7 +846,7 @@ public struct ContentView<EditorSurface: View>: View {
                         )
                     }
 
-                    if input.installOutputDrawerState.drawer.offer != 0 {
+                    if input.installOutputDrawerState.presentation != nil {
                         InstallOutputDrawerView(
                             state: input.installOutputDrawerState,
                             sendAction: translatedAction(FrontendActionComposition.outbound),
@@ -1043,7 +1043,11 @@ public struct ContentView<EditorSurface: View>: View {
             ZStack(alignment: .topLeading) {
                 if let headerFrame = split.headerFrame {
                     SplitPaneHeaderView(
-                        kind: .agent(status: input.agentChatState.status, title: input.agentChatState.title),
+                        kind: .agent(
+                            status: input.agentChatState.status,
+                            title: input.agentChatState.title,
+                            startedAtUnixMs: input.agentChatState.sessionStartedAtUnixMs
+                        ),
                         focused: input.agentChatState.paneLabel == .focused,
                         accessibilityID: "minga.agent-pane-header",
                         onFocus: {

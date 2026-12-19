@@ -37,6 +37,7 @@ nonisolated public enum FrontendActionComposition {
         case .question(let request):
             .agentQuestionAction(offer: request.offer, step: request.step, action: request.action, index: request.index)
         case .stopTurn(let target): .agentStopTurn(target)
+        case .reviewChanges(let target): .agentReviewOpen(target)
         case .continueTurn(let target): .agentContinueTurn(target)
         case .startRemedy(let kind): .agentStartRemedy(kind)
         case .chatScrolledAwayFromBottom: .chatScrolledAwayFromBottom

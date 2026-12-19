@@ -19,7 +19,6 @@ struct ModalTerminationDeliveryTests {
             connectionID: 1,
             readHandle: input.fileHandleForReading,
             writeHandle: output.fileHandleForWriting,
-            resourcePolicy: .default,
             isCurrent: { $0 == 1 },
             consume: { _, _ in
                 MainActor.assertIsolated()
@@ -109,7 +108,6 @@ struct ModalTerminationDeliveryTests {
             connectionID: 1,
             readHandle: input.fileHandleForReading,
             writeHandle: output.fileHandleForWriting,
-            resourcePolicy: .default,
             isCurrent: { $0 == 1 },
             consume: { packet, _ in dispatcher.dispatch(packet) },
             onTransportFailure: { _ in Issue.record("Normal EOF must not report transport failure") },
@@ -150,7 +148,7 @@ struct ModalTerminationDeliveryTests {
             restoreFocus: {}
         )
         #expect(coordinator.begin() == .pending)
-        let encoder = try ProtocolEncoder(
+        let encoder = try ProtocolWriter(
             output: output.fileHandleForWriting,
             writeOperation: { _, _, _ in
                 errno = EPIPE

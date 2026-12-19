@@ -6,7 +6,7 @@ import Testing
 /// The reader-thread framer and the session's settlement, across the Swift FFI.
 @Suite("Inbound framer and settlement")
 struct MingaInboundFramerTests {
-    private typealias Wire = SwiftRustDifferentialTests
+    private typealias Wire = CoreCommittedStateTests
 
     private static func packet4(_ payload: Data) -> Data {
         var length = UInt32(payload.count).bigEndian
@@ -25,7 +25,7 @@ struct MingaInboundFramerTests {
         data.withUnsafeBytes { framer.push($0) }
     }
 
-    @Test("a packet split across reads frames once, with its payload and deliveries")
+    @Test("a packet split across reads frames once, with its length and deliveries")
     func splitPacketFramesOnce() throws {
         let framer = MingaInboundFramer(maxPacketBytes: 1 << 20)
         let payload = Self.keyframe(1)
@@ -39,22 +39,20 @@ struct MingaInboundFramerTests {
         guard case .packet(let framed, let deliveries) = framer.next() else {
             Issue.record("the complete packet did not frame"); return
         }
-        #expect(framed == payload)
+        #expect(framed == payload.count)
         guard case .needMore = framer.next() else { Issue.record("one packet framed twice"); return }
 
         var session = MingaCoreSession()
         session.receive(deliveries)
-        guard case .settled(let settlement) = session.settleStep(.staged(generation: 1, frameSeq: 1, refusal: nil)) else {
+        guard case .settled(let settlement) = session.settleStep() else {
             Issue.record("the frame did not settle"); return
         }
         #expect(settlement.status == .applied)
-        #expect(settlement.paired)
         #expect(settlement.frameSeq == 1)
-        #expect(!settlement.disagreement)
         #expect(session.frameIdentity == MingaFrameIdentity(generation: 1, frameSeq: 1))
         #expect(session.takeOutbound() != nil)
         #expect(session.takeOutbound() == nil)
-        #expect(session.settleStep(.coreOnly) == .exhausted)
+        #expect(session.settleStep() == .exhausted)
     }
 
     @Test("an over-limit length prefix is refused before its payload")
@@ -65,24 +63,24 @@ struct MingaInboundFramerTests {
         #expect(declared == 9)
     }
 
-    @Test("Swift's refusal rejects the frame the core would accept, and the core answers once")
-    func swiftRefusalRejects() throws {
+    @Test("the core alone refuses a frame it cannot hold, answers it once, and reports the commit's input_seq")
+    func coreRefusalRejects() throws {
         let framer = MingaInboundFramer(maxPacketBytes: 1 << 20)
-        Self.push(Self.packet4(Self.keyframe(1)), into: framer)
+        // A keyframe with no theme: the core's own validation refuses it, with no verdict from Swift.
+        let themeless = Wire.beginFrameCmd(frameSeq: 1, baseFrameSeq: 0, generation: 1)
+            + Wire.commitFrameCmd(frameSeq: 1, inputSeq: 9)
+        Self.push(Self.packet4(themeless), into: framer)
         guard case .packet(_, let deliveries) = framer.next() else { Issue.record("no packet"); return }
         var session = MingaCoreSession()
         session.receive(deliveries)
-        let missingTheme = GeneratedProtocol.FrameRejectionReason.missingTheme.rawValue
-        guard case .settled(let settlement) = session.settleStep(.staged(generation: 1, frameSeq: 1, refusal: missingTheme)) else {
+        guard case .settled(let settlement) = session.settleStep() else {
             Issue.record("the frame did not settle"); return
         }
         #expect(settlement.status == .rejected(
-            reason: missingTheme,
+            reason: GeneratedProtocol.FrameRejectionReason.missingTheme.rawValue,
             disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
         ))
-        #expect(settlement.disagreement)
-        #expect(settlement.coreVerdict == 0)
-        #expect(settlement.swiftVerdict == missingTheme)
+        #expect(settlement.inputSeq == 9)
         #expect(session.frameIdentity == nil)
         #expect(session.takeOutbound() != nil)
         #expect(session.takeOutbound() == nil)
@@ -97,10 +95,10 @@ struct MingaInboundFramerTests {
         var session = MingaCoreSession()
         session.receive(deliveries)
 
-        #expect(session.settleStep(.staged(generation: 1, frameSeq: 1, refusal: nil)) == .outOfBand)
+        #expect(session.settleStep() == .outOfBand)
         #expect(session.drainEffects() == [.title("t")])
         #expect(session.takeOutbound() == nil)
-        guard case .settled(let settlement) = session.settleStep(.staged(generation: 1, frameSeq: 1, refusal: nil)) else {
+        guard case .settled(let settlement) = session.settleStep() else {
             Issue.record("the frame did not settle"); return
         }
         #expect(settlement.status == .applied)

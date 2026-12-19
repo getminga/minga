@@ -513,9 +513,7 @@ struct AgentChatStateLifecycleTests {
     @Test("update() leaves resident messages unchanged")
     @MainActor func updateLeavesMessagesUnchanged() {
         let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: 1, content: .user(text: "hello"))
-        ])
+        state.seed(messages: [.user(id: 1, text: "hello")])
         state.update(visible: true, status: .thinking, model: "claude", thinkingLevel: "high", prompt: "fix bug",
                      promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
                      promptMode: .insert, promptVisibleRows: 1,
@@ -536,7 +534,7 @@ struct AgentChatStateLifecycleTests {
                      promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
                      promptMode: .insert, promptVisibleRows: 1,
                      promptCompletion: nil)
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "hi"))])
+        state.seed(messages: [.user(id: 1, text: "hi")])
         state.hide()
 
         #expect(state.visible == false)
@@ -546,58 +544,86 @@ struct AgentChatStateLifecycleTests {
 
 // MARK: - AgentChatState resident transcript (0x86)
 
-@Suite("AgentChatState transcript application")
-struct AgentChatTranscriptTests {
-    private func user(_ id: UInt32, _ text: String) -> Wire.ChatMessage {
-        Wire.ChatMessage(beamId: id, content: .user(text: text))
-    }
-    private func assistant(_ id: UInt32, _ text: String) -> Wire.ChatMessage {
-        Wire.ChatMessage(beamId: id, content: .assistant(text: text))
+/// Sends transcript updates through the shared Rust core, which holds the transcript, and reads what the chat publishes.
+@MainActor
+private final class TranscriptFeed {
+    let harness = CoreFrameHarness()
+    let gui = GUIState()
+    let dispatcher: CommandDispatcher
+    private var frameSeq: UInt32 = 0
+    private var lastApplied: UInt32 = 0
+    private(set) var lastResult: FrameTransactionResult?
+
+    var state: AgentChatState { gui.agentChatState }
+
+    init() {
+        dispatcher = harness.makeDispatcher(guiState: gui)
+        dispatcher.onTransactionResult = { [unowned self] in lastResult = $0 }
     }
 
-    @MainActor private func exactTranscriptWeightOracle(
-        _ snapshot: AgentTranscriptSnapshot
-    ) throws -> FrameResourceWeight {
-        var weight = FrameResourceWeight(arrayEntries: snapshot.messages.count)
-        for message in snapshot.messages {
-            weight = try weight.adding(try FrameResourceWeight.measuringOwnedPayload(message))
+    /// Sends one frame holding `update`; returns whether the core applied it.
+    @discardableResult
+    func send(_ update: TranscriptWire.Update, epoch: UInt32, truncated: Bool = false, _ messages: [ChatMessageEntry]) -> Bool {
+        frameSeq += 1
+        let commands = lastApplied == 0
+            ? CoreFrameHarness.keyframe(frameSeq: frameSeq)
+            : CoreFrameHarness.delta(frameSeq: frameSeq, base: lastApplied)
+        harness.send(commands, to: dispatcher, coreOnly: TranscriptWire.agentTranscript(update, epoch: epoch, truncated: truncated, messages))
+        guard case .applied = lastResult else { return false }
+        lastApplied = frameSeq
+        return true
+    }
+}
+
+@Suite("AgentChatState transcript from the core")
+struct AgentChatTranscriptTests {
+    private func user(_ id: Int, _ text: String) -> ChatMessageEntry { .user(id: id, text: text) }
+    private func assistant(_ id: Int, _ text: String) -> ChatMessageEntry { .assistant(id: id, text: text) }
+
+    private func text(_ entry: ChatMessageEntry) -> String? {
+        switch entry {
+        case .user(_, let text), .assistant(_, let text): text
+        default: nil
         }
-        return weight
     }
 
     @Test("full_replace swaps the array and adopts the epoch")
     @MainActor func fullReplace() {
-        let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 5, baseCount: 0, messages: [user(1, "a"), assistant(2, "b")])
+        let feed = TranscriptFeed()
+        #expect(feed.send(.fullReplace, epoch: 5, [user(1, "a"), assistant(2, "b")]))
 
-        #expect(state.transcriptEpoch == 5)
-        #expect(state.messages.map(\.id) == [1, 2])
+        #expect(feed.state.transcriptEpoch == 5)
+        #expect(feed.state.messages.map(\.id) == [1, 2])
     }
 
     @Test("full_replace maps every retained message kind")
     @MainActor func fullReplaceMapsEveryKind() {
         let run = Wire.StyledTextRun(text: "x", fgR: 1, fgG: 2, fgB: 3, bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: true, code: false, linkURL: "https://example.test")
         let block = Wire.AgentMarkdownBlock(id: 1, kind: .paragraph, flags: 1, lines: [[run]], level: 0, indent: 0, ordered: false, ordinal: 0, height: 1, language: "", label: "", targetPath: "", capabilityFlags: 0)
-        let messages: [Wire.ChatMessage] = [
-            Wire.ChatMessage(beamId: 1, content: .user(text: "u")),
-            Wire.ChatMessage(beamId: 2, content: .assistant(text: "a")),
-            Wire.ChatMessage(beamId: 3, content: .styledAssistant(lines: [[run]])),
-            Wire.ChatMessage(beamId: 4, content: .assistantMarkdown(blocks: [block])),
-            Wire.ChatMessage(beamId: 5, content: .thinking(text: "t", collapsed: true, durationMs: 4_200)),
-            Wire.ChatMessage(beamId: 6, content: .toolCall(name: "read", summary: "s", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 2, result: "r", previewKind: 3, previewLines: ["lib.ex"])),
-            Wire.ChatMessage(beamId: 7, content: .styledToolCall(name: "run", summary: "s2", status: 2, isError: true, collapsed: false, autoApprovedScope: 2, durationMs: 3, resultLines: [[run]], previewKind: 1, previewLines: ["-old", "+new"])),
-            Wire.ChatMessage(beamId: 8, content: .approvalToolCall(name: "edit", summary: "needs ok", toolCallId: "tc", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["mix test"], offer: Wire.ApprovalOffer(accessLines: ["Network access", "Why: fetch"], ruleText: "`gh pr view` with network", actions: [.init(key: "y", decision: .approve, label: "Allow once"), .init(key: "l", decision: .approveRuleSession, label: "Trust `gh pr view` with network for this session")]))),
-            Wire.ChatMessage(beamId: 9, content: .system(text: "sys", isError: true)),
-            Wire.ChatMessage(beamId: 10, content: .usage(input: 1, output: 2, cacheRead: 3, cacheWrite: 4, costMicros: 5))
+        let offer = Wire.ApprovalOffer(accessLines: ["Network access", "Why: fetch"], ruleText: "`gh pr view` with network", actions: [.init(key: "y", decision: .approve, label: "Allow once"), .init(key: "l", decision: .approveRuleSession, label: "Trust `gh pr view` with network for this session")])
+        let messages: [ChatMessageEntry] = [
+            .user(id: 1, text: "u"),
+            .assistant(id: 2, text: "a"),
+            .styledAssistant(id: 3, lines: [[run]]),
+            .assistantMarkdown(id: 4, blocks: [block]),
+            .thinking(id: 5, text: "t", collapsed: true, durationMs: 4_200),
+            .toolCall(id: 6, name: "read", summary: "s", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 2, result: "r", previewKind: 3, previewLines: ["lib.ex"]),
+            .styledToolCall(id: 7, name: "run", summary: "s2", status: 2, isError: true, collapsed: false, autoApprovedScope: 2, durationMs: 3, resultLines: [[run]], previewKind: 1, previewLines: ["-old", "+new"]),
+            .approvalToolCall(id: 8, name: "edit", summary: "needs ok", toolCallId: "tc", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["mix test"], offer: offer),
+            .system(id: 9, text: "sys", isError: true),
+            .usage(id: 10, input: 1, output: 2, cacheRead: 3, cacheWrite: 4, costMicros: 5),
+            .sentNow(id: 11, text: "now"),
         ]
-        let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 9, baseCount: 0, messages: messages)
+        let feed = TranscriptFeed()
+        #expect(feed.send(.fullReplace, epoch: 9, messages))
+        let state = feed.state
 
-        #expect(state.messages.map(\.id) == Array(1...10))
+        #expect(state.messages.map(\.id) == Array(1...11))
         guard case .user(1, "u") = state.messages[0] else { Issue.record("expected user"); return }
         guard case .assistant(2, "a") = state.messages[1] else { Issue.record("expected assistant"); return }
         guard case .styledAssistant(3, let styledLines) = state.messages[2] else { Issue.record("expected styled assistant"); return }
         #expect(styledLines[0][0].linkURL == "https://example.test")
+        #expect(styledLines[0][0].underline && styledLines[0][0].fgB == 3)
         guard case .assistantMarkdown(4, let blocks) = state.messages[3] else { Issue.record("expected markdown"); return }
         #expect(blocks[0].isComplete)
         guard case .thinking(5, "t", true, 4_200) = state.messages[4] else { Issue.record("expected thinking"); return }
@@ -608,303 +634,151 @@ struct AgentChatTranscriptTests {
         #expect(styledPreview == ["-old", "+new"])
         guard case .approvalToolCall(8, "edit", "needs ok", "tc", "session-a", "request-a", 2, let approvalPreview, let approvalOffer) = state.messages[7] else { Issue.record("expected approval"); return }
         #expect(approvalPreview == ["mix test"])
-        #expect(approvalOffer == Wire.ApprovalOffer(accessLines: ["Network access", "Why: fetch"], ruleText: "`gh pr view` with network", actions: [.init(key: "y", decision: .approve, label: "Allow once"), .init(key: "l", decision: .approveRuleSession, label: "Trust `gh pr view` with network for this session")]))
+        #expect(approvalOffer == offer)
         guard case .system(9, "sys", true) = state.messages[8] else { Issue.record("expected system"); return }
         guard case .usage(10, 1, 2, 3, 4, 5) = state.messages[9] else { Issue.record("expected usage"); return }
+        guard case .sentNow(11, "now") = state.messages[10] else { Issue.record("expected sent now"); return }
+    }
+
+    @Test("tool calls carry their retained output, source and folder recovery offers and their step")
+    @MainActor func toolCallOffers() {
+        let retained = Wire.RetainedOutputOffer(high: 7, low: 9)
+        let source = Wire.TranscriptSourceOffer(high: 25, low: 27, label: "café.ex")
+        let recovery = Wire.FolderRecoveryOffer(high: 11, low: 13, label: "New conversation in folder…", keyHint: "SPC a f")
+        let feed = TranscriptFeed()
+        #expect(feed.send(.fullReplace, epoch: 1, [
+            .toolCall(id: 1, name: "bash", summary: "s", status: 1, isError: false, collapsed: true, autoApprovedScope: 0, durationMs: 1, result: "r", previewKind: 0, previewLines: [], retainedOutputOffer: retained, step: Wire.ToolStep(text: "Ran", state: 4)),
+            .toolCall(id: 2, name: "bash", summary: "s", status: 1, isError: false, collapsed: true, autoApprovedScope: 0, durationMs: 1, result: "r", previewKind: 0, previewLines: [], retainedOutputOffer: retained, sourceOffer: source, step: Wire.ToolStep(text: "Read", state: 6)),
+            .toolCall(id: 3, name: "bash", summary: "s", status: 3, isError: true, collapsed: true, autoApprovedScope: 0, durationMs: 1, result: "r", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Stopped", state: 5, folderRecovery: recovery)),
+            .styledToolCall(id: 4, name: "bash", summary: "s", status: 1, isError: false, collapsed: true, autoApprovedScope: 0, durationMs: 1, resultLines: [], previewKind: 0, previewLines: [], sourceOffer: source, step: Wire.ToolStep(text: "Wrote", state: 6)),
+        ]))
+        let messages = feed.state.messages
+        guard case .toolCall(1, _, _, _, _, _, _, _, _, _, _, retained, nil, let step1) = messages[0] else { Issue.record("expected retained output"); return }
+        #expect(step1 == Wire.ToolStep(text: "Ran", state: 4))
+        guard case .toolCall(2, _, _, _, _, _, _, _, _, _, _, retained, source, _) = messages[1] else { Issue.record("expected source and retained output"); return }
+        guard case .toolCall(3, _, _, _, _, _, _, _, _, _, _, nil, nil, let step3) = messages[2] else { Issue.record("expected folder recovery"); return }
+        #expect(step3 == Wire.ToolStep(text: "Stopped", state: 5, folderRecovery: recovery))
+        guard case .styledToolCall(4, _, _, _, _, _, _, _, _, _, _, nil, source, _) = messages[3] else { Issue.record("expected styled source"); return }
     }
 
     @Test("append adds new messages while keeping prior ids stable")
     @MainActor func appendNew() {
-        let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 5, baseCount: 0, messages: [user(1, "a"), assistant(2, "b")])
-        state.applyTranscript(mode: 1, epoch: 5, baseCount: 2, messages: [assistant(3, "c")])
+        let feed = TranscriptFeed()
+        feed.send(.fullReplace, epoch: 5, [user(1, "a"), assistant(2, "b")])
+        #expect(feed.send(.append(trimFront: 0, baseCount: 2), epoch: 5, [assistant(3, "c")]))
 
-        #expect(state.messages.map(\.id) == [1, 2, 3])
-        // The first two entries are unchanged, so the ForEach diff preserves position.
-        guard case .user(_, let t0) = state.messages[0] else { Issue.record("expected user"); return }
-        #expect(t0 == "a")
+        #expect(feed.state.messages.map(\.id) == [1, 2, 3])
+        #expect(text(feed.state.messages[0]) == "a")
     }
 
     @Test("append patches the streaming tail in place with a stable id")
     @MainActor func appendPatchTail() {
-        let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 5, baseCount: 0, messages: [user(1, "a"), assistant(2, "hi")])
+        let feed = TranscriptFeed()
+        feed.send(.fullReplace, epoch: 5, [user(1, "a"), assistant(2, "hi")])
         // Re-send the last message (same id 2) with grown content; base keeps only the first.
-        state.applyTranscript(mode: 1, epoch: 5, baseCount: 1, messages: [assistant(2, "hi there")])
+        #expect(feed.send(.append(trimFront: 0, baseCount: 1), epoch: 5, [assistant(2, "hi there")]))
 
-        #expect(state.messages.count == 2)
-        #expect(state.messages.map(\.id) == [1, 2])
-        guard case .assistant(_, let patched) = state.messages[1] else { Issue.record("expected assistant"); return }
-        #expect(patched == "hi there")
+        #expect(feed.state.messages.map(\.id) == [1, 2])
+        #expect(text(feed.state.messages[1]) == "hi there")
     }
 
     @Test("full_replace with a new epoch replaces the whole transcript")
     @MainActor func epochFlip() {
-        let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [user(1, "a"), assistant(2, "b")])
-        state.applyTranscript(mode: 0, epoch: 2, baseCount: 0, messages: [user(9, "fresh")])
+        let feed = TranscriptFeed()
+        feed.send(.fullReplace, epoch: 1, [user(1, "a"), assistant(2, "b")])
+        #expect(feed.send(.fullReplace, epoch: 2, [user(9, "fresh")]))
 
-        #expect(state.transcriptEpoch == 2)
-        #expect(state.messages.map(\.id) == [9])
+        #expect(feed.state.transcriptEpoch == 2)
+        #expect(feed.state.messages.map(\.id) == [9])
     }
 
-    @Test("append is dropped on epoch mismatch")
-    @MainActor func appendEpochMismatchDropped() {
-        let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [user(1, "a"), assistant(2, "b")])
-        let outcome = state.applyTranscript(mode: 1, epoch: 2, baseCount: 2, messages: [assistant(3, "c")])
+    @Test("the core rejects an append it cannot fit, and the published transcript is untouched", arguments: [
+        // An append for another epoch.
+        (UInt32(2), UInt32(0), UInt32(2)),
+        // A base beyond the resident count.
+        (UInt32(1), UInt32(0), UInt32(5)),
+        // A base beyond the remainder after the front is trimmed: 2 + 2 > 3.
+        (UInt32(1), UInt32(2), UInt32(2)),
+    ])
+    @MainActor func unfitAppendRejected(epoch: UInt32, trimFront: UInt32, baseCount: UInt32) {
+        let feed = TranscriptFeed()
+        feed.send(.fullReplace, epoch: 1, [user(1, "a"), assistant(2, "b"), assistant(3, "c")])
+        let revision = feed.state.transcriptRevision
+        #expect(!feed.send(.append(trimFront: trimFront, baseCount: baseCount), epoch: epoch, [assistant(4, "d")]))
 
-        // Stale-epoch append ignored; the resident transcript is untouched.
-        #expect(outcome == .droppedEpochMismatch)
-        #expect(state.messages.map(\.id) == [1, 2])
-        #expect(state.transcriptEpoch == 1)
+        #expect(feed.state.messages.map(\.id) == [1, 2, 3])
+        #expect(feed.state.transcriptEpoch == 1)
+        #expect(feed.state.transcriptRevision == revision)
     }
 
-    @Test("append with a base beyond the resident count is dropped")
-    @MainActor func appendBaseOverrunDropped() {
-        let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [user(1, "a")])
-        let outcome = state.applyTranscript(mode: 1, epoch: 1, baseCount: 5, messages: [assistant(2, "c")])
-
-        #expect(outcome == .droppedDesynced)
-        #expect(state.messages.map(\.id) == [1])
-    }
-
-    @Test("append before any full_replace is dropped")
-    @MainActor func appendBeforeSeedDropped() {
-        let state = AgentChatState()
-        let outcome = state.applyTranscript(mode: 1, epoch: 1, baseCount: 0, messages: [user(1, "a")])
-
-        #expect(outcome == .droppedBeforeSeed)
-        #expect(state.messages.isEmpty)
+    @Test("an append before any full_replace is rejected")
+    @MainActor func appendBeforeSeedRejected() {
+        let feed = TranscriptFeed()
+        #expect(!feed.send(.append(trimFront: 0, baseCount: 0), epoch: 1, [user(1, "a")]))
+        #expect(feed.state.messages.isEmpty)
     }
 
     @Test("append with trim_front evicts from the front before the upsert")
     @MainActor func appendTrimFrontEviction() {
-        let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [user(1, "a"), assistant(2, "b"), assistant(3, "c")])
-        // Evict the oldest message, keep the rest, no new/patched entries.
-        state.applyTranscript(mode: 1, epoch: 1, trimFront: 1, baseCount: 2, messages: [])
-
-        #expect(state.messages.map(\.id) == [2, 3])
+        let feed = TranscriptFeed()
+        feed.send(.fullReplace, epoch: 1, [user(1, "a"), assistant(2, "b"), assistant(3, "c")])
+        #expect(feed.send(.append(trimFront: 1, baseCount: 2), epoch: 1, []))
+        #expect(feed.state.messages.map(\.id) == [2, 3])
     }
 
     @Test("append combines front eviction with an in-place tail patch")
     @MainActor func appendTrimFrontWithPatch() {
-        let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [user(1, "a"), assistant(2, "b"), assistant(3, "streaming")])
-        // Evict the oldest, keep [2], patch the streaming tail 3 in place.
-        state.applyTranscript(mode: 1, epoch: 1, trimFront: 1, baseCount: 1, messages: [assistant(3, "streaming done")])
+        let feed = TranscriptFeed()
+        feed.send(.fullReplace, epoch: 1, [user(1, "a"), assistant(2, "b"), assistant(3, "streaming")])
+        #expect(feed.send(.append(trimFront: 1, baseCount: 1), epoch: 1, [assistant(3, "streaming done")]))
 
-        #expect(state.messages.map(\.id) == [2, 3])
-        guard case .assistant(_, let patched) = state.messages[1] else { Issue.record("expected assistant"); return }
-        #expect(patched == "streaming done")
+        #expect(feed.state.messages.map(\.id) == [2, 3])
+        #expect(text(feed.state.messages[1]) == "streaming done")
     }
 
     @Test("append combines front eviction with a new trailing message")
     @MainActor func appendTrimFrontWithNew() {
-        let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [user(1, "a"), assistant(2, "b")])
-        state.applyTranscript(mode: 1, epoch: 1, trimFront: 1, baseCount: 1, messages: [assistant(3, "c")])
-
-        #expect(state.messages.map(\.id) == [2, 3])
-    }
-
-    @Test("append is dropped when the base exceeds the post-eviction remainder")
-    @MainActor func appendTrimFrontBaseOverrunDropped() {
-        let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [user(1, "a")])
-        // After evicting 1, the remainder is empty, so baseCount 1 is unsatisfiable.
-        state.applyTranscript(mode: 1, epoch: 1, trimFront: 1, baseCount: 1, messages: [assistant(2, "c")])
-
-        #expect(state.messages.map(\.id) == [1])
+        let feed = TranscriptFeed()
+        feed.send(.fullReplace, epoch: 1, [user(1, "a"), assistant(2, "b")])
+        #expect(feed.send(.append(trimFront: 1, baseCount: 1), epoch: 1, [assistant(3, "c")]))
+        #expect(feed.state.messages.map(\.id) == [2, 3])
     }
 
     @Test("desync rule: applies on the resident_count == trim_front + base_count boundary")
     @MainActor func desyncBoundaryApplies() {
-        let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [user(1, "a"), assistant(2, "b"), assistant(3, "c")])
-        // trim_front(1) + base_count(2) == 3 == resident: on the boundary, applies. The
-        // upserted id (4) is new, past the kept prefix, so it appends without a collision.
-        state.applyTranscript(mode: 1, epoch: 1, trimFront: 1, baseCount: 2, messages: [assistant(4, "d")])
-
-        #expect(state.messages.map(\.id) == [2, 3, 4])
-    }
-
-    @Test("desync rule: dropped one past the boundary (resident_count < trim_front + base_count)")
-    @MainActor func desyncOnePastBoundaryDropped() {
-        let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [user(1, "a"), assistant(2, "b"), assistant(3, "c")])
-        // trim_front(2) + base_count(2) == 4 > resident(3): dropped, store untouched.
-        state.applyTranscript(mode: 1, epoch: 1, trimFront: 2, baseCount: 2, messages: [assistant(4, "d")])
-
-        #expect(state.messages.map(\.id) == [1, 2, 3])
+        let feed = TranscriptFeed()
+        feed.send(.fullReplace, epoch: 1, [user(1, "a"), assistant(2, "b"), assistant(3, "c")])
+        #expect(feed.send(.append(trimFront: 1, baseCount: 2), epoch: 1, [assistant(4, "d")]))
+        #expect(feed.state.messages.map(\.id) == [2, 3, 4])
     }
 
     @Test("truncated flag is carried onto the state")
     @MainActor func truncatedFlag() {
-        let state = AgentChatState()
-        state.applyTranscript(mode: 0, epoch: 1, truncated: true, baseCount: 0, messages: [user(1, "a")])
-        #expect(state.transcriptTruncated == true)
+        let feed = TranscriptFeed()
+        feed.send(.fullReplace, epoch: 1, truncated: true, [user(1, "a")])
+        #expect(feed.state.transcriptTruncated == true)
 
         // A later non-truncated frame clears the hint.
-        state.applyTranscript(mode: 1, epoch: 1, truncated: false, trimFront: 0, baseCount: 1, messages: [assistant(2, "b")])
-        #expect(state.transcriptTruncated == false)
+        feed.send(.append(trimFront: 0, baseCount: 1), epoch: 1, truncated: false, [assistant(2, "b")])
+        #expect(feed.state.transcriptTruncated == false)
     }
 
-    @Test("cached weight matches a full oracle after every transcript transition")
-    @MainActor func cachedWeightMatchesOracle() throws {
-        let run = Wire.StyledTextRun(text: "nested", fgR: 1, fgG: 2, fgB: 3, bgR: 4, bgG: 5, bgB: 6, bold: true, italic: false, underline: false, code: true, linkURL: "https://example.test")
-        let block = Wire.AgentMarkdownBlock(id: 1, kind: .paragraph, flags: 0, lines: [[run]], level: 0, indent: 0, ordered: false, ordinal: 0, height: 1, language: "swift", label: "sample", targetPath: "Sources/App.swift", capabilityFlags: 0)
-        let state = AgentChatState()
-
-        state.applyTranscript(mode: 0, epoch: 7, baseCount: 0, messages: [
-            user(1, "question"),
-            Wire.ChatMessage(beamId: 2, content: .assistantMarkdown(blocks: [block])),
-            Wire.ChatMessage(beamId: 3, content: .toolCall(name: "read_file", summary: "Read source", status: 1, isError: false, collapsed: false, autoApprovedScope: 0, durationMs: 12, result: "result", previewKind: 1, previewLines: ["one", "two"])),
-        ])
-        var oracle = try exactTranscriptWeightOracle(state.transcriptSnapshot)
-        #expect(state.transcriptSnapshot.resourceWeight == oracle)
-
-        state.applyTranscript(mode: 1, epoch: 7, baseCount: 3, messages: [assistant(4, "append")])
-        oracle = try exactTranscriptWeightOracle(state.transcriptSnapshot)
-        #expect(state.transcriptSnapshot.resourceWeight == oracle)
-
-        state.applyTranscript(mode: 1, epoch: 7, trimFront: 2, baseCount: 2, messages: [])
-        oracle = try exactTranscriptWeightOracle(state.transcriptSnapshot)
-        #expect(state.transcriptSnapshot.resourceWeight == oracle)
-
-        state.applyTranscript(mode: 1, epoch: 7, baseCount: 1, messages: [assistant(4, "replacement with more text")])
-        oracle = try exactTranscriptWeightOracle(state.transcriptSnapshot)
-        #expect(state.transcriptSnapshot.resourceWeight == oracle)
-    }
-
-    @Test("delta accounting visits no unchanged entries for short and long histories")
-    @MainActor func deltaAccountingSkipsUnchangedHistory() {
+    @Test("a streaming patch builds only the message it replaced, for short and long histories")
+    @MainActor func streamingPatchBuildsOnlyTheTail() {
         for messageCount in [100, 10_000] {
-            let state = AgentChatState()
-            let messages = (0..<messageCount).map { index in
-                user(UInt32(index + 1), "resident \(index)")
-            }
-            state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: messages)
-            state.applyTranscript(
-                mode: 1, epoch: 1, baseCount: messageCount - 1,
-                messages: [assistant(UInt32(messageCount), "replaced tail")]
-            )
+            let feed = TranscriptFeed()
+            let messages = (0..<messageCount).map { user($0 + 1, "resident \($0)") }
+            feed.send(.fullReplace, epoch: 1, messages)
+            let built = feed.dispatcher.mainTranscript.entriesBuilt
+            #expect(built == messageCount)
 
-            let counters = state.transcriptSnapshot.accountingCounters
-            #expect(counters.changedEntriesMeasured == 1)
-            // Only the boundary leaf and its join with the replacement are rebuilt: at most two 32-slot leaves, and a few nodes per level of the (at most height 2) sequence.
-            #expect(counters.unchangedEntriesVisited <= 64)
-            #expect(counters.retainedEntriesCopied <= 64)
-            #expect(counters.sequenceNodesCreated <= 12)
-            #expect(counters.branchSlotsCopied <= 12 * 32)
+            feed.send(.append(trimFront: 0, baseCount: UInt32(messageCount - 1)), epoch: 1, [assistant(messageCount, "replaced tail")])
+            #expect(feed.dispatcher.mainTranscript.entriesBuilt == built + 1)
+            #expect(feed.state.messages.count == messageCount)
+            #expect(text(feed.state.messages[messageCount - 1]) == "replaced tail")
         }
-    }
-
-    /// One decoded message of every transcript kind, with unicode, empty, optional, and long payloads.
-    private func representativeMessages(baseId: UInt32) -> [Wire.ChatMessage] {
-        let linked = Wire.StyledTextRun(text: "läuft 🚀", fgR: 1, fgG: 2, fgB: 3, bgR: 4, bgG: 5, bgB: 6, bold: true, italic: false, underline: true, code: false, linkURL: "https://example.test/ü")
-        let plain = Wire.StyledTextRun(text: "plain", fgR: 0, fgG: 0, fgB: 0, bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false)
-        let empty = Wire.StyledTextRun(text: "", fgR: 0, fgG: 0, fgB: 0, bgR: 0, bgG: 0, bgB: 0, bold: false, italic: true, underline: false, code: true, linkURL: "")
-        let lines: [[Wire.StyledTextRun]] = [[linked, plain], [], [empty]]
-        let paragraph = Wire.AgentMarkdownBlock(id: 1, kind: .paragraph, flags: 1, lines: lines, level: 0, indent: 0, ordered: false, ordinal: 0, height: 3, language: "", label: "", targetPath: "", capabilityFlags: 0)
-        let code = Wire.AgentMarkdownBlock(id: 2, kind: .codeBlock, flags: 0, lines: [[plain]], level: 0, indent: 2, ordered: true, ordinal: 4, height: 1, language: "elixir", label: "lib/a.ex", targetPath: "/tmp/日本/a.ex", capabilityFlags: 3)
-        let rule = Wire.AgentMarkdownBlock(id: 3, kind: .rule, flags: 0, lines: [], level: 0, indent: 0, ordered: false, ordinal: 0, height: 1, language: "", label: "", targetPath: "", capabilityFlags: 0)
-        var longOutput = ""
-        for index in 0..<200 {
-            longOutput += "line \(index): ✓ output with some width\n"
-        }
-        var manyPreviewLines: [String] = []
-        for index in 0..<40 {
-            manyPreviewLines.append("+preview \(index) é")
-        }
-        let offer = Wire.RetainedOutputOffer(high: 7, low: 9)
-        let source = Wire.TranscriptSourceOffer(high: 25, low: 27, label: "café.ex")
-        let recovery = Wire.FolderRecoveryOffer(high: 11, low: 13, label: "New conversation in folder…", keyHint: "SPC a f")
-        var messages: [Wire.ChatMessage] = []
-        messages.append(Wire.ChatMessage(beamId: baseId, content: .user(text: "Why does ß differ? 👋")))
-        messages.append(Wire.ChatMessage(beamId: baseId + 1, content: .user(text: "")))
-        messages.append(Wire.ChatMessage(beamId: baseId + 2, content: .assistant(text: "Plain assistant answer.")))
-        messages.append(Wire.ChatMessage(beamId: baseId + 3, content: .thinking(text: "Considering the thinking block…", collapsed: true)))
-        messages.append(Wire.ChatMessage(beamId: baseId + 4, content: .styledAssistant(lines: lines)))
-        messages.append(Wire.ChatMessage(beamId: baseId + 5, content: .styledAssistant(lines: [])))
-        messages.append(Wire.ChatMessage(beamId: baseId + 6, content: .assistantMarkdown(blocks: [paragraph, code, rule])))
-        messages.append(Wire.ChatMessage(beamId: baseId + 7, content: .toolCall(name: "shell", summary: "mix test", status: 2, isError: false, collapsed: false, autoApprovedScope: 1, durationMs: 1_200, result: longOutput, previewKind: 1, previewLines: manyPreviewLines), retainedOutputOffer: offer))
-        let stopped = Wire.ToolStep(text: "Stopped: no working folder.", state: 4, folderRecovery: recovery)
-        messages.append(Wire.ChatMessage(beamId: baseId + 8, content: .toolCall(name: "read", summary: "", status: 4, isError: true, collapsed: true, autoApprovedScope: 0, durationMs: 0, result: "", previewKind: 0, previewLines: [], step: stopped)))
-        messages.append(Wire.ChatMessage(beamId: baseId + 9, content: .styledToolCall(name: "edit", summary: "styled", status: 1, isError: false, collapsed: false, autoApprovedScope: 2, durationMs: 3, resultLines: lines, previewKind: 2, previewLines: ["-old", "+new"], step: .init(text: "Edited", state: 6)), retainedOutputOffer: offer, sourceOffer: source))
-        messages.append(Wire.ChatMessage(beamId: baseId + 10, content: .approvalToolCall(name: "edit", summary: "needs approval", toolCallId: "tc-1", sessionId: "session-ä", requestId: "request-1", previewKind: 2, previewLines: ["mix test", ""], offer: Wire.ApprovalOffer(accessLines: ["Write ~/Downloads", "Why: save the report ✓"], ruleText: "`curl` with network", actions: [.init(key: "y", decision: .approve, label: "Allow once"), .init(key: "a", decision: .approveRuleProject, label: "Always for this project")]))))
-        messages.append(Wire.ChatMessage(beamId: baseId + 11, content: .system(text: "Session resumed ⚠️", isError: false)))
-        messages.append(Wire.ChatMessage(beamId: baseId + 12, content: .system(text: "Provider error", isError: true)))
-        messages.append(Wire.ChatMessage(beamId: baseId + 13, content: .usage(input: 1, output: 2, cacheRead: 3, cacheWrite: 4, costMicros: 5)))
-        return messages
-    }
-
-    @Test("typed entry weight equals the reflective weight for every message kind")
-    @MainActor func typedEntryWeightMatchesReflection() throws {
-        let state = AgentChatState()
-        let messages = representativeMessages(baseId: 1)
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: messages)
-
-        var checked = 0
-        for entry in state.transcriptSnapshot.messages {
-            let typed: FrameResourceWeight = try entry.resourceWeight()
-            let reflected: FrameResourceWeight = try FrameResourceWeight.measuringOwnedPayload(entry)
-            #expect(typed == reflected, "entry \(entry.id)")
-            checked += 1
-        }
-        #expect(checked == messages.count)
-
-        let oracle: FrameResourceWeight = try exactTranscriptWeightOracle(state.transcriptSnapshot)
-        #expect(state.transcriptSnapshot.resourceWeight == oracle)
-        #expect(oracle.ownedUTF8Bytes > 8_000)
-    }
-
-    @Test("preparing a 10,000-entry transcript keyframe stays fast")
-    @MainActor func tenThousandEntryKeyframe() throws {
-        var messages: [Wire.ChatMessage] = []
-        messages.reserveCapacity(10_000)
-        var baseId: UInt32 = 1
-        while messages.count < 10_000 {
-            let batch: [Wire.ChatMessage] = representativeMessages(baseId: baseId)
-            for message in batch where messages.count < 10_000 {
-                messages.append(message)
-            }
-            baseId += UInt32(batch.count)
-        }
-        let current: AgentTranscriptSnapshot = AgentChatState().transcriptSnapshot
-
-        let clock = ContinuousClock()
-        let start: ContinuousClock.Instant = clock.now
-        let result = AgentChatState.prepareTranscript(
-            from: current, mode: 0, epoch: 1, truncated: false,
-            trimFront: 0, baseCount: 0, messages: messages
-        )
-        let elapsed: Duration = clock.now - start
-
-        let snapshot: AgentTranscriptSnapshot = try result.get()
-        #expect(snapshot.messages.count == 10_000)
-        #expect(snapshot.accountingCounters.changedEntriesMeasured == 10_000)
-        // The keyframe builds each node once, bottom-up: 313 leaves, 10 branches, and the root.
-        #expect(snapshot.accountingCounters.sequenceNodesCreated == 324)
-        #expect(snapshot.accountingCounters.retainedEntriesCopied == 0)
-        var expectedId = 1
-        var inOrder = true
-        for entry in snapshot.messages {
-            if entry.id != expectedId { inOrder = false }
-            expectedId += 1
-        }
-        #expect(inOrder)
-        #expect(snapshot.messages[0].id == 1)
-        #expect(snapshot.messages[4_999].id == 5_000)
-        #expect(snapshot.messages[9_999].id == 10_000)
-        print("AgentTranscript keyframe 10000 entries: \(elapsed)")
-        // Loose ceiling for unoptimized CI builds; the Release target is under 10 ms.
-        #expect(elapsed < .seconds(2))
     }
 }
-
 
 // MARK: - Native window profile
 

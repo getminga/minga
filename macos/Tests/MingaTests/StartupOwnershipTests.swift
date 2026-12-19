@@ -35,7 +35,7 @@ struct StartupOwnershipTests {
         let connection = try makeConnection(
             input.fileHandleForReading, output.fileHandleForWriting,
             encoderFactory: { handle in
-                try ProtocolEncoder(output: handle, writeOperation: { _, _, count in
+                try ProtocolWriter(output: handle, writeOperation: { _, _, count in
                     entered.signal()
                     release.wait()
                     return count
@@ -233,8 +233,7 @@ struct StartupOwnershipTests {
         encoderFactory: ProtocolConnection.EncoderFactory? = nil
     ) throws -> ProtocolConnection {
         try ProtocolConnection(
-            connectionID: 1, readHandle: readHandle, writeHandle: writeHandle,
-            resourcePolicy: .default, isCurrent: { _ in true }, consume: { _, _ in },
+            connectionID: 1, readHandle: readHandle, writeHandle: writeHandle, isCurrent: { _ in true }, consume: { _, _ in },
             onTransportFailure: { _ in }, onInputRejection: { _ in },
             onReaderDisconnect: { _, _, _ in }, encoderFactory: encoderFactory
         )

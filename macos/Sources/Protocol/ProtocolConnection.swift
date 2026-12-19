@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import MingaProtocol
+import MingaRustCore
 import MingaUI
 import os
 
@@ -13,11 +14,10 @@ let protocolLogger = Logger(subsystem: PortLogger.subsystem, category: "Protocol
 package final class ProtocolConnection {
     package typealias CurrentConnection = @MainActor (UInt64) -> Bool
     package typealias Consumer = @MainActor (InboundPacket, UInt64) -> Void
-    package typealias Decoder = @Sendable (Data) throws -> DecodedFrame
-    package typealias EncoderFactory = @MainActor (FileHandle) throws -> ProtocolEncoder
+    package typealias EncoderFactory = @MainActor (FileHandle) throws -> ProtocolWriter
 
     package let connectionID: UInt64
-    package let encoder: ProtocolEncoder
+    package let encoder: ProtocolWriter
 
     /// Owned by the encoder until its disconnect completes; the read handle belongs to the reader, which closes it after its loop.
     private let writeHandle: FileHandle
@@ -33,24 +33,25 @@ package final class ProtocolConnection {
         connectionID: UInt64,
         readHandle: FileHandle,
         writeHandle: FileHandle,
-        resourcePolicy: FrameResourcePolicy,
+        maxPayloadLength: Int = ProtocolReader.defaultMaxPayloadLength,
         isCurrent: @escaping CurrentConnection,
         consume: @escaping Consumer,
         onTransportFailure: @escaping @MainActor @Sendable (OutboundTransportFailureReport) -> Void,
         onInputRejection: @escaping @MainActor @Sendable (OutboundInputRejection) -> Void,
-        onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolEncoder, UInt64, ProtocolReaderDisconnect) -> Void,
-        decoder: Decoder? = nil,
-        encoderFactory: EncoderFactory? = nil
+        onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolWriter, UInt64, ProtocolReaderDisconnect) -> Void,
+        encoderFactory: EncoderFactory? = nil,
+        prepare: @escaping @Sendable (MingaInboundDeliveries) -> PreparedPacket? = { _ in nil },
+        onFramed: @escaping @Sendable (InboundPacket) -> Void = { _ in }
     ) throws {
         self.connectionID = connectionID
         self.writeHandle = writeHandle
         self.writeDescriptor = writeHandle.fileDescriptor
 
-        let encoder: ProtocolEncoder
+        let encoder: ProtocolWriter
         if let encoderFactory {
             encoder = try encoderFactory(writeHandle)
         } else {
-            encoder = try ProtocolEncoder(
+            encoder = try ProtocolWriter(
                 output: writeHandle,
                 onTransportFailure: onTransportFailure,
                 onInputRejection: onInputRejection
@@ -63,13 +64,11 @@ package final class ProtocolConnection {
             consume(event, connectionID)
         }
         self.handoff = handoff
-        let decode: Decoder = decoder ?? { [resourcePolicy] data in
-            try decodeFrame(from: data, policy: resourcePolicy)
-        }
         reader = ProtocolReader(
             input: readHandle,
-            maxPayloadLength: resourcePolicy.wire.payloadBytes,
-            decoder: decode,
+            maxPayloadLength: maxPayloadLength,
+            prepare: prepare,
+            onFramed: onFramed,
             handler: { packet in
                 handoff.deliver(packet)
             },
@@ -90,16 +89,16 @@ package final class ProtocolConnection {
         connectionID: UInt64,
         readHandle: FileHandle,
         writeHandle: FileHandle,
-        resourcePolicy: FrameResourcePolicy,
+        maxPayloadLength: Int = ProtocolReader.defaultMaxPayloadLength,
         invalidate: @MainActor () -> Void,
         isCurrent: @escaping CurrentConnection,
         consume: @escaping Consumer,
         onTransportFailure: @escaping @MainActor @Sendable (OutboundTransportFailureReport) -> Void,
         onInputRejection: @escaping @MainActor @Sendable (OutboundInputRejection) -> Void,
-        onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolEncoder, UInt64, ProtocolReaderDisconnect) -> Void,
+        onReaderDisconnect: @escaping @MainActor @Sendable (ProtocolWriter, UInt64, ProtocolReaderDisconnect) -> Void,
         onInitializationFailure: @MainActor (OutboundTransportInitializationError) -> Void,
-        decoder: Decoder? = nil,
-        encoderFactory: EncoderFactory? = nil
+        encoderFactory: EncoderFactory? = nil,
+        prepare: @escaping @Sendable (MingaInboundDeliveries) -> PreparedPacket? = { _ in nil }
     ) -> ProtocolConnection? {
         current?.stop()
         invalidate()
@@ -109,14 +108,14 @@ package final class ProtocolConnection {
                 connectionID: connectionID,
                 readHandle: readHandle,
                 writeHandle: writeHandle,
-                resourcePolicy: resourcePolicy,
+                maxPayloadLength: maxPayloadLength,
                 isCurrent: isCurrent,
                 consume: consume,
                 onTransportFailure: onTransportFailure,
                 onInputRejection: onInputRejection,
                 onReaderDisconnect: onReaderDisconnect,
-                decoder: decoder,
-                encoderFactory: encoderFactory
+                encoderFactory: encoderFactory,
+                prepare: prepare
             )
         } catch let error as OutboundTransportInitializationError {
             onInitializationFailure(error)

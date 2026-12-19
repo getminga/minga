@@ -25,43 +25,43 @@ require_macos() {
 
 build_harness() {
   local build_dir=$1
-  local module_dir="${build_dir}/module"
-  local binary="${build_dir}/minga-render-performance"
 
   rm -rf "$build_dir"
-  mkdir -p "$module_dir"
   cd "$ROOT"
   if [[ "${MINGA_RENDER_SKIP_PROTOCOL_GEN:-0}" != "1" ]]; then
     mix protocol.gen >/dev/null
   fi
+  command -v xcodegen >/dev/null || {
+    echo "error: the render gate requires xcodegen" >&2
+    exit 2
+  }
   swiftc --version
 
-  # Build the local MingaProtocol package in release mode, then compile and link
-  # the benchmark executable against it.
-  swift build -c release --package-path macos/Packages/MingaProtocol --product MingaProtocol \
-    --scratch-path "${build_dir}/swiftpm" >/dev/null
-  local bin_dir
-  bin_dir="$(swift build -c release --package-path macos/Packages/MingaProtocol --product MingaProtocol \
-    --scratch-path "${build_dir}/swiftpm" --show-bin-path)"
-  cp "${bin_dir}/libMingaProtocol.dylib" "${module_dir}/"
-
-  swiftc -O -I "$bin_dir" -L "$module_dir" -lMingaProtocol \
-    -Xlinker -rpath -Xlinker "$module_dir" \
-    macos/Tests/Performance/main.swift \
-    -o "$binary"
+  # The harness links the shipping MingaCore renderer and the shared Rust core, so it builds through the Xcode project in Release.
+  (cd "$ROOT/macos" && xcodegen generate >/dev/null)
+  xcodebuild build \
+    -project "$ROOT/macos/Minga.xcodeproj" \
+    -scheme RenderPerformance \
+    -configuration Release \
+    -derivedDataPath "$build_dir" \
+    CODE_SIGNING_ALLOWED=NO >/dev/null
+  local framework_dir="$build_dir/Build/Products/Frameworks"
+  mkdir -p "$framework_dir"
+  ln -sfn ../Release/PackageFrameworks/MingaProtocol.framework "$framework_dir/MingaProtocol.framework"
+  ln -sfn ../Release/MingaUI.framework "$framework_dir/MingaUI.framework"
+  ln -sfn ../Release/MingaCore.framework "$framework_dir/MingaCore.framework"
 }
 
 run_harness() {
   local build_dir=$1
   shift
-  local module_dir="${build_dir}/module"
-  local binary="${build_dir}/minga-render-performance"
+  local binary="${build_dir}/Build/Products/Release/minga-render-performance"
 
   if [[ ! -x "$binary" ]]; then
     echo "error: render benchmark binary not found: $binary" >&2
     exit 2
   fi
-  DYLD_LIBRARY_PATH="${module_dir}${DYLD_LIBRARY_PATH:+:${DYLD_LIBRARY_PATH}}" "$binary" "$@"
+  "$binary" "$@"
 }
 
 require_macos

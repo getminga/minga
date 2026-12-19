@@ -56,9 +56,7 @@ OUTPUT_PREFIXES = ("deps/", "_build/", ".generated/", "macos/DerivedData/", "mac
                    "conformance-recovery-evidence/", "macos-unit-evidence/")
 GENERATED_PROTOCOL_FILES = (
     "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift",
-    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift",
-    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift",
-    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift",
+    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolEnums.generated.swift",
 )
 
 

@@ -28,7 +28,7 @@ struct OutboundWireMessageTests {
         case fileTreeDrop, fileTreeCollapseAll, fileTreeRefresh, semanticItemActivate, togglePanel, extensionAction, systemWillSleep
         case systemDidWake, systemWillUnmount, powerThermalState, commandCopy, commandCut, agentToolApproval, agentToolToggle
         case agentReadRetainedOutput, agentOpenTranscriptSource, agentFolderRecovery, agentComposerSubmit, agentComposerQueue
-        case agentQueueAction, subagentPeek, agentQuestionAction, agentStopTurn, agentContinueTurn, agentStartRemedy, executeCommand
+        case agentQueueAction, subagentPeek, agentQuestionAction, agentStopTurn, agentReviewOpen, agentContinueTurn, agentStartRemedy, executeCommand
         case openFile, dropFiles, inlineObjectAction, gitStageFile, gitUnstageFile, gitDiscardFile, gitStageAll, gitUnstageAll, gitCommit
         case gitOpenFile, gitOpenDiff, gitPush, gitPull, gitFetch, gitCommitAmend, gitPullAndRetry, spaceLeaderGesture, whichKeyPress
         case whichKeyBack, findPasteboardSearch, chatScrolledAwayFromBottom, chatReturnedToBottom, scrollToLine, scrollToVisualRank
@@ -107,6 +107,7 @@ struct OutboundWireMessageTests {
             case .subagentPeek: self = .subagentPeek
             case .agentQuestionAction: self = .agentQuestionAction
             case .agentStopTurn: self = .agentStopTurn
+            case .agentReviewOpen: self = .agentReviewOpen
             case .agentContinueTurn: self = .agentContinueTurn
             case .agentStartRemedy: self = .agentStartRemedy
             case .executeCommand: self = .executeCommand
@@ -324,6 +325,8 @@ struct OutboundWireMessageTests {
          .fixture("gui_action.subagent_peek_action.insert_text")),
         (.agentQuestionAction(offer: maxU64, step: 4, action: .choose, index: 8), .fixture("gui_action.agent_question_action.action_0")),
         (.agentStopTurn(AgentStopTarget(sessionID: "s-1", requestID: "r-λ")), .fixture("gui_action.agent_stop_turn.typical")),
+        (.agentReviewOpen(AgentPaneTarget(windowID: 0x0102, generation: 0x0102_0304_0506_0708)),
+         .payload(Data([OP_GUI_ACTION, GUI_ACTION_EXECUTE_COMMAND, 0, 38] + Array("task_review_open:258:72623859790382856".utf8)))),
         (.agentContinueTurn(AgentStopTarget(sessionID: "s-1", requestID: "r-0")), .fixture("gui_action.agent_continue_turn.typical")),
         (.agentStartRemedy(.retry), .fixture("gui_action.agent_start_remedy.retry")),
         (.agentStartRemedy(.setUpProvider), .fixture("gui_action.agent_start_remedy.set_up_provider")),

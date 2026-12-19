@@ -3,12 +3,15 @@
 use std::sync::Arc;
 
 use minga_reference::generate_conversation::{
-    append, chat_command, full_replace, question, section, transcript_command, user, visible_header,
+    append, chat_command, full_replace, peek_command, peek_transcript_command, question, section,
+    transcript_command, user, visible_header,
 };
+use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
-    GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPendingModelChange,
-    GuiAgentChatThinkingOptions, ThinkingOption,
+    AgentTranscriptEntryDetails, GuiAgentChatModelPill, GuiAgentChatPaneLabel,
+    GuiAgentChatPendingModelChange, GuiAgentChatReplyChrome, GuiAgentChatStopKeyHint,
+    GuiAgentChatThinkingOptions, GuiAgentTranscriptDetails, ThinkingOption,
 };
 use minga_wire::hand::agent_conversation::{MessageBody, StyledLine, StyledRun, TranscriptMessage};
 use minga_wire::hand::gui_agent_chat::{
@@ -116,7 +119,7 @@ fn a_reader_keeps_the_transcript_it_holds() {
     ));
 }
 
-/// A message whose text is not UTF-8 refuses the update, wherever in the body the text sits, and the frame is `decode_failure` with nothing changed, as on macOS (`ProtocolDecoder+Agent.swift`, `readRequiredUTF8`).
+/// A message whose text is not UTF-8 refuses the update, wherever in the body the text sits, and the frame is `decode_failure` with nothing changed, as on macOS (`crate::pure::conversation_text`).
 #[test]
 fn a_transcript_string_that_is_not_utf8_refuses_the_frame() {
     let link = TranscriptMessage {
@@ -215,7 +218,7 @@ fn a_transcript_string_that_is_not_utf8_refuses_the_frame() {
     );
 }
 
-/// A chat string macOS requires to be UTF-8 refuses the frame, visible chat or not (`ProtocolDecoder+Agent.swift` lines 144 to 182, `readString16`).
+/// A chat string macOS requires to be UTF-8 refuses the frame, visible chat or not (`crate::pure::conversation_text`).
 #[test]
 fn a_required_chat_string_that_is_not_utf8_refuses_the_frame() {
     let mut card = question(0);
@@ -258,9 +261,9 @@ fn a_required_chat_string_that_is_not_utf8_refuses_the_frame() {
     );
 }
 
-/// The model, prompt, thinking level and completion fields macOS reads leniently become empty when they are not UTF-8, and the frame applies (`ProtocolDecoder+Agent.swift` lines 56, 61, 74, 93 and 101).
+/// The model, prompt, thinking level and completion fields are held as sent when they are not UTF-8, and the frame applies: a refused frame would be answered with a keyframe carrying the same bytes.
 #[test]
-fn a_lenient_chat_string_that_is_not_utf8_becomes_empty() {
+fn a_chat_string_that_is_not_utf8_is_held_as_sent() {
     let mut model = model_with_transcript();
     let AgentChatSection::Completion(PromptCompletion::Visible(mut completion)) = section(0x07, 1)
     else {
@@ -303,13 +306,13 @@ fn a_lenient_chat_string_that_is_not_utf8_becomes_empty() {
     ));
     let chat = model.committed().conversation().chat();
     assert!(chat.visible);
-    assert_eq!(chat.model, Vec::<u8>::new());
+    assert_eq!(chat.model, b"claude \xFF".to_vec());
     assert_eq!(
         chat.thinking_level,
         b"\xEF\xBB\xBFhigh".to_vec(),
         "valid text is kept as sent"
     );
-    assert_eq!(chat.prompt.prompt, Vec::<u8>::new());
+    assert_eq!(chat.prompt.prompt, b"\x80draft".to_vec());
     assert_eq!(
         (
             chat.prompt.line_count,
@@ -320,11 +323,11 @@ fn a_lenient_chat_string_that_is_not_utf8_becomes_empty() {
         "the prompt's other fields are kept"
     );
     let completion = chat.completion.as_ref().expect("a visible completion");
-    assert_eq!(completion.candidates[0].name, Vec::<u8>::new());
+    assert_eq!(completion.candidates[0].name, b"/hel\xFFp".to_vec());
     assert_eq!(completion.candidates[0].detail, b"show help".to_vec());
-    assert_eq!(completion.candidates[0].group, Vec::<u8>::new());
+    assert_eq!(completion.candidates[0].group, b"Commands \xFF".to_vec());
     assert_eq!(completion.candidates[0].matches, vec![0, 2, 3]);
-    assert_eq!(completion.note, Vec::<u8>::new());
+    assert_eq!(completion.note, b"\xFE".to_vec());
     // The transcript is untouched: a visible chat keeps it.
     assert_eq!(
         model
@@ -337,9 +340,9 @@ fn a_lenient_chat_string_that_is_not_utf8_becomes_empty() {
     );
 }
 
-/// Protocol 107 to 109 chat sections (`0x14` to `0x17`) validate UTF-8 leniently, distinguish absent/unfocused/focused pane labels, and reset on hidden or omitted chat commands.
+/// Protocol 107 to 109 chat sections (`0x14` to `0x17`) hold text that is not UTF-8 as sent, distinguish absent/unfocused/focused pane labels, and reset on hidden or omitted chat commands.
 #[test]
-fn proto_107_to_109_chat_sections_handle_lenient_utf8_and_pane_label() {
+fn proto_107_to_109_chat_sections_hold_text_as_sent_and_pane_label() {
     let mut model = model_with_transcript();
     assert_eq!(model.committed().conversation().chat().pane_label, None);
     assert!(
@@ -397,17 +400,17 @@ fn proto_107_to_109_chat_sections_handle_lenient_utf8_and_pane_label() {
     ));
 
     let chat = model.committed().conversation().chat();
-    assert_eq!(chat.pending_model_change, Vec::<u8>::new());
+    assert_eq!(chat.pending_model_change, b"Next: \xFFSonnet".to_vec());
     assert_eq!(
         chat.thinking_options,
         vec![
             ThinkingOption {
-                level: Vec::new(),
+                level: b"low\xFF".to_vec(),
                 label: b"Low".to_vec(),
             },
             ThinkingOption {
                 level: b"\xEF\xBB\xBFhigh".to_vec(),
-                label: Vec::new(),
+                label: b"High \xC3".to_vec(),
             },
         ]
     );
@@ -420,7 +423,7 @@ fn proto_107_to_109_chat_sections_handle_lenient_utf8_and_pane_label() {
     assert_eq!(chat.pane_label, Some(false));
     assert_eq!(chat.model_pill, b"\xEF\xBB\xBFSonnet 5".to_vec());
 
-    // Valid pending_model_change and invalid model_pill become valid/empty respectively, and nonzero focused is Some(true).
+    // A valid pending_model_change and a model_pill that is not UTF-8 are both held as sent, and nonzero focused is Some(true).
     applied(apply(
         &mut model,
         &delta(
@@ -441,5 +444,334 @@ fn proto_107_to_109_chat_sections_handle_lenient_utf8_and_pane_label() {
     assert_eq!(chat.pending_model_change, b"Next: Opus".to_vec());
     assert!(chat.thinking_options.is_empty());
     assert_eq!(chat.pane_label, Some(true));
-    assert_eq!(chat.model_pill, Vec::<u8>::new());
+    assert_eq!(chat.model_pill, b"bad \xFE".to_vec());
+}
+
+/// The reply chrome (0x19) is held as sent: the clock anchor and the Review shortcut of the last section in a chat, a shortcut that is not UTF-8 never refuses the frame, and a chat without the section holds neither, so omitting it clears both (`docs/GUI_PROTOCOL.md` section 0x19).
+#[test]
+fn the_reply_chrome_is_held_as_sent_and_a_chat_without_it_clears_it() {
+    let mut model = model_with_transcript();
+    let reply = |started: u64, key: &[u8]| {
+        AgentChatSection::ReplyChrome(GuiAgentChatReplyChrome {
+            session_started_at_unix_ms: started,
+            review_key: key.to_vec(),
+        })
+    };
+    let held = |model: &Model| {
+        let chat = model.committed().conversation().chat();
+        (
+            chat.session_started_at_unix_ms,
+            chat.reply_review_key.clone(),
+        )
+    };
+    assert_eq!(held(&model), (0, Vec::new()));
+
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![chat_command(vec![
+                visible_header(1),
+                reply(1, b"SPC a r"),
+                reply(1_800_000_000_000, b"SPC c r"),
+            ])],
+        ),
+    ));
+    assert_eq!(held(&model), (1_800_000_000_000, b"SPC c r".to_vec()));
+
+    applied(apply(
+        &mut model,
+        &delta(
+            3,
+            vec![chat_command(vec![visible_header(1), reply(0, b"SPC \xFF")])],
+        ),
+    ));
+    assert_eq!(held(&model), (0, b"SPC \xFF".to_vec()));
+
+    applied(apply(
+        &mut model,
+        &delta(4, vec![chat_command(vec![visible_header(1)])]),
+    ));
+    assert_eq!(held(&model), (0, Vec::new()));
+}
+
+/// The stop key hint (0x1A) is held as sent, the last one in a chat wins, an empty one advertises none, and a hint that is not UTF-8 never refuses the frame. A chat without the section, or a hidden chat, holds none.
+#[test]
+fn the_stop_key_hint_is_held_as_sent_and_the_last_one_wins() {
+    let mut model = model_with_transcript();
+    assert!(
+        model
+            .committed()
+            .conversation()
+            .chat()
+            .stop_key_hint
+            .is_empty()
+    );
+    let hint =
+        |key: &[u8]| AgentChatSection::StopKeyHint(GuiAgentChatStopKeyHint { key: key.to_vec() });
+
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![chat_command(vec![
+                visible_header(1),
+                section(0x0C, 1),
+                hint(b"Esc"),
+                hint("\u{2318}.".as_bytes()),
+            ])],
+        ),
+    ));
+    let chat = model.committed().conversation().chat();
+    assert!(chat.stop_target.is_some());
+    assert_eq!(chat.stop_key_hint, "\u{2318}.".as_bytes().to_vec());
+
+    applied(apply(
+        &mut model,
+        &delta(
+            3,
+            vec![chat_command(vec![visible_header(1), hint(b"\xFF.")])],
+        ),
+    ));
+    assert_eq!(
+        model.committed().conversation().chat().stop_key_hint,
+        b"\xFF.".to_vec()
+    );
+
+    applied(apply(
+        &mut model,
+        &delta(
+            4,
+            vec![chat_command(vec![
+                visible_header(1),
+                hint(b"Esc"),
+                hint(b""),
+            ])],
+        ),
+    ));
+    assert!(
+        model
+            .committed()
+            .conversation()
+            .chat()
+            .stop_key_hint
+            .is_empty()
+    );
+
+    applied(apply(
+        &mut model,
+        &delta(5, vec![chat_command(vec![visible_header(1), hint(b"Esc")])]),
+    ));
+    applied(apply(
+        &mut model,
+        &delta(6, vec![chat_command(vec![visible_header(1)])]),
+    ));
+    assert!(
+        model
+            .committed()
+            .conversation()
+            .chat()
+            .stop_key_hint
+            .is_empty()
+    );
+}
+
+fn detail(id: u32, filename: &[u8], stop_key: &[u8]) -> AgentTranscriptEntryDetails {
+    AgentTranscriptEntryDetails {
+        id,
+        has_diff: 1,
+        lines_added: 3,
+        lines_removed: 0,
+        edit_filename: filename.to_vec(),
+        started_at_unix_ms: 1_700_000_000_000,
+        stop_key: stop_key.to_vec(),
+        ..AgentTranscriptEntryDetails::default()
+    }
+}
+
+fn details_command(epoch: u32, entries: Vec<AgentTranscriptEntryDetails>) -> Command {
+    Command::GuiAgentTranscriptDetails(GuiAgentTranscriptDetails { epoch, entries })
+}
+
+fn held_details(model: &Model) -> Vec<Option<AgentTranscriptEntryDetails>> {
+    model
+        .committed()
+        .conversation()
+        .transcript()
+        .details()
+        .iter()
+        .map(|detail| detail.as_deref().cloned())
+        .collect()
+}
+
+/// A details companion (0xB9) attaches each detail to the message of its id that the next transcript update emits, in order. An append keeps the details of the messages it keeps; a message it sends again has only what its own companion gives it. The filename and Stop key are held as sent, even when they are not UTF-8, and no detail value refuses the frame.
+#[test]
+fn transcript_details_attach_to_the_messages_their_update_emits() {
+    let mut model = model_with_transcript();
+    assert_eq!(held_details(&model), vec![None, None]);
+
+    let odd = AgentTranscriptEntryDetails {
+        has_diff: 2,
+        ..detail(4, b"lib/caf\xC3.ex", b"\xFF.")
+    };
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![
+                details_command(EPOCH, vec![detail(2, b"", b""), odd.clone()]),
+                transcript_command(append(
+                    EPOCH,
+                    false,
+                    0,
+                    1,
+                    vec![user(2, "hi"), user(3, "plain"), user(4, "edit")],
+                )),
+            ],
+        ),
+    ));
+    assert_eq!(
+        held_details(&model),
+        vec![None, Some(detail(2, b"", b"")), None, Some(odd.clone())]
+    );
+
+    // A streaming patch keeps the first three messages and their details, and sends message 4 again with none.
+    applied(apply(
+        &mut model,
+        &delta(
+            3,
+            vec![transcript_command(append(
+                EPOCH,
+                false,
+                0,
+                3,
+                vec![user(4, "edit, again")],
+            ))],
+        ),
+    ));
+    assert_eq!(
+        held_details(&model),
+        vec![None, Some(detail(2, b"", b"")), None, None]
+    );
+
+    // A trimmed append keeps the details of what it keeps, and a full replace keeps none it did not send.
+    applied(apply(
+        &mut model,
+        &delta(
+            4,
+            vec![transcript_command(append(EPOCH, false, 1, 3, vec![]))],
+        ),
+    ));
+    assert_eq!(
+        held_details(&model),
+        vec![Some(detail(2, b"", b"")), None, None]
+    );
+    applied(apply(
+        &mut model,
+        &delta(
+            5,
+            vec![transcript_command(full_replace(
+                EPOCH + 1,
+                false,
+                vec![user(2, "hi")],
+            ))],
+        ),
+    ));
+    assert_eq!(held_details(&model), vec![None]);
+}
+
+/// A companion of another epoch, or one naming a message its update does not emit (or emits out of order), does not describe that update, so the frame is `decode_failure` and nothing changes. A companion no update follows annotates nothing and the frame applies; a later companion replaces one still waiting.
+#[test]
+fn transcript_details_that_do_not_describe_their_update_refuse_the_frame() {
+    let mut model = model_with_transcript();
+    let before = model.committed().clone();
+    let update = || {
+        transcript_command(append(
+            EPOCH,
+            false,
+            0,
+            2,
+            vec![user(3, "three"), user(4, "four")],
+        ))
+    };
+    for companion in [
+        details_command(EPOCH + 1, vec![detail(3, b"", b"")]),
+        details_command(EPOCH, vec![detail(5, b"", b"")]),
+        details_command(EPOCH, vec![detail(4, b"", b""), detail(3, b"", b"")]),
+        details_command(EPOCH, vec![detail(1, b"", b"")]),
+    ] {
+        let reason = rejected(apply(&mut model, &delta(2, vec![companion, update()])));
+        assert_eq!(reason, FrameRejectionReason::DecodeFailure);
+        assert_eq!(model.committed().conversation(), before.conversation());
+    }
+
+    // An append that does not fit is transcript_desync whatever its companion says.
+    let reason = rejected(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![
+                details_command(EPOCH, vec![detail(9, b"", b"")]),
+                transcript_command(append(EPOCH, false, 0, 9, vec![])),
+            ],
+        ),
+    ));
+    assert_eq!(reason, FrameRejectionReason::TranscriptDesync);
+
+    // A dangling companion annotates nothing.
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![update(), details_command(EPOCH, vec![detail(3, b"", b"")])],
+        ),
+    ));
+    assert_eq!(held_details(&model), vec![None, None, None, None]);
+
+    // The later of two waiting companions annotates the update.
+    applied(apply(
+        &mut model,
+        &delta(
+            3,
+            vec![
+                details_command(EPOCH, vec![detail(9, b"", b"")]),
+                details_command(EPOCH, vec![detail(4, b"x", b"")]),
+                transcript_command(append(EPOCH, false, 0, 3, vec![user(4, "four")])),
+            ],
+        ),
+    ));
+    assert_eq!(
+        held_details(&model),
+        vec![None, None, None, Some(detail(4, b"x", b""))]
+    );
+}
+
+/// The peek's child transcript takes a companion the same way as the main transcript.
+#[test]
+fn a_peek_transcript_takes_its_details_companion() {
+    let mut model = model_with_transcript();
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![
+                peek_command(Some("child")),
+                details_command(7, vec![detail(8, b"a.ex", b"")]),
+                peek_transcript_command(full_replace(7, false, vec![user(8, "child")])),
+            ],
+        ),
+    ));
+    let peek = model
+        .committed()
+        .conversation()
+        .peek()
+        .expect("an open peek");
+    let held: Vec<_> = peek
+        .transcript()
+        .details()
+        .iter()
+        .map(|detail| detail.as_deref().cloned())
+        .collect();
+    assert_eq!(held, vec![Some(detail(8, b"a.ex", b""))]);
+    assert_eq!(held_details(&model), vec![None, None]);
 }

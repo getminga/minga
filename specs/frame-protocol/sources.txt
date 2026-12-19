@@ -28,13 +28,14 @@ lib/minga/frontend/adapter/gui/caches.ex
 lib/minga/frontend/adapter/gui/window_encoder.ex
 lib/minga/frontend/adapter/gui/task_review_encoder.ex
 macos/Sources/Renderer/CommandDispatcher.swift
-macos/Sources/Renderer/PreparedFrameTransaction.swift
+# The reader thread's preparation (#5804): macos/Sources/Renderer/FramePreparation.swift, which FramePreparer lives in, joins PreparedFrameTransaction.swift here. The glob matches both names and not FrameMetrics.swift, FrameState.swift or RenderRowPreparation.swift, so the list stays valid before #5804 lands.
+macos/Sources/Renderer/[FP]r[ae][mp][ea][Pr]*.swift
+macos/Sources/Protocol/FrameCommitAuthority.swift
 macos/Sources/Protocol/ProtocolConnection.swift
 macos/Sources/Protocol/ProtocolReader.swift
 macos/Sources/Protocol/ProtocolEventHandoff.swift
-macos/Sources/Protocol/ProtocolEncoder.swift
-macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder.swift
-macos/Packages/MingaProtocol/Sources/MingaProtocol/FrameResourcePolicy.swift
+# The stdout writer queue: macos/Sources/Protocol/ProtocolEncoder.swift today, renamed to ProtocolWriter.swift in #5959. The glob matches either name so this list stays valid across the rename, and excludes ProtocolEventHandoff.swift and ProtocolReader.swift.
+macos/Sources/Protocol/Protocol[EW][nr]*.swift
 macos/Sources/Recovery/RecoveryManager.swift
 macos/Sources/Views/Overlays/ResyncState.swift
 macos/Sources/Views/Overlays/ResyncOverlay.swift
@@ -43,12 +44,14 @@ macos/Sources/EditorCoreLifecycle.swift
 macos/Sources/MingaApp.swift
 macos/Sources/ContentView.swift
 macos/Sources/Views/Editor/EditorNSView.swift
-# The macOS shared core, which frames the stream on the reader thread, decides each frame's commit with Swift's content verdict as an input to its check, builds the status and the effects, and hands them to Swift over FFI (#5802). The Swift session wrapper carries the verdict in and the status and effects out.
+# The macOS shared core, which frames the stream on the reader thread, decides each frame's commit alone, with no verdict from Swift, builds the status and the effects, and hands them to Swift over FFI (#5802, #5957). The Swift session wrapper carries the status and effects out. Swift's protocol decoder and its frame resource policy are not listed, because after #5957 nothing Swift decodes or weighs reaches a frame's status.
 rust/minga-macos-core/src/state.rs
 rust/minga-macos-core/src/stream.rs
-rust/minga-macos-core/src/ffi.rs
+# ffi.rs and, after #5804, its submodule ffi/prepared.rs (minga_core_fork, minga_core_fork_prepare, minga_core_install, minga_core_receive_prepared). The glob matches only those two names, not the chrome snapshot submodules under ffi/, and matches ffi.rs before #5804 lands.
+rust/minga-macos-core/src/ffi[./][rp][sr]*
 rust/minga-macos-core/src/encode.rs
-macos/Packages/MingaRustCore/Sources/MingaRustCore/MingaCoreSession.swift
+# The Swift session wrapper, and after #5804 the prepared-packet wrapper MingaPreparedPacket.swift beside it. The glob matches MingaCoreSession.swift and MingaPreparedPacket.swift and not MingaCoreTypes.swift.
+macos/Packages/MingaRustCore/Sources/MingaRustCore/Minga[CP][or][re][ep][Sa]*.swift
 # The Rust client: the connection (reader thread, one-slot handoff, writer thread) and the state crate's apply path. Every file under the state crate's src/ is listed through one glob, because frame.rs validate stages each command through window.rs, store.rs, semantics.rs, conversation.rs and pure/, and a file added later joins that path without anyone remembering to list it.
 rust/minga-model/src/**
 # The GTK app's part of applying and acknowledging a frame: its handler calls Model::handle_checked, installs chrome, and resolves authorship. Each glob ends in "*" after the file's stem, so it covers the file and a module directory of the same name.

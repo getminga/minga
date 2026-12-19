@@ -1,6 +1,6 @@
 //! The checks of one `gui_resident_semantics` (0xA9) that need no store: the scalars, the row splices, the guide replacements, and the diagnostics and annotations layers.
 //!
-//! The header, cursor, splice and guide rules are the reference model's (`rust/reference/src/semantics.rs`). The diagnostics and annotations rules, which the reference does not model, are the macOS app's (`macos/Packages/MingaProtocol/Sources/MingaProtocol/ResidentRowStore.swift`, `ResidentSemanticStore.applying`, `validateDiagnostics`, `validateAnnotations` and `replaceDiagnosticRanges`), with two checks macOS makes while decoding (`ProtocolDecoder+Editor.swift` line 769): an annotation's kind is 0, 1 or 2, and its text is UTF-8.
+//! The header, cursor, splice and guide rules are the reference model's (`rust/reference/src/semantics.rs`). The diagnostics and annotations rules, which the reference does not model, are the macOS app's (`macos/Packages/MingaProtocol/Sources/MingaProtocol/ResidentRowStore.swift`, `ResidentSemanticStore.applying`, `validateDiagnostics`, `validateAnnotations` and `replaceDiagnosticRanges`), with two checks the Swift decoder made before #5959 retired it: an annotation's kind is 0, 1 or 2, and its text is UTF-8.
 
 use minga_wire::hand::gui_resident_semantics::{
     AnnotationReplacement, CURSOR_ELIGIBLE, DiagnosticReplacement, GuiResidentSemantics,

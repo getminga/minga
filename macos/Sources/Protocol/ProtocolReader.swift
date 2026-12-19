@@ -21,28 +21,34 @@ package enum ProtocolReaderDisconnect: Equatable, Sendable {
     case unexpectedOutput(preview: String)
 }
 
-/// One packet from the BEAM, as both decoders saw it: the Rust core's deliveries, which decide every frame's commit and status, and the Swift decode the dispatcher stages with its content-only check.
+/// One packet from the BEAM, as the shared Rust core's framer decoded it on the reader thread: its deliveries, and the packet the reader settled ahead of time from them and prepared for publication, which the main thread installs (#5804). The core alone decides every frame's commit and status; Swift never decodes the packet.
 package struct InboundPacket: Sendable {
     package let deliveries: MingaInboundDeliveries
-    package let decoded: DecodedFrameEvent
+    /// The packet the reader thread prepared from `deliveries`, or nil when it had nothing to prepare on, so the main thread settles the deliveries itself.
+    package let prepared: PreparedPacket?
+    /// The packet's payload length, for telemetry.
+    package let packetBytes: Int
+    /// How many actor hops the packet made on its way to the main thread.
+    package let actorHopCount: Int
 
-    package init(deliveries: MingaInboundDeliveries, decoded: DecodedFrameEvent) {
+    package init(deliveries: MingaInboundDeliveries, prepared: PreparedPacket? = nil, packetBytes: Int = 0, actorHopCount: Int = 0) {
         self.deliveries = deliveries
-        self.decoded = decoded
+        self.prepared = prepared
+        self.packetBytes = packetBytes
+        self.actorHopCount = actorHopCount
     }
 }
 
 extension InboundPacket: ProtocolHandoffEvent {
     package func recordingActorHop() -> InboundPacket {
-        guard case .frame(let frame) = decoded else { return self }
-        return InboundPacket(deliveries: deliveries, decoded: .frame(frame.recordingActorHop()))
+        InboundPacket(deliveries: deliveries, prepared: prepared, packetBytes: packetBytes, actorHopCount: actorHopCount + 1)
     }
 }
 
-/// The app's reader-to-main-actor handoff, which carries both decoders' view of each packet.
+/// The app's reader-to-main-actor handoff, which carries each packet's core deliveries.
 package typealias ProtocolEventHandoff = ProtocolHandoff<InboundPacket>
 
-/// Reads the core's `{:packet, 4}` stream on a background thread. The shared Rust core's framer splits it into packets; the reader decodes each payload for Swift staging and hands both to the main thread as one `InboundPacket`.
+/// Reads the core's `{:packet, 4}` stream on a background thread. The shared Rust core's framer splits it into packets and decodes each into deliveries, which the reader hands to the main thread as one `InboundPacket`.
 ///
 /// Defaults to stdin (BEAM is parent, spawned us). In bundle mode, the
 /// BEAMProcessManager passes its end of the protocol socket instead.
@@ -50,7 +56,8 @@ package typealias ProtocolEventHandoff = ProtocolHandoff<InboundPacket>
 /// The reader owns its input once constructed: it closes the handle itself, after its thread has left the read loop (or in `stop()` when the thread never started). Nothing else may close the input, because a descriptor number closed under a waiting reader can be reused by a replacement connection, and the old reader would then consume the new connection's bytes. `stop()` wakes a waiting reader through a private wake pipe, which works the same for a socket and a pipe.
 package final class ProtocolReader: @unchecked Sendable {
     // @unchecked: `thread` is a mutable var, written only by start() after the `state` Mutex admits it, and never read. `framer` is used only by the reader thread.
-    private static let defaultMaxPayloadLength = FrameResourcePolicy.default.wire.payloadBytes
+    /// The frame byte limit macOS advertises (`RESOURCE_MAX_FRAME_BYTES`); the BEAM never sends a longer packet.
+    package static let defaultMaxPayloadLength = Int(RESOURCE_MAX_FRAME_BYTES)
 
     private var thread: Thread?
     /// Owned: closed only by `closeOwnedDescriptors()`.
@@ -58,8 +65,9 @@ package final class ProtocolReader: @unchecked Sendable {
     /// Captured at construction, while the handle is open, because `FileHandle.fileDescriptor` raises after a close.
     /// Reads use it directly: FileHandle reads fail on a nonblocking descriptor and wait for a full count.
     private let descriptor: Int32
-    private let decoder: @Sendable (Data) throws -> DecodedFrame
     private let handler: @Sendable (InboundPacket) -> Void
+    private let onFramed: @Sendable (InboundPacket) -> Void
+    private let prepare: @Sendable (MingaInboundDeliveries) -> PreparedPacket?
     private let onDisconnect: @Sendable (ProtocolReaderDisconnect) -> Void
     private let acquireAdmission: @Sendable () -> Bool
     private let cancelAdmission: @Sendable () -> Void
@@ -78,11 +86,12 @@ package final class ProtocolReader: @unchecked Sendable {
 
     private let state = Mutex(Lifecycle())
 
-    /// Creates a reader that frames and decodes complete packets on its background thread, delivering one `InboundPacket` per packet.
+    /// Creates a reader that frames complete packets through the core's framer on its background thread, delivering one `InboundPacket` per packet. `prepare` settles each packet's deliveries ahead of time on the reader thread and prepares them for publication (`FramePreparer.prepare(_:)`), so the main thread only installs them. `onFramed` sees each packet on the reader thread once the framer has read and prepared it and before `handler` hands it on; tests use it to observe or hold the reader there.
     package init(
         input: FileHandle = .standardInput,
         maxPayloadLength: Int = ProtocolReader.defaultMaxPayloadLength,
-        decoder: @escaping @Sendable (Data) throws -> DecodedFrame = { data in try decodeFrame(from: data) },
+        prepare: @escaping @Sendable (MingaInboundDeliveries) -> PreparedPacket? = { _ in nil },
+        onFramed: @escaping @Sendable (InboundPacket) -> Void = { _ in },
         handler: @escaping @Sendable (InboundPacket) -> Void,
         onDisconnect: @escaping @Sendable (ProtocolReaderDisconnect) -> Void,
         acquireAdmission: @escaping @Sendable () -> Bool = { true },
@@ -91,8 +100,9 @@ package final class ProtocolReader: @unchecked Sendable {
         self.input = input
         self.descriptor = input.fileDescriptor
         self.maxPayloadLength = maxPayloadLength
-        self.decoder = decoder
         self.handler = handler
+        self.onFramed = onFramed
+        self.prepare = prepare
         self.onDisconnect = onDisconnect
         self.acquireAdmission = acquireAdmission
         self.cancelAdmission = cancelAdmission
@@ -273,8 +283,12 @@ package final class ProtocolReader: @unchecked Sendable {
             return disconnect(readError: error)
         }
         switch framer.next() {
-        case .packet(let payload, let deliveries):
-            deliver(payload: payload, deliveries: deliveries)
+        case .packet(let byteCount, let deliveries):
+            os_signpost(.event, log: protocolLog, name: "ProtocolPayloadReceived", "bytes=%{public}d", byteCount)
+            // The reader still holds the one handoff slot, so the main thread has published the packet before this one and is not settling anything: the reader prepares on the state it published.
+            let packet = InboundPacket(deliveries: deliveries, prepared: prepare(deliveries), packetBytes: byteCount)
+            onFramed(packet)
+            handler(packet)
             return true
         case .tooLarge(let declared):
             return disconnect(message: "Protocol payload length \(declared) exceeds \(maxPayloadLength); disconnecting to avoid stream desync")
@@ -290,34 +304,6 @@ package final class ProtocolReader: @unchecked Sendable {
             .unexpectedOutput(preview: preview),
             message: "Protocol payload length \(declared) exceeds \(maxPayloadLength); the editor core wrote unexpected output \"\(preview)\"; disconnecting to avoid stream desync"
         )
-    }
-
-    private func deliver(payload: Data, deliveries: MingaInboundDeliveries) {
-        os_signpost(.event, log: protocolLog, name: "ProtocolPayloadReceived", "bytes=%{public}d", payload.count)
-        let decoded: DecodedFrameEvent
-        do {
-            let frame = try decoder(payload)
-            os_signpost(
-                .event,
-                log: protocolLog,
-                name: "ProtocolPayloadDecoded",
-                "bytes=%{public}d copied=%{public}d allocations=%{public}d",
-                frame.metrics.packetBytes,
-                frame.metrics.bytesCopied,
-                frame.metrics.allocations
-            )
-            decoded = .frame(frame)
-        } catch let failure as DecodedFrameFailure {
-            decoded = .failure(failure)
-        } catch let error as ProtocolDecodeError {
-            decoded = .failure(DecodedFrameFailure(
-                error: error.unwrappedFrameFailure,
-                envelope: error.frameEnvelope
-            ))
-        } catch {
-            decoded = .failure(DecodedFrameFailure(error: .malformed, envelope: nil))
-        }
-        handler(InboundPacket(deliveries: deliveries, decoded: decoded))
     }
 
     private func disconnect(

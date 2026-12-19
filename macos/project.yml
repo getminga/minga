@@ -36,7 +36,7 @@ aggregateTargets:
         script: |
           cd "${SRCROOT}/.."
           if [ "${MINGA_APP_PROTOCOL_PREGENERATED:-0}" = "1" ] || [ "${MINGA_NATIVE_RENDER_SKIP_PROTOCOL_GEN:-0}" = "1" ]; then
-            for name in ProtocolOpcodes ProtocolConsumers ProtocolCommandSize ProtocolSemanticDecode; do
+            for name in ProtocolOpcodes ProtocolEnums; do
               file="macos/Packages/MingaProtocol/Sources/MingaProtocol/$name.generated.swift"
               if [ ! -s "$file" ]; then
                 echo "error: missing pregenerated Swift protocol artifact: $file"
@@ -61,9 +61,7 @@ aggregateTargets:
           - $(SRCROOT)/../mix/tasks/protocol.gen.ex
         outputFiles:
           - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift
-          - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift
-          - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift
-          - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift
+          - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolEnums.generated.swift
   MingaRustCoreBuild:
     platform: macOS
     buildScripts:
@@ -435,9 +433,13 @@ targets:
         type: file
       - path: Tests/NativePerformance/FrameStagingReplay.swift
         type: file
-      - path: Tests/NativePerformance/ProtocolDecodeReplay.swift
-        type: file
       - path: Tests/NativePerformance/AgentTranscriptViewReplay.swift
+        type: file
+      - path: Tests/SharedTestSupport/TranscriptWire.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWire.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWireValues.swift
         type: file
       - path: Sources/Renderer/CoreTextShaders.metal
         type: file
@@ -450,6 +452,29 @@ targets:
         OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
     dependencies:
       - package: MingaProtocol
+      - target: MingaUI
+      - target: MingaCore
+
+  # The CPU render gate (`scripts/check_render_performance`): one ordinary edit applied by the shared Rust core and its rows prepared for drawing, timed on the calling thread.
+  RenderPerformance:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Tests/Performance/main.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWire.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWireValues.swift
+        type: file
+    settings:
+      base:
+        PRODUCT_NAME: minga-render-performance
+        GENERATE_INFOPLIST_FILE: "YES"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path @executable_path/PackageFrameworks"
+        OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
+    dependencies:
+      - package: MingaProtocol
+      - package: MingaRustCore
       - target: MingaUI
       - target: MingaCore
 
@@ -478,6 +503,15 @@ targets:
       - path: Sources/PreviewRegistry+StoryboardPixels.swift
         type: file
       - path: Sources/PreviewSnapshotPolicy.swift
+        type: file
+      # Preview editor frames reach the shared Rust core as wire bytes, framed as tests frame theirs.
+      - path: Tests/SharedTestSupport/CoreFrameTestSupport.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWire.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWireValues.swift
+        type: file
+      - path: Tests/SharedTestSupport/CoreWindowCheck.swift
         type: file
       - path: Sources/Renderer/CoreTextShaders.metal
         type: file

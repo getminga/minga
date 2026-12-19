@@ -5,6 +5,7 @@
 //! guards and documented borrowed-pointer lifetimes.
 
 pub mod encode;
+pub mod facts;
 pub mod ffi;
 pub mod outbound;
 pub mod quit;
@@ -14,6 +15,16 @@ pub mod weight;
 
 pub use state::{FeedSummary, FontState, MingaCore, SidecarState};
 pub use stream::{PacketAssembler, StreamError};
+
+#[cfg(test)]
+mod committed_golden_tests;
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod effect_tests;
+#[cfg(test)]
+mod golden_fixture_tests;
+#[cfg(test)]
+mod prepared_tests;
 
 #[cfg(test)]
 mod tests {
@@ -350,7 +361,7 @@ mod tests {
         cmd
     }
 
-    fn gui_line_spacing_cmd(spacing_x100: u16) -> Vec<u8> {
+    pub(super) fn gui_line_spacing_cmd(spacing_x100: u16) -> Vec<u8> {
         let mut cmd = vec![opcodes::GUI_LINE_SPACING];
         write_u16(&mut cmd, 2);
         write_u16(&mut cmd, spacing_x100);
@@ -2303,6 +2314,1156 @@ mod ffi_tests {
     }
 
     #[test]
+    fn ffi_install_output_drawer_accessors_borrow_from_the_snapshot() {
+        use minga_wire::generated::enums::{InstallOutputAction, InstallStage};
+        use minga_wire::generated::messages::{
+            GuiInstallOutputDrawer, InstallOutputHint, InstallOutputLine,
+        };
+        use minga_wire::{Command, encode_command};
+
+        fn drawer(replace: bool, first_retained_id: u32, selected_id: u32, ids: &[u32]) -> Vec<u8> {
+            let mut out = Vec::new();
+            encode_command(
+                &Command::GuiInstallOutputDrawer(GuiInstallOutputDrawer {
+                    offer: 7,
+                    focused: 1,
+                    name: b"minga_org".to_vec(),
+                    stage: InstallStage::Failed,
+                    stage_label: b"Failed".to_vec(),
+                    caption: b"install output".to_vec(),
+                    hints: vec![
+                        InstallOutputHint {
+                            action: InstallOutputAction::Retry,
+                            key: b"r".to_vec(),
+                            label: b"retry".to_vec(),
+                        },
+                        InstallOutputHint {
+                            action: InstallOutputAction::Close,
+                            key: b"q".to_vec(),
+                            label: b"close".to_vec(),
+                        },
+                    ],
+                    follow: 0,
+                    selected_id,
+                    marked_id: 2,
+                    replace_lines: u8::from(replace),
+                    first_retained_id,
+                    lines: ids
+                        .iter()
+                        .map(|&id| InstallOutputLine {
+                            id,
+                            // Installer output that is not UTF-8 is held as sent.
+                            text: [b"l".as_slice(), &[0xFF], id.to_string().as_bytes()].concat(),
+                        })
+                        .collect(),
+                }),
+                &mut out,
+            )
+            .unwrap();
+            out
+        }
+
+        let keyframe = build_valid_keyframe();
+        let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
+        frame.extend(drawer(true, 1, 2, &[1, 2]));
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+        // A header update that moves the selection, then an append that prunes line 1 and adds line 3.
+        let deltas: Vec<Vec<u8>> = [
+            (2, drawer(false, 1, 1, &[])),
+            (3, drawer(false, 2, 1, &[3])),
+        ]
+        .into_iter()
+        .map(|(seq, command)| {
+            let mut delta = vec![opcodes::BEGIN_FRAME];
+            write_u32(&mut delta, seq);
+            write_u32(&mut delta, seq - 1);
+            write_u32(&mut delta, 1);
+            delta.extend(command);
+            delta.push(opcodes::COMMIT_FRAME);
+            write_u32(&mut delta, seq);
+            write_u32(&mut delta, 0);
+            delta
+        })
+        .collect();
+
+        // SAFETY: every pointer is valid for this test, and borrows are read before the snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let empty = minga_core_chrome_snapshot(handle);
+            assert!(!minga_chrome_snapshot_install_output_drawer(
+                empty,
+                &mut MingaInstallOutputDrawer::default()
+            ));
+            let mut status = MingaFeedStatus::default();
+            let mut snapshots = Vec::new();
+            for bytes in [&frame, &deltas[0], &deltas[1]] {
+                let packet = packet4(bytes);
+                assert!(minga_core_feed_bytes(
+                    handle,
+                    packet.as_ptr(),
+                    packet.len(),
+                    &mut status
+                ));
+                assert_eq!((status.frames_committed, status.frames_rejected), (1, 0));
+                snapshots.push(minga_core_chrome_snapshot(handle));
+            }
+            let (first, selected, appended) = (snapshots[0], snapshots[1], snapshots[2]);
+            minga_core_free(handle);
+
+            let text = |b: MingaBytes| slice::from_raw_parts(b.ptr, b.len).to_vec();
+
+            let mut header = MingaInstallOutputDrawer::default();
+            assert!(minga_chrome_snapshot_install_output_drawer(
+                first,
+                &mut header
+            ));
+            assert_eq!(
+                (
+                    (
+                        header.offer,
+                        header.focused,
+                        text(header.name),
+                        header.stage,
+                        text(header.stage_label),
+                        text(header.caption),
+                    ),
+                    (
+                        header.hint_count,
+                        header.follow,
+                        header.selected_id,
+                        header.marked_id,
+                        header.first_retained_id,
+                        header.line_count
+                    )
+                ),
+                (
+                    (
+                        7,
+                        1,
+                        b"minga_org".to_vec(),
+                        5,
+                        b"Failed".to_vec(),
+                        b"install output".to_vec()
+                    ),
+                    (2, 0, 2, 2, 1, 2)
+                )
+            );
+            let mut hint = MingaInstallOutputHint::default();
+            assert!(minga_chrome_snapshot_install_output_drawer_hint(
+                first, 1, &mut hint
+            ));
+            assert_eq!(
+                (hint.action, text(hint.key), text(hint.label)),
+                (0, b"q".to_vec(), b"close".to_vec())
+            );
+            assert!(!minga_chrome_snapshot_install_output_drawer_hint(
+                first, 2, &mut hint
+            ));
+
+            assert!(minga_chrome_snapshot_install_output_drawer(
+                appended,
+                &mut header
+            ));
+            assert_eq!(
+                (
+                    header.selected_id,
+                    header.first_retained_id,
+                    header.line_count
+                ),
+                (1, 2, 2)
+            );
+            let mut line = MingaInstallOutputLine::default();
+            assert!(minga_chrome_snapshot_install_output_drawer_line(
+                appended, 1, &mut line
+            ));
+            assert_eq!((line.id, text(line.text)), (3, b"l\xFF3".to_vec()));
+            assert!(!minga_chrome_snapshot_install_output_drawer_line(
+                appended, 2, &mut line
+            ));
+
+            assert!(minga_chrome_snapshot_same_install_output_drawer(
+                empty,
+                ptr::null()
+            ));
+            assert!(minga_chrome_snapshot_same_install_output_drawer_lines(
+                empty,
+                ptr::null()
+            ));
+            assert!(!minga_chrome_snapshot_same_install_output_drawer(
+                first, empty
+            ));
+            // The header update keeps the very lines; the append renews them.
+            assert!(!minga_chrome_snapshot_same_install_output_drawer(
+                selected, first
+            ));
+            assert!(minga_chrome_snapshot_same_install_output_drawer_lines(
+                selected, first
+            ));
+            assert!(!minga_chrome_snapshot_same_install_output_drawer_lines(
+                appended, selected
+            ));
+
+            minga_chrome_snapshot_free(first);
+            minga_chrome_snapshot_free(selected);
+            minga_chrome_snapshot_free(appended);
+            minga_chrome_snapshot_free(empty);
+        }
+    }
+
+    #[test]
+    fn ffi_shell_accessors_borrow_from_the_snapshot() {
+        use minga_wire::codec::{write_string8, write_string16, write_u16, write_u32};
+        use minga_wire::generated::enums::NotificationLevel;
+        use minga_wire::generated::messages::{
+            GuiNotifications, NotificationCard, NotificationCardAction,
+        };
+        use minga_wire::{Command, encode_command};
+
+        // The wire crate encodes only some commands; the rest are built as the BEAM lays them out (`docs/GUI_PROTOCOL.md`).
+        fn len16(opcode: u8, payload: &[u8]) -> Vec<u8> {
+            let mut out = vec![opcode];
+            write_u16(&mut out, payload.len() as u16);
+            out.extend_from_slice(payload);
+            out
+        }
+        fn s8(out: &mut Vec<u8>, text: &[u8]) {
+            write_string8(out, text).unwrap();
+        }
+        fn s16(out: &mut Vec<u8>, text: &[u8]) {
+            write_string16(out, text).unwrap();
+        }
+
+        let mut frame_commands = Vec::new();
+        encode_command(
+            &Command::GuiNotifications(GuiNotifications {
+                version: 2,
+                notifications: vec![NotificationCard {
+                    id: b"n-1".to_vec(),
+                    level: NotificationLevel::Warning,
+                    flags: 1,
+                    created_at: 7,
+                    updated_at: 9,
+                    auto_dismiss_ms: u32::MAX,
+                    title: b"Build failed".to_vec(),
+                    body: b"bad \xFF".to_vec(),
+                    source: b"build".to_vec(),
+                    repeat_count: 3,
+                    actions: vec![NotificationCardAction {
+                        id: b"retry".to_vec(),
+                        label: b"Retry".to_vec(),
+                        key: b"SPC r".to_vec(),
+                    }],
+                }],
+            }),
+            &mut frame_commands,
+        )
+        .unwrap();
+
+        // gui_edit_timeline: visible, viewing index 1, one entry, one file, generation 5 and the entry's id.
+        let mut timeline = vec![1];
+        write_u16(&mut timeline, 1);
+        timeline.extend_from_slice(&[1, 0, 9]);
+        timeline.extend_from_slice(b"edit_file");
+        write_u32(&mut timeline, 1200);
+        timeline.push(1);
+        s16(&mut timeline, b"lib/a.ex");
+        timeline.push(1);
+        write_u32(&mut timeline, 4);
+        write_u32(&mut timeline, 2);
+        timeline.push(1);
+        write_u32(&mut timeline, 5);
+        s16(&mut timeline, b"e-1");
+        frame_commands.extend(len16(opcodes::GUI_EDIT_TIMELINE, &timeline));
+
+        // gui_empty_state version 2: the header, one "next actions" section with one action.
+        let mut home = vec![2];
+        for text in [&b"minga"[..], b"~/src/minga", b"main", b""] {
+            s16(&mut home, text);
+        }
+        s8(&mut home, b"find");
+        home.extend_from_slice(&[1, 6]);
+        s8(&mut home, b"Next");
+        s16(&mut home, b"");
+        home.extend_from_slice(&[1, 2]);
+        s8(&mut home, b"find");
+        for text in [&b"Find file"[..], b"", b""] {
+            s16(&mut home, text);
+        }
+        for text in [&b""[..], b"", b""] {
+            s8(&mut home, text);
+        }
+        write_u32(&mut home, 0x112233);
+        s8(&mut home, b"");
+        frame_commands.extend(len16(opcodes::GUI_EMPTY_STATE, &home));
+
+        // gui_config_state: one option of each type, one theme preview, one keybinding.
+        let mut config = Vec::new();
+        write_u16(&mut config, 5);
+        s8(&mut config, b"wrap");
+        config.extend_from_slice(&[1, 1]);
+        s8(&mut config, b"margin");
+        config.push(2);
+        write_u32(&mut config, (-3i32) as u32);
+        s8(&mut config, b"font");
+        config.push(3);
+        s16(&mut config, b"Mono");
+        s8(&mut config, b"theme");
+        config.push(4);
+        s16(&mut config, b"doom_one");
+        s8(&mut config, b"spacing");
+        config.push(5);
+        config.extend_from_slice(&1.5f64.to_bits().to_be_bytes());
+        write_u16(&mut config, 1);
+        s8(&mut config, b"Doom One");
+        s8(&mut config, b"doom_one");
+        config.extend_from_slice(&[0x28, 0x2C, 0x34, 0xBB, 0xC2, 0xCF, 0x51, 0xAF, 0xEF]);
+        write_u16(&mut config, 1);
+        s8(&mut config, b"normal");
+        for text in [&b"SPC f f"[..], b"find_file", b"Find file"] {
+            s16(&mut config, text);
+        }
+        frame_commands.extend(len16(opcodes::GUI_CONFIG_STATE, &config));
+
+        // gui_menu_bar: one command item.
+        let mut menu = Vec::new();
+        write_u16(&mut menu, 1);
+        for text in [&b"f s"[..], b"Save", b"Files"] {
+            s16(&mut menu, text);
+        }
+        menu.push(0);
+        s16(&mut menu, b"save");
+        s8(&mut menu, "\u{2318}S".as_bytes());
+        frame_commands.extend(len16(opcodes::GUI_MENU_BAR, &menu));
+
+        let keyframe = build_valid_keyframe();
+        let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
+        frame.extend(frame_commands);
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+
+        // A delta that hides the empty state and sends nothing else.
+        let mut delta = vec![opcodes::BEGIN_FRAME];
+        write_u32(&mut delta, 2);
+        write_u32(&mut delta, 1);
+        write_u32(&mut delta, 1);
+        delta.extend(len16(opcodes::GUI_EMPTY_STATE, &[0]));
+        delta.push(opcodes::COMMIT_FRAME);
+        write_u32(&mut delta, 2);
+        write_u32(&mut delta, 0);
+
+        // SAFETY: every pointer is valid for this test, and borrows are read before the snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let empty = minga_core_chrome_snapshot(handle);
+            assert!(!minga_chrome_snapshot_notifications(
+                empty,
+                &mut MingaNotifications::default()
+            ));
+            assert!(!minga_chrome_snapshot_theme(
+                empty,
+                &mut MingaTheme::default()
+            ));
+            assert!(!minga_chrome_snapshot_config_state(
+                empty,
+                &mut MingaConfigState::default()
+            ));
+            let mut status = MingaFeedStatus::default();
+            let mut snapshots = Vec::new();
+            for bytes in [&frame, &delta] {
+                let packet = packet4(bytes);
+                assert!(minga_core_feed_bytes(
+                    handle,
+                    packet.as_ptr(),
+                    packet.len(),
+                    &mut status
+                ));
+                assert_eq!((status.frames_committed, status.frames_rejected), (1, 0));
+                snapshots.push(minga_core_chrome_snapshot(handle));
+            }
+            let (first, second) = (snapshots[0], snapshots[1]);
+            let summary = minga_core_theme_summary(handle);
+            minga_core_free(handle);
+
+            // An option's unused text is the default, a NULL pointer of length 0.
+            let text = |b: MingaBytes| {
+                if b.len == 0 {
+                    Vec::new()
+                } else {
+                    slice::from_raw_parts(b.ptr, b.len).to_vec()
+                }
+            };
+
+            let mut list = MingaNotifications::default();
+            assert!(minga_chrome_snapshot_notifications(second, &mut list));
+            assert_eq!((list.version, list.count), (2, 1));
+            let mut card = MingaNotification::default();
+            assert!(minga_chrome_snapshot_notification(second, 0, &mut card));
+            assert_eq!(
+                (
+                    card.level,
+                    card.flags,
+                    card.created_at,
+                    card.updated_at,
+                    card.auto_dismiss_ms,
+                    card.repeat_count,
+                    card.action_count
+                ),
+                (1, 1, 7, 9, u32::MAX, 3, 1)
+            );
+            assert_eq!(
+                (
+                    text(card.id),
+                    text(card.title),
+                    text(card.body),
+                    text(card.source)
+                ),
+                (
+                    b"n-1".to_vec(),
+                    b"Build failed".to_vec(),
+                    b"bad \xFF".to_vec(),
+                    b"build".to_vec()
+                )
+            );
+            assert!(!minga_chrome_snapshot_notification(second, 1, &mut card));
+            let mut action = MingaNotificationAction::default();
+            assert!(minga_chrome_snapshot_notification_action(
+                second,
+                0,
+                0,
+                &mut action
+            ));
+            assert_eq!(
+                (text(action.id), text(action.key)),
+                (b"retry".to_vec(), b"SPC r".to_vec())
+            );
+            assert!(!minga_chrome_snapshot_notification_action(
+                second,
+                0,
+                1,
+                &mut action
+            ));
+
+            let mut timeline = MingaEditTimeline::default();
+            assert!(minga_chrome_snapshot_edit_timeline(first, &mut timeline));
+            assert_eq!(
+                (
+                    timeline.visible,
+                    timeline.viewing_index,
+                    timeline.generation,
+                    timeline.entry_count,
+                    timeline.file_count
+                ),
+                (1, 1, 5, 1, 1)
+            );
+            let mut entry = MingaEditTimelineEntry::default();
+            assert!(minga_chrome_snapshot_edit_timeline_entry(
+                first, 0, &mut entry
+            ));
+            assert_eq!(
+                (
+                    entry.index,
+                    text(entry.tool_name),
+                    entry.timestamp_delta,
+                    text(entry.entry_id)
+                ),
+                (0, b"edit_file".to_vec(), 1200, b"e-1".to_vec())
+            );
+            let mut file = MingaEditTimelineFile::default();
+            assert!(minga_chrome_snapshot_edit_timeline_file(
+                first, 0, &mut file
+            ));
+            assert_eq!(
+                (
+                    text(file.path),
+                    file.entry_count,
+                    file.lines_added,
+                    file.lines_removed,
+                    file.review_status
+                ),
+                (b"lib/a.ex".to_vec(), 1, 4, 2, 1)
+            );
+
+            let mut home = MingaEmptyState::default();
+            assert!(minga_chrome_snapshot_empty_state(first, &mut home));
+            assert_eq!(
+                (
+                    text(home.title),
+                    text(home.path),
+                    text(home.focused_id),
+                    home.section_count
+                ),
+                (
+                    b"minga".to_vec(),
+                    b"~/src/minga".to_vec(),
+                    b"find".to_vec(),
+                    1
+                )
+            );
+            let mut section = MingaEmptyStateSection::default();
+            assert!(minga_chrome_snapshot_empty_state_section(
+                first,
+                0,
+                &mut section
+            ));
+            assert_eq!(
+                (section.section_id, text(section.title), section.item_count),
+                (6, b"Next".to_vec(), 1)
+            );
+            let mut item = MingaEmptyStateItem::default();
+            assert!(minga_chrome_snapshot_empty_state_item(
+                first, 0, 0, &mut item
+            ));
+            assert_eq!(
+                (item.kind, text(item.label), item.icon_color),
+                (2, b"Find file".to_vec(), 0x112233)
+            );
+            // The delta hid it.
+            assert!(!minga_chrome_snapshot_empty_state(second, &mut home));
+
+            let mut config = MingaConfigState::default();
+            assert!(minga_chrome_snapshot_config_state(second, &mut config));
+            assert_eq!(
+                (
+                    config.option_count,
+                    config.theme_preview_count,
+                    config.keybinding_count
+                ),
+                (5, 1, 1)
+            );
+            let mut opts = Vec::new();
+            for index in 0..5 {
+                let mut o = MingaConfigOption::default();
+                assert!(minga_chrome_snapshot_config_option(second, index, &mut o));
+                opts.push((
+                    text(o.name),
+                    o.value_type,
+                    o.bool_value,
+                    o.int_value,
+                    o.float_bits,
+                    text(o.text),
+                ));
+            }
+            assert_eq!(
+                opts,
+                vec![
+                    (b"wrap".to_vec(), 1, true, 0, 0, Vec::new()),
+                    (b"margin".to_vec(), 2, false, -3, 0, Vec::new()),
+                    (b"font".to_vec(), 3, false, 0, 0, b"Mono".to_vec()),
+                    (b"theme".to_vec(), 4, false, 0, 0, b"doom_one".to_vec()),
+                    (
+                        b"spacing".to_vec(),
+                        5,
+                        false,
+                        0,
+                        1.5f64.to_bits(),
+                        Vec::new()
+                    ),
+                ]
+            );
+            let mut preview = MingaThemePreview::default();
+            assert!(minga_chrome_snapshot_config_theme_preview(
+                second,
+                0,
+                &mut preview
+            ));
+            assert_eq!(
+                (text(preview.atom), preview.editor_bg, preview.accent),
+                (b"doom_one".to_vec(), 0x282C34, 0x51AFEF)
+            );
+            let mut binding = MingaConfigKeybinding::default();
+            assert!(minga_chrome_snapshot_config_keybinding(
+                second,
+                0,
+                &mut binding
+            ));
+            assert_eq!(
+                (text(binding.mode), text(binding.command)),
+                (b"normal".to_vec(), b"find_file".to_vec())
+            );
+
+            let mut menu = MingaMenuBar::default();
+            assert!(minga_chrome_snapshot_menu_bar(second, &mut menu));
+            assert_eq!(menu.item_count, 1);
+            let mut menu_item = MingaMenuBarItem::default();
+            assert!(minga_chrome_snapshot_menu_bar_item(
+                second,
+                0,
+                &mut menu_item
+            ));
+            assert_eq!(
+                (
+                    text(menu_item.path),
+                    text(menu_item.section),
+                    menu_item.kind,
+                    text(menu_item.command),
+                    text(menu_item.platform_key)
+                ),
+                (
+                    b"f s".to_vec(),
+                    b"Files".to_vec(),
+                    0,
+                    b"save".to_vec(),
+                    "\u{2318}S".as_bytes().to_vec()
+                )
+            );
+
+            let mut theme = MingaTheme::default();
+            assert!(minga_chrome_snapshot_theme(second, &mut theme));
+            // The committed model's theme, in ascending slot order.
+            let mut color = MingaThemeColor::default();
+            let mut colors = Vec::new();
+            for index in 0..theme.slot_count {
+                assert!(minga_chrome_snapshot_theme_color(second, index, &mut color));
+                colors.push((color.slot, color.rgb));
+            }
+            assert!(!minga_chrome_snapshot_theme_color(
+                second,
+                theme.slot_count,
+                &mut color
+            ));
+            assert!(colors.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            let slot = |slot: u8| colors.iter().find(|c| c.0 == slot).map(|c| c.1);
+            assert!(summary.has_theme);
+            assert_eq!(
+                (slot(0x01), slot(0x02), slot(0x40)),
+                (
+                    Some(summary.editor_bg),
+                    Some(summary.editor_fg),
+                    Some(summary.accent)
+                )
+            );
+
+            for same in [
+                minga_chrome_snapshot_same_notifications,
+                minga_chrome_snapshot_same_edit_timeline,
+                minga_chrome_snapshot_same_empty_state,
+                minga_chrome_snapshot_same_config_state,
+                minga_chrome_snapshot_same_menu_bar,
+                minga_chrome_snapshot_same_theme,
+            ] {
+                assert!(same(second, second) && !same(second, empty) && !same(second, ptr::null()));
+            }
+            assert!(minga_chrome_snapshot_same_theme(empty, ptr::null()));
+            // The delta sent only the empty state.
+            assert!(!minga_chrome_snapshot_same_empty_state(second, first));
+            for same in [
+                minga_chrome_snapshot_same_notifications,
+                minga_chrome_snapshot_same_edit_timeline,
+                minga_chrome_snapshot_same_config_state,
+                minga_chrome_snapshot_same_menu_bar,
+                minga_chrome_snapshot_same_theme,
+            ] {
+                assert!(same(second, first));
+            }
+
+            minga_chrome_snapshot_free(first);
+            minga_chrome_snapshot_free(second);
+            minga_chrome_snapshot_free(empty);
+        }
+    }
+
+    #[test]
+    fn ffi_extension_accessors_borrow_from_the_snapshot() {
+        use minga_wire::codec::{write_string8, write_string16, write_u16, write_u32};
+        use minga_wire::generated::enums::ExtensionOverlayShape;
+        use minga_wire::generated::messages::{ExtensionOverlayEntry, GuiExtensionOverlay};
+        use minga_wire::{Command, encode_command};
+
+        fn s8(out: &mut Vec<u8>, text: &[u8]) {
+            write_string8(out, text).unwrap();
+        }
+        fn s16(out: &mut Vec<u8>, text: &[u8]) {
+            write_string16(out, text).unwrap();
+        }
+
+        let mut frame_commands = Vec::new();
+        encode_command(
+            &Command::GuiExtensionOverlay(GuiExtensionOverlay {
+                entries: vec![ExtensionOverlayEntry {
+                    extension: b"jump".to_vec(),
+                    overlay_id: b"hint".to_vec(),
+                    window_id: 1,
+                    row: 2,
+                    col: 3,
+                    shape: ExtensionOverlayShape::CursorWithLabel,
+                    fg: 0x112233,
+                    opacity: 200,
+                    content: b"bad \xFF".to_vec(),
+                }],
+            }),
+            &mut frame_commands,
+        )
+        .unwrap();
+
+        // gui_extension_panel as the BEAM lays it out (`docs/GUI_PROTOCOL.md`): one right-hand panel, 12 lines, visible, with one block of each kind.
+        let mut panel = vec![1];
+        s8(&mut panel, b"todo");
+        s8(&mut panel, b"list");
+        s8(&mut panel, b"Todo");
+        panel.extend_from_slice(&[1, 1, 12, 1, 9]);
+        panel.push(0);
+        s16(&mut panel, b"plain");
+        panel.extend_from_slice(&[1, 1]);
+        s16(&mut panel, b"bold");
+        panel.extend_from_slice(&[0xAA, 0xBB, 0xCC, 1, 0]);
+        // A table of two columns and two rows, the second selected.
+        panel.extend_from_slice(&[2, 2]);
+        write_u16(&mut panel, 2);
+        write_u16(&mut panel, 1);
+        for text in [&b"Name"[..], b"Size", b"a", b"1", b"b", b"2"] {
+            s16(&mut panel, text);
+        }
+        panel.extend_from_slice(&[3, 1]);
+        s16(&mut panel, b"key");
+        s16(&mut panel, b"value");
+        panel.push(4);
+        panel.push(5);
+        s16(&mut panel, b"Loading");
+        write_u16(&mut panel, 42);
+        // A tree of one leaf node.
+        panel.push(6);
+        let mut tree = vec![1];
+        s16(&mut tree, b"root");
+        tree.extend_from_slice(&[1, 0, 0]);
+        write_u16(&mut panel, tree.len() as u16);
+        panel.extend(tree);
+        panel.push(255);
+        // A table with no columns has its rows and no cells.
+        panel.extend_from_slice(&[2, 0]);
+        write_u16(&mut panel, 3);
+        write_u16(&mut panel, 0xFFFF);
+        frame_commands.push(opcodes::GUI_EXTENSION_PANEL);
+        write_u16(&mut frame_commands, panel.len() as u16);
+        frame_commands.extend(panel);
+
+        // gui_extension_runtime: extension id, channel, payload.
+        let mut runtime = Vec::new();
+        s16(&mut runtime, b"board");
+        s16(&mut runtime, b"open");
+        runtime.extend_from_slice(&[0, 0xFF, 7]);
+        frame_commands.push(opcodes::GUI_EXTENSION_RUNTIME);
+        write_u32(&mut frame_commands, runtime.len() as u32);
+        frame_commands.extend(runtime);
+
+        let keyframe = build_valid_keyframe();
+        let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
+        frame.extend(frame_commands);
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+
+        // A delta that sends no extension chrome.
+        let mut delta = vec![opcodes::BEGIN_FRAME];
+        write_u32(&mut delta, 2);
+        write_u32(&mut delta, 1);
+        write_u32(&mut delta, 1);
+        delta.push(opcodes::COMMIT_FRAME);
+        write_u32(&mut delta, 2);
+        write_u32(&mut delta, 0);
+
+        // SAFETY: every pointer is valid for this test, and borrows are read before the snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let empty = minga_core_chrome_snapshot(handle);
+            assert!(!minga_chrome_snapshot_extension_overlay(
+                empty,
+                &mut MingaExtensionOverlay::default()
+            ));
+            assert!(!minga_chrome_snapshot_extension_panels(
+                empty,
+                &mut MingaExtensionPanels::default()
+            ));
+            let text = |b: MingaBytes| {
+                if b.len == 0 {
+                    Vec::new()
+                } else {
+                    slice::from_raw_parts(b.ptr, b.len).to_vec()
+                }
+            };
+            let mut status = MingaFeedStatus::default();
+            let mut snapshots = Vec::new();
+            let mut runtime_effects = Vec::new();
+            for bytes in [&frame, &delta] {
+                let packet = packet4(bytes);
+                assert!(minga_core_feed_bytes(
+                    handle,
+                    packet.as_ptr(),
+                    packet.len(),
+                    &mut status
+                ));
+                assert_eq!((status.frames_committed, status.frames_rejected), (1, 0));
+                snapshots.push(minga_core_chrome_snapshot(handle));
+                let mut effect = MingaCoreEffect::default();
+                let mut delivered = Vec::new();
+                while minga_core_take_effect(handle, &mut effect) {
+                    if effect.kind == 11 {
+                        delivered.push((
+                            text(MingaBytes {
+                                ptr: effect.text_buf.ptr,
+                                len: effect.text_buf.len,
+                            }),
+                            text(MingaBytes {
+                                ptr: effect.detail_buf.ptr,
+                                len: effect.detail_buf.len,
+                            }),
+                            text(MingaBytes {
+                                ptr: effect.payload_buf.ptr,
+                                len: effect.payload_buf.len,
+                            }),
+                        ));
+                    }
+                    minga_core_free_effect(effect);
+                }
+                runtime_effects.push(delivered);
+            }
+            let (first, second) = (snapshots[0], snapshots[1]);
+            minga_core_free(handle);
+
+            // The keyframe delivered its runtime message once, and the delta, which sent none, delivered nothing.
+            assert_eq!(
+                runtime_effects,
+                vec![
+                    vec![(b"board".to_vec(), b"open".to_vec(), vec![0, 0xFF, 7])],
+                    vec![]
+                ]
+            );
+
+            let mut overlay = MingaExtensionOverlay::default();
+            assert!(minga_chrome_snapshot_extension_overlay(
+                second,
+                &mut overlay
+            ));
+            assert_eq!(overlay.count, 1);
+            let mut entry = MingaExtensionOverlayEntry::default();
+            assert!(minga_chrome_snapshot_extension_overlay_entry(
+                second, 0, &mut entry
+            ));
+            assert_eq!(
+                (
+                    entry.window_id,
+                    entry.row,
+                    entry.col,
+                    entry.shape,
+                    entry.fg,
+                    entry.opacity
+                ),
+                (1, 2, 3, 1, 0x112233, 200)
+            );
+            assert_eq!(
+                (
+                    text(entry.extension),
+                    text(entry.overlay_id),
+                    text(entry.content)
+                ),
+                (b"jump".to_vec(), b"hint".to_vec(), b"bad \xFF".to_vec())
+            );
+            assert!(!minga_chrome_snapshot_extension_overlay_entry(
+                second, 1, &mut entry
+            ));
+
+            let mut panels = MingaExtensionPanels::default();
+            assert!(minga_chrome_snapshot_extension_panels(second, &mut panels));
+            assert_eq!(panels.count, 1);
+            let mut p = MingaExtensionPanel::default();
+            assert!(minga_chrome_snapshot_extension_panel(second, 0, &mut p));
+            assert_eq!(
+                (
+                    p.position,
+                    p.size_type,
+                    p.size_value,
+                    p.visible,
+                    p.block_count
+                ),
+                (1, 1, 12, 1, 9)
+            );
+            assert_eq!(
+                (text(p.extension), text(p.panel_id), text(p.title)),
+                (b"todo".to_vec(), b"list".to_vec(), b"Todo".to_vec())
+            );
+            assert!(!minga_chrome_snapshot_extension_panel(second, 1, &mut p));
+
+            let mut kinds = Vec::new();
+            let mut block = MingaExtensionPanelBlock::default();
+            for index in 0..9 {
+                assert!(minga_chrome_snapshot_extension_panel_block(
+                    second, 0, index, &mut block
+                ));
+                kinds.push(block.kind);
+            }
+            assert_eq!(kinds, vec![0, 1, 2, 3, 4, 5, 6, 255, 2]);
+            assert!(!minga_chrome_snapshot_extension_panel_block(
+                second, 0, 9, &mut block
+            ));
+
+            assert!(minga_chrome_snapshot_extension_panel_block(
+                second, 0, 0, &mut block
+            ));
+            assert_eq!(text(block.text), b"plain".to_vec());
+
+            assert!(minga_chrome_snapshot_extension_panel_block(
+                second, 0, 1, &mut block
+            ));
+            assert_eq!(block.item_count, 1);
+            let mut run = MingaExtensionStyledRun::default();
+            assert!(minga_chrome_snapshot_extension_panel_styled_run(
+                second, 0, 1, 0, &mut run
+            ));
+            assert_eq!(
+                (text(run.text), run.fg, run.bold, run.italic),
+                (b"bold".to_vec(), 0xAABBCC, 1, 0)
+            );
+            // A run of a block that is not styled text is no run.
+            assert!(!minga_chrome_snapshot_extension_panel_styled_run(
+                second, 0, 0, 0, &mut run
+            ));
+
+            assert!(minga_chrome_snapshot_extension_panel_block(
+                second, 0, 2, &mut block
+            ));
+            assert_eq!(
+                (block.item_count, block.row_count, block.selected),
+                (2, 2, 1)
+            );
+            let mut cell = MingaBytes::default();
+            let mut columns = Vec::new();
+            for column in 0..2 {
+                assert!(minga_chrome_snapshot_extension_panel_table_column(
+                    second, 0, 2, column, &mut cell
+                ));
+                columns.push(text(cell));
+            }
+            assert_eq!(columns, vec![b"Name".to_vec(), b"Size".to_vec()]);
+            let mut cells = Vec::new();
+            for index in 0..4 {
+                assert!(minga_chrome_snapshot_extension_panel_table_cell(
+                    second, 0, 2, index, &mut cell
+                ));
+                cells.push(text(cell));
+            }
+            assert_eq!(
+                cells,
+                vec![b"a".to_vec(), b"1".to_vec(), b"b".to_vec(), b"2".to_vec()]
+            );
+            assert!(!minga_chrome_snapshot_extension_panel_table_cell(
+                second, 0, 2, 4, &mut cell
+            ));
+            assert!(!minga_chrome_snapshot_extension_panel_table_column(
+                second, 0, 3, 0, &mut cell
+            ));
+
+            assert!(minga_chrome_snapshot_extension_panel_block(
+                second, 0, 3, &mut block
+            ));
+            assert_eq!(block.item_count, 1);
+            let mut pair = MingaExtensionKeyValue::default();
+            assert!(minga_chrome_snapshot_extension_panel_key_value(
+                second, 0, 3, 0, &mut pair
+            ));
+            assert_eq!(
+                (text(pair.key), text(pair.value)),
+                (b"key".to_vec(), b"value".to_vec())
+            );
+            assert!(!minga_chrome_snapshot_extension_panel_key_value(
+                second, 0, 2, 0, &mut pair
+            ));
+
+            assert!(minga_chrome_snapshot_extension_panel_block(
+                second, 0, 5, &mut block
+            ));
+            assert_eq!((text(block.text), block.percent), (b"Loading".to_vec(), 42));
+            assert!(minga_chrome_snapshot_extension_panel_block(
+                second, 0, 6, &mut block
+            ));
+            assert_eq!(block.item_count, 1);
+            assert!(minga_chrome_snapshot_extension_panel_block(
+                second, 0, 8, &mut block
+            ));
+            assert_eq!(
+                (block.item_count, block.row_count, block.selected),
+                (0, 3, 0xFFFF)
+            );
+
+            for same in [
+                minga_chrome_snapshot_same_extension_overlay,
+                minga_chrome_snapshot_same_extension_panels,
+            ] {
+                assert!(same(second, second) && !same(second, empty) && !same(second, ptr::null()));
+                // The delta sent neither.
+                assert!(same(second, first));
+                assert!(same(empty, ptr::null()));
+            }
+
+            minga_chrome_snapshot_free(first);
+            minga_chrome_snapshot_free(second);
+            minga_chrome_snapshot_free(empty);
+        }
+    }
+
+    #[test]
+    fn extension_runtime_reaches_the_shell_only_from_a_published_frame() {
+        use crate::MingaCore;
+        use minga_frontend_core::Effect;
+        use minga_wire::codec::{write_string16, write_u32};
+
+        let runtime = |channel: &[u8]| {
+            let mut body = Vec::new();
+            write_string16(&mut body, b"board").unwrap();
+            write_string16(&mut body, channel).unwrap();
+            body.push(1);
+            let mut out = vec![opcodes::GUI_EXTENSION_RUNTIME];
+            write_u32(&mut out, body.len() as u32);
+            out.extend(body);
+            out
+        };
+        let frame = |frame_seq: u32, base: u32, channel: &[u8]| {
+            let mut out = vec![opcodes::BEGIN_FRAME];
+            write_u32(&mut out, frame_seq);
+            write_u32(&mut out, base);
+            write_u32(&mut out, 1);
+            out.extend(runtime(channel));
+            out.push(opcodes::COMMIT_FRAME);
+            write_u32(&mut out, frame_seq);
+            write_u32(&mut out, 0);
+            out
+        };
+        let delivered = |core: &mut MingaCore| {
+            let mut channels = Vec::new();
+            while let Some(effect) = core.take_effect() {
+                if let Effect::ExtensionRuntime(message) = effect {
+                    channels.push(message.channel);
+                }
+            }
+            channels
+        };
+
+        let mut core = MingaCore::new();
+        // Outside a frame, a runtime message is ignored.
+        core.feed_bytes(&packet4(&runtime(b"loose")));
+        assert!(delivered(&mut core).is_empty());
+        // A frame the core rejects delivers nothing.
+        let summary = core.feed_bytes(&packet4(&frame(2, 1, b"rejected")));
+        assert_eq!(summary.frames_rejected, 1);
+        assert!(delivered(&mut core).is_empty());
+        // A published frame delivers its message once.
+        let keyframe = build_valid_keyframe();
+        let mut published = keyframe[4..keyframe.len() - 9].to_vec();
+        published.extend(runtime(b"published"));
+        published.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+        let summary = core.feed_bytes(&packet4(&published));
+        assert_eq!(summary.frames_committed, 1);
+        assert_eq!(delivered(&mut core), vec![b"published".to_vec()]);
+        assert!(delivered(&mut core).is_empty());
+    }
+
+    /// Extensions choose their names, ids, channels and text, so the core holds every one of them as sent, UTF-8 or not, and never refuses the frame for it: a refused frame is answered with a keyframe carrying the same bytes.
+    #[test]
+    fn extension_text_that_is_not_utf8_is_held_as_sent_and_never_refuses_the_frame() {
+        use crate::MingaCore;
+        use minga_frontend_core::Effect;
+        use minga_wire::codec::{write_string8, write_string16, write_u16, write_u32};
+        use minga_wire::hand::gui_extension_panel::Block;
+
+        const BAD: &[u8] = b"bad \xFF\xFE text \xC0";
+        let s8 = |out: &mut Vec<u8>| write_string8(out, BAD).unwrap();
+        let s16 = |out: &mut Vec<u8>| write_string16(out, BAD).unwrap();
+
+        // gui_extension_overlay: one entry whose extension, overlay id and content are BAD.
+        let mut overlay = vec![1];
+        s8(&mut overlay);
+        s8(&mut overlay);
+        write_u16(&mut overlay, 1);
+        write_u16(&mut overlay, 0);
+        write_u16(&mut overlay, 0);
+        overlay.extend_from_slice(&[2, 0xAA, 0xBB, 0xCC, 0xFF]);
+        s16(&mut overlay);
+        // gui_extension_panel: one panel whose extension, id and title are BAD, with every text-bearing block kind holding BAD.
+        let mut panel = vec![1];
+        s8(&mut panel);
+        s8(&mut panel);
+        s8(&mut panel);
+        panel.extend_from_slice(&[0, 0, 30, 1, 5]);
+        panel.push(0);
+        s16(&mut panel);
+        panel.extend_from_slice(&[1, 1]);
+        s16(&mut panel);
+        panel.extend_from_slice(&[1, 2, 3, 0, 1]);
+        panel.extend_from_slice(&[2, 1]);
+        write_u16(&mut panel, 1);
+        write_u16(&mut panel, 0);
+        s16(&mut panel);
+        s16(&mut panel);
+        panel.extend_from_slice(&[3, 1]);
+        s16(&mut panel);
+        s16(&mut panel);
+        panel.push(5);
+        s16(&mut panel);
+        write_u16(&mut panel, 50);
+        // gui_extension_runtime: extension id and channel are BAD.
+        let mut runtime = Vec::new();
+        s16(&mut runtime);
+        s16(&mut runtime);
+        runtime.extend_from_slice(&[0, 0xFF]);
+
+        let mut commands = vec![opcodes::GUI_EXTENSION_OVERLAY];
+        write_u16(&mut commands, overlay.len() as u16);
+        commands.extend(overlay);
+        commands.push(opcodes::GUI_EXTENSION_PANEL);
+        write_u16(&mut commands, panel.len() as u16);
+        commands.extend(panel);
+        commands.push(opcodes::GUI_EXTENSION_RUNTIME);
+        write_u32(&mut commands, runtime.len() as u32);
+        commands.extend(runtime);
+        let keyframe = build_valid_keyframe();
+        let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
+        frame.extend(commands);
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+
+        let mut core = MingaCore::new();
+        let summary = core.feed_bytes(&packet4(&frame));
+        assert_eq!((summary.frames_committed, summary.frames_rejected), (1, 0));
+
+        let mut delivered = Vec::new();
+        while let Some(effect) = core.take_effect() {
+            if let Effect::ExtensionRuntime(message) = effect {
+                delivered.push(message);
+            }
+        }
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(
+            (&delivered[0].extension_id[..], &delivered[0].channel[..]),
+            (BAD, BAD)
+        );
+        assert_eq!(delivered[0].payload, vec![0, 0xFF]);
+
+        let chrome = core.chrome();
+        let entry = &chrome.extension_overlay().unwrap().entries[0];
+        for text in [&entry.extension, &entry.overlay_id, &entry.content] {
+            assert_eq!(&text[..], BAD);
+        }
+        let held = &chrome.extension_panel().unwrap().panels[0];
+        for text in [&held.extension, &held.panel_id, &held.title] {
+            assert_eq!(&text[..], BAD);
+        }
+        let mut texts: Vec<&[u8]> = Vec::new();
+        for block in &held.blocks {
+            match block {
+                Block::Text(text) => texts.push(text),
+                Block::StyledText(runs) => texts.extend(runs.iter().map(|run| &run.text[..])),
+                Block::Table(table) => {
+                    texts.extend(table.columns.iter().map(|c| &c[..]));
+                    texts.extend(table.cells.iter().map(|c| &c[..]));
+                }
+                Block::KeyValue(pairs) => {
+                    for pair in pairs {
+                        texts.push(&pair.key);
+                        texts.push(&pair.value);
+                    }
+                }
+                Block::Progress { label, .. } => texts.push(label),
+                other => panic!("unexpected block {other:?}"),
+            }
+        }
+        assert_eq!(texts, vec![BAD; 7]);
+    }
+
+    #[test]
     fn ffi_sidebar_accessors_borrow_from_the_snapshot() {
         use minga_wire::codec::write_string8;
         use minga_wire::generated::enums::{
@@ -3098,6 +4259,721 @@ mod ffi_tests {
             minga_chrome_snapshot_free(empty);
         }
     }
+
+    /// `gui_agent_chat` with `sections`, each an id and its payload, as the BEAM lays it out (`docs/GUI_PROTOCOL.md`).
+    fn gui_agent_chat_cmd(sections: &[(u8, Vec<u8>)]) -> Vec<u8> {
+        let mut out = vec![opcodes::GUI_AGENT_CHAT, sections.len() as u8];
+        for (id, payload) in sections {
+            out.push(*id);
+            write_u16(&mut out, payload.len() as u16);
+            out.extend_from_slice(payload);
+        }
+        out
+    }
+
+    fn s16(text: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_string16(&mut out, text).unwrap();
+        out
+    }
+
+    /// A visible chat with every section the conversation snapshot exposes.
+    fn every_section_chat(model: &[u8]) -> Vec<u8> {
+        let cat = |parts: &[&[u8]]| parts.concat();
+        let mut prompt = s16(b"line one\nline two");
+        prompt.push(2);
+        write_u16(&mut prompt, 1);
+        write_u16(&mut prompt, 3);
+        prompt.extend_from_slice(&[1, 4]);
+        // A visible slash-command completion with one candidate matching two graphemes, then its note.
+        let mut completion = vec![1, 1, 0];
+        write_u16(&mut completion, 2);
+        write_u16(&mut completion, 0xFFFF);
+        completion.push(1);
+        for field in [&b"clear"[..], b"Clear it", b"/clear", b"", b"Conversation"] {
+            completion.extend(s16(field));
+        }
+        completion.push(2);
+        write_u16(&mut completion, 0);
+        write_u16(&mut completion, 1);
+        completion.extend(s16(b"+3 more"));
+        let mut draft = vec![2];
+        write_u64(&mut draft, 77);
+        // A focused two-step question on its second step, editing the typed answer.
+        let mut question = Vec::new();
+        write_u64(&mut question, u64::MAX);
+        question.extend_from_slice(&[1, 1, 2]);
+        question.extend(cat(&[&s16(b"Scope"), &[1], &s16(b"Tests"), &[0]]));
+        question.extend(s16(b"Which tests?"));
+        question.extend_from_slice(&[1, 1]);
+        question.extend(cat(&[&s16(b"Unit"), &s16(b"Fast"), &[1, 1]]));
+        question.push(1);
+        question.extend(s16(b"only caf\xC3\xA9"));
+        question.push(1);
+        write_u16(&mut question, 4);
+        question.extend(cat(&[&s16(b"Submit"), &s16(b"Queued")]));
+        let mut queue = cat(&[&s16(b"session-1"), &s16(b"request-1")]);
+        write_u64(&mut queue, 9);
+        let lifecycle = cat(&[
+            &[2],
+            &s16(b"The key was rejected."),
+            &[2],
+            &s16(b"Set up provider"),
+            &s16(b"SPC a p"),
+            &s16(b"Agent could not start"),
+            &s16(b"Your draft is saved."),
+        ]);
+        let mut pane_target = Vec::new();
+        write_u16(&mut pane_target, 2);
+        write_u64(&mut pane_target, 7);
+        gui_agent_chat_cmd(&[
+            (0x01, vec![1, 5]),
+            (0x02, s16(model)),
+            (0x03, prompt),
+            (0x07, completion),
+            (0x04, vec![0]),
+            (0x08, s16(b"high")),
+            (0x09, vec![1]),
+            (0x0A, draft),
+            (0x0B, question),
+            (0x0C, cat(&[&s16(b"session-1"), &s16(b"request-1")])),
+            (0x0D, {
+                let mut generation = Vec::new();
+                write_u64(&mut generation, 42);
+                generation
+            }),
+            (0x0E, queue),
+            (0x0F, lifecycle),
+            (
+                0x10,
+                cat(&[
+                    &[2],
+                    &s16(b"esc"),
+                    &s16(b"send"),
+                    &s16(b"tab"),
+                    &s16(b"queue"),
+                ]),
+            ),
+            (0x11, cat(&[&s16(b"session-1"), &s16(b"request-0")])),
+            (0x12, s16(b"Fix the \xCE\xBB parser")),
+            (0x13, cat(&[&s16(b"62k"), &s16(b"60k reported")])),
+            (0x14, s16(b"Next request: Sonnet")),
+            (0x15, cat(&[&[1], &s16(b"off"), &s16(b"Off")])),
+            (0x16, vec![1]),
+            (0x17, s16(b"Sonnet 5")),
+            (0x18, pane_target),
+        ])
+    }
+
+    fn keyframe_with(seq: u32, commands: &[u8]) -> Vec<u8> {
+        let keyframe = build_valid_keyframe();
+        let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
+        frame[1..5].copy_from_slice(&seq.to_be_bytes());
+        frame.extend_from_slice(commands);
+        frame.push(opcodes::COMMIT_FRAME);
+        write_u32(&mut frame, seq);
+        write_u32(&mut frame, 0);
+        frame
+    }
+
+    fn delta_with(seq: u32, base: u32, commands: &[u8]) -> Vec<u8> {
+        let mut frame = vec![opcodes::BEGIN_FRAME];
+        write_u32(&mut frame, seq);
+        write_u32(&mut frame, base);
+        write_u32(&mut frame, 1);
+        frame.extend_from_slice(commands);
+        frame.push(opcodes::COMMIT_FRAME);
+        write_u32(&mut frame, seq);
+        write_u32(&mut frame, 0);
+        frame
+    }
+
+    /// Chat display text, the stop key hint and the Review shortcut that are not UTF-8 commit and are held as sent, so the shell can show U+FFFD; the core refuses no frame for them. The stop key hint is the last 0x1A in the chat, and the reply chrome the last 0x19 with its clock anchor.
+    #[test]
+    fn ffi_chat_text_that_is_not_utf8_is_held_as_sent_with_the_stop_key_hint_and_reply_chrome() {
+        // SAFETY: every pointer is valid for this test, and borrows are read before their snapshot is freed.
+        unsafe {
+            let text = |b: MingaBytes| {
+                if b.len == 0 {
+                    Vec::new()
+                } else {
+                    slice::from_raw_parts(b.ptr, b.len).to_vec()
+                }
+            };
+            let bad: &[u8] = b"caf\xC3 \xFF";
+            let cat = |parts: &[&[u8]]| parts.concat();
+            let mut prompt = s16(bad);
+            prompt.push(1);
+            write_u16(&mut prompt, 0);
+            write_u16(&mut prompt, 0);
+            prompt.extend_from_slice(&[0, 1]);
+            let mut completion = vec![1, 0, 0];
+            write_u16(&mut completion, 0);
+            write_u16(&mut completion, 0);
+            completion.push(1);
+            for field in [bad, bad, b"\xFFid", bad, bad] {
+                completion.extend(s16(field));
+            }
+            completion.push(0);
+            completion.extend(s16(bad));
+            let chat = gui_agent_chat_cmd(&[
+                (0x01, vec![1, 2]),
+                (0x02, s16(bad)),
+                (0x03, prompt),
+                (0x07, completion),
+                (0x08, s16(b"\xFFhigh")),
+                (0x0C, cat(&[&s16(b"session-1"), &s16(b"request-1")])),
+                (0x12, s16(bad)),
+                (0x13, cat(&[&s16(bad), &s16(bad)])),
+                (0x14, s16(bad)),
+                (0x15, cat(&[&[1], &s16(b"\xFFoff"), &s16(bad)])),
+                (0x17, s16(bad)),
+                (0x1A, s16(b"Esc")),
+                (0x1A, s16(b"\xE2\x8C\x98\xFF")),
+                (0x19, {
+                    let mut reply = 1_800_000_000_000u64.to_be_bytes().to_vec();
+                    reply.extend(s16(b"SPC \xFF"));
+                    reply
+                }),
+            ]);
+            let handle = minga_core_new();
+            let mut status = MingaFeedStatus::default();
+            let packet = packet4(&keyframe_with(1, &chat));
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            assert_eq!((status.frames_committed, status.frames_rejected), (1, 0));
+            let snapshot = minga_core_conversation_snapshot(handle);
+            let mut held = MingaAgentChat::default();
+            assert!(minga_conversation_snapshot_chat(snapshot, &mut held));
+            assert!(held.visible);
+            for field in [
+                held.model,
+                held.prompt,
+                held.title,
+                held.pending_model_change,
+                held.model_pill,
+            ] {
+                assert_eq!(text(field), bad.to_vec());
+            }
+            assert_eq!(text(held.thinking_level), b"\xFFhigh".to_vec());
+            assert_eq!(text(held.stop_key_hint), b"\xE2\x8C\x98\xFF".to_vec());
+            assert_eq!(held.session_started_at_unix_ms, 1_800_000_000_000);
+            assert_eq!(text(held.reply_review_key), b"SPC \xFF".to_vec());
+            let mut candidate = MingaAgentChatCompletionCandidate::default();
+            assert!(minga_conversation_snapshot_chat_completion_candidate(
+                snapshot,
+                0,
+                &mut candidate
+            ));
+            assert_eq!(
+                [
+                    text(candidate.name),
+                    text(candidate.detail),
+                    text(candidate.id),
+                    text(candidate.tag),
+                    text(candidate.group)
+                ],
+                [
+                    bad.to_vec(),
+                    bad.to_vec(),
+                    b"\xFFid".to_vec(),
+                    bad.to_vec(),
+                    bad.to_vec()
+                ]
+            );
+            let mut pair = MingaAgentChatPair::default();
+            assert!(minga_conversation_snapshot_chat_context_usage(
+                snapshot, &mut pair
+            ));
+            assert_eq!(
+                (text(pair.first), text(pair.second)),
+                (bad.to_vec(), bad.to_vec())
+            );
+            assert!(minga_conversation_snapshot_chat_thinking_option(
+                snapshot, 0, &mut pair
+            ));
+            assert_eq!(
+                (text(pair.first), text(pair.second)),
+                (b"\xFFoff".to_vec(), bad.to_vec())
+            );
+            minga_conversation_snapshot_free(snapshot);
+
+            // A chat without 0x1A advertises no Stop shortcut, and one without 0x19 has no clock anchor and no Review shortcut.
+            let packet = packet4(&delta_with(
+                2,
+                1,
+                &gui_agent_chat_cmd(&[(0x01, vec![1, 2])]),
+            ));
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            assert_eq!(status.frames_rejected, 0);
+            let snapshot = minga_core_conversation_snapshot(handle);
+            assert!(minga_conversation_snapshot_chat(snapshot, &mut held));
+            assert_eq!(held.stop_key_hint.len, 0);
+            assert_eq!(held.session_started_at_unix_ms, 0);
+            assert_eq!(held.reply_review_key.len, 0);
+            minga_conversation_snapshot_free(snapshot);
+            minga_core_free(handle);
+        }
+    }
+
+    #[test]
+    fn ffi_conversation_snapshot_reads_the_committed_chat() {
+        // SAFETY: every pointer is valid for this test, and borrows are read before their snapshot is freed.
+        unsafe {
+            let text = |b: MingaBytes| {
+                if b.len == 0 {
+                    Vec::new()
+                } else {
+                    slice::from_raw_parts(b.ptr, b.len).to_vec()
+                }
+            };
+            let handle = minga_core_new();
+            let empty = minga_core_conversation_snapshot(handle);
+            let mut chat = MingaAgentChat::default();
+            assert!(minga_conversation_snapshot_chat(empty, &mut chat));
+            assert!(!chat.visible && chat.prompt_line_count == 1 && chat.prompt_visible_rows == 1);
+            assert!(!minga_conversation_snapshot_chat_completion(
+                empty,
+                &mut MingaAgentChatCompletion::default()
+            ));
+            assert!(!minga_conversation_snapshot_chat(ptr::null(), &mut chat));
+            assert!(!minga_conversation_snapshot_chat(empty, ptr::null_mut()));
+            // A fresh session's hidden chat is the one NULL stands for.
+            assert!(minga_conversation_snapshot_same_chat(empty, ptr::null()));
+
+            let mut status = MingaFeedStatus::default();
+            let mut feed = |bytes: &[u8]| {
+                let packet = packet4(bytes);
+                assert!(minga_core_feed_bytes(
+                    handle,
+                    packet.as_ptr(),
+                    packet.len(),
+                    &mut status
+                ));
+                let mut packet_out = MingaByteBuffer::default();
+                while minga_core_take_outbound(handle, &mut packet_out) {
+                    minga_core_free_bytes(packet_out);
+                }
+                (status.frames_committed, status.frames_rejected)
+            };
+
+            assert_eq!(
+                feed(&keyframe_with(1, &every_section_chat(b"claude-\xCE\xBB"))),
+                (1, 0)
+            );
+            let first = minga_core_conversation_snapshot(handle);
+            let chrome = minga_core_chrome_snapshot(handle);
+            assert!(minga_conversation_snapshot_chat(first, &mut chat));
+            assert!(chat.visible);
+            assert_eq!(
+                (
+                    chat.status,
+                    chat.prompt_line_count,
+                    chat.prompt_cursor_line,
+                    chat.prompt_cursor_col,
+                    chat.prompt_vim_mode,
+                    chat.prompt_visible_rows,
+                    chat.input_focused,
+                ),
+                (5, 2, 1, 3, 1, 4, true)
+            );
+            assert_eq!(
+                (
+                    chat.draft_attachment_count,
+                    chat.draft_attachment_offer,
+                    chat.prompt_presentation,
+                    chat.composer_hint_count,
+                    chat.thinking_option_count,
+                    chat.pane_label,
+                ),
+                (2, 77, 42, 2, 1, 2)
+            );
+            assert_eq!(
+                [
+                    text(chat.model),
+                    text(chat.thinking_level),
+                    text(chat.prompt),
+                    text(chat.title),
+                    text(chat.pending_model_change),
+                    text(chat.model_pill),
+                ],
+                [
+                    b"claude-\xCE\xBB".to_vec(),
+                    b"high".to_vec(),
+                    b"line one\nline two".to_vec(),
+                    b"Fix the \xCE\xBB parser".to_vec(),
+                    b"Next request: Sonnet".to_vec(),
+                    b"Sonnet 5".to_vec(),
+                ]
+            );
+
+            let mut completion = MingaAgentChatCompletion::default();
+            assert!(minga_conversation_snapshot_chat_completion(
+                first,
+                &mut completion
+            ));
+            assert_eq!(
+                (
+                    completion.kind,
+                    completion.selected,
+                    completion.anchor_line,
+                    completion.anchor_col,
+                    completion.candidate_count,
+                    text(completion.note)
+                ),
+                (1, 0, 2, 0xFFFF, 1, b"+3 more".to_vec())
+            );
+            let mut candidate = MingaAgentChatCompletionCandidate::default();
+            assert!(minga_conversation_snapshot_chat_completion_candidate(
+                first,
+                0,
+                &mut candidate
+            ));
+            assert_eq!(
+                [
+                    text(candidate.name),
+                    text(candidate.detail),
+                    text(candidate.id),
+                    text(candidate.tag),
+                    text(candidate.group)
+                ],
+                [
+                    b"clear".to_vec(),
+                    b"Clear it".to_vec(),
+                    b"/clear".to_vec(),
+                    Vec::new(),
+                    b"Conversation".to_vec()
+                ]
+            );
+            assert_eq!(
+                slice::from_raw_parts(candidate.matches, candidate.match_count),
+                &[0, 1]
+            );
+            assert!(!minga_conversation_snapshot_chat_completion_candidate(
+                first,
+                1,
+                &mut candidate
+            ));
+
+            let mut question = MingaAgentQuestion::default();
+            assert!(minga_conversation_snapshot_chat_question(
+                first,
+                &mut question
+            ));
+            assert_eq!(
+                (
+                    question.offer,
+                    question.focused,
+                    question.step,
+                    question.step_count,
+                    question.multi_select,
+                    question.option_count,
+                    question.highlight,
+                    question.editing,
+                    question.cursor
+                ),
+                (u64::MAX, true, 1, 2, true, 1, 1, true, 4)
+            );
+            assert_eq!(
+                [
+                    text(question.prompt),
+                    text(question.typed),
+                    text(question.submit_label),
+                    text(question.queue_note)
+                ],
+                [
+                    b"Which tests?".to_vec(),
+                    b"only caf\xC3\xA9".to_vec(),
+                    b"Submit".to_vec(),
+                    b"Queued".to_vec()
+                ]
+            );
+            let mut step = MingaAgentQuestionStep::default();
+            assert!(minga_conversation_snapshot_chat_question_step(
+                first, 1, &mut step
+            ));
+            assert_eq!(
+                (text(step.header), step.answered),
+                (b"Tests".to_vec(), false)
+            );
+            assert!(!minga_conversation_snapshot_chat_question_step(
+                first, 2, &mut step
+            ));
+            let mut option = MingaAgentQuestionOption::default();
+            assert!(minga_conversation_snapshot_chat_question_option(
+                first,
+                0,
+                &mut option
+            ));
+            assert_eq!(
+                (
+                    text(option.label),
+                    text(option.description),
+                    option.recommended,
+                    option.checked
+                ),
+                (b"Unit".to_vec(), b"Fast".to_vec(), true, true)
+            );
+
+            let mut target = MingaAgentTurnTarget::default();
+            let mut targets = Vec::new();
+            for read in [
+                minga_conversation_snapshot_chat_stop_target,
+                minga_conversation_snapshot_chat_continue_target,
+                minga_conversation_snapshot_chat_queue_target,
+            ] {
+                assert!(read(first, &mut target));
+                targets.push((
+                    text(target.session_id),
+                    text(target.request_id),
+                    target.sequence,
+                ));
+            }
+            assert_eq!(
+                targets,
+                vec![
+                    (b"session-1".to_vec(), b"request-1".to_vec(), 0),
+                    (b"session-1".to_vec(), b"request-0".to_vec(), 0),
+                    (b"session-1".to_vec(), b"request-1".to_vec(), 9),
+                ]
+            );
+
+            let mut lifecycle = MingaAgentChatLifecycle::default();
+            assert!(minga_conversation_snapshot_chat_lifecycle(
+                first,
+                &mut lifecycle
+            ));
+            assert_eq!(
+                (lifecycle.kind, lifecycle.remedy, text(lifecycle.reason)),
+                (2, 2, b"The key was rejected.".to_vec())
+            );
+            assert_eq!(
+                [
+                    text(lifecycle.action_label),
+                    text(lifecycle.key_hint),
+                    text(lifecycle.headline),
+                    text(lifecycle.note)
+                ],
+                [
+                    b"Set up provider".to_vec(),
+                    b"SPC a p".to_vec(),
+                    b"Agent could not start".to_vec(),
+                    b"Your draft is saved.".to_vec()
+                ]
+            );
+
+            let mut pair = MingaAgentChatPair::default();
+            let mut hints = Vec::new();
+            for index in 0..2 {
+                assert!(minga_conversation_snapshot_chat_composer_hint(
+                    first, index, &mut pair
+                ));
+                hints.push((text(pair.first), text(pair.second)));
+            }
+            assert_eq!(
+                hints,
+                vec![
+                    (b"esc".to_vec(), b"send".to_vec()),
+                    (b"tab".to_vec(), b"queue".to_vec())
+                ]
+            );
+            assert!(!minga_conversation_snapshot_chat_composer_hint(
+                first, 2, &mut pair
+            ));
+            assert!(minga_conversation_snapshot_chat_thinking_option(
+                first, 0, &mut pair
+            ));
+            assert_eq!(
+                (text(pair.first), text(pair.second)),
+                (b"off".to_vec(), b"Off".to_vec())
+            );
+            assert!(minga_conversation_snapshot_chat_context_usage(
+                first, &mut pair
+            ));
+            assert_eq!(
+                (text(pair.first), text(pair.second)),
+                (b"62k".to_vec(), b"60k reported".to_vec())
+            );
+
+            // The pane target is the chrome's, from the same command.
+            let mut pane = MingaAgentPaneTarget::default();
+            assert!(minga_chrome_snapshot_agent_pane_target(chrome, &mut pane));
+            assert_eq!((pane.window_id, pane.generation), (2, 7));
+
+            assert!(minga_conversation_snapshot_same_chat(first, first));
+            assert!(!minga_conversation_snapshot_same_chat(first, empty));
+            assert!(!minga_conversation_snapshot_same_chat(first, ptr::null()));
+            assert!(!minga_conversation_snapshot_same_chat(ptr::null(), first));
+
+            // A delta that sends no chat keeps the very chat.
+            assert_eq!(feed(&delta_with(2, 1, &[])), (1, 0));
+            let kept = minga_core_conversation_snapshot(handle);
+            assert!(minga_conversation_snapshot_same_chat(kept, first));
+
+            // A keyframe that sends no chat keeps it too, as macOS kept it.
+            assert_eq!(feed(&keyframe_with(3, &[])), (1, 0));
+            let after_keyframe = minga_core_conversation_snapshot(handle);
+            assert!(minga_conversation_snapshot_same_chat(after_keyframe, first));
+
+            // A chat sent again, even unchanged, is a new one.
+            assert_eq!(
+                feed(&delta_with(4, 3, &every_section_chat(b"claude-\xCE\xBB"))),
+                (1, 0)
+            );
+            let resent = minga_core_conversation_snapshot(handle);
+            assert!(!minga_conversation_snapshot_same_chat(
+                resent,
+                after_keyframe
+            ));
+
+            // A frame the core rejects changes no chat.
+            assert_eq!(
+                feed(&delta_with(9, 1, &every_section_chat(b"rejected"))),
+                (0, 1)
+            );
+            let after_rejection = minga_core_conversation_snapshot(handle);
+            assert!(minga_conversation_snapshot_same_chat(
+                after_rejection,
+                resent
+            ));
+
+            // A hidden chat is a new chat with every field at its default, and no pane target.
+            assert_eq!(feed(&delta_with(5, 4, &gui_agent_chat_cmd(&[]))), (1, 0));
+            let hidden = minga_core_conversation_snapshot(handle);
+            let hidden_chrome = minga_core_chrome_snapshot(handle);
+            assert!(!minga_conversation_snapshot_same_chat(hidden, resent));
+            assert!(minga_conversation_snapshot_same_chat(hidden, ptr::null()));
+            assert!(minga_conversation_snapshot_chat(hidden, &mut chat));
+            assert!(!chat.visible && chat.model.len == 0 && chat.composer_hint_count == 0);
+            assert!(!minga_conversation_snapshot_chat_question(
+                hidden,
+                &mut question
+            ));
+            assert!(!minga_chrome_snapshot_agent_pane_target(
+                hidden_chrome,
+                &mut pane
+            ));
+
+            // Snapshots outlive the session and keep what they held.
+            minga_core_free(handle);
+            assert!(minga_conversation_snapshot_chat(first, &mut chat));
+            assert_eq!(text(chat.model), b"claude-\xCE\xBB".to_vec());
+
+            for snapshot in [
+                empty,
+                first,
+                kept,
+                after_keyframe,
+                resent,
+                after_rejection,
+                hidden,
+            ] {
+                minga_conversation_snapshot_free(snapshot);
+            }
+            minga_conversation_snapshot_free(ptr::null_mut());
+            minga_chrome_snapshot_free(chrome);
+            minga_chrome_snapshot_free(hidden_chrome);
+        }
+    }
+
+    /// A visible chat whose only optional section is a one-step question card asking `prompt`.
+    fn question_chat(prompt: &[u8]) -> Vec<u8> {
+        let mut question = Vec::new();
+        write_u64(&mut question, 90_000_000_001);
+        question.extend_from_slice(&[0, 0, 1]);
+        question.extend(s16(b"Question"));
+        question.push(0);
+        question.extend(s16(prompt));
+        question.extend_from_slice(&[0, 1]);
+        question.extend(s16(b"Use it"));
+        question.extend(s16(b"The full explanation"));
+        question.extend_from_slice(&[1, 0, 0]);
+        question.extend(s16(b""));
+        question.push(0);
+        write_u16(&mut question, 0);
+        question.extend(s16(b""));
+        question.extend(s16(b""));
+        let mut prompt_section = s16(b"Keep this draft");
+        prompt_section.push(1);
+        write_u16(&mut prompt_section, 0);
+        write_u16(&mut prompt_section, 0);
+        prompt_section.extend_from_slice(&[0, 1]);
+        gui_agent_chat_cmd(&[
+            (0x01, vec![1, 0]),
+            (0x02, s16(b"")),
+            (0x03, prompt_section),
+            (0x0B, question),
+        ])
+    }
+
+    #[test]
+    fn ffi_conversation_snapshot_holds_a_question_prompt_at_exactly_the_limit() {
+        // SAFETY: every pointer is valid for this test, and borrows are read before their snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let mut status = MingaFeedStatus::default();
+            let mut feed = |bytes: &[u8]| {
+                let packet = packet4(bytes);
+                assert!(minga_core_feed_bytes(
+                    handle,
+                    packet.as_ptr(),
+                    packet.len(),
+                    &mut status
+                ));
+                let mut packet_out = MingaByteBuffer::default();
+                while minga_core_take_outbound(handle, &mut packet_out) {
+                    minga_core_free_bytes(packet_out);
+                }
+                (status.frames_committed, status.frames_rejected)
+            };
+            // 2,048 two-byte scalars: the largest prompt the BEAM sends, 4,096 UTF-8 bytes.
+            let maximal = "\u{E9}".repeat(2_048);
+            assert_eq!(maximal.len(), 4_096);
+            assert_eq!(
+                feed(&keyframe_with(1, &question_chat(maximal.as_bytes()))),
+                (1, 0)
+            );
+            let accepted = minga_core_conversation_snapshot(handle);
+            let mut question = MingaAgentQuestion::default();
+            assert!(minga_conversation_snapshot_chat_question(
+                accepted,
+                &mut question
+            ));
+            assert_eq!(question.offer, 90_000_000_001);
+            assert_eq!(
+                slice::from_raw_parts(question.prompt.ptr, question.prompt.len),
+                maximal.as_bytes()
+            );
+
+            // One byte more is refused, and the committed card stays.
+            let over = format!("{maximal}a");
+            assert_eq!(over.len(), 4_097);
+            assert_eq!(
+                feed(&delta_with(2, 1, &question_chat(over.as_bytes()))),
+                (0, 1)
+            );
+            let after_refusal = minga_core_conversation_snapshot(handle);
+            assert!(minga_conversation_snapshot_same_chat(
+                after_refusal,
+                accepted
+            ));
+
+            minga_conversation_snapshot_free(after_refusal);
+            minga_conversation_snapshot_free(accepted);
+            minga_core_free(handle);
+        }
+    }
+
+    mod transcript;
 }
 
 #[cfg(test)]
@@ -3106,13 +4982,13 @@ mod settle_tests {
         begin_frame, commit_frame, full_theme_cmd, gui_window_content_cmd, packet4, set_title_cmd,
     };
     use super::*;
-    use crate::state::{SettleStep, SettledStatus, Settlement, SwiftInput};
+    use crate::state::{SettleStep, SettledStatus, Settlement};
     use minga_frontend_core::{Effect, QuitPhase};
     use minga_wire::MAX_PACKET_BYTES;
     use minga_wire::generated::enums::FrameRejectionReason;
     use minga_wire::generated::opcodes;
 
-    // --- The shared commit authority: Swift's staged verdict as the extra check ---
+    // --- The shared commit authority: the core settles every frame alone ---
 
     fn keyframe(frame_seq: u32, generation: u32) -> Vec<u8> {
         let mut kf = Vec::new();
@@ -3132,37 +5008,23 @@ mod settle_tests {
             .expect("a whole packet")
     }
 
-    fn staged(frame_seq: u32, refusal: Option<FrameRejectionReason>) -> SwiftInput {
-        SwiftInput::Staged {
-            generation: 1,
-            frame_seq,
-            refusal,
-        }
-    }
-
-    fn settle(core: &mut MingaCore, input: SwiftInput) -> Settlement {
+    fn settle(core: &mut MingaCore) -> Settlement {
         loop {
-            match core.settle_step(input) {
+            match core.settle_step() {
                 SettleStep::Settled(settlement) => return settlement,
                 SettleStep::OutOfBand => continue,
                 SettleStep::Exhausted => panic!("no frame to settle"),
-                SettleStep::Unmatched => panic!("the next frame is newer than the staged one"),
             }
         }
     }
 
     #[test]
-    fn a_frame_both_validators_accept_commits_and_is_acknowledged_once() {
+    fn a_frame_the_core_accepts_commits_and_is_acknowledged_once() {
         let mut core = MingaCore::new();
         core.receive(deliveries(&keyframe(1, 1)));
-        let settled = settle(&mut core, staged(1, None));
+        let settled = settle(&mut core);
         assert_eq!(settled.status, SettledStatus::Applied);
-        assert!(settled.paired);
-        assert!(!settled.disagreement);
-        assert_eq!(
-            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
-            SettleStep::Exhausted
-        );
+        assert_eq!(core.settle_step(), SettleStep::Exhausted);
         assert_eq!(
             core.take_outbound(),
             Some(packet4(&[opcodes::FRAME_APPLIED, 0, 0, 0, 1, 0, 0, 0, 1]))
@@ -3171,64 +5033,44 @@ mod settle_tests {
     }
 
     #[test]
-    fn a_swift_only_reference_miss_rejects_as_a_retryable_decode_failure_and_is_a_disagreement() {
+    fn a_settlement_carries_the_input_seq_its_commit_echoed() {
         let mut core = MingaCore::new();
-        core.receive(deliveries(&keyframe(1, 1)));
-        let settled = settle(
-            &mut core,
-            staged(1, Some(FrameRejectionReason::MissingWindowReference)),
-        );
-        assert_eq!(
-            settled.status,
-            SettledStatus::Rejected {
-                reason: FrameRejectionReason::DecodeFailure.to_wire(),
-                disposition: 1,
-            }
-        );
-        assert!(settled.disagreement);
-        assert_eq!(settled.core_verdict, Some(None));
-        assert_eq!(core.revision(), 0, "nothing publishes");
-        assert!(core.committed().identity().is_none());
-    }
-
-    #[test]
-    fn swift_resource_policy_is_terminal_every_time_and_not_a_disagreement() {
-        let mut core = MingaCore::new();
-        for frame_seq in [1, 2] {
-            core.receive(deliveries(&keyframe(frame_seq, 1)));
-            let settled = settle(
-                &mut core,
-                staged(frame_seq, Some(FrameRejectionReason::ResourcePolicy)),
-            );
-            assert!(matches!(
-                settled.status,
-                SettledStatus::Rejected { reason, disposition: 4 }
-                    if reason == FrameRejectionReason::ResourcePolicy.to_wire()
-            ));
-            assert!(!settled.disagreement);
-            assert!(
-                core.take_outbound().is_some(),
-                "every terminal rejection is answered"
-            );
-        }
+        let mut kf = begin_frame(1, 0, 1);
+        kf.extend(full_theme_cmd());
+        kf.extend(gui_window_content_cmd(1, 0, 0, &[(1, 0, b"hello")]));
+        kf.extend(commit_frame(1, 42));
+        // A frame the framer could not read has no commit the core read, so no input_seq.
+        let mut broken = begin_frame(2, 1, 1);
+        broken.push(0xFF);
+        kf.extend(broken);
+        core.receive(deliveries(&kf));
+        let applied = settle(&mut core);
+        assert_eq!(applied.status, SettledStatus::Applied);
+        assert_eq!(applied.input_seq, 42);
+        let failed = settle(&mut core);
+        assert_eq!(failed.frame_seq, 2);
+        assert!(matches!(
+            failed.status,
+            SettledStatus::Rejected { reason, disposition: 1 } if reason == FrameRejectionReason::DecodeFailure.to_wire()
+        ));
+        assert_eq!(failed.input_seq, 0);
+        assert_eq!(core.settle_step(), SettleStep::Exhausted);
     }
 
     #[test]
     fn an_identity_rejection_is_the_cores_alone() {
         let mut core = MingaCore::new();
         core.receive(deliveries(&keyframe(1, 1)));
-        settle(&mut core, staged(1, None));
+        settle(&mut core);
         let mut delta = Vec::new();
         delta.extend(begin_frame(2, 99, 1));
         delta.extend(commit_frame(2, 0));
         core.receive(deliveries(&delta));
-        let settled = settle(&mut core, staged(2, None));
+        let settled = settle(&mut core);
         assert!(matches!(
             settled.status,
             SettledStatus::Rejected { reason, .. } if reason == FrameRejectionReason::BaseSequenceMismatch.to_wire()
         ));
-        assert_eq!(settled.core_verdict, None);
-        assert!(!settled.disagreement);
     }
 
     #[test]
@@ -3237,14 +5079,8 @@ mod settle_tests {
         let mut packet = set_title_cmd(b"notes.md");
         packet.extend(commit_frame(7, 0));
         core.receive(deliveries(&packet));
-        assert_eq!(
-            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
-            SettleStep::OutOfBand
-        );
-        assert_eq!(
-            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
-            SettleStep::Exhausted
-        );
+        assert_eq!(core.settle_step(), SettleStep::OutOfBand);
+        assert_eq!(core.settle_step(), SettleStep::Exhausted);
         assert!(
             core.take_outbound().is_none(),
             "a stray commit_frame is not answered"
@@ -3253,72 +5089,25 @@ mod settle_tests {
     }
 
     #[test]
-    fn a_frame_swift_did_not_stage_is_rejected_as_a_disagreement() {
-        let mut core = MingaCore::new();
-        core.receive(deliveries(&keyframe(1, 1)));
-        let settled = settle(
-            &mut core,
-            SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure),
-        );
-        assert!(!settled.paired);
-        assert!(settled.disagreement);
-        assert!(matches!(
-            settled.status,
-            SettledStatus::Rejected { reason, .. } if reason == FrameRejectionReason::DecodeFailure.to_wire()
-        ));
-    }
-
-    #[test]
-    fn a_truncated_frame_is_settled_before_the_frame_swift_staged() {
+    fn a_truncated_frame_is_settled_before_the_frame_that_truncated_it() {
         let mut core = MingaCore::new();
         let mut packet = begin_frame(1, 0, 1);
         packet.extend(keyframe(2, 1));
         core.receive(deliveries(&packet));
-        let truncated = settle(&mut core, staged(2, None));
-        assert!(!truncated.paired);
+        let truncated = settle(&mut core);
         assert!(matches!(
             truncated.status,
             SettledStatus::Rejected { reason, .. } if reason == FrameRejectionReason::Truncation.to_wire()
         ));
-        let applied = settle(&mut core, staged(2, None));
-        assert!(applied.paired);
+        let applied = settle(&mut core);
         assert_eq!(applied.status, SettledStatus::Applied);
-    }
-
-    #[test]
-    fn a_failed_frame_pairs_with_the_frame_swift_staged_for_it() {
-        let mut core = MingaCore::new();
-        let mut packet = begin_frame(5, 0, 1);
-        packet.extend(full_theme_cmd());
-        packet.extend(commit_frame(6, 0));
-        packet.extend(keyframe(7, 1));
-        core.receive(deliveries(&packet));
-        let failed = settle(&mut core, staged(5, None));
-        assert!(
-            failed.paired,
-            "Swift staged frame 5, so the core's failure of frame 5 answers it"
-        );
-        assert_eq!(failed.frame_seq, 5);
-        assert!(matches!(failed.status, SettledStatus::Rejected { .. }));
-        assert!(!failed.disagreement);
-        let applied = settle(&mut core, staged(7, None));
-        assert!(applied.paired);
-        assert_eq!(applied.status, SettledStatus::Applied);
-        assert!(!applied.disagreement);
-        assert_eq!(
-            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
-            SettleStep::Exhausted
-        );
     }
 
     #[test]
     fn a_review_delta_missing_its_retained_document_is_a_targeted_window_ref_miss() {
         let mut core = MingaCore::new();
         core.receive(deliveries(&keyframe(1, 1)));
-        assert_eq!(
-            settle(&mut core, staged(1, None)).status,
-            SettledStatus::Applied
-        );
+        assert_eq!(settle(&mut core).status, SettledStatus::Applied);
         core.take_outbound();
 
         // gui_task_review for window 7 offering on a document the frontend never retained.
@@ -3338,45 +5127,11 @@ mod settle_tests {
         delta.extend(commit_frame(2, 0));
         core.receive(deliveries(&delta));
 
-        let settled = settle(
-            &mut core,
-            staged(2, Some(FrameRejectionReason::MissingWindowReference)),
-        );
+        let settled = settle(&mut core);
         assert_eq!(settled.status, SettledStatus::RefMiss { window_id: 7 });
-        assert!(!settled.disagreement);
         let status = core.take_outbound().expect("the miss is answered");
         assert_eq!(status[4], opcodes::WINDOW_REF_MISS);
         assert!(core.take_outbound().is_none());
-    }
-
-    #[test]
-    fn swifts_frame_the_core_abandoned_stops_at_the_next_frame_instead_of_deciding_it() {
-        let mut framer = PacketAssembler::default();
-        let mut core = MingaCore::new();
-        // Packet A: frame 5 opens, then a command only Rust fails to decode.
-        let mut a = begin_frame(5, 0, 1);
-        a.extend(full_theme_cmd());
-        a.push(0xFF);
-        framer.push(&packet4(&a));
-        core.receive(framer.next_packet_deliveries().unwrap().unwrap());
-        let failed = settle(
-            &mut core,
-            SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure),
-        );
-        assert_eq!(failed.frame_seq, 5);
-        assert!(!failed.paired);
-        // Packet B: frame 5's commit (which the core discards), then frame 6.
-        let mut b = commit_frame(5, 0);
-        b.extend(keyframe(6, 1));
-        framer.push(&packet4(&b));
-        core.receive(framer.next_packet_deliveries().unwrap().unwrap());
-
-        assert_eq!(core.settle_step(staged(5, None)), SettleStep::Unmatched);
-        let applied = settle(&mut core, staged(6, None));
-        assert!(applied.paired);
-        assert_eq!(applied.frame_seq, 6);
-        assert_eq!(applied.status, SettledStatus::Applied);
-        assert!(!applied.disagreement);
     }
 
     #[test]
@@ -3396,10 +5151,7 @@ mod settle_tests {
         let packet = framer.next_packet().unwrap().unwrap();
         assert_eq!(packet.over_budget, vec![(1, 1)]);
         core.receive_packet(packet.deliveries, packet.over_budget);
-        let refused = settle(
-            &mut core,
-            SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure),
-        );
+        let refused = settle(&mut core);
         assert_eq!(
             refused.status,
             SettledStatus::Rejected {
@@ -3416,7 +5168,7 @@ mod settle_tests {
         b.extend(keyframe(2, 1));
         framer.push(&packet4(&b));
         core.receive(framer.next_packet_deliveries().unwrap().unwrap());
-        let applied = settle(&mut core, staged(2, None));
+        let applied = settle(&mut core);
         assert_eq!(applied.status, SettledStatus::Applied);
         assert!(core.take_outbound().is_some());
         assert!(
@@ -3452,10 +5204,7 @@ mod settle_tests {
         let packet = fresh.next_packet().unwrap().unwrap();
         assert!(packet.over_budget.is_empty());
         core.receive_packet(packet.deliveries, packet.over_budget);
-        let refused = settle(
-            &mut core,
-            SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure),
-        );
+        let refused = settle(&mut core);
         assert_eq!(
             refused.status,
             SettledStatus::Rejected {
@@ -3519,10 +5268,7 @@ mod settle_tests {
             b.extend(commit_frame(1, 0));
             framer.push(&packet4(&b));
             let over = settle_framed(&mut framer, &mut core);
-            let settled = settle(
-                &mut core,
-                SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure),
-            );
+            let settled = settle(&mut core);
             (over, settled.status)
         };
 
@@ -3566,7 +5312,7 @@ mod settle_tests {
             framer.push(&packet4(&a));
             framer.push(&packet4(&b));
             let over = settle_framed(&mut framer, &mut core);
-            (over, settle(&mut core, staged(1, None)).status)
+            (over, settle(&mut core).status)
         };
         // The BEAM sends a frame whose bytes are at most the limit, so one exactly at it applies.
         assert_eq!(run(frame_bytes), (vec![], SettledStatus::Applied));
@@ -3582,42 +5328,10 @@ mod settle_tests {
     }
 
     #[test]
-    fn an_over_limit_frame_in_one_packet_pairs_with_swifts_resource_refusal() {
-        let limits = weight::TransactionLimits {
-            commands: 2,
-            ..weight::TransactionLimits::DEFAULT
-        };
-        let mut framer = PacketAssembler::with_limits(MAX_PACKET_BYTES, limits);
-        let mut core = MingaCore::new();
-        let mut a = begin_frame(1, 0, 1);
-        for _ in 0..3 {
-            a.extend(full_theme_cmd());
-        }
-        a.extend(commit_frame(1, 0));
-        framer.push(&packet4(&a));
-        let packet = framer.next_packet().unwrap().unwrap();
-        core.receive_packet(packet.deliveries, packet.over_budget);
-        let refused = settle(
-            &mut core,
-            staged(1, Some(FrameRejectionReason::ResourcePolicy)),
-        );
-        assert!(refused.paired);
-        assert!(!refused.disagreement);
-        assert!(matches!(
-            refused.status,
-            SettledStatus::Rejected { disposition: 4, .. }
-        ));
-        assert_eq!(
-            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
-            SettleStep::Exhausted
-        );
-    }
-
-    #[test]
     fn replacing_the_connection_forgets_frames_but_keeps_the_quit_handshake() {
         let mut core = MingaCore::new();
         core.receive(deliveries(&keyframe(1, 1)));
-        settle(&mut core, staged(1, None));
+        settle(&mut core);
         let request = core.quit().begin(false).send_request.unwrap();
         core.receive(deliveries(&set_title_cmd(b"pending")));
         core.replace_connection();
@@ -3626,6 +5340,20 @@ mod settle_tests {
         assert!(core.take_outbound().is_none());
         assert!(core.take_effect().is_none());
         assert_eq!(core.quit().phase(), QuitPhase::Awaiting(request));
+    }
+
+    #[test]
+    fn the_framer_reports_the_transaction_it_holds_open_until_its_commit() {
+        let mut framer = PacketAssembler::default();
+        assert_eq!(framer.open_transaction(), None);
+        let mut a = begin_frame(3, 0, 2);
+        a.extend(full_theme_cmd());
+        framer.push(&packet4(&a));
+        framer.next_packet().unwrap().unwrap();
+        assert_eq!(framer.open_transaction(), Some((2, 3)));
+        framer.push(&packet4(&commit_frame(3, 0)));
+        framer.next_packet().unwrap().unwrap();
+        assert_eq!(framer.open_transaction(), None);
     }
 
     #[test]

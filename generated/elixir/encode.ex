@@ -1008,6 +1008,10 @@ defmodule Minga.Protocol.Encode do
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:edit_filename | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :edit_filename)),
       (fn value -> validate_uint!(command, [:started_at_unix_ms | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :started_at_unix_ms)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:stop_key | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :stop_key)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:timestamp | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :timestamp)),
+      (fn value -> validate_uint!(command, [:footer_kind | path], value, 255); <<value::8>> end).(Map.fetch!(model, :footer_kind)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:footer_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :footer_label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:footer_duration | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :footer_duration)),
     ]
   end
 
@@ -2192,6 +2196,17 @@ defmodule Minga.Protocol.Encode do
   defp encode_gui_agent_chat_model_pill(model, command, path) do
     [
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+    ]
+  end
+
+  @spec encode_gui_agent_chat_reply_chrome(map()) :: iodata()
+  def encode_gui_agent_chat_reply_chrome(model), do: encode_gui_agent_chat_reply_chrome(model, :gui_agent_chat, [:reply_chrome])
+
+  @spec encode_gui_agent_chat_reply_chrome(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_agent_chat_reply_chrome(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:session_started_at_unix_ms | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :session_started_at_unix_ms)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:review_key | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :review_key)),
     ]
   end
 

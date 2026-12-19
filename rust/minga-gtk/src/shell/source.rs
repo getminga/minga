@@ -2,12 +2,12 @@
 //!
 //! [`ModelSource`] reads a `minga_model::window::Window` and the window's [`WindowChrome`] (its gutter, indent guides and presentation identity). It clones both, which shares every store with the published model, so a source handed to the widget stays valid however many frames follow.
 //!
-//! Rows are *presented* rows, as the trait asks: rows a closed fold hides are left out, and [`ModelSource::store_index`] turns a presented row back into the store index the BEAM counts (`editor_text_event` names it). A resident store's source lines are not on its rows; they are summed from the committed anchor ([`Window::anchor`]) for the rows around the viewport, which is all the widget ever draws.
+//! Rows are *presented* rows, as the trait asks: rows a closed fold hides are left out, and [`ModelSource::store_index`] turns a presented row back into the store index the BEAM counts (`editor_text_event` names it). A resident store's source lines are not on its rows; the store's line index gives the lines before any row (`RowStore::lines_before`) and the row that holds any line (`RowStore::resolve_anchor`) without walking rows, so they resolve anywhere in the window.
 
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use minga_model::pure::anchor::{LineCounts, resolve_anchor};
+use minga_model::pure::anchor::LineCounts;
 use minga_model::pure::rows::{StoreMode, is_hidden};
 use minga_model::semantics::ResidentSemantics;
 use minga_model::store::Row as StoreRow;
@@ -32,8 +32,8 @@ const ROW_VIRTUAL: u8 = 2;
 const ROW_BLOCK: u8 = 3;
 /// Scroll presentation flag bit 1: wrapping is in effect.
 const SCROLL_WRAPPED: u8 = 0x02;
-/// How many presented rows on each side of the top row the source resolves source lines, diagnostics and annotations for. Far more than any pane shows, so the widget never asks past them, and small enough that a new source costs nothing next to a frame.
-const REACH: usize = 1024;
+/// How many presented rows on each side of the top row a resident source collects diagnostics for. The widget reads [`EditorSource::diagnostics`] as one list and the semantics keep diagnostics by row, so collecting them for the whole window would cost its row count; this is far more than any pane shows.
+const DIAGNOSTIC_REACH: usize = 1024;
 
 /// Where a pointer landed in a document's text, in the BEAM's terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,10 +53,6 @@ pub struct ModelSource {
     folds: Vec<(usize, usize)>,
     row_count: usize,
     top: usize,
-    /// The first presented row `lines` and `levels` describe.
-    reach_start: usize,
-    /// The source line of each presented row from `reach_start`.
-    lines: Vec<Option<u32>>,
     caret: Option<Caret>,
     selection: Option<Selection>,
     cursorline: Option<(usize, Rgb)>,
@@ -82,8 +78,6 @@ impl ModelSource {
             folds,
             row_count,
             top: 0,
-            reach_start: 0,
-            lines: Vec::new(),
             caret: None,
             selection: None,
             cursorline: None,
@@ -91,7 +85,6 @@ impl ModelSource {
             guides: None,
         };
         source.top = source.find_top();
-        source.resolve_lines();
         match source.window.semantics().cloned() {
             Some(semantics) => source.read_semantics(&semantics),
             None => source.read_sections(),
@@ -122,32 +115,6 @@ impl ModelSource {
         self.row_count
     }
 
-    fn resident_lines_before(&self, target_store_idx: usize) -> u64 {
-        let rows = self.window.store().rows();
-        let target = (target_store_idx as u64).min(rows.row_count());
-        let hint = self.window.anchor_hint();
-        let mut best: (u64, u64) = (0, 0);
-        if hint.index <= rows.row_count() && target.abs_diff(hint.index) < target.abs_diff(best.0) {
-            best = (hint.index, hint.lines_before);
-        }
-        if let Some(anchor) = self.window.anchor()
-            && anchor.row <= rows.row_count()
-            && target.abs_diff(anchor.row) < target.abs_diff(best.0)
-        {
-            best = (anchor.row, anchor.line);
-        }
-        let (mut idx, mut lines) = best;
-        while idx < target {
-            lines += u64::from(rows.source_lines_at(idx));
-            idx += 1;
-        }
-        while idx > target {
-            idx -= 1;
-            lines = lines.saturating_sub(u64::from(rows.source_lines_at(idx)));
-        }
-        lines
-    }
-
     /// Last non-empty text line index in this window (excluding a trailing empty line after a final newline), or 0.
     pub fn last_text_source_line(&self) -> u32 {
         if self.window.mode() == StoreMode::Windowed {
@@ -161,12 +128,8 @@ impl ModelSource {
             return 0;
         }
         let last = u32::try_from(total - 1).unwrap_or(u32::MAX);
-        if let Some(resolved) = resolve_anchor(
-            self.window.store().rows(),
-            self.window.anchor_hint(),
-            last,
-            0,
-        ) && let Some(row) = self.window.store().row(resolved.row as usize)
+        if let Some(resolved) = self.window.store().resolve_anchor(last, 0)
+            && let Some(row) = self.window.store().row(resolved.row as usize)
             && row.text().is_empty()
         {
             return last.saturating_sub(1);
@@ -200,8 +163,7 @@ impl ModelSource {
             return None;
         }
         let last_line = self.last_text_source_line();
-        let rows = self.window.store().rows();
-        let resolved = resolve_anchor(rows, self.window.anchor_hint(), last_line, 0)?;
+        let resolved = self.window.store().resolve_anchor(last_line, 0)?;
         let first_idx = if resolved.group.lines_before == 0 {
             0
         } else {
@@ -267,7 +229,7 @@ impl ModelSource {
         if rows.source_lines_at(group_idx as u64) == 0 {
             return Some((0, u16::try_from(store_idx).unwrap_or(u16::MAX)));
         }
-        let lines_before = self.resident_lines_before(group_idx);
+        let lines_before = self.window.store().lines_before(group_idx as u64);
         let (line, first_idx) = if lines_before == 0 {
             (0u32, 0usize)
         } else {
@@ -294,7 +256,7 @@ impl ModelSource {
         let max_line = u32::try_from(total_lines - 1).unwrap_or(u32::MAX);
         let clamped_line = line.min(max_line);
         let rows = store.rows();
-        let resolved = resolve_anchor(rows, self.window.anchor_hint(), clamped_line, 0)?;
+        let resolved = store.resolve_anchor(clamped_line, 0)?;
         if is_hidden(self.window.hidden_rows(), resolved.group.index) {
             return None;
         }
@@ -390,67 +352,14 @@ impl ModelSource {
             .unwrap_or(0)
     }
 
-    /// The source line of every presented row within [`REACH`] of the top.
-    fn resolve_lines(&mut self) {
-        let start = self.top.saturating_sub(REACH);
-        let end = (self.top + REACH).min(self.row_count);
-        self.reach_start = start;
-        self.lines = Vec::with_capacity(end.saturating_sub(start));
-        if self.window.mode() == StoreMode::Windowed {
-            for index in start..end {
-                self.lines
-                    .push(self.store_row(index).map(StoreRow::sent_buf_line));
-            }
-            return;
-        }
-        // Resident: a row's line is the sum of the source-line counts before it. Walk from the anchor, whose line is exact, in store order.
-        let Some(anchor) = self.window.anchor() else {
-            // No anchor means no rows.
-            return;
-        };
-        let store_start = self.store_index(start);
-        let store_end = if end == 0 {
-            0
-        } else {
-            self.store_index(end - 1) + 1
-        };
-        let anchor_row = anchor.row as usize;
-        let mut by_store: Vec<u64> = vec![0; store_end.saturating_sub(store_start)];
-        if anchor_row >= store_start && anchor_row < store_end {
-            let mut line = anchor.line;
-            for store in anchor_row..store_end {
-                by_store[store - store_start] = line;
-                line += self
-                    .window
-                    .store()
-                    .row(store)
-                    .map_or(0, |r| u64::from(r.source_lines()));
-            }
-            let mut line = anchor.line;
-            for store in (store_start..anchor_row).rev() {
-                line = line.saturating_sub(
-                    self.window
-                        .store()
-                        .row(store)
-                        .map_or(0, |r| u64::from(r.source_lines())),
-                );
-                by_store[store - store_start] = line;
-            }
-        }
-        for index in start..end {
-            let store = self.store_index(index);
-            self.lines.push(
-                by_store
-                    .get(store.wrapping_sub(store_start))
-                    .and_then(|l| u32::try_from(*l).ok()),
-            );
-        }
-    }
-
+    /// The source line of a presented row: the line it was sent with in a windowed store, and the source lines before it in a resident one.
     fn line_of(&self, presented: usize) -> Option<u32> {
-        presented
-            .checked_sub(self.reach_start)
-            .and_then(|i| self.lines.get(i).copied().flatten())
+        let row = self.store_row(presented)?;
+        if self.window.mode() == StoreMode::Windowed {
+            return Some(row.sent_buf_line());
+        }
+        let store = self.store_index(presented) as u64;
+        u32::try_from(self.window.store().lines_before(store)).ok()
     }
 
     /// Source line and logical offset resolution in a windowed store.
@@ -565,8 +474,10 @@ impl ModelSource {
             end_row: self.nearest_presented(s.end_row as usize),
             end_col: s.end_col,
         });
-        let first = self.store_index(self.reach_start) as u32;
-        let last = self.store_index((self.reach_start + self.lines.len()).max(1) - 1) as u32;
+        let start = self.top.saturating_sub(DIAGNOSTIC_REACH);
+        let end = (self.top + DIAGNOSTIC_REACH).min(self.row_count);
+        let first = self.store_index(start) as u32;
+        let last = self.store_index(end.max(start + 1) - 1) as u32;
         let mut diagnostics = Vec::new();
         for diagnostic in semantics.diagnostics_covering(first) {
             if diagnostic.start_row < first {
@@ -689,7 +600,7 @@ impl EditorSource for ModelSource {
                 font_id: s.font_id,
             })
             .collect();
-        // An object of a kind the widget does not draw, or with no columns, is skipped and its label stays as row text (`ProtocolDecoder+Editor.swift` line 1244).
+        // An object of a kind the widget does not draw, or with no columns, is skipped and its label stays as row text, as on macOS (`minga_model::store::InlineObject`).
         let inline_objects = row
             .inline_objects()
             .iter()

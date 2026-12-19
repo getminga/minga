@@ -30,28 +30,6 @@ unless System.get_env("XDG_CONFIG_HOME") do
   Config.Reader.read!(Path.expand("../config/test.exs", __DIR__))
 end
 
-# Swift protocol coverage runs through the dedicated `mix swift.harness` job.
-# Ordinary ExUnit starts should never build GUI artifacts as a side effect.
-# A binary older than its Swift sources is excluded too: it would fail on
-# decode drift, not on a real regression.
-harness_path = Path.join(:code.priv_dir(:minga), "minga-test-harness")
-
-swift_exclude =
-  case Mix.Tasks.Swift.Harness.status(harness_path) do
-    :ready ->
-      []
-
-    :missing ->
-      [:swift_harness]
-
-    :stale ->
-      IO.puts(
-        "Skipping :swift_harness tests: #{harness_path} is older than its Swift sources. Run `mix swift.harness` to rebuild."
-      )
-
-      [:swift_harness]
-  end
-
 # The parser fault corpus runs the real tree-sitter parser, which `mix native.build.support` builds into priv/.
 # Outside CI a missing binary skips the corpus with a notice. In CI it must run, so the module fails instead.
 parser_path = Path.join(:code.priv_dir(:minga), "minga-parser")
@@ -120,7 +98,6 @@ ExUnit.start(
   assert_receive_timeout: 30_000,
   exclude:
     [:pi, :distributed, :perf] ++
-      swift_exclude ++
       macos_ipc_exclude ++
       apple_inference_exclude ++
       parser_exclude ++ c_compiler_exclude ++ sandbox_exclude

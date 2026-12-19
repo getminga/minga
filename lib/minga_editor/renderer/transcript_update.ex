@@ -20,7 +20,7 @@ defmodule MingaEditor.Renderer.TranscriptUpdate do
   @type revision :: non_neg_integer()
   @type epoch :: non_neg_integer()
   @type key :: TranscriptProjection.display_key()
-  @type item :: Index.item()
+  @type item :: Index.display_item()
   @type change :: TranscriptProjection.display_change()
 
   @type t ::

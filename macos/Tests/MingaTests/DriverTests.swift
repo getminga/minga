@@ -295,7 +295,7 @@ struct DriverHandlerTests {
             contentEpoch: 1, layoutGeneration: 1, scrollSeq: 1,
             canPanHorizontally: false, horizontalPanAck: 0, horizontalPanLimit: 0
         )
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 1, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], paneGeometry: geometry, scrollPresentation: scroll
@@ -305,10 +305,10 @@ struct DriverHandlerTests {
     /// Commits a keyframe echoing `inputSeq` and promotes it as the presented frame.
     private func commit(_ editor: EditorNSView, frame: UInt32, inputSeq: UInt32 = 0) throws {
         let dispatcher = editor.dispatcher
-        dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) }))
-        dispatcher.dispatch(.guiWindowContent(data: try content(anchorTop: 50)))
-        dispatcher.dispatch(.commitFrame(frameSeq: frame, seq: inputSeq))
+        dispatcher.deliver(.beginFrame(frameSeq: frame, baseFrameSeq: 0, generation: 1))
+        dispatcher.guiState.replaceTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) })
+        dispatcher.deliver(.guiWindowContent(data: try content(anchorTop: 50)))
+        dispatcher.deliver(.commitFrame(frameSeq: frame, seq: inputSeq))
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorPresentation(snapshot: snapshot, localTransform: nil)
     }
@@ -316,7 +316,7 @@ struct DriverHandlerTests {
     private func mount() throws -> Mounted {
         let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
         let renderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fontManager))
-        let dispatcher = CommandDispatcher(cols: Self.cols, rows: Self.rows, guiState: GUIState())
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: Self.cols, rows: Self.rows, guiState: GUIState())
         let spy = SpyEncoder()
         let editor = EditorNSView(encoder: spy, dispatcher: dispatcher, coreTextRenderer: renderer, fontManager: fontManager)
         let size = NSSize(width: editor.cellWidth * CGFloat(Self.cols), height: editor.cellHeight * CGFloat(Self.rows))

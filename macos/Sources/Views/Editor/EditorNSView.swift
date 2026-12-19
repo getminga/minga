@@ -14,6 +14,7 @@ import os
 import Synchronization
 import MetalKit
 import MingaProtocol
+import MingaRustCore
 
 enum DividerCursorState: Equatable {
     case none
@@ -613,7 +614,7 @@ package final class EditorNSView: MTKView {
         editorPresentation?.localTransform
     }
 
-    func interactionContent(windowId: UInt16) -> GUIWindowContent? {
+    func interactionContent(windowId: UInt16) -> CommittedWindow? {
         editorPresentationSnapshot?.content(for: windowId)
     }
 
@@ -673,7 +674,7 @@ package final class EditorNSView: MTKView {
     package private(set) var foldTransition: FoldTransition?
 
     /// The content each window drew last, which a newly committed content is compared with to find a fold that opened or closed.
-    var foldWatchedContents: [UInt16: GUIWindowContent] = [:]
+    var foldWatchedContents: [UInt16: CommittedWindow] = [:]
 
     /// Whether presentation scroll animations may run. Mirrors the cursor-animation
     /// accessibility check: Reduce Motion turns every animation into an instant snap.
@@ -1073,7 +1074,7 @@ package final class EditorNSView: MTKView {
     private func advanceFoldTransition(snapshot: CommittedEditorSnapshot, localScroll: LocalScrollPresentation?) -> FoldMotionFrame? {
         let now = CACurrentMediaTime()
         var active = runningFoldTransition(in: snapshot, at: now)
-        var watched: [UInt16: GUIWindowContent] = [:]
+        var watched: [UInt16: CommittedWindow] = [:]
         for surface in snapshot.surfaces {
             guard surface.review == nil else { continue }
             let windowId = surface.windowId
@@ -1106,7 +1107,7 @@ package final class EditorNSView: MTKView {
     /// Compiled without optimization on purpose: the Swift 6.2.4 optimizer (CopyToBorrowOptimization) crashes on this function in optimized builds, here and when its body was inline in the caller. It runs once per window per draw, so the cost is nothing. Remove the attribute when CI's compiler no longer needs it.
     @_optimize(none)
     private func startedFoldTransition(
-        windowId: UInt16, content: GUIWindowContent, at now: CFTimeInterval, localScroll: LocalScrollPresentation?
+        windowId: UInt16, content: CommittedWindow, at now: CFTimeInterval, localScroll: LocalScrollPresentation?
     ) -> FoldTransition? {
         guard let previous = foldWatchedContents[windowId] else { return nil }
         if previous.renderIdentity == content.renderIdentity { return nil }

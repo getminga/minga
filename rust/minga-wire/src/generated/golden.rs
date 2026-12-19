@@ -539,6 +539,10 @@ pub fn golden_agent_transcript_entry_details(value: &AgentTranscriptEntryDetails
         ("EditFilename", GoldenValue::Bytes(value.edit_filename.clone())),
         ("StartedAtUnixMs", GoldenValue::Int(value.started_at_unix_ms)),
         ("StopKey", GoldenValue::Bytes(value.stop_key.clone())),
+        ("Timestamp", GoldenValue::Bytes(value.timestamp.clone())),
+        ("FooterKind", GoldenValue::Int(u64::from(value.footer_kind))),
+        ("FooterLabel", GoldenValue::Bytes(value.footer_label.clone())),
+        ("FooterDuration", GoldenValue::Bytes(value.footer_duration.clone())),
     ])
 }
 
@@ -1166,6 +1170,13 @@ pub fn golden_gui_agent_chat_model_pill(value: &GuiAgentChatModelPill) -> Golden
     ])
 }
 
+pub fn golden_gui_agent_chat_reply_chrome(value: &GuiAgentChatReplyChrome) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("SessionStartedAtUnixMs", GoldenValue::Int(value.session_started_at_unix_ms)),
+        ("ReviewKey", GoldenValue::Bytes(value.review_key.clone())),
+    ])
+}
+
 pub fn golden_gui_agent_chat_pane_target(value: &GuiAgentChatPaneTarget) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
@@ -1614,6 +1625,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentChatPendingModelChange" => decode_gui_agent_chat_pending_model_change(&mut cursor).map(|v| golden_gui_agent_chat_pending_model_change(&v)),
         "GuiAgentChatPromptPresentation" => decode_gui_agent_chat_prompt_presentation(&mut cursor).map(|v| golden_gui_agent_chat_prompt_presentation(&v)),
         "GuiAgentChatQueueTarget" => decode_gui_agent_chat_queue_target(&mut cursor).map(|v| golden_gui_agent_chat_queue_target(&v)),
+        "GuiAgentChatReplyChrome" => decode_gui_agent_chat_reply_chrome(&mut cursor).map(|v| golden_gui_agent_chat_reply_chrome(&v)),
         "GuiAgentChatStopKeyHint" => decode_gui_agent_chat_stop_key_hint(&mut cursor).map(|v| golden_gui_agent_chat_stop_key_hint(&v)),
         "GuiAgentChatThinkingOptions" => decode_gui_agent_chat_thinking_options(&mut cursor).map(|v| golden_gui_agent_chat_thinking_options(&v)),
         "GuiAgentQueueFields" => decode_gui_agent_queue(&mut cursor).map(|v| golden_gui_agent_queue(&v)),
@@ -1894,6 +1906,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_agent_chat_queue_target(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiAgentChatReplyChrome" => Some(match decode_gui_agent_chat_reply_chrome(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_agent_chat_reply_chrome(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_agent_chat_reply_chrome(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

@@ -11,37 +11,51 @@ use std::sync::Arc;
 use minga_model::limits::{
     FrameLimits, checked_budget_add, command_staged_bytes, task_review_nodes_staged_bytes,
 };
+use minga_model::model::{Font, Theme};
 use minga_model::{Committed, Frame, FrameEnd};
 pub use minga_model::{MAX_FRAME_COMMANDS, MAX_STAGING_BYTES, MAX_WINDOW_ROWS};
 use minga_wire::Command;
 use minga_wire::generated::enums::{AgentQueueAction, FrameRejectionReason};
 use minga_wire::generated::messages::{
-    GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion, GuiFocusOwner, GuiGutter,
-    GuiGutterWindow, GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery,
-    GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
-    GuiWhichKeyPanel, GutterEntry, KeyHint, NotificationCard, PaneFileIcon, PaneFileIdentity,
-    PaneReviewSource, PickerItem, PickerKey, Rect,
+    GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion, GuiExtensionOverlay,
+    GuiFocusOwner, GuiGutter, GuiGutterSep, GuiGutterWindow, GuiPickerEmpty, GuiPickerHeader,
+    GuiPickerLoadStatus, GuiPickerQuery, GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout,
+    GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel, GuiWindowContentAccessibility,
+    GutterDiagnosticMark, GutterEntry, GutterReviewMark, KeyHint, NotificationCard, PaneFileIcon,
+    PaneFileIdentity, PaneMingaCursor, PaneReviewSource, PickerItem, PickerKey, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
 use minga_wire::hand::gui_agent_chat::AgentChatSection;
 use minga_wire::hand::gui_agent_help::GuiAgentHelp;
+use minga_wire::hand::gui_config_state::GuiConfigState;
+use minga_wire::hand::gui_drop_result::GuiDropResult;
+use minga_wire::hand::gui_edit_timeline::GuiEditTimeline;
+use minga_wire::hand::gui_empty_state::GuiEmptyState;
+use minga_wire::hand::gui_extension_panel::GuiExtensionPanel;
+use minga_wire::hand::gui_extension_runtime::GuiExtensionRuntime;
+use minga_wire::hand::gui_file_location_action::GuiFileLocationAction;
 use minga_wire::hand::gui_file_tree::TreeState;
 use minga_wire::hand::gui_file_tree_selection::GuiFileTreeSelection;
 use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
 use minga_wire::hand::gui_hover_action::{GuiHoverAction, HoverOffer};
 use minga_wire::hand::gui_hover_popup::{GuiHoverPopup, HoverPopup};
 use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
+use minga_wire::hand::gui_menu_bar::GuiMenuBar;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
 use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine};
 use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
+use minga_wire::hand::gui_request::GuiRequest;
 use minga_wire::hand::gui_sidebars::GuiSidebars;
 use minga_wire::hand::gui_signature_help::{GuiSignatureHelp, SignatureHelp};
 use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
 use minga_wire::hand::gui_status_bar::GuiStatusBar;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
+use minga_wire::hand::presentation_operation::PresentationOperation;
+use minga_wire::hand::presentation_target::PresentationTarget;
 use minga_wire::hand::rich_lines::{self, Line, SegmentStyle};
+use minga_wire::hand::set_cursor_shape::CursorShape;
 use minga_wire::hand::set_font::SetFont;
 use minga_wire::hand::window_rows::WindowSections;
 
@@ -52,9 +66,12 @@ use crate::keys::CommitOwner;
 use crate::surface::SurfaceKind;
 
 mod drawers;
+mod extensions;
 mod install_output_drawer;
 mod output_drawer;
+mod shell;
 pub use install_output_drawer::InstallOutputDrawer;
+pub use shell::NOTIFICATIONS_VERSION;
 mod sidebar;
 
 pub use drawers::{DiagnosticsDrawerChrome, QuickfixDrawerChrome};
@@ -62,6 +79,7 @@ use drawers::{
     check_diagnostics_drawer, check_output_drawer, stage_diagnostics_drawer, stage_quickfix_drawer,
 };
 pub use output_drawer::OutputDrawer;
+use shell::{check_config_state, check_empty_state, check_menu_bar, check_notifications, held};
 pub use sidebar::{FileTreeChrome, GitStatusChrome, ObservatoryChrome};
 use sidebar::{check_file_tree, check_observatory, check_sidebars};
 
@@ -75,13 +93,21 @@ pub struct Gutter {
     /// The source line of the cursor, from the config section; `None` when the gutter sent no config.
     pub cursor_line: Option<u32>,
     pub number_style: LineNumberStyle,
-    /// The dense entries or the resident exceptions, by source line.
+    /// The dense entries or the resident exceptions, by source line. A dense gutter keeps its first entry for each line here.
     pub entries: Arc<HashMap<u32, GutterEntry>>,
+    /// A dense gutter's entries in the order sent, one for each of the window's rows, including the blank entries of wrap continuations, virtual lines and blocks; empty for a resident gutter.
+    pub dense_entries: Arc<[GutterEntry]>,
     /// `(content_epoch, line_count)` of a resident gutter.
     pub resident: Option<(u32, u32)>,
     pub authorship: Option<Arc<Authorship>>,
     /// The revision of the committed diagnostic overview, which a later retain must name.
     pub overview_revision: Option<u64>,
+    /// The committed diagnostic overview's marks, ascending by line: the ones the overview that set `overview_revision` sent, kept by a retain. Empty when there is no overview.
+    pub overview_marks: Arc<[GutterDiagnosticMark]>,
+    /// The cursor line's diagnostic message (section 0x09), as the BEAM sent it; `None` when the command carried none.
+    pub cursor_diagnostic: Option<Box<[u8]>>,
+    /// The number-column marks of signed review rows (section 0x0C), keyed by exact row id, in the order sent.
+    pub review_marks: Arc<[GutterReviewMark]>,
 }
 
 /// What the shell keeps for one window beside its committed content.
@@ -96,6 +122,12 @@ pub struct WindowChrome {
     pub review_source: Option<PaneReviewSource>,
     /// Generation of the last `accessibility` section (0x0C), mirrored in `PaneRowFit` / geometry tracking.
     pub accessibility_generation: u64,
+    /// The last whole window command's `accessibility` section (0x0C): its label as sent, its selection ranges and its generation. `None` when that command carried none. An overlay delta (0xA0) changes only [`Self::accessibility_cursor`].
+    pub accessibility: Option<Arc<GuiWindowContentAccessibility>>,
+    /// The row-local UTF-16 accessibility cursor `(row, utf16)`: the accessibility section's, replaced by each overlay delta. `None` for no accessible cursor.
+    pub accessibility_cursor: Option<(u16, u32)>,
+    /// The task cursors the pane draws (sections 0x11 and 0x12), primary first. A window content command sets them; a row or viewport delta keeps them unless it carries a cursor section, and an all-zero primary with no list clears them.
+    pub minga_cursors: Arc<[PaneMingaCursor]>,
 }
 
 /// The committed picker payload retained across deltas until closed or replaced by a keyframe.
@@ -146,13 +178,16 @@ pub struct Chrome {
     cursor_animation: Option<bool>,
     /// Line spacing times 100.
     line_spacing: Option<u16>,
+    /// The editor cursor shape from `set_cursor_shape`, a setting kept across keyframes until a frame sends it again.
+    cursor_shape: Option<CursorShape>,
+    /// The last `gui_gutter_sep`: the active gutter's column count and the separator colour.
+    gutter_separator: Option<GuiGutterSep>,
+    /// The `presentation_target` this frame sent. It names only the frame that carries it, so every frame starts without one.
+    presentation_target: Option<PresentationTarget>,
     status_bar: Option<Arc<GuiStatusBar>>,
     search_state: Option<Arc<GuiSearchState>>,
     /// Which surfaces the BEAM last said are open.
     open: BTreeMap<SurfaceKind, bool>,
-    notifications: Arc<[NotificationCard]>,
-    extension_overlay_open: bool,
-    extension_panel_open: bool,
     which_key: Option<Arc<WhichKeyPanel>>,
     which_key_panel: Option<Arc<GuiWhichKeyPanel>>,
     minibuffer: Option<Arc<MinibufferPanel>>,
@@ -192,6 +227,18 @@ pub struct Chrome {
     observatory: Option<Arc<ObservatoryChrome>>,
     diagnostics_drawer: Option<Arc<DiagnosticsDrawerChrome>>,
     quickfix_drawer: Option<Arc<QuickfixDrawerChrome>>,
+    /// The cards of the last notification list a frame sent since the last keyframe, oldest first.
+    notifications: Option<Arc<[NotificationCard]>>,
+    edit_timeline: Option<Arc<GuiEditTimeline>>,
+    empty_state: Option<Arc<GuiEmptyState>>,
+    /// A setting, kept across keyframes until a frame sends it again.
+    config_state: Option<Arc<GuiConfigState>>,
+    /// A setting, kept across keyframes until a frame sends it again.
+    menu_bar: Option<Arc<GuiMenuBar>>,
+    extension_overlay: Option<Arc<GuiExtensionOverlay>>,
+    extension_panel: Option<Arc<GuiExtensionPanel>>,
+    /// The committed model's theme, shared with it.
+    theme: Theme,
 }
 
 /// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
@@ -213,6 +260,20 @@ pub enum Effect {
         epoch: u32,
     },
     Shutdown,
+    /// A `gui_extension_runtime` message for a frontend extension runtime. Only a published frame delivers one, in the frame's wire order; one outside a frame is ignored, as it always was.
+    ExtensionRuntime(GuiExtensionRuntime),
+    /// `set_link_cursor`: whether a navigable symbol is under the pointer, so the shell shows the pointing-hand cursor.
+    LinkCursor(bool),
+    /// `register_font`: a secondary font family under its id, as the committed model holds it (`Font::registered`), so the shell draws spans that name it. One inside a frame is also model state (`Committed::fonts`); one outside a frame is only this effect.
+    RegisterFont(Font),
+    /// `presentation_operation`: an operation that waits until the shell has presented its target.
+    PresentationOperation(PresentationOperation),
+    /// `gui_request`: open the native file dialog, whose result echoes `request_id`. The suggested path is outside content, held as sent (`crate::effects::suggested_path`).
+    FileDialog(GuiRequest),
+    /// `gui_file_location_action`: reveal a path in the file manager or open a terminal there. The path is held as sent; the shell acts only on `crate::effects::file_location_path`.
+    FileLocation(GuiFileLocationAction),
+    /// `gui_drop_result`: the BEAM's answer to a `drop_files` action. The announcement is display text, held as sent.
+    DropResult(GuiDropResult),
 }
 
 /// What a frame leaves: its chrome, and the effects to run once it is published.
@@ -301,6 +362,11 @@ impl Chrome {
     /// Whether `self` and `other` hold the very agent help one frame committed.
     pub fn same_agent_help_command(&self, other: &Chrome) -> bool {
         same_arc(self.agent_help.as_ref(), other.agent_help.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very subagent peek one frame committed: a later frame that sends it again, even unchanged, holds a new one.
+    pub fn same_subagent_peek_command(&self, other: &Chrome) -> bool {
+        same_arc(self.subagent_peek.as_ref(), other.subagent_peek.as_ref())
     }
 
     /// Whether `self` and `other` hold the very task review one frame committed, its metadata included.
@@ -423,6 +489,26 @@ impl Chrome {
             other.output_drawer.as_deref(),
         ) {
             (Some(drawer), Some(other)) => drawer.same_rows(other),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether `self` and `other` hold the install output drawer of the very command one frame sent.
+    pub fn same_install_output_drawer_command(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.install_output_drawer.as_ref(),
+            other.install_output_drawer.as_ref(),
+        )
+    }
+
+    /// Whether `self` and `other` hold the very install output lines: a command since that neither replaced, pruned nor appended a line keeps them.
+    pub fn same_install_output_drawer_lines(&self, other: &Chrome) -> bool {
+        match (
+            self.install_output_drawer.as_deref(),
+            other.install_output_drawer.as_deref(),
+        ) {
+            (Some(drawer), Some(other)) => drawer.same_lines(other),
             (None, None) => true,
             _ => false,
         }
@@ -610,17 +696,32 @@ impl Chrome {
         self.agent_pane_target.clone()
     }
 
+    /// The editor cursor shape the last `set_cursor_shape` named, kept across keyframes.
+    pub fn cursor_shape(&self) -> Option<CursorShape> {
+        self.cursor_shape
+    }
+
+    /// The last `gui_gutter_sep` since the last keyframe.
+    pub fn gutter_separator(&self) -> Option<&GuiGutterSep> {
+        self.gutter_separator.as_ref()
+    }
+
+    /// The `presentation_target` the published frame itself sent, or `None` when it sent none.
+    pub fn presentation_target(&self) -> Option<&PresentationTarget> {
+        self.presentation_target.as_ref()
+    }
+
+    /// Every window that holds chrome, by id.
+    pub fn windows(&self) -> &BTreeMap<u16, WindowChrome> {
+        &self.windows
+    }
+
     pub fn split_separators(&self) -> Option<&GuiSplitSeparators> {
         self.split_separators.as_deref()
     }
 
     pub fn act_menu(&self) -> Option<&GuiActMenu> {
         self.act_menu.as_deref()
-    }
-
-    /// The in-app notifications the BEAM committed, oldest first. Deltas without notifications keep the same snapshot.
-    pub fn notifications(&self) -> &Arc<[NotificationCard]> {
-        &self.notifications
     }
 
     /// Returns `(window_id, displayed_token)` when the subagent peek composer owns keyboard focus (`surface == 2`, `focused && editing`).
@@ -736,6 +837,9 @@ impl Chrome {
             Chrome {
                 cursor_animation: self.cursor_animation,
                 line_spacing: self.line_spacing,
+                cursor_shape: self.cursor_shape,
+                config_state: self.config_state.clone(),
+                menu_bar: self.menu_bar.clone(),
                 ..Chrome::default()
             }
         } else {
@@ -744,6 +848,7 @@ impl Chrome {
         if let FrameEnd::Commit(commit) = frame.end {
             chrome.last_input_seq = commit.input_seq;
         }
+        chrome.presentation_target = None;
         let mut effects = Vec::new();
         let mut gutters_seen = HashSet::new();
         // The frame's last hover popup and last hover action pair once the frame is read, so their order in the frame does not decide what the popup shows.
@@ -787,6 +892,13 @@ impl Chrome {
                 }
                 Command::GuiLineSpacing(spacing) => {
                     chrome.line_spacing = Some(spacing.spacing_x100)
+                }
+                Command::SetCursorShape(shape) => chrome.cursor_shape = Some(shape.shape),
+                Command::GuiGutterSep(separator) => {
+                    chrome.gutter_separator = Some(separator.clone())
+                }
+                Command::PresentationTarget(target) => {
+                    chrome.presentation_target = Some(target.clone())
                 }
                 Command::GuiStatusBar(bar) => {
                     check_status_bar(bar)?;
@@ -935,13 +1047,6 @@ impl Chrome {
                     chrome.open.insert(SurfaceKind::ActMenu, open);
                     chrome.act_menu = open.then(|| Arc::new(menu.clone()));
                 }
-                Command::GuiNotifications(notifications) => {
-                    chrome.open.insert(
-                        SurfaceKind::Notifications,
-                        !notifications.notifications.is_empty(),
-                    );
-                    chrome.notifications = Arc::from(notifications.notifications.as_slice());
-                }
                 Command::GuiSurfaceLayout(layout) => {
                     chrome.surface_layout = Some(Arc::new(layout.clone()));
                 }
@@ -1022,6 +1127,15 @@ impl Chrome {
                             false,
                         );
                     }
+                }
+                Command::GuiWindowOverlayDelta(delta) => {
+                    // The model refuses an overlay delta for a window the frame does not hold, so the entry exists by the time this frame publishes.
+                    chrome
+                        .windows
+                        .entry(delta.window_id)
+                        .or_default()
+                        .accessibility_cursor =
+                        accessible_cursor(delta.cursor_row, delta.accessibility_cursor_utf16);
                 }
                 Command::GuiAgentChat(chat) => {
                     let mut pane_target = None;
@@ -1172,19 +1286,48 @@ impl Chrome {
                         .is_some_and(QuickfixDrawerChrome::visible);
                     chrome.open.insert(SurfaceKind::QuickfixDrawer, open);
                 }
-                Command::GuiExtensionOverlay(overlay) => {
-                    chrome.extension_overlay_open = !overlay.entries.is_empty();
+                Command::GuiNotifications(notifications) => {
+                    check_notifications(notifications)?;
                     chrome.open.insert(
-                        SurfaceKind::Extension,
-                        chrome.extension_overlay_open || chrome.extension_panel_open,
+                        SurfaceKind::Notifications,
+                        !notifications.notifications.is_empty(),
                     );
+                    chrome.notifications = Some(Arc::from(notifications.notifications.as_slice()));
+                }
+                Command::GuiEditTimeline(timeline) => {
+                    if let Some((kind, Some(open))) = SurfaceKind::of(command) {
+                        chrome.open.insert(kind, open);
+                    }
+                    chrome.edit_timeline = held(timeline);
+                }
+                Command::GuiEmptyState(state) => {
+                    check_empty_state(state)?;
+                    chrome.open.insert(
+                        SurfaceKind::EmptyState,
+                        matches!(state, GuiEmptyState::Visible(_)),
+                    );
+                    chrome.empty_state = held(state);
+                }
+                Command::GuiConfigState(state) => {
+                    check_config_state(state)?;
+                    chrome.config_state = held(state);
+                }
+                Command::GuiMenuBar(bar) => {
+                    check_menu_bar(bar)?;
+                    chrome.menu_bar = held(bar);
+                }
+                Command::GuiExtensionOverlay(overlay) => {
+                    chrome.extension_overlay = held(overlay);
+                    let open = chrome.extension_open();
+                    chrome.open.insert(SurfaceKind::Extension, open);
                 }
                 Command::GuiExtensionPanel(panel) => {
-                    chrome.extension_panel_open = !panel.panels.is_empty();
-                    chrome.open.insert(
-                        SurfaceKind::Extension,
-                        chrome.extension_overlay_open || chrome.extension_panel_open,
-                    );
+                    chrome.extension_panel = held(panel);
+                    let open = chrome.extension_open();
+                    chrome.open.insert(SurfaceKind::Extension, open);
+                }
+                Command::GuiExtensionRuntime(message) => {
+                    effects.push(Effect::ExtensionRuntime(message.clone()));
                 }
                 other => {
                     if let Some((kind, open)) = SurfaceKind::of(other) {
@@ -1198,6 +1341,7 @@ impl Chrome {
             }
         }
         stage_hover(&mut chrome, hover_popup, hover_action);
+        chrome.theme = next.theme().clone();
         // Chrome for a window the model no longer holds goes with it.
         chrome
             .windows
@@ -1460,7 +1604,7 @@ fn check_rich_lines(lines: &[Line]) -> Result<(), FrameRejectionReason> {
     }
 }
 
-fn same_arc<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
+fn same_arc<T: ?Sized>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         (None, None) => true,
@@ -1497,6 +1641,14 @@ pub fn effect_of(command: &Command) -> Option<Effect> {
         }
         Command::ResetProbe(probe) => Effect::ResetProbe { epoch: probe.epoch },
         Command::RendererShutdown(_) => Effect::Shutdown,
+        Command::SetLinkCursor(cursor) => Effect::LinkCursor(cursor.active),
+        Command::RegisterFont(font) => Effect::RegisterFont(Font::registered(font)),
+        Command::PresentationOperation(operation) => {
+            Effect::PresentationOperation(operation.clone())
+        }
+        Command::GuiRequest(request) => Effect::FileDialog(request.clone()),
+        Command::GuiFileLocationAction(action) => Effect::FileLocation(action.clone()),
+        Command::GuiDropResult(result) => Effect::DropResult(result.clone()),
         _ => return None,
     };
     Some(effect)
@@ -1550,7 +1702,7 @@ fn stage_gutter(
         ),
         None => (GutterLayout::default(), None, LineNumberStyle::Hybrid),
     };
-    let (entries, resident) = match &gutter.resident {
+    let (entries, dense_entries, resident) = match &gutter.resident {
         None => {
             if gutter.resident_overrides.is_some() {
                 return Err(INVALID_ROWS);
@@ -1561,7 +1713,8 @@ fn stage_gutter(
                     .entry(entry.buf_line)
                     .or_insert_with(|| entry.clone());
             }
-            (Arc::new(entries), None)
+            let dense: Arc<[GutterEntry]> = gutter.entries.as_deref().unwrap_or_default().into();
+            (Arc::new(entries), dense, None)
         }
         Some(resident) => {
             if gutter.entries.is_some() {
@@ -1600,7 +1753,7 @@ fn stage_gutter(
                 }
                 Arc::new(entries)
             };
-            (entries, Some(identity))
+            (entries, Arc::from([]), Some(identity))
         }
     };
     let authorship = Authorship::resolve(previous.and_then(|p| p.authorship.as_deref()), gutter)
@@ -1609,23 +1762,24 @@ fn stage_gutter(
             _ => INVALID_ROWS,
         })?
         .map(Arc::new);
-    let overview_revision = match (
+    let (overview_revision, overview_marks) = match (
         &gutter.diagnostic_overview,
         &gutter.diagnostic_overview_marks,
     ) {
-        (None, None) => None,
+        (None, None) => (None, Arc::from([])),
         (Some(overview), None)
             if overview.retain == 1
-                && previous.and_then(|p| p.overview_revision) == Some(overview.revision) =>
+                && let Some(prior) = previous
+                && prior.overview_revision == Some(overview.revision) =>
         {
-            Some(overview.revision)
+            (Some(overview.revision), Arc::clone(&prior.overview_marks))
         }
         (Some(overview), Some(marks))
             if overview.retain == 0
                 && overview.revision != 0
                 && marks.windows(2).all(|pair| pair[0].line < pair[1].line) =>
         {
-            Some(overview.revision)
+            (Some(overview.revision), Arc::from(marks.as_slice()))
         }
         _ => return Err(INVALID_ROWS),
     };
@@ -1641,9 +1795,19 @@ fn stage_gutter(
         cursor_line,
         number_style,
         entries,
+        dense_entries,
         resident,
         authorship,
         overview_revision,
+        overview_marks,
+        cursor_diagnostic: gutter
+            .cursor_diagnostic
+            .as_ref()
+            .map(|diagnostic| diagnostic.message.clone().into_boxed_slice()),
+        review_marks: gutter
+            .review_marks
+            .as_deref()
+            .map_or_else(|| Arc::from([]), Arc::from),
     })
 }
 
@@ -1685,6 +1849,8 @@ fn apply_window_sections(
             .and_then(|s| (!is_empty_review_source(&s.source)).then(|| s.source.clone()));
         window.accessibility_generation =
             sections.accessibility.as_ref().map_or(0, |a| a.generation);
+        set_accessibility(window, sections.accessibility.as_ref());
+        window.minga_cursors = minga_cursors(sections).unwrap_or_else(|| Arc::from([]));
     } else {
         if let Some(s) = sections.file_identity.as_ref() {
             window.file_identity =
@@ -1698,6 +1864,49 @@ fn apply_window_sections(
         }
         if let Some(a) = sections.accessibility.as_ref() {
             window.accessibility_generation = a.generation;
+            set_accessibility(window, Some(a));
+        }
+        if let Some(cursors) = minga_cursors(sections) {
+            window.minga_cursors = cursors;
         }
     }
+}
+
+/// The row-local UTF-16 cursor an accessibility section or an overlay delta names; `u16::MAX` or `u32::MAX` means none.
+fn accessible_cursor(row: u16, utf16: u32) -> Option<(u16, u32)> {
+    (row != u16::MAX && utf16 != u32::MAX).then_some((row, utf16))
+}
+
+fn set_accessibility(window: &mut WindowChrome, section: Option<&GuiWindowContentAccessibility>) {
+    window.accessibility_cursor =
+        section.and_then(|a| accessible_cursor(a.cursor_row, a.cursor_utf16));
+    window.accessibility = section.map(|a| Arc::new(a.clone()));
+}
+
+/// Whether a primary task cursor section is the all-zero clear.
+fn is_cleared_minga_cursor(cursor: &PaneMingaCursor) -> bool {
+    cursor.row_id == 0
+        && cursor.column == 0
+        && cursor.label_column == 0
+        && cursor.title.is_empty()
+        && cursor.target.is_empty()
+        && cursor.label.is_empty()
+}
+
+/// The task cursors a command's sections name, primary first, or `None` when it carries neither cursor section. An all-zero primary contributes no cursor.
+fn minga_cursors(sections: &WindowSections) -> Option<Arc<[PaneMingaCursor]>> {
+    if sections.minga_cursor.is_none() && sections.minga_cursors.is_none() {
+        return None;
+    }
+    let primary = sections
+        .minga_cursor
+        .as_ref()
+        .map(|section| &section.cursor)
+        .filter(|cursor| !is_cleared_minga_cursor(cursor));
+    let cursors: Vec<PaneMingaCursor> = primary
+        .into_iter()
+        .chain(sections.minga_cursors.iter().flatten())
+        .cloned()
+        .collect();
+    Some(cursors.into())
 }

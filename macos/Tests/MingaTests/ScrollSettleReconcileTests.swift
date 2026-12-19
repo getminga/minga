@@ -8,7 +8,7 @@ import simd
 import MingaProtocol
 
 @Suite("Scroll settle explicit scroll_ack reconciliation")
-struct ScrollSettleReconcileTests {
+@MainActor struct ScrollSettleReconcileTests {
 
     @Test("resident scrollTarget resolves wrapped visual rows by visible rank")
     func scrollTargetResolvesWrappedRows() throws {
@@ -22,13 +22,14 @@ struct ScrollSettleReconcileTests {
             visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 1,
             contentEpoch: 1, layoutGeneration: 1, isWrapped: true
         )
-        let content = try GUIWindowContent(
+        // A resident store needs a pane to place it, so the window commits with the frame's pane.
+        let content = committedSurface(content: GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .residentWrapped,
             rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             scrollPresentation: scroll
-        )
+        )).content
         #expect(content.scrollTarget(atVisibleRank: 0)?.line == 0)
         #expect(content.scrollTarget(atVisibleRank: 0)?.offset == 0)
         #expect(content.scrollTarget(atVisibleRank: 1)?.line == 0)
@@ -48,13 +49,13 @@ struct ScrollSettleReconcileTests {
             visibleStartLine: 10, visibleEndLine: 11, overscanStartLine: 10, overscanEndLine: 11,
             contentEpoch: 1, layoutGeneration: 1, isWrapped: false
         )
-        let content = try GUIWindowContent(
+        let content = try committed(GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .windowed,
             rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             scrollPresentation: scroll
-        )
+        ))
         #expect(content.scrollTarget(atVisibleRank: -1) == nil)
         #expect(content.scrollTarget(atVisibleRank: 0)?.line == 10)
         #expect(content.scrollTarget(atVisibleRank: 1)?.line == 11)
@@ -72,7 +73,7 @@ struct ScrollSettleReconcileTests {
         #expect(shrink.shiftedLine(25, newLastTextLine: 17) == 17)
     }
 
-    @Test("single-line EOF contraction via rows delta and row splices emits a shift and clamps line 1 to 0")
+    @Test("single-line EOF contraction via row splices emits a shift and clamps line 1 to 0, and a rows snapshot records none")
     func singleLineEOFContractionEmitsShift() throws {
         let initialRows = [
             GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: "a", spans: []),
@@ -83,7 +84,7 @@ struct ScrollSettleReconcileTests {
             visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 1,
             contentEpoch: 1, layoutGeneration: 1, isWrapped: false
         )
-        let base = try GUIWindowContent(
+        let base = GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .resident,
@@ -100,7 +101,9 @@ struct ScrollSettleReconcileTests {
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             lineAnnotations: [], paneGeometry: nil, cursorline: nil, scrollPresentation: scroll
         )
-        let spliced = try base.applyingRowsDeltaChecked(spliceDelta).get()
+        let history = WindowHistory()
+        let committedBase = try history.commit([.guiWindowContent(data: base)], after: nil)
+        let spliced = try history.commit([.guiWindowRowsDelta(data: spliceDelta)], after: committedBase)
         #expect(spliced.lastTextSourceLine == 0)
         #expect(spliced.sourceLineShifts.count == 1)
         #expect(spliced.sourceLineShifts[0].shiftedLine(1, newLastTextLine: spliced.lastTextSourceLine) == 0)
@@ -112,10 +115,12 @@ struct ScrollSettleReconcileTests {
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             lineAnnotations: [], paneGeometry: nil, cursorline: nil, scrollPresentation: scroll
         )
-        let snapshotted = try base.applyingRowsDeltaChecked(snapshotDelta).get()
+        let snapshotted = try history.commit([.guiWindowRowsDelta(data: snapshotDelta)], after: committedBase)
         #expect(snapshotted.lastTextSourceLine == 0)
-        #expect(snapshotted.sourceLineShifts.count == 1)
-        #expect(snapshotted.sourceLineShifts[0].shiftedLine(1, newLastTextLine: snapshotted.lastTextSourceLine) == 0)
+        // A snapshot replaces the rows without saying what moved, so the core records no shifts and marks them unknown; scroll settling trusts only a splice's shifts.
+        #expect(spliced.sourceLineShiftsKnown)
+        #expect(!snapshotted.sourceLineShiftsKnown)
+        #expect(snapshotted.sourceLineShifts.isEmpty)
     }
 
     @Test("multi-splice 0xA2 batch with FinalNewline and viewport_rows = 1 threads sequential per-splice bounds")
@@ -138,7 +143,7 @@ struct ScrollSettleReconcileTests {
             visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 2,
             contentEpoch: 1, layoutGeneration: 1, isWrapped: false
         )
-        let base = try GUIWindowContent(
+        let base = GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .resident,
@@ -160,7 +165,8 @@ struct ScrollSettleReconcileTests {
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             lineAnnotations: [], paneGeometry: geom, cursorline: nil, scrollPresentation: scroll
         )
-        let next = try base.applyingRowsDeltaChecked(delta).get()
+        let history = WindowHistory()
+        let next = try history.commit([.guiWindowRowsDelta(data: delta)], after: history.commit([.guiWindowContent(data: base)], after: nil))
         #expect(next.sourceLineShifts.count == 2)
         #expect(next.sourceLineShifts[0].previousLastTextLine == 1)
         #expect(next.sourceLineShifts[0].newLastTextLine == 2)

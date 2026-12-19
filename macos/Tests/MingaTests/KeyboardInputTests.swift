@@ -284,8 +284,8 @@ struct KeyboardInputTests {
         window.contentView = view
         let probe = NSView(frame: NSRect(x: 8, y: 8, width: 120, height: 24))
         view.addSubview(probe)
-        let content = try GUIWindowContent(windowId: 7, fullRefresh: true, cursorRow: 0, cursorCol: 0,
-            cursorShape: .block, rows: [], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [])
+        let content = try committed(GUIWindowContent(windowId: 7, fullRefresh: true, cursorRow: 0, cursorCol: 0,
+            cursorShape: .block, rows: [], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: []))
         let node = Wire.TaskReview.Node(id: "selected", parentID: "file", kind: .change, line: 0, flags: 0, fields: [])
         let state = gui.taskReviewPaneState
         func present(_ offer: UInt64) throws {
@@ -786,7 +786,7 @@ struct KeyboardInputTests {
             index: 1, siblings: [sibling], brief: "Inspect", result: "", prompt: "",
             cursorRow: 0, cursorColumn: 0, flags: 3, notice: ""
         )
-        gui.subagentPeekState.publish(metadata: .init(parentWindowID: 7, steps: [], pane: pane), transcript: nil)
+        gui.subagentPeekState.publish(metadata: .init(parentWindowID: 7, steps: [], pane: pane))
         let notFound = NSRange(location: NSNotFound, length: 0)
         view.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: notFound)
         view.insertText("日本", replacementRange: notFound)

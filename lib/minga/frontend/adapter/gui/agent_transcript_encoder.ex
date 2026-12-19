@@ -114,7 +114,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder do
           {binary() | nil, binary() | nil, SentState.t()}
   defp encode_changed({epoch, messages, truncated?}, fp, prev) do
     validate_unique_message_ids!(messages)
-    entries = Enum.map(messages, &message_entry/1)
+    entries = Enum.map(messages, &Codec.resident_entry/1)
     keys = Enum.map(entries, &entry_key/1)
 
     sent = SentState.emitted(fp, epoch, keys, truncated?)
@@ -286,17 +286,6 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder do
           max: 1
     end)
   end
-
-  @spec message_entry(AgentChat.message()) :: entry()
-  defp message_entry(message) do
-    id = Codec.message_id(message)
-    body = message_body(message)
-    {id, Codec.encode_message_body(body), Codec.resident_details(id, body)}
-  end
-
-  @spec message_body(AgentChat.message()) :: AgentChat.message_body()
-  defp message_body({id, body}) when is_integer(id), do: body
-  defp message_body(body), do: body
 
   @spec entry_key(entry()) :: key()
   defp entry_key({id, body, details}), do: {id, :erlang.phash2({body, details}, @hash_range)}
