@@ -173,11 +173,16 @@ fn run_owned_shell(args: &[OsString], with_input: bool) -> io::Result<u8> {
     let mut argv: Vec<*const libc::c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
     argv.push(ptr::null());
 
+    // The runner alone puts the child in its own process group, and the child waits at this gate until it has. When both called `setpgid` at once, macOS sometimes failed the child's call with EPERM, and the child exited 127 before the command ran.
+    let (gate_r, gate_w) = sys::pipe_cloexec()?;
+
     let pid = match sys::fork()? {
         ForkResult::Child => {
-            if sys::setpgid(0, 0).is_err() {
+            drop(gate_w);
+            if !gate_opened(gate_r.as_raw_fd()) {
                 sys::exit_immediately(127);
             }
+            drop(gate_r);
             let _ = sys::set_signal_default(libc::SIGPIPE);
             let stdin_source = input_pipe
                 .0
@@ -199,8 +204,13 @@ fn run_owned_shell(args: &[OsString], with_input: bool) -> io::Result<u8> {
         ForkResult::Parent(pid) => pid,
     };
 
-    // Establish the process group before cancellation; if exec won the race, child already set it.
-    let _ = sys::setpgid(pid, pid);
+    // The child cannot exec before the gate opens, so the group exists before any cancellation can signal it.
+    drop(gate_r);
+    if let Err(err) = sys::setpgid(pid, pid).and_then(|()| open_gate(gate_w)) {
+        let _ = sys::kill(pid, libc::SIGKILL);
+        let _ = sys::waitpid_blocking(pid);
+        return Err(err);
+    }
     let mut guard = ShellGroupGuard { pid: Some(pid) };
 
     drop(devnull);
@@ -296,6 +306,30 @@ fn run_owned_shell(args: &[OsString], with_input: bool) -> io::Result<u8> {
     sys::kill_process_group(pid, libc::SIGKILL);
     let (_, status) = sys::waitpid_blocking(pid)?;
     Ok(status.shell_exit_code())
+}
+
+/// Blocks the forked child until the runner opens the gate. False when the runner closed it without opening it.
+fn gate_opened(fd: libc::c_int) -> bool {
+    let mut byte = [0u8; 1];
+    loop {
+        match sys::read_fd(fd, &mut byte) {
+            Ok(1) => return true,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Ok(_) | Err(_) => return false,
+        }
+    }
+}
+
+/// Lets the child run its command, once it is in its own process group.
+fn open_gate(gate: OwnedFd) -> io::Result<()> {
+    loop {
+        match sys::write_fd(gate.as_raw_fd(), &[1]) {
+            Ok(1) => return Ok(()),
+            Ok(_) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 fn shell_kill_grace_ms() -> i32 {
