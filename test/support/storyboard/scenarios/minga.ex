@@ -1107,7 +1107,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           conversation: [
             prompt: @review_task[:title],
             turn: :completed,
-            review_edits: &review_edits/1
+            review_edits: &review_edits/1,
+            # Minga's edits are on disk, as they always are (ADR-0012), so Reject restores the file without asking to save.
+            save_review_edits?: true
           ]
         ],
         reach: "SPC a r n Y y",
