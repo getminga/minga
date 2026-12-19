@@ -1,6 +1,6 @@
 # From the repository root, with Elan on PATH:
 # MIX_ENV=test mix deps.get && MIX_ENV=test mix compile && elixir scripts/lynx/check.exs
-# Optionally run a deterministic slice with `--partition K/N` (e.g., `--partition 1/2`), or warm Mix.install with `--prepare-only`.
+# Optionally run a deterministic slice with `--partition K/N` (e.g., `--partition 1/2`), or warm Mix.install and build the Lean runner with `--prepare-only`.
 mode =
   case System.argv() do
     [] ->
@@ -36,7 +36,19 @@ Mix.install(
   system_env: [{"ELAN_TOOLCHAIN", toolchain}]
 )
 
-if mode == :prepare_only, do: System.halt(0)
+if mode == :prepare_only do
+  # Lynx fixes its Lean project directory at compile time, so partitions that run on a copy of this Mix.install cache still run `lake exe` in this one directory. Build the runner here, once, so parallel partitions only read it instead of racing to build it.
+  lean_dir = Path.join(Mix.install_project_dir(), "deps/lynx/Lean")
+
+  case Lynx.Commands.lake(lean_dir, ["build", "Lynx/Lynx.Runner"]) do
+    {0, _output} ->
+      System.halt(0)
+
+    {status, output} ->
+      IO.puts(:stderr, output)
+      System.halt(status)
+  end
+end
 
 for ebin <- Path.wildcard(Path.join(root, "_build/test/lib/*/ebin")), do: Code.append_path(ebin)
 
