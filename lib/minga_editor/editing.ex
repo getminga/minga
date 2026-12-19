@@ -15,6 +15,7 @@ defmodule MingaEditor.Editing do
   alias MingaEditor.JumpList
   alias MingaEditor.MacroRecorder
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Registers
   alias MingaEditor.State.Windows
@@ -243,21 +244,34 @@ defmodule MingaEditor.Editing do
 
   Vim counts editing another file as a jump, so `⌃O` returns to the place you left. Nothing is recorded when the active buffer did not change or `old_buffer` is no longer open.
   """
-  @spec record_buffer_leave(EditorState.t(), pid() | nil) :: EditorState.t()
+  @spec record_buffer_leave(EditorState.t(), Window.t() | nil, pid() | nil) :: EditorState.t()
   def record_buffer_leave(
         %EditorState{workspace: %{buffers: %{active: active, list: list}}} = state,
+        old_window,
         old_buffer
       )
       when is_pid(old_buffer) and old_buffer != active do
-    if old_buffer in list,
-      do: record_jump(state, old_buffer, Minga.Buffer.cursor(old_buffer)),
-      else: state
+    cursor = if old_buffer in list, do: buffer_leave_cursor(state, old_window, old_buffer)
+    if cursor, do: record_jump(state, old_buffer, cursor), else: state
   catch
     # The buffer can exit before its :DOWN reaches the editor; a missed jump entry is harmless.
     :exit, _ -> state
   end
 
-  def record_buffer_leave(%EditorState{} = state, _old_buffer), do: state
+  def record_buffer_leave(%EditorState{} = state, _old_window, _old_buffer), do: state
+
+  @spec buffer_leave_cursor(EditorState.t(), Window.t() | nil, Minga.Buffer.t()) ::
+          Minga.Buffer.position() | nil
+  defp buffer_leave_cursor(state, old_window, buffer) do
+    if InFileReview.rejecting_buffer?(state, buffer) do
+      case old_window do
+        %Window{content: {:buffer, ^buffer}, cursor: cursor} -> cursor
+        _ -> nil
+      end
+    else
+      Minga.Buffer.cursor(buffer)
+    end
+  end
 
   @doc "Installs the jump list after a walk through it."
   @spec walk_jump_list(EditorState.t(), MingaEditor.JumpList.t()) :: EditorState.t()

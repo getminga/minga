@@ -251,8 +251,11 @@ defmodule MingaEditor.KeyDispatch do
 
     # Fire mode change hook and break undo coalescing.
     if old_mode != new_mode do
-      if not executed? and is_pid(base_state.workspace.buffers.active),
-        do: Buffer.break_undo_coalescing(base_state.workspace.buffers.active)
+      buffer = base_state.workspace.buffers.active
+
+      if not executed? and is_pid(buffer) and
+           not InFileReview.document_write_pending?(state, buffer),
+         do: Buffer.break_undo_coalescing(buffer)
 
       Minga.Events.broadcast(
         :mode_changed,
@@ -915,8 +918,12 @@ defmodule MingaEditor.KeyDispatch do
   @spec active_filetype(EditorState.t()) :: atom()
   defp active_filetype(%{workspace: %{buffers: %{active: nil}}}), do: :text
 
-  defp active_filetype(%{workspace: %{buffers: %{active: buf}}}) do
-    Buffer.filetype(buf)
+  defp active_filetype(
+         %{workspace: %{buffers: %{active: buf}, editing: %{mode_state: mode_state}}} = state
+       ) do
+    if InFileReview.rejecting_buffer?(state, buf),
+      do: Map.get(mode_state, :filetype, :text),
+      else: Buffer.filetype(buf)
   catch
     :exit, _ -> :text
   end

@@ -62,11 +62,9 @@ defmodule MingaEditor.Input.Router do
   """
   @spec capture_snapshot(EditorState.t()) :: snapshot()
   def capture_snapshot(state) do
-    %{
-      old_buffer: state.workspace.buffers.active,
-      old_mode: Editing.mode(state),
-      old_cursor: safe_cursor(state.workspace.buffers.active)
-    }
+    buffer = state.workspace.buffers.active
+    cursor = if not InFileReview.rejecting_buffer?(state, buffer), do: safe_cursor(buffer)
+    %{old_buffer: buffer, old_mode: Editing.mode(state), old_cursor: cursor}
   end
 
   @doc """
@@ -147,9 +145,12 @@ defmodule MingaEditor.Input.Router do
   Routes a decoded paste event through shell-provided handlers without universal housekeeping.
   """
   @spec route_paste(EditorState.t(), String.t()) :: EditorState.t()
-  def route_paste(state, text) do
-    state = NoticeWorkflow.acknowledge(state)
+  def route_paste(state, text),
+    do: state |> NoticeWorkflow.acknowledge() |> route_replay_paste(text)
 
+  @doc "Routes an admitted paste without acknowledging a later notice."
+  @spec route_replay_paste(EditorState.t(), String.t()) :: EditorState.t()
+  def route_replay_paste(state, text) do
     if state.session.pending_quit != nil and not conflict_or_picker_active?(state) do
       state
     else
@@ -256,9 +257,10 @@ defmodule MingaEditor.Input.Router do
     |> dispatch_split(codepoint, modifiers, tasks_offer)
     |> record_keystroke(codepoint, modifiers, old_mode, record?)
     |> then(fn state ->
-      if leader_key? or leader_panel_open?(state),
-        do: state,
-        else: maybe_handle_completion(state, was_inserting, codepoint, modifiers)
+      if leader_key? or leader_panel_open?(state) or
+           InFileReview.document_write_pending?(state, state.workspace.buffers.active),
+         do: state,
+         else: maybe_handle_completion(state, was_inserting, codepoint, modifiers)
     end)
   end
 
@@ -438,6 +440,15 @@ defmodule MingaEditor.Input.Router do
   """
   @spec post_action_housekeeping(EditorState.t(), snapshot()) :: EditorState.t()
   def post_action_housekeeping(state, snapshot) do
+    # The rejected file's Buffer owns the disk transaction. Do not wait for its
+    # cursor or document while the admitted decision still owns this context.
+    if InFileReview.rejecting_buffer?(state, state.workspace.buffers.active),
+      do: state,
+      else: finish_action_housekeeping(state, snapshot)
+  end
+
+  @spec finish_action_housekeeping(EditorState.t(), snapshot()) :: EditorState.t()
+  defp finish_action_housekeeping(state, snapshot) do
     state
     |> InFileReview.resume_ready()
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.sync_cursor()

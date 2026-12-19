@@ -31,6 +31,7 @@ defmodule MingaEditor.LspActions do
   alias Minga.Buffer.Position
   alias Minga.Buffer.TextSnapshot
   alias Minga.Core.Plural
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.Notice
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Commands
@@ -1836,8 +1837,28 @@ defmodule MingaEditor.LspActions do
 
   def handle_formatting_response(state, {:ok, result}, buf, identity, encoding)
       when is_list(result) or is_nil(result) do
-    edits = result || []
+    if InFileReview.rejecting_buffer?(state, buf) do
+      {NoticeWorkflow.publish(state, "Reject is writing this file, format skipped"), :stale}
+    else
+      commit_formatting_response(state, buf, result || [], identity, encoding)
+    end
+  end
 
+  def handle_formatting_response(state, {:ok, malformed}, _buf, _version, _encoding) do
+    Log.warning(:lsp, "Invalid LSP formatting response: #{inspect(malformed)}")
+
+    {NoticeWorkflow.publish(state, "Invalid LSP formatting response skipped"),
+     {:failed, :invalid_response}}
+  end
+
+  @spec commit_formatting_response(
+          state(),
+          pid(),
+          [map()],
+          Minga.Buffer.TextSnapshot.identity(),
+          Minga.LSP.PositionEncoding.encoding()
+        ) :: {state(), MingaEditor.Commands.BufferManagement.format_terminal()}
+  defp commit_formatting_response(state, buf, edits, identity, encoding) do
     case Commands.Formatting.apply_lsp_edits(buf, edits, identity, encoding) do
       {:ok, _identity} when edits == [] ->
         {NoticeWorkflow.publish(state, "No formatting changes"), :unchanged}
@@ -1859,13 +1880,6 @@ defmodule MingaEditor.LspActions do
       {:error, :not_alive} ->
         {NoticeWorkflow.publish(state, "Buffer closed, format skipped"), {:failed, :not_alive}}
     end
-  end
-
-  def handle_formatting_response(state, {:ok, malformed}, _buf, _version, _encoding) do
-    Log.warning(:lsp, "Invalid LSP formatting response: #{inspect(malformed)}")
-
-    {NoticeWorkflow.publish(state, "Invalid LSP formatting response skipped"),
-     {:failed, :invalid_response}}
   end
 
   # ── Type definition / Implementation responses ────────────────────────────

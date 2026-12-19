@@ -39,6 +39,7 @@ defmodule MingaEditor.Input.Ordered do
           focus_epoch: non_neg_integer(),
           focus: Target.focus() | nil,
           dispatching?: boolean(),
+          replaying_document: pid() | nil,
           command_outcome: command_outcome() | nil
         }
   @enforce_keys [:queue]
@@ -49,6 +50,7 @@ defmodule MingaEditor.Input.Ordered do
     focus_epoch: 0,
     focus: nil,
     dispatching?: false,
+    replaying_document: nil,
     command_outcome: nil
   ]
 
@@ -63,7 +65,7 @@ defmodule MingaEditor.Input.Ordered do
     order = state.interaction.ordered_input
 
     case order.wait do
-      nil -> run(state, &dispatch.(event, &1))
+      nil -> state |> run(&dispatch.(event, &1)) |> drain(dispatch)
       _wait -> admit_behind_wait(state, event, order, dispatch)
     end
   end
@@ -102,6 +104,48 @@ defmodule MingaEditor.Input.Ordered do
   end
 
   def await(state, _key, _timeout, _abandon), do: state
+
+  @doc "Runs an accepted exact action after input already in the stream, including nested waits."
+  @spec enqueue_action(State.t(), continuation()) :: State.t()
+  def enqueue_action(%{interaction: %{ordered_input: order}} = state, action) do
+    event = {{:held_input, action}, :unbound, order.epoch}
+    put(state, %{order | queue: :queue.in(event, order.queue)})
+  end
+
+  @type held_step :: {:stream | :unbound, continuation()}
+
+  @doc "Identifies a released document step to distinguish it from new input."
+  @spec replaying_document?(State.t(), pid() | nil) :: boolean()
+  def replaying_document?(state, buffer),
+    do: is_pid(buffer) and state.interaction.ordered_input.replaying_document == buffer
+
+  @doc "Runs a released document step without treating it as newly admitted input."
+  @spec replay_document(State.t(), pid(), continuation()) :: State.t()
+  def replay_document(%{interaction: %{ordered_input: order}} = state, buffer, step) do
+    next = step.(put(state, %{order | replaying_document: buffer}))
+    put(next, %{next.interaction.ordered_input | replaying_document: order.replaying_document})
+  end
+
+  @doc "Prepends admitted physical steps and exact confirmed actions, outside command expansions."
+  @spec prepend_held(State.t(), (State.t() -> boolean()), [held_step()], finish()) :: State.t()
+  def prepend_held(%{interaction: %{ordered_input: order}} = state, current?, steps, finish) do
+    batch = {:held_batch, current?, steps, finish}
+    put(state, %{order | queue: :queue.in_r({batch, :unbound, order.epoch}, order.queue)})
+  end
+
+  @spec enqueue_held(State.t(), [held_step()], finish()) :: State.t()
+  defp enqueue_held(%{interaction: %{ordered_input: order}} = state, steps, finish) do
+    epoch = order.epoch
+
+    held =
+      Enum.reduce(steps, :queue.new(), fn {stamp, step}, queue ->
+        :queue.in({{:held_input, step}, stamp, epoch}, queue)
+      end)
+
+    # Even if a focus/epoch change retires the input, its result still needs one settlement.
+    held = :queue.in({{:held_done, finish}, :unbound, epoch}, held)
+    put(state, %{order | queue: :queue.join(held, order.queue)})
+  end
 
   @doc "Whether no accepted input is executing, suspended, or queued."
   @spec idle?(State.t()) :: boolean()
@@ -336,6 +380,12 @@ defmodule MingaEditor.Input.Ordered do
     end
   end
 
+  @doc "Retires a closed focus owner before its successor can release parked input."
+  @spec observe_closed_focus(State.t()) :: State.t()
+  def observe_closed_focus(%{interaction: %{ordered_input: order}} = state) do
+    if Target.closed?(order.focus, state), do: observe_focus(state), else: state
+  end
+
   @doc "Runs the eligible tail until empty or another wait starts."
   @spec drain(State.t(), dispatch()) :: State.t()
   def drain(%{interaction: %{ordered_input: %{wait: nil} = order}} = state, dispatch) do
@@ -343,9 +393,11 @@ defmodule MingaEditor.Input.Ordered do
       {{:value, {event, stamp, epoch}}, queue} ->
         state = put(state, %{order | queue: queue})
 
+        current_epoch? = epoch == order.epoch
+
         state =
-          if Target.current?(state, event, stamp, epoch == order.epoch),
-            do: run(state, &dispatch.(event, &1)),
+          if Target.current?(state, event, stamp, current_epoch?),
+            do: run(state, &dispatch_queued(event, &1, current_epoch?, dispatch)),
             else: state
 
         drain(state, dispatch)
@@ -356,6 +408,23 @@ defmodule MingaEditor.Input.Ordered do
   end
 
   def drain(state, _dispatch), do: state
+
+  @spec dispatch_queued(tuple(), State.t(), boolean(), dispatch()) :: State.t()
+  defp dispatch_queued({:held_batch, current?, steps, finish}, state, current_epoch?, _dispatch) do
+    if current_epoch? and current?.(state) do
+      enqueue_held(state, steps, finish)
+    else
+      exact = Enum.filter(steps, &match?({:unbound, _}, &1))
+      enqueue_held(state, exact, fn current, _ -> finish.(current, :abort) end)
+    end
+  end
+
+  defp dispatch_queued({:held_input, step}, state, _current_epoch?, _dispatch), do: step.(state)
+
+  defp dispatch_queued({:held_done, finish}, state, current_epoch?, _dispatch),
+    do: finish.(state, if(current_epoch?, do: :resume, else: :abort))
+
+  defp dispatch_queued(event, state, _current_epoch?, dispatch), do: dispatch.(event, state)
 
   @spec run(State.t(), continuation()) :: State.t()
   defp run(state, action) do
@@ -371,9 +440,11 @@ defmodule MingaEditor.Input.Ordered do
 
     next = put(next, %{current | dispatching?: was_dispatching?})
 
-    if not :queue.is_empty(current.queue) and Target.closed?(order.focus, next),
-      do: retire_epoch(next),
-      else: next
+    # A transition can retire its closed owner before releasing input for the new owner.
+    if current.epoch == order.epoch and not :queue.is_empty(current.queue) and
+         Target.closed?(order.focus, next),
+       do: retire_epoch(next),
+       else: next
   end
 
   @spec record_focus(t(), Target.focus()) :: t()

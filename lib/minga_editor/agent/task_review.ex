@@ -189,8 +189,8 @@ defmodule MingaEditor.Agent.TaskReview do
   @doc "The shared locations projection includes only unreviewed changes, in tree order."
   @spec locations(t()) :: [location()]
   def locations(%__MODULE__{pending: pending}) do
-    for {{buffer, unit}, path, position, _, _} <- pending, position != nil do
-      {path, position, {:review_unit, buffer, unit}}
+    for {{buffer, unit}, path, position, target, _} <- pending, position != nil do
+      {path, position, {:review_unit, buffer, unit, target}}
     end
   end
 end

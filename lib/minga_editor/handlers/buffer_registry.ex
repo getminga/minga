@@ -117,7 +117,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     next_state =
       transitioned
       |> HighlightSync.ensure_active_buffer_presentation(old_buffer)
-      |> record_jump_unless_preview(context, old_buffer)
+      |> record_jump_unless_preview(context, state.workspace.windows, old_buffer)
 
     log_buffer_shell_transition(state, next_state, metadata)
 
@@ -191,13 +191,19 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   @spec record_jump_unless_preview(
           EditorState.t(),
           MingaEditor.Shell.buffer_add_context(),
+          Windows.t(),
           pid() | nil
         ) ::
           EditorState.t()
-  defp record_jump_unless_preview(state, :preview, _old_buffer), do: state
+  defp record_jump_unless_preview(state, :preview, _old_windows, _old_buffer), do: state
 
-  defp record_jump_unless_preview(state, _context, old_buffer),
-    do: MingaEditor.Editing.record_buffer_leave(state, old_buffer)
+  defp record_jump_unless_preview(state, _context, old_windows, old_buffer),
+    do:
+      MingaEditor.Editing.record_buffer_leave(
+        state,
+        Windows.active_struct(old_windows),
+        old_buffer
+      )
 
   @doc "Closes only this exact buffer if its owner confirms it is clean and closable."
   @spec close_if_clean(state(), pid()) :: {:ok, state()} | {:error, term()}
@@ -244,6 +250,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     transitioned =
       state
       |> release_buffer_monitor(pid)
+      |> MingaEditor.Shell.Traditional.InFileReview.retire_confirmed_save(pid)
       |> HighlightSync.close_buffer(pid)
       |> remove_retired_buffer(pid)
 

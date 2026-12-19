@@ -8,6 +8,7 @@ defmodule MingaEditor.BufferActivation do
   alias MingaEditor.Shell.Workflow, as: ShellWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.BufferLifecycle
+  alias MingaEditor.State.Windows
 
   @type state :: EditorState.t()
   @type option ::
@@ -28,6 +29,8 @@ defmodule MingaEditor.BufferActivation do
     record_jump? =
       Keyword.get(opts, :record_jump?, true) and
         state.buffer_lifecycle.buffer_add_context != :preview
+
+    old_window = if record_jump?, do: Windows.active_struct(state.workspace.windows)
 
     state =
       %{
@@ -51,7 +54,7 @@ defmodule MingaEditor.BufferActivation do
     state = HighlightSync.ensure_active_buffer_presentation(state, old_buffer)
 
     if record_jump?,
-      do: MingaEditor.Editing.record_buffer_leave(state, old_buffer),
+      do: MingaEditor.Editing.record_buffer_leave(state, old_window, old_buffer),
       else: state
   end
 

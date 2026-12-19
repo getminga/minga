@@ -158,7 +158,7 @@ defmodule Minga.Buffer do
   @spec acquire_unleased(String.t(), Minga.Events.registry(), keyword()) ::
           {:ok, pid(), :existing | :started} | {:error, term()}
   defp acquire_unleased(abs_path, events_registry, opts) do
-    with {:ok, pid} <- file_buffer(abs_path),
+    with {:ok, pid} <- registered_file_buffer(abs_path),
          :ok <- opened_by_you(pid) do
       {:ok, pid, :existing}
     else
@@ -183,12 +183,15 @@ defmodule Minga.Buffer do
     end
   end
 
-  # Editor opens prefer the spelling being opened, then fall back to a buffer visiting the same file.
-  @spec file_buffer(String.t()) :: {:ok, pid()} | :not_found
-  defp file_buffer(abs_path) do
-    case pid_for_path(abs_path) do
+  @doc """
+  Looks up the same local Buffer as an unleased file acquisition without calling that Buffer.
+  Prefers the requested spelling, then falls back to the shared backing-file identity.
+  """
+  @spec registered_file_buffer(String.t()) :: {:ok, pid()} | :not_found
+  def registered_file_buffer(path) do
+    case pid_for_path(path) do
       {:ok, pid} -> {:ok, pid}
-      :not_found -> pid_for_file(abs_path)
+      :not_found -> pid_for_file(path)
     end
   end
 
@@ -253,7 +256,7 @@ defmodule Minga.Buffer do
 
     existing =
       if policy == :backing_file,
-        do: file_buffer(path),
+        do: registered_file_buffer(path),
         else: pid_for_path(path)
 
     case existing do
@@ -1376,6 +1379,14 @@ defmodule Minga.Buffer do
           | {:error, BufferProcess.review_error()}
   defdelegate decide_review(server, target, decision), to: BufferProcess
 
+  @doc "Rejects the exact review-buffer offer and fences its tasks from further writes to the file."
+  @spec reject_from_review_buffer(
+          t(),
+          BufferProcess.review_target(),
+          BufferProcess.review_buffer_reject_mode()
+        ) :: BufferProcess.review_buffer_reject_result()
+  defdelegate reject_from_review_buffer(server, target, mode), to: BufferProcess
+
   @doc "Returns before and after text for an exact review offer without modifying the file."
   @spec preview_review(t(), BufferProcess.review_target()) ::
           {:ok, String.t(), String.t()}
@@ -1578,6 +1589,10 @@ defmodule Minga.Buffer do
   @doc "Save the buffer to a new file path."
   @spec save_as(t(), String.t()) :: :ok | {:error, term()}
   defdelegate save_as(server, file_path), to: BufferProcess
+
+  @doc "Renames a local entry, preserving fences on its reviewed backing files."
+  @spec rename_local_entry(String.t(), String.t()) :: :ok | {:error, term()}
+  defdelegate rename_local_entry(source, destination), to: Minga.Buffer.CancellationGate
 
   @doc "Retargets the buffer without writing content. Refuses a path open in another buffer."
   @spec retarget_path(t(), String.t()) :: :ok | {:error, term()}

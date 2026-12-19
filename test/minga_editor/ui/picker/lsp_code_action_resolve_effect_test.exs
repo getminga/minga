@@ -43,6 +43,7 @@ defmodule MingaEditor.UI.Picker.LspCodeActionResolveEffectTest do
     uri = SyncServer.path_to_uri(path)
     baselines = %{uri => Minga.LSP.Client.OpenDocument.open(uri, buffer, snapshot)}
     client = start_supervised!({Task, fn -> fake_client_loop(test_pid, baselines) end})
+    assert_receive {:lsp_resolve_fixture_ready, ^client}
     SyncServer.put_clients(buffer, [client])
     on_exit(fn -> SyncServer.remove_buffer(buffer) end)
 
@@ -113,6 +114,7 @@ defmodule MingaEditor.UI.Picker.LspCodeActionResolveEffectTest do
   defp fake_client_loop(parent, baselines) do
     Minga.LSP.Client.Metadata.publish(%{}, :utf16)
     Minga.LSP.Client.Metadata.publish_open_documents(baselines)
+    send(parent, {:lsp_resolve_fixture_ready, self()})
     do_fake_client_loop(parent)
   end
 

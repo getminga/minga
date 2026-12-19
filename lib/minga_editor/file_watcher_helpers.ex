@@ -13,6 +13,7 @@ defmodule MingaEditor.FileWatcherHelpers do
   alias MingaEditor.BufferFileIdentity
   alias MingaEditor.EffectScheduler
   alias MingaEditor.FileTree.WatcherSync
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.ModalOverlay.Conflict, as: ConflictPayload
@@ -30,37 +31,48 @@ defmodule MingaEditor.FileWatcherHelpers do
   def handle_file_change(state, path), do: handle_file_change(state, path, :native)
 
   @spec handle_file_change(state(), String.t(), change_source()) :: state()
-  def handle_file_change(state, path, source) when source in [:native, :bulk] do
-    case find_buffer_for_path(state, path) do
+  def handle_file_change(state, path, source), do: elem(reconcile(state, path, source), 0)
+
+  @doc "Reconciles a disk event and returns its tracked local path for reporting."
+  @spec reconcile(state(), String.t(), change_source()) :: {state(), String.t() | nil}
+  def reconcile(state, path, source) when source in [:native, :bulk] do
+    expanded = Path.expand(path)
+
+    case find_buffer_for_path(state, expanded) do
       nil ->
-        state
+        {state, nil}
 
       buf ->
-        case Buffer.reconcile_disk_change(buf, path, source) do
-          :reloaded ->
-            MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
-              state,
-              "#{Path.basename(path)} reloaded (changed on disk)"
-            )
-
-          :conflict ->
-            open_conflict_modal(state, buf, path)
-
-          :ignored ->
-            state
-
-          :unchanged ->
-            state
-
-          {:error, reason} ->
-            Minga.Log.warning(:editor, "External reload skipped for #{path}: #{inspect(reason)}")
-            state
-        end
+        {reconcile_buffer(state, buf, path, source), expanded}
     end
   catch
     :exit, reason ->
       Minga.Log.warning(:editor, "External reload skipped for #{path}: #{inspect(reason)}")
-      state
+      {state, nil}
+  end
+
+  @spec reconcile_buffer(state(), pid(), String.t(), change_source()) :: state()
+  defp reconcile_buffer(state, buf, path, source) do
+    case Buffer.reconcile_disk_change(buf, path, source) do
+      :reloaded ->
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+          state,
+          "#{Path.basename(path)} reloaded (changed on disk)"
+        )
+
+      :conflict ->
+        open_conflict_modal(state, buf, path)
+
+      :ignored ->
+        state
+
+      :unchanged ->
+        state
+
+      {:error, reason} ->
+        Minga.Log.warning(:editor, "External reload skipped for #{path}: #{inspect(reason)}")
+        state
+    end
   end
 
   @spec open_conflict_modal(state(), pid(), String.t()) :: state()
@@ -193,15 +205,16 @@ defmodule MingaEditor.FileWatcherHelpers do
   end
 
   @spec find_buffer_for_path(state(), String.t()) :: pid() | nil
-  defp find_buffer_for_path(%{workspace: %{buffers: %{list: buffers}}}, path) do
-    expanded = Path.expand(path)
-
-    Enum.find(buffers, fn buf ->
-      try do
-        Buffer.file_path(buf) == expanded
-      catch
-        :exit, _ -> false
-      end
+  defp find_buffer_for_path(%{workspace: %{buffers: %{list: buffers}}} = state, path) do
+    Enum.find(buffers, fn buffer ->
+      not InFileReview.rejecting_buffer?(state, buffer) and local_path_matches?(buffer, path)
     end)
+  end
+
+  @spec local_path_matches?(pid(), String.t()) :: boolean()
+  defp local_path_matches?(buffer, path) do
+    safe_file_path(buffer) == path and Buffer.file_identities(buffer) != []
+  catch
+    :exit, _gone -> false
   end
 end

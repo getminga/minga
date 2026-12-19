@@ -2,6 +2,7 @@ defmodule Minga.Buffer.Persistence.Backing do
   @moduledoc "Evidence of the local file actually loaded or committed by a buffer."
 
   alias Minga.Buffer.FileMutation
+  alias Minga.Core.FileIdentity
   alias Minga.Project.Root
   alias Minga.Project.WriteTarget
 
@@ -99,6 +100,18 @@ defmodule Minga.Buffer.Persistence.Backing do
         nil
     end
   end
+
+  @doc "A load's identity, unchanged by verified writes to the same backing path."
+  @spec generation(t() | nil) :: reference() | nil
+  def generation({_snapshot, lineage}), do: lineage
+  def generation(nil), do: nil
+
+  @doc "The filesystem object proved by this backing, independent of its spelling."
+  @spec identity(t() | nil) :: FileIdentity.t() | nil
+  def identity({{_path, {major, minor, inode, _, _, _}}, _lineage}),
+    do: {major, minor, inode, :regular}
+
+  def identity(_unproven), do: nil
 
   @doc "Identifies the lineage of the exact backing approved at admission."
   @spec lineage(t() | nil, snapshot()) :: reference() | nil

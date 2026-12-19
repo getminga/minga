@@ -537,7 +537,7 @@ defmodule MingaEditor.Commands do
   def execute(state, {:review_visual, _buffer, _version, _command} = review),
     do: EditingCommands.execute(state, review)
 
-  def execute(state, {:decide_blocking_change, _buffer, _target, _decision} = review),
+  def execute(state, {:decide_blocking_change, _offer, _decision} = review),
     do: InFileReview.sequence(state, review, &BlockedReviewWorkflow.decide_prepared/2)
 
   def execute(state, {:decide_review_selection, _, _, _} = review),

@@ -1,14 +1,21 @@
 defmodule MingaEditor.VimState.PendingKeep do
-  @moduledoc "An exact Keep request and the Vim input that depends on its result."
+  @moduledoc "An exact asynchronous review request and the Vim input that depends on its result."
 
   alias MingaEditor.ChangeRecorder
 
   @type continuation ::
           :notice
           | :blocking
+          | {:blocking_reject, MingaEditor.Window.id() | nil}
           | {:normal, pos_integer() | nil}
           | {:visual, Minga.Mode.VisualState.t(), Minga.Buffer.position()}
-  @type input :: {:key, ChangeRecorder.key()} | {:command, pid(), Minga.Mode.command()}
+  @type input ::
+          {:key, ChangeRecorder.key()}
+          | {:command, pid(), Minga.Mode.command()}
+          | {:paste, pid(), String.t()}
+          | {:clipboard, pid(), tuple(), String.t()}
+          | {:ime, pid(), {non_neg_integer(), non_neg_integer()}, String.t()}
+          | MingaEditor.Shell.Traditional.InFileReview.confirmed_save()
 
   @enforce_keys [:id, :buffer, :count, :continuation, :repeat_revision, :input]
   defstruct @enforce_keys
@@ -37,6 +44,9 @@ defmodule MingaEditor.VimState.PendingKeep do
 
   @doc "Holds dependent keys in input order; ordinary motion can precede the first dependent key."
   @spec hold(t(), ChangeRecorder.key(), Minga.Mode.mode()) :: {:held, t()} | :independent
+  def hold(%__MODULE__{continuation: {:blocking_reject, _pane}} = review, key, _mode),
+    do: {:held, enqueue(review, {:key, key})}
+
   def hold(%__MODULE__{} = keep, key, mode) do
     if not :queue.is_empty(keep.input) or visual_waiting?(keep.continuation, mode) or
          (mode == :normal and dependent?(key)),

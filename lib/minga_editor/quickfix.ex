@@ -16,7 +16,8 @@ defmodule MingaEditor.Quickfix do
           {binary(),
            {pid(), {non_neg_integer(), ChangeLog.sequence()} | TextSnapshot.identity()} | nil}
   @type destination ::
-          {:review_unit, pid(), UndoHistory.review_location()}
+          {:review_unit, pid(), UndoHistory.review_location(),
+           Minga.Buffer.Process.review_target()}
           | {:captured_file, observation()}
           | {:picker_file, FilesystemCandidate.t() | ProjectFileCandidate.t()}
           | :file

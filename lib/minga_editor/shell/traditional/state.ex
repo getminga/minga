@@ -43,7 +43,7 @@ defmodule MingaEditor.Shell.Traditional.State do
 
   @type git_status_panel :: GitStatusPanel.t()
   @type git_status_tui_state :: Sidebars.git_status_tui_state()
-  @type blocked_review :: {pid(), Minga.Buffer.Process.review_target()}
+  @type blocked_review :: {pid(), Minga.Buffer.Process.review_target(), Path.t() | nil}
 
   @type t :: %__MODULE__{
           flashes: Flashes.t(),
@@ -124,10 +124,17 @@ defmodule MingaEditor.Shell.Traditional.State do
           t(),
           String.t(),
           [Minga.RenderModel.UI.EmptyList.Action.t()],
-          Notice.action_source() | nil
+          Notice.action_source() | nil,
+          reference() | nil
         ) :: t()
-  def publish_notice(%__MODULE__{} = state, message, actions \\ [], action_source \\ nil),
-    do: %{state | notice: Notice.publish(state.notice, message, actions, action_source)}
+  def publish_notice(
+        %__MODULE__{} = state,
+        message,
+        actions \\ [],
+        action_source \\ nil,
+        owner \\ nil
+      ),
+      do: %{state | notice: Notice.publish(state.notice, message, actions, action_source, owner)}
 
   @doc "Records a notice timer for the matching notice identity."
   @spec record_notice_timer(t(), Notice.id(), reference()) :: t()

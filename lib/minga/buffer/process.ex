@@ -114,13 +114,14 @@ defmodule Minga.Buffer.Process do
   @type state :: BufState.t()
   @typedoc "Why an undo, redo or `SPC a u` changed nothing: a patch failed, or the history reset after an internal error."
   @type history_error :: UndoPatch.apply_error() | :history_reset
-  @opaque review_target :: {pid(), UndoHistory.review_target()}
+  @opaque review_target :: {pid(), UndoHistory.review_target(), reference() | nil}
   @type task_reject_offer :: %{
           buffer: pid(),
           path: String.t() | nil,
           version: non_neg_integer(),
           epoch: pos_integer(),
           target: UndoHistory.review_target(),
+          backing_generation: reference() | nil,
           checkpoint: binary() | nil,
           unsaved?: boolean()
         }
@@ -2337,10 +2338,28 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:undo_agent_session, task}, :infinity)
   end
 
-  @doc "The Minga tasks whose changes a prepared review target covers. Rejecting them drops those tasks' parked edits first."
+  @doc "The Minga tasks whose changes a prepared review target covers."
   @spec review_target_tasks(review_target()) :: [Author.id()]
-  def review_target_tasks({_owner, target}) do
+  def review_target_tasks({_owner, target, _backing}), do: review_task_ids(target)
+
+  @spec review_task_ids(UndoHistory.review_target()) :: [Author.id()]
+  defp review_task_ids(target) do
     for {:minga, id} when is_binary(id) <- UndoHistory.review_target_tasks(target), do: id
+  end
+
+  @doc "Combines listed units from one buffer observation without asking history for a new offer."
+  @spec combine_review_targets(nonempty_list(review_target())) ::
+          {:ok, review_target()} | {:error, :stale_review}
+  def combine_review_targets([{owner, _, backing} | _] = targets) do
+    history_targets =
+      for {^owner, history, ^backing} <- targets, do: history
+
+    if length(history_targets) == length(targets) do
+      with {:ok, combined} <- UndoHistory.combine_review_targets(history_targets),
+           do: {:ok, {owner, combined, backing}}
+    else
+      {:error, :stale_review}
+    end
   end
 
   @doc "Whether two captured review targets name the identical buffer, history revision and whole units."
@@ -2373,7 +2392,8 @@ defmodule Minga.Buffer.Process do
 
   @doc "The single-buffer decision target of a captured or reissued Reject offer."
   @spec selection_reject_target(task_reject_offer()) :: review_target()
-  def selection_reject_target(%{buffer: buffer, target: target}), do: {buffer, target}
+  def selection_reject_target(%{buffer: buffer, target: target, backing_generation: generation}),
+    do: {buffer, target, generation}
 
   @doc "Checks a live Reject offer without reselecting or changing the buffer."
   @spec task_reject_current?(GenServer.server(), task_reject_offer()) :: boolean()
@@ -2438,6 +2458,29 @@ defmodule Minga.Buffer.Process do
   def decide_review(server, target, reject) when reject in [:reject, :reject_preserving_cursor],
     do: GenServer.call(server, {:decide_review, target, reject})
 
+  @type review_buffer_reject_mode :: :reject | :reject_preserving_cursor | :reject_listed
+  @type review_buffer_reject_result ::
+          {:ok, nonempty_list(UndoHistory.rejected_unit())}
+          | {:listed, [UndoHistory.rejected_unit()], [UndoHistory.review_refusal()]}
+          | UndoHistory.blocked()
+          | {:error, term()}
+
+  @doc "Rejects a current review-buffer offer on disk, refusing unsaved file edits."
+  @spec reject_from_review_buffer(
+          GenServer.server(),
+          review_target(),
+          review_buffer_reject_mode()
+        ) :: review_buffer_reject_result()
+  def reject_from_review_buffer(server, target, mode)
+      when mode in [:reject, :reject_preserving_cursor, :reject_listed],
+      do: GenServer.call(server, {:reject_from_review_buffer, target, mode})
+
+  @doc "Sends an exact review rejection without waiting for its disk write."
+  @spec request_review_reject(GenServer.server(), review_target(), review_buffer_reject_mode()) ::
+          :gen_server.request_id()
+  def request_review_reject(server, target, mode),
+    do: :gen_server.send_request(server, {:reject_from_review_buffer, target, mode})
+
   @doc "Compares the exact offered unit's before and after text without mutating the buffer."
   @spec preview_review(GenServer.server(), review_target()) ::
           {:ok, String.t(), String.t()} | UndoHistory.blocked() | {:error, review_error()}
@@ -2460,7 +2503,7 @@ defmodule Minga.Buffer.Process do
 
   @doc "Matches a buffer-owned review offer to the history observed in a render snapshot."
   @spec review_offer_observed?(review_target(), pid(), RenderSnapshot.t()) :: boolean()
-  def review_offer_observed?({buffer, {revision, _}}, buffer, %RenderSnapshot{
+  def review_offer_observed?({buffer, {revision, _}, _backing}, buffer, %RenderSnapshot{
         review_revision: revision
       }),
       do: true
@@ -4864,7 +4907,8 @@ defmodule Minga.Buffer.Process do
     {:reply, prepare_review_offer(state, selection, detail), state}
   end
 
-  def handle_call({:preview_review, {owner, target}}, _from, state) when owner == self() do
+  def handle_call({:preview_review, {owner, target, _backing}}, _from, state)
+      when owner == self() do
     result =
       case UndoHistory.preview_review(state.undo_history, target, state.document) do
         {:ok, before} -> {:ok, Document.content(before), Document.content(state.document)}
@@ -4877,7 +4921,8 @@ defmodule Minga.Buffer.Process do
   def handle_call({:preview_review, _target}, _from, state),
     do: {:reply, {:error, :stale_review}, state}
 
-  def handle_call({:review_source_hunks, {owner, target}}, _from, state) when owner == self() do
+  def handle_call({:review_source_hunks, {owner, target, _backing}}, _from, state)
+      when owner == self() do
     result =
       case UndoHistory.review_source_hunks(state.undo_history, target, state.document) do
         {:ok, hunks} -> {:ok, BufState.version(state), hunks}
@@ -4890,7 +4935,11 @@ defmodule Minga.Buffer.Process do
   def handle_call({:review_source_hunks, _target}, _from, state),
     do: {:reply, {:error, :stale_review}, state}
 
-  def handle_call({:review_offer_current, {version, sequence}, {owner, target}}, _from, state)
+  def handle_call(
+        {:review_offer_current, {version, sequence}, {owner, target, _backing}},
+        _from,
+        state
+      )
       when owner == self() do
     current? =
       revision_current?(state, version, sequence) and
@@ -4899,7 +4948,7 @@ defmodule Minga.Buffer.Process do
     {:reply, if(current?, do: :ok, else: :stale), state}
   end
 
-  def handle_call({:review_offer_current, version, {owner, target}}, _from, state)
+  def handle_call({:review_offer_current, version, {owner, target, _backing}}, _from, state)
       when owner == self() and is_integer(version) do
     current? =
       version == BufState.version(state) and
@@ -4921,7 +4970,7 @@ defmodule Minga.Buffer.Process do
     {:reply, reply, state}
   end
 
-  def handle_call({:prepare_selection_reject, {:offer, {owner, target}}}, _from, state) do
+  def handle_call({:prepare_selection_reject, {:offer, {owner, target, _backing}}}, _from, state) do
     reply =
       if owner == self() and UndoHistory.current_review_offer?(state.undo_history, target) do
         {_scope, count} = UndoHistory.review_summary(target)
@@ -4935,7 +4984,7 @@ defmodule Minga.Buffer.Process do
 
   def handle_call({:prepare_selection_reject, selection}, _from, state) do
     reply =
-      with {:ok, {_, target}, _scope, count} <-
+      with {:ok, {_, target, _backing}, _scope, count} <-
              prepare_review_offer(state, selection, :target_only) do
         {:ok, task_reject_offer(state, target, false), count}
       end
@@ -4952,15 +5001,26 @@ defmodule Minga.Buffer.Process do
     end)
   end
 
-  def handle_call({:decide_review, {owner, target}, :keep}, from, state) when owner == self(),
-    do: admit_keep(state, target, from)
+  def handle_call({:decide_review, {owner, target, _backing}, :keep}, from, state)
+      when owner == self(),
+      do: admit_keep(state, target, from)
 
-  def handle_call({:decide_review, {owner, target}, reject}, _from, state)
+  def handle_call({:decide_review, {owner, target, _backing}, reject}, _from, state)
       when owner == self() and reject in [:reject, :reject_preserving_cursor] do
     reject_to_disk(state, &reject_review(&1, reject, target), &install_review_reject/4)
   end
 
   def handle_call({:decide_review, _target, _decision}, _from, state),
+    do: {:reply, {:error, :stale_review}, state}
+
+  def handle_call({:reject_from_review_buffer, {owner, target, generation}, mode}, _from, state)
+      when owner == self() do
+    if Backing.generation(state.backing) == generation,
+      do: reject_review_buffer(state, mode, target),
+      else: {:reply, {:error, :stale_review}, state}
+  end
+
+  def handle_call({:reject_from_review_buffer, _target, _mode}, _from, state),
     do: {:reply, {:error, :stale_review}, state}
 
   def handle_call({:restore_review, receipt}, _from, state) do
@@ -5047,10 +5107,10 @@ defmodule Minga.Buffer.Process do
           end
 
         excerpt = if hunks == nil, do: review_excerpt(state.document, ranges), else: nil
-        {unit, {self(), target}, positions, {created?, hunks, excerpt}}
+        {unit, signed_review_target(state, target), positions, {created?, hunks, excerpt}}
       end
 
-    {:reply, {entries, if(all, do: {self(), all}), decisions}, state}
+    {:reply, {entries, if(all, do: signed_review_target(state, all)), decisions}, state}
   end
 
   def handle_call(:break_undo_coalescing, _from, state) do
@@ -5899,6 +5959,7 @@ defmodule Minga.Buffer.Process do
          source
        ) do
     with :ok <- CancellationGate.check_mutation(self(), source, admission),
+         :ok <- check_review_write(state, target, source),
          {:ok, read, new, geometry, lineage} <-
            prepare_minga_mutation(state, {expected, operation, identity}, target) do
       if BufState.dirty?(state) or not MingaWaits.empty?(state.minga_waits),
@@ -5908,6 +5969,21 @@ defmodule Minga.Buffer.Process do
       {:error, _reason} = error -> {error, state}
     end
   end
+
+  @spec check_review_write(state(), FileMutation.target() | nil, BufState.edit_source()) ::
+          :ok | {:error, :stopped}
+  defp check_review_write(state, target, source) when Author.is_key(source) do
+    case target do
+      {{_entry, backing}, _, _} -> CancellationGate.check_review_write(backing, source)
+      nil -> CancellationGate.check_review_write(review_file(state), source)
+    end
+  end
+
+  defp check_review_write(_state, _target, _source), do: :ok
+
+  @spec review_file(state()) :: CancellationGate.review_file()
+  defp review_file(%{storage: :local, file_path: path}), do: file_key(path)
+  defp review_file(%{storage: {:remote, node, _}, file_path: path}), do: {node, path}
 
   @spec prepare_minga_mutation(
           state(),
@@ -6016,7 +6092,8 @@ defmodule Minga.Buffer.Process do
   defp rewrite_after_wait(%{file_path: path} = state, %{path: path} = wait) do
     now = buffer_source(state)
 
-    with {:ok, checked} <- resume_approval(state, wait),
+    with :ok <- check_review_write(state, elem(wait.checked, 0), wait.source),
+         {:ok, checked} <- resume_approval(state, wait),
          :ok <- Backing.check_target(elem(checked, 0), path, :recheck),
          {:ok, new, geometry} <- FileMutation.rebase(wait.read, now, wait.operation),
          {{:ok, receipt}, state} <-
@@ -6360,7 +6437,10 @@ defmodule Minga.Buffer.Process do
   defp disk_check(%{file_path: path} = state, target, source, admission) do
     buffer = self()
 
-    cancel_check = fn -> CancellationGate.check_mutation(buffer, source, admission) end
+    cancel_check = fn ->
+      with :ok <- CancellationGate.check_mutation(buffer, source, admission),
+           do: check_review_write(state, target, source)
+    end
 
     case target do
       {{entry, backing}, _resolve, stamp} when stamp != nil ->
@@ -6590,7 +6670,7 @@ defmodule Minga.Buffer.Process do
   # ── Rejects restore the file (ADR-0012, decision 6) ──
 
   @typep reject_outcome ::
-           {:ok, Restore.t(), UndoHistory.t(), term(), (state() -> :ok)}
+           {:ok, Restore.t(), UndoHistory.t(), term(), (state() -> state())}
            | {:refused, term(), state()}
   @typep reject_install :: (state(), Restore.t(), UndoHistory.t(), term() ->
                               {:reply, term(), state()})
@@ -6604,22 +6684,216 @@ defmodule Minga.Buffer.Process do
   defp reject_to_disk(state, compute, install, opts \\ []) do
     if writes_rejects?(state) do
       with {:ok, ready} <- disk_ready(state),
-           {:ok, restore, history, reply, done} <- compute.(ready) do
-        write_reject(ready, {restore, history}, reply, done, opts)
+           {:ok, restore, history, reply, finish} <- compute.(ready) do
+        write_reject(ready, {restore, history}, reply, finish, {ready.file_path, opts})
       else
         {:refused, reply, refused} -> {:reply, reply, refused}
       end
     else
       case compute.(state) do
-        {:ok, restore, history, reply, done} ->
-          {:reply, _reply, next} = result = install.(state, restore, history, reply)
-          done.(next)
-          result
+        {:ok, restore, history, reply, finish} ->
+          {:reply, result, next} = install.(state, restore, history, reply)
+          {:reply, result, finish.(next)}
 
         {:refused, reply, refused} ->
           {:reply, reply, refused}
       end
     end
+  end
+
+  @spec reject_review_buffer(
+          state(),
+          review_buffer_reject_mode(),
+          UndoHistory.review_target()
+        ) ::
+          {:reply, term(), state()}
+  defp reject_review_buffer(%{buffer_type: :file, file_path: path} = state, mode, target)
+       when is_binary(path) do
+    cond do
+      not UndoHistory.current_review_offer?(state.undo_history, target) ->
+        {:reply, {:error, :stale_review}, state}
+
+      BufState.dirty?(state) ->
+        {:reply, {:error, :unsaved_edits}, state}
+
+      state.read_only ->
+        {:reply, {:error, :read_only}, state}
+
+      not writes_rejects?(state) ->
+        {:reply, {:error, :stale_review}, state}
+
+      true ->
+        write_review_buffer_reject(state, mode, target)
+    end
+  end
+
+  # An unnamed buffer has no saved file or live writes waiting on it.
+  defp reject_review_buffer(state, mode, target),
+    do:
+      reject_to_disk(
+        state,
+        &compute_review_buffer_reject(&1, mode, target, nil),
+        &install_review_reject/4
+      )
+
+  @spec write_review_buffer_reject(
+          state(),
+          review_buffer_reject_mode(),
+          UndoHistory.review_target()
+        ) :: {:reply, term(), state()}
+  defp write_review_buffer_reject(
+         %{storage: :local, backing: {{file, _}, _}} = state,
+         mode,
+         target
+       ) do
+    case CancellationGate.with_review_commit(file, fn ->
+           install_review_buffer_reject(state, mode, target)
+         end) do
+      {:error, :review_move_in_progress} = error -> {:reply, error, state}
+      reply -> reply
+    end
+  end
+
+  defp write_review_buffer_reject(state, mode, target),
+    do: install_review_buffer_reject(state, mode, target)
+
+  @spec install_review_buffer_reject(
+          state(),
+          review_buffer_reject_mode(),
+          UndoHistory.review_target()
+        ) ::
+          {:reply, term(), state()}
+  defp install_review_buffer_reject(state, mode, target) do
+    # Unlike other rejects, an exact review offer cannot reload and reinterpret the file.
+    with {:ok, destination} <- review_reject_destination(state),
+         file = review_reject_file(state, destination),
+         {:ok, restore, history, reply, finish} <-
+           compute_review_buffer_reject(state, mode, target, file) do
+      case write_reject(state, {restore, history}, reply, finish, destination) do
+        {:reply, {:error, reason}, previous}
+        when reason in [:write_target_changed, :already_exists, :enoent] ->
+          {:reply, {:error, :stale_review}, previous}
+
+        result ->
+          result
+      end
+    else
+      {:refused, reply, refused} -> {:reply, reply, refused}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  @spec compute_review_buffer_reject(
+          state(),
+          review_buffer_reject_mode(),
+          UndoHistory.review_target(),
+          CancellationGate.review_file() | nil
+        ) :: reject_outcome()
+  defp compute_review_buffer_reject(state, :reject_listed, target, file) do
+    case run_review(state, :reject_listed, target) do
+      {:ok, restore, history, receipts, accepted, refusals} ->
+        log_listed_overlaps(state, target, refusals)
+
+        {:ok, restore, history, {:listed, receipts, refusals},
+         review_reject_completion(file, accepted)}
+
+      {:unchanged, refusals} ->
+        log_listed_overlaps(state, target, refusals)
+        {:refused, {:listed, [], refusals}, state}
+
+      error ->
+        {:refused, error, state}
+    end
+  end
+
+  defp compute_review_buffer_reject(state, mode, target, file) do
+    case reject_review(state, mode, target) do
+      {:ok, restore, history, reply, _finish} ->
+        {:ok, restore, history, reply, review_reject_completion(file, target)}
+
+      refusal ->
+        refusal
+    end
+  end
+
+  @spec log_listed_overlaps(state(), UndoHistory.review_target(), [UndoHistory.review_refusal()]) ::
+          :ok
+  defp log_listed_overlaps(state, target, refusals) do
+    Enum.each(refusals, fn
+      {:blocked, {:overlaps, key}} when key != :you -> log_reject_overlap(state, target, key)
+      _other -> :ok
+    end)
+  end
+
+  @spec review_reject_completion(
+          CancellationGate.review_file() | nil,
+          UndoHistory.review_target()
+        ) ::
+          (state() -> state())
+  defp review_reject_completion(nil, _target), do: &Function.identity/1
+
+  defp review_reject_completion(file, target) do
+    tasks = review_task_ids(target)
+    &finish_review_buffer_reject(&1, file, tasks)
+  end
+
+  @spec review_reject_destination(state()) :: {:ok, {String.t(), keyword()}} | {:error, term()}
+  defp review_reject_destination(%{storage: :local, backing: {{file, _} = snapshot, _}} = state) do
+    check = fn -> check_review_backing(state, snapshot) end
+
+    # An outside watch event can acknowledge identical bytes without rebinding
+    # the buffer's owner. That must not move its review history to a symlink's new target.
+    with {^file, _indirection} <- registered_local_file_visit(),
+         :ok <- check.() do
+      authorize = fn
+        ^file -> :ok
+        _other -> {:error, :stale_review}
+      end
+
+      {:ok, {file, [authorize_target: authorize, before_commit: check]}}
+    else
+      {:error, _reason} = error -> error
+      _changed_visit -> {:error, :stale_review}
+    end
+  end
+
+  defp review_reject_destination(%{storage: :local}), do: {:error, :stale_review}
+
+  defp review_reject_destination(state) do
+    with :ok <- check_reject_disk(state),
+         do: {:ok, {state.file_path, [before_commit: fn -> check_reject_disk(state) end]}}
+  end
+
+  @spec check_review_backing(state(), Backing.snapshot()) :: :ok | {:error, term()}
+  defp check_review_backing(state, snapshot) do
+    saved = BufState.file_hash(state)
+
+    case Persistence.read_backed(state, state.file_path) do
+      {{:ok, bytes}, ^snapshot} ->
+        if Persistence.content_fingerprint(bytes) == saved, do: :ok, else: {:error, :stale_review}
+
+      {{:error, :enoent}, ^snapshot} when is_nil(saved) ->
+        :ok
+
+      {{:error, reason}, _} when reason != :enoent ->
+        {:error, reason}
+
+      _other ->
+        {:error, :stale_review}
+    end
+  end
+
+  @spec review_reject_file(state(), {String.t(), keyword()}) :: CancellationGate.review_file()
+  defp review_reject_file(%{storage: :local}, {file, _opts}), do: file
+  defp review_reject_file(state, _destination), do: review_file(state)
+
+  @spec finish_review_buffer_reject(state(), CancellationGate.review_file(), [Author.id()]) ::
+          state()
+  defp finish_review_buffer_reject(state, file, tasks) do
+    # Seal before notifying waiters or releasing this buffer turn. Queued calls and any
+    # retry on a reopened buffer then see the same task/file decision.
+    :ok = CancellationGate.seal_review_reject(file, state.backing, tasks)
+    Enum.reduce(tasks, state, &drop_task_waits/2)
   end
 
   @spec reject_task_offer_reply(state(), task_reject_offer(), keyword()) :: tuple()
@@ -6666,9 +6940,14 @@ defmodule Minga.Buffer.Process do
     end
   end
 
-  @spec write_reject(state(), {Restore.t(), UndoHistory.t()}, term(), (state() -> :ok), keyword()) ::
-          {:reply, term(), state()}
-  defp write_reject(state, {restore, history}, reply, done, opts) do
+  @spec write_reject(
+          state(),
+          {Restore.t(), UndoHistory.t()},
+          term(),
+          (state() -> state()),
+          {String.t(), keyword()}
+        ) :: {:reply, term(), state()}
+  defp write_reject(state, {restore, history}, reply, finish, {entry, opts}) do
     base = revoke_swap_writes(state)
     staged = restore_candidate(base, restore, history)
     content = Document.content(staged.document)
@@ -6677,14 +6956,14 @@ defmodule Minga.Buffer.Process do
     case write_minga_file(
            staged,
            base,
-           {base.file_path, content, operation},
+           {entry, content, operation},
            restore.source,
            opts
          ) do
-      {:ok, next} ->
+      {:ok, installed} ->
+        next = finish.(installed)
         broadcast_buffer_saved(next, next.file_path)
         publish_review_changed(next)
-        done.(next)
         {:reply, reply, next}
 
       {:error, reason, previous} ->
@@ -6717,6 +6996,7 @@ defmodule Minga.Buffer.Process do
       version: BufState.version(state),
       epoch: UndoHistory.review_epoch(state.undo_history),
       target: target,
+      backing_generation: Backing.generation(state.backing),
       checkpoint: if(durable? and not unsaved?, do: review_checkpoint_fingerprint(state)),
       unsaved?: unsaved?
     }
@@ -6794,7 +7074,7 @@ defmodule Minga.Buffer.Process do
   defp reject_review(state, reject, target) do
     case run_review(state, reject, target) do
       {:ok, restore, history, receipts} ->
-        {:ok, restore, history, {:ok, receipts}, fn _next -> :ok end}
+        {:ok, restore, history, {:ok, receipts}, &Function.identity/1}
 
       {:blocked, {:overlaps, key}} = blocked when key != :you ->
         log_reject_overlap(state, target, key)
@@ -6865,8 +7145,12 @@ defmodule Minga.Buffer.Process do
         {:refused, {:blocked, overlap}, state}
 
       {:ok, restore, undo_history, summary} ->
-        {:ok, restore, undo_history, {:ok, summary.reverted},
-         &log_reverted_steps(&1, restore.document, summary)}
+        finish = fn next ->
+          log_reverted_steps(next, restore.document, summary)
+          next
+        end
+
+        {:ok, restore, undo_history, {:ok, summary.reverted}, finish}
     end
   end
 
@@ -9448,7 +9732,7 @@ defmodule Minga.Buffer.Process do
         {:reply, :ok, state}
 
       {:blocked, {:overlaps, _key}} = blocked ->
-        {:reply, history_blocked(state.undo_history, blocked, response), state}
+        {:reply, history_blocked(state, blocked, response), state}
 
       {:error, reason} = error ->
         log_history_failure(operation, reason)
@@ -9470,17 +9754,17 @@ defmodule Minga.Buffer.Process do
     end
   end
 
-  @spec history_blocked(UndoHistory.t(), UndoHistory.blocked(), :plain | :review) ::
+  @spec history_blocked(state(), UndoHistory.blocked(), :plain | :review) ::
           UndoHistory.blocked() | blocked_review()
-  defp history_blocked(_history, blocked, :plain), do: blocked
+  defp history_blocked(_state, blocked, :plain), do: blocked
 
-  defp history_blocked(_history, {:blocked, {:overlaps, :you} = overlap}, :review),
+  defp history_blocked(_state, {:blocked, {:overlaps, :you} = overlap}, :review),
     do: {:blocked, overlap, nil}
 
-  defp history_blocked(history, {:blocked, {:overlaps, key} = overlap}, :review) do
+  defp history_blocked(state, {:blocked, {:overlaps, key} = overlap}, :review) do
     target =
-      case UndoHistory.prepare_review(history, {:step, key}) do
-        {:ok, target} -> {self(), target}
+      case UndoHistory.prepare_review(state.undo_history, {:step, key}) do
+        {:ok, target} -> signed_review_target(state, target)
         :empty -> nil
       end
 
@@ -9529,13 +9813,16 @@ defmodule Minga.Buffer.Process do
 
   @spec run_review(
           state(),
-          :keep | :reject | :reject_preserving_cursor | :restore,
+          :keep | review_buffer_reject_mode() | :restore,
           review_target_input(),
           Observation.capture()
         ) ::
           {:ok, UndoHistory.t()}
           | {:ok, Restore.t(), UndoHistory.t()}
           | {:ok, Restore.t(), UndoHistory.t(), nonempty_list(UndoHistory.rejected_unit())}
+          | {:ok, Restore.t(), UndoHistory.t(), nonempty_list(UndoHistory.rejected_unit()),
+             UndoHistory.review_target(), [UndoHistory.review_refusal()]}
+          | {:unchanged, nonempty_list(UndoHistory.review_refusal())}
           | UndoHistory.blocked()
           | {:error, review_error()}
   defp run_review(state, operation, input, capture \\ :unproven)
@@ -9554,6 +9841,14 @@ defmodule Minga.Buffer.Process do
             document,
             :crypto.strong_rand_bytes(16),
             reject == :reject_preserving_cursor
+          )
+
+        :reject_listed ->
+          UndoHistory.reject_listed_reviews(
+            history,
+            input,
+            document,
+            :crypto.strong_rand_bytes(16)
           )
 
         :restore ->
@@ -10530,6 +10825,8 @@ defmodule Minga.Buffer.Process do
 
   @spec register_buffer_move(state(), String.t()) :: state()
   defp register_buffer_move(state, path) do
+    backing = Backing.relocated(state.backing, path)
+    :ok = CancellationGate.relocate_review_rejects(state.backing, backing)
     unregister_path(state)
     register_file_path(state.storage, state.buffer_type, path)
     put_swap_path(path, state.swap.directory)
@@ -10537,7 +10834,7 @@ defmodule Minga.Buffer.Process do
     %{
       BufState.retarget_path(state, path)
       | swap: SwapState.published(state.swap),
-        backing: Backing.relocated(state.backing, path)
+        backing: backing
     }
   end
 
@@ -11511,18 +11808,22 @@ defmodule Minga.Buffer.Process do
     extent = review_source_extent(state, target)
     selection = review_selection_extent(state, bounds)
     reversal = UndoHistory.review_reversal_extent(state.undo_history, target)
-    {:ok, {self(), target}, scope, count, {extent, selection, reversal}}
+    {:ok, signed_review_target(state, target), scope, count, {extent, selection, reversal}}
   end
 
   defp review_offer(state, :empty, :with_extent, {_, _, _} = bounds),
     do: {:empty, review_selection_extent(state, bounds)}
 
-  defp review_offer(_state, {:ok, target}, :target_only, _bounds) do
+  defp review_offer(state, {:ok, target}, :target_only, _bounds) do
     {scope, count} = UndoHistory.review_summary(target)
-    {:ok, {self(), target}, scope, count}
+    {:ok, signed_review_target(state, target), scope, count}
   end
 
   defp review_offer(_state, result, _detail, _bounds), do: result
+
+  @spec signed_review_target(state(), UndoHistory.review_target()) :: review_target()
+  defp signed_review_target(state, target),
+    do: {self(), target, Backing.generation(state.backing)}
 
   @spec hover_review_offer(state(), non_neg_integer()) ::
           {review_target(), UndoHistory.review_scope(), ReviewRibbon.extent(),
@@ -11535,7 +11836,7 @@ defmodule Minga.Buffer.Process do
       {:ok, target, kind} ->
         {scope, _count} = UndoHistory.review_summary(target)
 
-        {{self(), target}, scope, review_source_extent(state, target),
+        {signed_review_target(state, target), scope, review_source_extent(state, target),
          UndoHistory.review_offer_ordinals(history, target), kind}
 
       :empty ->
