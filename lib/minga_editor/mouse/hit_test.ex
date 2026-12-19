@@ -20,6 +20,7 @@ defmodule MingaEditor.Mouse.HitTest do
   alias MingaEditor.Renderer.Gutter
   alias MingaEditor.Renderer.MixedLayout
   alias MingaEditor.Renderer.WrapLayout
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.Viewport
   alias MingaEditor.Window
@@ -52,6 +53,7 @@ defmodule MingaEditor.Mouse.HitTest do
   defp resolve(state, row, col, mode) do
     with %{id: id, window: window, buffer: buffer, content: content} <-
            window_context_at(state, row, col),
+         false <- InFileReview.rejecting_buffer?(state, buffer),
          {content_row, content_col, content_width, content_height} = content,
          snapshot = Buffer.render_snapshot(buffer, 0, 0),
          total_lines = snapshot.line_count,

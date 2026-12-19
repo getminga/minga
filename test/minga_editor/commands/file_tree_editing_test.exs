@@ -8,6 +8,7 @@ defmodule MingaEditor.Commands.FileTreeEditingTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer
+  alias Minga.Buffer.FileMutation
   alias Minga.Events
   alias Minga.Project.FileRef
   alias Minga.Project.FileTree
@@ -29,6 +30,20 @@ defmodule MingaEditor.Commands.FileTreeEditingTest do
   alias MingaEditor.Session.State, as: SessionState
 
   @backspace 127
+
+  defp edit_as_rename_task(buffer, replacement) do
+    {text, version} = Buffer.content_with_version(buffer)
+    identity = {:buffer, Buffer.file_path(buffer)}
+    revision = FileMutation.revision(text, version, identity)
+
+    Buffer.conditional_mutate(
+      buffer,
+      revision,
+      {:replace, replacement},
+      identity,
+      {:minga, "rename-task", replacement}
+    )
+  end
 
   defmodule ControlledDuplicateBackend do
     @moduledoc false
@@ -311,6 +326,50 @@ defmodule MingaEditor.Commands.FileTreeEditingTest do
       new_path = Path.join(dir, "renamed.txt")
       assert File.exists?(new_path), "Expected renamed.txt to exist"
       refute File.exists?(file), "Expected target.txt to no longer exist"
+    end
+
+    for entry <- [:file, :directory] do
+      test "rename carries a closed #{entry} review fence to its new location", %{
+        tmp_dir: root,
+        events_registry: events_registry
+      } do
+        dir = Path.join(root, "run-#{System.unique_integer([:positive])}")
+        old_entry = if unquote(entry) == :directory, do: Path.join(dir, "old"), else: dir
+        new_entry = if unquote(entry) == :directory, do: Path.join(dir, "new"), else: dir
+        old_name = if unquote(entry) == :directory, do: "target.txt", else: "old"
+        new_name = if unquote(entry) == :directory, do: "target.txt", else: "new"
+        File.mkdir_p!(old_entry)
+        path = Path.join(old_entry, old_name)
+        renamed = Path.join(new_entry, new_name)
+        File.write!(path, "original")
+
+        buffer =
+          start_supervised!({Buffer, file_path: path, events_registry: events_registry},
+            id: :reviewed,
+            restart: :temporary
+          )
+
+        assert {:ok, _} = edit_as_rename_task(buffer, "changed")
+        assert {:ok, target, _, 1} = Buffer.prepare_review(buffer, :latest)
+        assert {:ok, [_]} = Buffer.reject_from_review_buffer(buffer, target, :reject)
+        assert :ok = GenServer.stop(buffer)
+
+        dir
+        |> make_state(events_registry)
+        |> select_entry("old")
+        |> Commands.FileTree.rename()
+        |> replace_editing_text("new")
+        |> Commands.FileTree.confirm_editing()
+
+        refute File.exists?(path)
+        assert File.read!(renamed) == "original"
+
+        reopened =
+          start_supervised!({Buffer, file_path: renamed, events_registry: events_registry})
+
+        assert {:error, :stopped} = edit_as_rename_task(reopened, "late")
+        assert File.read!(renamed) == "original"
+      end
     end
 
     test "rename does not overwrite an existing sibling", %{

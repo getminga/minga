@@ -28,6 +28,16 @@ defmodule MingaEditor.State.Interaction do
           keystroke_history: KeystrokeHistory.t(),
           queued_input_edit: MingaEditor.Agent.QueuedInputEdit.edit() | nil,
           keep_requests: :gen_server.request_id_collection() | nil,
+          review_writers: %{optional(pid() | reference()) => %{pid() => Path.t()}},
+          confirmed_saves: %{
+            optional(pid()) => MingaEditor.Shell.Traditional.InFileReview.save_state()
+          },
+          held_review_operations: [{term(), (MingaEditor.State.t() -> MingaEditor.State.t())}],
+          review_disk_changes: %{
+            optional(reference() | pid()) => [
+              {String.t(), MingaEditor.FileWatcherHelpers.change_source()}
+            ]
+          },
           quickfix: Quickfix.t()
         }
 
@@ -48,6 +58,10 @@ defmodule MingaEditor.State.Interaction do
             keystroke_history: KeystrokeHistory.new(),
             queued_input_edit: nil,
             keep_requests: nil,
+            review_writers: %{},
+            confirmed_saves: %{},
+            held_review_operations: [],
+            review_disk_changes: %{},
             quickfix: %Quickfix{}
 
   @doc "Creates interaction state from startup configuration."
@@ -111,10 +125,78 @@ defmodule MingaEditor.State.Interaction do
   def put_queued_input_edit(%__MODULE__{} = interaction, edit),
     do: %{interaction | queued_input_edit: edit}
 
-  @doc "Tracks exact in-file Keep responses across the editor's tabs."
+  @doc "Tracks exact asynchronous file review responses across the editor's tabs."
   @spec put_keep_requests(t(), :gen_server.request_id_collection() | nil) :: t()
   def put_keep_requests(%__MODULE__{} = interaction, requests),
     do: %{interaction | keep_requests: requests}
+
+  @doc "Records or removes the pending confirmed save and its dependent document input."
+  @spec put_confirmed_save(
+          t(),
+          pid(),
+          MingaEditor.Shell.Traditional.InFileReview.save_state() | nil
+        ) :: t()
+  def put_confirmed_save(%__MODULE__{confirmed_saves: saves} = interaction, buffer, entry) do
+    saves = if entry, do: Map.put(saves, buffer, entry), else: Map.delete(saves, buffer)
+    %{interaction | confirmed_saves: saves}
+  end
+
+  @doc "Records the exact files whose review writes the owner may still settle."
+  @spec reserve_review_writer(t(), reference() | pid(), %{pid() => Path.t()}) :: t()
+  def reserve_review_writer(%__MODULE__{review_writers: writers} = interaction, owner, files),
+    do: %{interaction | review_writers: Map.put(writers, owner, files)}
+
+  @doc "Releases only the confirmed review owner and takes its queued disk notifications."
+  @spec settle_review_writer(t(), reference() | pid()) :: {list(), t()}
+  def settle_review_writer(%__MODULE__{review_writers: writers} = interaction, owner) do
+    interaction
+    |> Map.put(:review_writers, Map.delete(writers, owner))
+    |> take_review_disk_changes(owner)
+  end
+
+  @doc "Coalesces repeated operation keys while their review write is held."
+  @spec hold_review_operation(t(), term(), (MingaEditor.State.t() -> MingaEditor.State.t())) ::
+          t()
+  def hold_review_operation(
+        %__MODULE__{held_review_operations: operations} = interaction,
+        key,
+        resume
+      ) do
+    if List.keymember?(operations, key, 0),
+      do: interaction,
+      else: %{interaction | held_review_operations: [{key, resume} | operations]}
+  end
+
+  @doc "Returns the operations in the order admitted by the Editor."
+  @spec take_review_operations(t()) ::
+          {[{term(), (MingaEditor.State.t() -> MingaEditor.State.t())}], t()}
+  def take_review_operations(%__MODULE__{held_review_operations: operations} = interaction),
+    do: {Enum.reverse(operations), %{interaction | held_review_operations: []}}
+
+  @doc "Holds a disk notification until the exact Reject request releases its Buffer."
+  @spec defer_review_disk_change(
+          t(),
+          reference() | pid(),
+          String.t(),
+          MingaEditor.FileWatcherHelpers.change_source()
+        ) :: t()
+  def defer_review_disk_change(%__MODULE__{} = interaction, id, path, source) do
+    event = {path, source}
+
+    %{
+      interaction
+      | review_disk_changes:
+          Map.update(interaction.review_disk_changes, id, [event], &[event | &1])
+    }
+  end
+
+  @spec take_review_disk_changes(t(), reference() | pid()) :: {list(), t()}
+  defp take_review_disk_changes(%__MODULE__{review_disk_changes: changes} = interaction, id) do
+    case Map.pop(changes, id) do
+      {nil, _} -> {[], interaction}
+      {events, rest} -> {Enum.reverse(events), %{interaction | review_disk_changes: rest}}
+    end
+  end
 
   @doc "Installs the editor's shared list of locations without depending on the producing tab."
   @spec put_quickfix(t(), Quickfix.t()) :: t()

@@ -130,6 +130,7 @@ defmodule MingaEditor do
 
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
+  alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
 
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
 
@@ -757,14 +758,17 @@ defmodule MingaEditor do
   end
 
   def handle_call(:api_save, _from, %{workspace: %{buffers: %{active: buf}}} = state) do
-    result = Buffer.save(buf)
+    if InFileReview.rejecting_buffer?(state, buf) do
+      {:reply, {:error, :review_in_progress}, state}
+    else
+      result = Buffer.save(buf)
 
-    if result == :ok do
-      Log.info_recorded(:editor, "Saved: #{Commands.Helpers.buffer_display_name(buf)}")
+      if result == :ok do
+        Log.info_recorded(:editor, "Saved: #{Commands.Helpers.buffer_display_name(buf)}")
+      end
+
+      {:reply, result, Renderer.render_or_async(state)}
     end
-
-    new_state = Renderer.render_or_async(state)
-    {:reply, result, new_state}
   end
 
   def handle_call({:api_execute_command, cmd}, _from, state) do
@@ -1373,19 +1377,7 @@ defmodule MingaEditor do
         else: announce_frontend_foreground(new_state, :unknown)
 
     Startup.send_font_config(new_state)
-    new_state = refresh_gui_config_state(new_state)
-    new_state = Renderer.frontend_ready(new_state, origin)
-    StartupTimer.mark(:first_render_dispatched)
-    StartupTimer.report()
-
-    # A reconnecting frontend keeps the shown buffers' colors; only a buffer with no highlight yet is registered.
-    new_state = HighlightSync.ensure_shown_buffers(new_state)
-
-    # A restarted Editor knows no document its language servers hold; the shown buffers ask for them again.
-    new_state = SemanticTokenSync.buffers_shown(new_state)
-    new_state = Startup.ensure_session_started(new_state)
-
-    {:noreply, new_state}
+    {:noreply, new_state |> Renderer.frontend_ready(origin) |> Startup.ensure_session_started()}
   end
 
   def handle_info({:minga_input, {:capabilities_updated, caps}}, state) do
@@ -1487,11 +1479,11 @@ defmodule MingaEditor do
 
   # ── File watcher notification ──
   def handle_info({:file_changed_on_disk, path, :bulk}, state) do
-    handle_file_changed_on_disk(state, path, :bulk)
+    {:noreply, reconcile_file_change(state, path, :bulk)}
   end
 
   def handle_info({:file_changed_on_disk, path}, state) do
-    handle_file_changed_on_disk(state, path, :native)
+    {:noreply, reconcile_file_change(state, path, :native)}
   end
 
   def handle_info(
@@ -1887,7 +1879,7 @@ defmodule MingaEditor do
   @lsp_format_timer_tags [:lsp_format_spinner, :lsp_format_cancellable, :lsp_format_timeout]
 
   def handle_info({tag, _ref} = msg, state) when tag in @lsp_format_timer_tags do
-    {:noreply, LspEventHandler.dispatch(state, msg)}
+    {:noreply, state |> LspEventHandler.dispatch(msg) |> observe_input_focus()}
   end
 
   @lsp_debounce_atoms [:inlay_hint_scroll_debounce, :document_highlight_debounce]
@@ -2253,7 +2245,19 @@ defmodule MingaEditor do
   # request's domain handler. The Editor has no resource- or lane-specific switch.
   def handle_info({:effect_lifecycle, %Outcome{} = outcome}, state) do
     {new_state, final_outcome} = apply_effect_lifecycle(state, outcome)
-    {:noreply, maybe_render_effect_outcome(new_state, final_outcome)}
+    {:noreply, new_state |> drain_input() |> maybe_render_effect_outcome(final_outcome)}
+  end
+
+  def handle_info(:resume_review_operations, state) do
+    {:noreply,
+     state |> InFileReview.resume_operations() |> drain_input() |> Renderer.render_or_async()}
+  end
+
+  def handle_info({:review_writer_settled, relay, receipts}, state) when is_pid(relay) do
+    {:noreply,
+     state
+     |> TaskReviewWorkflow.writer_settled(relay, receipts)
+     |> Renderer.render_or_async()}
   end
 
   def handle_info({:effect_result, scheduler, %Outcome{} = outcome}, state) do
@@ -2328,7 +2332,7 @@ defmodule MingaEditor do
   @spec local_request_response(state(), term()) :: {:handled, state()} | :unrelated
   defp local_request_response(state, message) do
     with :unrelated <- ordered_request_response(state, message),
-         :unrelated <- InFileReview.response(state, message),
+         :unrelated <- review_request_response(state, message),
          :unrelated <- Arrival.response(state, message),
          :unrelated <- TranscriptSync.response(state, message) |> render_handled(),
          :unrelated <- SubagentPeekSession.response(state, message) |> render_handled(),
@@ -2337,6 +2341,14 @@ defmodule MingaEditor do
          :unrelated <- ControlSessions.response(state, message),
          :unrelated <- SessionStart.response(state, message) |> render_handled() do
       SessionFollowUp.response(state, message) |> render_handled()
+    end
+  end
+
+  @spec review_request_response(state(), term()) :: {:handled, state()} | :unrelated
+  defp review_request_response(state, message) do
+    case InFileReview.response(state, message) do
+      {:handled, state} -> {:handled, drain_input(state)}
+      :unrelated -> :unrelated
     end
   end
 
@@ -2436,9 +2448,10 @@ defmodule MingaEditor do
         else: Input.CUA.SpaceLeader.clear_held_space(state)
 
     target =
-      if event.event_type == :release and MingaEditor.ResultListWorkflow.focused(state) == nil,
-        do: nil,
-        else: target
+      if rejecting_text_target?(state, target) or
+           (event.event_type == :release and MingaEditor.ResultListWorkflow.focused(state) == nil),
+         do: nil,
+         else: target
 
     snapshot = Input.Router.capture_snapshot(state)
 
@@ -2446,6 +2459,16 @@ defmodule MingaEditor do
     |> MingaEditor.Mouse.handle_text_event(event, target)
     |> Input.Router.post_action_housekeeping(snapshot)
   end
+
+  @spec rejecting_text_target?(state(), MingaEditor.Renderer.TextPresentation.target() | nil) ::
+          boolean()
+  defp rejecting_text_target?(state, {:fold_capsule, target}),
+    do: rejecting_text_target?(state, target)
+
+  defp rejecting_text_target?(state, %{buffer: buffer}),
+    do: InFileReview.rejecting_buffer?(state, buffer)
+
+  defp rejecting_text_target?(_state, _target), do: false
 
   @spec apply_current_scheduler_result(state(), pid(), Outcome.t()) :: {:noreply, state()}
   defp apply_current_scheduler_result(state, scheduler, outcome) do
@@ -2456,7 +2479,7 @@ defmodule MingaEditor do
       if Outcome.terminal?(final_outcome),
         do: EffectScheduler.finalize(scheduler, final_outcome)
 
-      {:noreply, maybe_render_effect_outcome(new_state, final_outcome)}
+      {:noreply, new_state |> drain_input() |> maybe_render_effect_outcome(final_outcome)}
     else
       _not_current -> {:noreply, state}
     end
@@ -2543,6 +2566,16 @@ defmodule MingaEditor do
   @spec classify_down(EditorState.t(), reference(), pid(), term()) :: :buffer | :unknown
   defp classify_down(state, _ref, pid, _reason) do
     if Map.has_key?(state.buffer_lifecycle.buffer_monitors, pid), do: :buffer, else: :unknown
+  end
+
+  @doc "Refreshes language tooling for the visible documents once Ready can submit its frame."
+  @spec finish_frontend_ready(EditorState.t()) :: EditorState.t()
+  def finish_frontend_ready(state) do
+    StartupTimer.mark(:first_render_dispatched)
+    StartupTimer.report()
+
+    # Reconnects keep their colors; a restarted Editor asks for the shown documents again.
+    state |> HighlightSync.ensure_shown_buffers() |> SemanticTokenSync.buffers_shown()
   end
 
   @doc """
@@ -3183,10 +3216,18 @@ defmodule MingaEditor do
     state
   end
 
-  defp handle_file_changed_on_disk(state, path, source) do
-    new_state = FileWatcherHelpers.handle_file_change(state, path, source)
-    expanded = Path.expand(path)
-    buffer_source = if BufferRegistry.find_buffer_by_path(state, expanded), do: expanded
+  @doc "Reconciles a watcher notification without sampling a file that an admitted Reject still owns."
+  @spec reconcile_file_change(state(), String.t(), FileWatcherHelpers.change_source()) :: state()
+  def reconcile_file_change(state, path, source) do
+    case InFileReview.defer_disk_change(state, path, source) do
+      {:held, state} -> state
+      :independent -> apply_file_change(state, path, source)
+    end
+  end
+
+  @spec apply_file_change(state(), String.t(), FileWatcherHelpers.change_source()) :: state()
+  defp apply_file_change(state, path, source) do
+    {new_state, buffer_source} = FileWatcherHelpers.reconcile(state, path, source)
 
     new_state =
       MessageLog.log_file(
@@ -3197,7 +3238,7 @@ defmodule MingaEditor do
       )
 
     new_state = FileEventHandler.dispatch(new_state, {:file_changed_on_disk, path})
-    {:noreply, if(buffer_source, do: schedule_render(new_state, 16), else: new_state)}
+    if buffer_source, do: schedule_render(new_state, 16), else: new_state
   end
 
   @spec admit_interaction(EditorState.t()) :: EditorState.t()

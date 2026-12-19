@@ -140,10 +140,20 @@ defmodule MingaEditor.Commands.Visual do
   # ── Select all ─────────────────────────────────────────────────────────────
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :select_all) when is_pid(buf) do
-    snapshot = Buffer.select_all(buf)
-    visual = VisualState.new(:line, {0, 0}, {buf, snapshot})
-    workspace = MingaEditor.Session.State.transition_mode(state.workspace, :visual, visual)
-    %{state | workspace: workspace}
+    case MingaEditor.Shell.Traditional.InFileReview.defer_reject_input(
+           state,
+           buf,
+           {:command, buf, :select_all}
+         ) do
+      {:held, state} ->
+        state
+
+      :independent ->
+        snapshot = Buffer.select_all(buf)
+        visual = VisualState.new(:line, {0, 0}, {buf, snapshot})
+        workspace = MingaEditor.Session.State.transition_mode(state.workspace, :visual, visual)
+        %{state | workspace: workspace}
+    end
   end
 
   @doc "Executes a visual command using an explicit leaving `VisualState`."

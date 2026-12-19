@@ -853,7 +853,7 @@ defmodule MingaEditor.Commands.FileTree do
   defp execute_marked_move(state, mark, destination) do
     case move_destination_status(mark, destination) do
       :ok ->
-        case guarded_rename(mark.path, destination) do
+        case Buffer.rename_local_entry(mark.path, destination) do
           :ok -> marked_move_succeeded(state, mark, destination)
           {:error, reason} -> marked_move_failed(state, mark.path, destination, reason)
         end
@@ -1047,15 +1047,6 @@ defmodule MingaEditor.Commands.FileTree do
     "#{entry.path} dir?=#{entry.dir?} hash=#{:erlang.phash2(Path.expand(entry.path), 0xFFFFFFFF)}"
   end
 
-  @spec guarded_rename(String.t(), String.t()) :: :ok | {:error, term()}
-  defp guarded_rename(old_path, new_path) do
-    if path_entry_exists?(new_path) do
-      {:error, {:destination_exists, new_path}}
-    else
-      File.rename(old_path, new_path)
-    end
-  end
-
   @spec path_entry_exists?(String.t()) :: boolean()
   defp path_entry_exists?(path) do
     case File.lstat(path) do
@@ -1111,7 +1102,7 @@ defmodule MingaEditor.Commands.FileTree do
 
   @spec execute_rename(state(), String.t(), String.t(), String.t()) :: state()
   defp execute_rename(state, old_path, new_path, new_name) do
-    case guarded_rename(old_path, new_path) do
+    case Buffer.rename_local_entry(old_path, new_path) do
       :ok ->
         state = sync_moved_buffer_path(state, old_path, new_path, "Rename")
 
@@ -1162,6 +1153,9 @@ defmodule MingaEditor.Commands.FileTree do
 
   @spec format_rename_error(atom() | {:destination_exists, String.t()}) :: String.t()
   defp format_rename_error({:destination_exists, _path}), do: "destination already exists"
+
+  defp format_rename_error(:review_move_in_progress),
+    do: "an overlapping move or review is in progress; try again"
 
   defp format_rename_error(reason) when is_atom(reason),
     do: reason |> :file.format_error() |> to_string()

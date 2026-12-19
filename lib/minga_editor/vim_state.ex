@@ -27,7 +27,9 @@ defmodule MingaEditor.VimState do
   @typedoc "Stored last find-char motion for ; and , repeat."
   @type last_find_char :: {Minga.Mode.State.find_direction(), String.t()} | nil
 
-  @typep keep_state :: PendingKeep.t() | {:ready, pid(), :queue.queue(PendingKeep.input())}
+  @typep keep_state ::
+           PendingKeep.t()
+           | {:ready, pid(), PendingKeep.continuation(), :queue.queue(PendingKeep.input())}
 
   @type t :: %__MODULE__{
           mode: Mode.mode(),
@@ -217,7 +219,7 @@ defmodule MingaEditor.VimState do
     %{vim | change_recorder: recorder}
   end
 
-  @doc "Registers a pending Keep beside the originating Vim repeat recorder."
+  @doc "Registers a pending exact review decision beside the originating Vim repeat recorder."
   @spec begin_keep(t(), reference(), pid(), pos_integer(), PendingKeep.continuation()) :: t()
   def begin_keep(%__MODULE__{pending_keep: nil} = vim, id, buffer, count, continuation) do
     keep = PendingKeep.new(id, buffer, count, continuation, vim.change_recorder)
@@ -240,6 +242,28 @@ defmodule MingaEditor.VimState do
 
   def hold_keep_key(%__MODULE__{}, _buffer, _key), do: :independent
 
+  @doc "Holds input for a writing Reject, or appends a confirmed save to its parked tail."
+  @spec hold_reject_input(t(), pid() | nil, PendingKeep.input()) :: {:held, t()} | :independent
+  def hold_reject_input(
+        %__MODULE__{
+          pending_keep:
+            %PendingKeep{buffer: buffer, continuation: {:blocking_reject, _pane}} = reject
+        } = vim,
+        buffer,
+        input
+      ),
+      do: {:held, %{vim | pending_keep: PendingKeep.enqueue(reject, input)}}
+
+  def hold_reject_input(
+        %__MODULE__{pending_keep: {:ready, buffer, {:blocking_reject, _} = continuation, queue}} =
+          vim,
+        buffer,
+        {:save_as, buffer, _, _} = save
+      ),
+      do: {:held, %{vim | pending_keep: {:ready, buffer, continuation, :queue.in(save, queue)}}}
+
+  def hold_reject_input(%__MODULE__{}, _buffer, _input), do: :independent
+
   @doc "Holds dependent commands already resolved by their input owner."
   @spec hold_keep_command(t(), pid() | nil, Mode.command()) :: {:held, t()} | :independent
   def hold_keep_command(
@@ -260,7 +284,7 @@ defmodule MingaEditor.VimState do
   def retire_keep(%__MODULE__{pending_keep: %PendingKeep{buffer: pid}} = vim, pid),
     do: clear_keep(vim)
 
-  def retire_keep(%__MODULE__{pending_keep: {:ready, pid, _}} = vim, pid), do: clear_keep(vim)
+  def retire_keep(%__MODULE__{pending_keep: {:ready, pid, _, _}} = vim, pid), do: clear_keep(vim)
   def retire_keep(%__MODULE__{} = vim, _pid), do: vim
 
   @doc "Applies only the identified Keep result and makes held input ready to replay."
@@ -292,7 +316,7 @@ defmodule MingaEditor.VimState do
 
     pending =
       if outcome != :gone and not :queue.is_empty(keep.input),
-        do: {:ready, keep.buffer, keep.input}
+        do: {:ready, keep.buffer, keep.continuation, keep.input}
 
     {:ok, keep, %{vim | pending_keep: pending}}
   end
@@ -300,11 +324,45 @@ defmodule MingaEditor.VimState do
   def finish_keep(%__MODULE__{}, _id, _success?, _active), do: :stale
 
   @doc "Takes ready input only when its original buffer owns the editing context again."
-  @spec take_keep_input(t(), pid() | nil) :: {:ok, [PendingKeep.input()], t()} | :none
-  def take_keep_input(%__MODULE__{pending_keep: {:ready, buffer, input}} = vim, buffer),
-    do: {:ok, :queue.to_list(input), clear_keep(vim)}
+  @spec take_keep_input(t(), pid() | nil) ::
+          {:ok, PendingKeep.continuation(), [PendingKeep.input()], t()} | :none
+  def take_keep_input(
+        %__MODULE__{pending_keep: {:ready, buffer, continuation, input}} = vim,
+        buffer
+      ),
+      do: {:ok, continuation, :queue.to_list(input), clear_keep(vim)}
 
   def take_keep_input(%__MODULE__{}, _buffer), do: :none
+
+  @doc "Takes confirmed saves that precede any remaining input of an unfocused document."
+  @spec take_ready_saves(t()) ::
+          {[MingaEditor.Shell.Traditional.InFileReview.confirmed_save()], t()}
+  def take_ready_saves(%__MODULE__{pending_keep: {:ready, buffer, continuation, input}} = vim) do
+    case :queue.out(input) do
+      {{:value, {:save_as, _, _, _}}, _} ->
+        {saves, rest} = take_leading_saves(input, [])
+        keep = if not :queue.is_empty(rest), do: {:ready, buffer, continuation, rest}
+        {saves, %{vim | pending_keep: keep}}
+
+      _physical_or_empty ->
+        {[], vim}
+    end
+  end
+
+  def take_ready_saves(%__MODULE__{} = vim), do: {[], vim}
+
+  @spec take_leading_saves(
+          :queue.queue(PendingKeep.input()),
+          [MingaEditor.Shell.Traditional.InFileReview.confirmed_save()]
+        ) ::
+          {[MingaEditor.Shell.Traditional.InFileReview.confirmed_save()],
+           :queue.queue(PendingKeep.input())}
+  defp take_leading_saves(input, acc) do
+    case :queue.out(input) do
+      {{:value, {:save_as, _, _, _} = save}, rest} -> take_leading_saves(rest, [save | acc])
+      _physical_or_empty -> {Enum.reverse(acc), input}
+    end
+  end
 
   @doc "Records an already-published review command and exits its original Visual selection."
   @spec complete_review(

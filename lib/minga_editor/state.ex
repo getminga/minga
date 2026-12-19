@@ -134,6 +134,39 @@ defmodule MingaEditor.State do
   def put_keep_requests(%__MODULE__{} = state, requests),
     do: %{state | interaction: Interaction.put_keep_requests(state.interaction, requests)}
 
+  @doc "Installs the exact confirmed Save As owner and the physical input it holds."
+  @spec put_confirmed_save(
+          t(),
+          pid(),
+          MingaEditor.Shell.Traditional.InFileReview.save_state() | nil
+        ) :: t()
+  def put_confirmed_save(%__MODULE__{} = state, buffer, entry),
+    do: %{state | interaction: Interaction.put_confirmed_save(state.interaction, buffer, entry)}
+
+  @doc "Reserves Buffers under the exact request that owns each review receipt."
+  @spec reserve_review_writer(t(), reference() | pid(), %{pid() => Path.t()}) :: t()
+  def reserve_review_writer(%__MODULE__{} = state, owner, files),
+    do: %{state | interaction: Interaction.reserve_review_writer(state.interaction, owner, files)}
+
+  @doc "Releases a settled writer and returns its queued disk notifications."
+  @spec settle_review_writer(t(), reference() | pid()) :: {list(), t()}
+  def settle_review_writer(%__MODULE__{} = state, owner) do
+    {events, interaction} = Interaction.settle_review_writer(state.interaction, owner)
+    {events, %{state | interaction: interaction}}
+  end
+
+  @doc "Coalesces an exact accepted operation until the review write settles."
+  @spec hold_review_operation(t(), term(), (t() -> t())) :: t()
+  def hold_review_operation(%__MODULE__{} = state, key, resume),
+    do: %{state | interaction: Interaction.hold_review_operation(state.interaction, key, resume)}
+
+  @doc "Takes pending review operations in admission order."
+  @spec take_review_operations(t()) :: {[{term(), (t() -> t())}], t()}
+  def take_review_operations(%__MODULE__{} = state) do
+    {operations, interaction} = Interaction.take_review_operations(state.interaction)
+    {operations, %{state | interaction: interaction}}
+  end
+
   @doc "Installs the shared quickfix list in this editor."
   @spec put_quickfix(t(), MingaEditor.Quickfix.t()) :: t()
   def put_quickfix(%__MODULE__{} = state, list),
@@ -501,8 +534,11 @@ defmodule MingaEditor.State do
   end
 
   @doc "Atomically integrates a fresh asynchronous receipt or returns its stale reason."
-  @spec integrate_renderer_receipt(t(), RenderReceipt.t(), WindowObservation.revision_reads()) ::
-          {t(), render_receipt_result()}
+  @spec integrate_renderer_receipt(
+          t(),
+          RenderReceipt.t(),
+          WindowObservation.revision_reads() | (-> WindowObservation.revision_reads())
+        ) :: {t(), render_receipt_result()}
   def integrate_renderer_receipt(%__MODULE__{} = state, %RenderReceipt{} = receipt, revisions) do
     case RenderCorrelation.classify_receipt(
            state.render.render_correlation,
@@ -947,11 +983,13 @@ defmodule MingaEditor.State do
   @spec integrate_fresh_renderer_receipt(
           t(),
           RenderReceipt.t(),
-          WindowObservation.revision_reads()
+          WindowObservation.revision_reads() | (-> WindowObservation.revision_reads())
         ) ::
           {t(), render_receipt_result()}
   defp integrate_fresh_renderer_receipt(state, receipt, revisions) do
     if renderer_receipt_shell_current?(state, receipt) do
+      revisions = if is_function(revisions, 0), do: revisions.(), else: revisions
+
       correlation =
         RenderCorrelation.accept_receipt(
           state.render.render_correlation,

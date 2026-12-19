@@ -15,6 +15,7 @@ defmodule MingaEditor.Input.Paste do
   alias MingaEditor.Editing
   alias MingaEditor.FocusOwner
   alias MingaEditor.KeyDispatch
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
 
@@ -81,10 +82,18 @@ defmodule MingaEditor.Input.Paste do
   def handle(state, _text), do: state
 
   @spec paste_document(EditorState.t(), String.t()) :: EditorState.t()
-  defp paste_document(%{workspace: %{editing: %{mode: :visual}}} = state, text),
+  defp paste_document(state, text) do
+    case InFileReview.defer_paste(state, text) do
+      {:held, state} -> state
+      :independent -> apply_document_paste(state, text)
+    end
+  end
+
+  @spec apply_document_paste(EditorState.t(), String.t()) :: EditorState.t()
+  defp apply_document_paste(%{workspace: %{editing: %{mode: :visual}}} = state, text),
     do: replace_selection(state, text)
 
-  defp paste_document(%{workspace: %{buffers: %{active: buf}}} = state, text) do
+  defp apply_document_paste(%{workspace: %{buffers: %{active: buf}}} = state, text) do
     buf
     |> isolate_undo(fn -> Buffer.insert_text(buf, text) end)
     |> finish_insertion_paste(state)

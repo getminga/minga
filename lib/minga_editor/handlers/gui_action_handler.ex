@@ -14,6 +14,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias Minga.Buffer
   alias Minga.Mode.CommandState
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.ModelineInspection
@@ -865,16 +866,20 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:scroll_to_line, window_id, generation, line}) do
     with_target(state, {:window, window_id, generation}, fn
       {:window, window} ->
-        updated =
-          BufferScroll.seek_line(state, window, max(line, 0), System.monotonic_time(:millisecond))
+        if rejecting_window?(state, window) do
+          state
+        else
+          updated =
+            BufferScroll.seek_line(
+              state,
+              window,
+              max(line, 0),
+              System.monotonic_time(:millisecond)
+            )
 
-        windows =
-          Windows.set_map(
-            state.workspace.windows,
-            Map.put(state.workspace.windows.map, window.id, updated)
-          )
-
-        %{state | workspace: State.set_windows(state.workspace, windows)}
+          windows = Windows.replace_window(state.workspace.windows, window.id, updated)
+          %{state | workspace: State.set_windows(state.workspace, windows)}
+        end
     end)
   end
 
@@ -882,6 +887,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     current = state.workspace.windows
 
     with %Window{} = window <- Map.get(current.map, window_id),
+         false <- rejecting_window?(state, window),
          {:ok, updated} <- BufferScroll.seek_resident(state, window, presentation_id, rank) do
       windows = Windows.set_map(current, Map.put(current.map, window_id, updated))
       %{state | workspace: State.set_windows(state.workspace, windows)}
@@ -963,11 +969,11 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp dispatch_action(state, :cmd_copy) do
-    execute_text_command(state, &Commands.Editing.execute(&1, :cmd_copy))
+    execute_clipboard_edit(state, :cmd_copy)
   end
 
   defp dispatch_action(state, :cmd_cut) do
-    execute_text_command(state, &Commands.Editing.execute(&1, :cmd_cut))
+    execute_clipboard_edit(state, :cmd_cut)
   end
 
   defp dispatch_action(state, {:git_open_file, panel_id, path, section}) do
@@ -1083,6 +1089,41 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       |> CompletionHandling.dismiss()
       |> SignatureHelpWorkflow.dismiss()
     end)
+  end
+
+  @spec rejecting_window?(state(), Window.t()) :: boolean()
+  defp rejecting_window?(state, %Window{content: {:buffer, buffer}}),
+    do: InFileReview.rejecting_buffer?(state, buffer)
+
+  defp rejecting_window?(_state, _window), do: false
+
+  @spec execute_clipboard_edit(state(), :cmd_copy | :cmd_cut) :: state()
+  defp execute_clipboard_edit(state, command) do
+    execute_text_command(state, fn scoped ->
+      buffer = scoped.workspace.buffers.active
+
+      cond do
+        InFileReview.rejecting_buffer?(scoped, buffer) ->
+          NoticeWorkflow.publish(
+            scoped,
+            "Reject is writing this file. Try again when it finishes."
+          )
+
+        command == :cmd_cut ->
+          execute_ordered_cut(scoped, buffer)
+
+        true ->
+          Commands.Editing.execute(scoped, command)
+      end
+    end)
+  end
+
+  @spec execute_ordered_cut(state(), pid() | nil) :: state()
+  defp execute_ordered_cut(state, buffer) do
+    case InFileReview.defer_reject_input(state, buffer, {:command, buffer, :cmd_cut}) do
+      {:held, state} -> state
+      :independent -> Commands.Editing.execute(state, :cmd_cut)
+    end
   end
 
   @spec execute_text_command(state(), (state() -> state())) :: state()

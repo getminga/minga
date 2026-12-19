@@ -16,6 +16,7 @@ defmodule Minga.Test.ParserQueryFixture do
           {:reply, term(), pid()} | {:noreply, pid()}
   def handle_call({:subscribe, _subscriber}, _from, owner), do: {:reply, :ok, owner}
   def handle_call({:unregister_buffer, _buffer}, _from, owner), do: {:reply, :ok, owner}
+  def handle_call({:buffer_id, _buffer}, _from, owner), do: {:reply, nil, owner}
 
   def handle_call({:register_buffer_correlated, _buffer, _config, _label}, _from, owner),
     do: {:reply, EventCorrelation.new(make_ref(), 0), owner}

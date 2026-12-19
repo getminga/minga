@@ -21,7 +21,9 @@ defmodule MingaEditor.Renderer do
   alias MingaEditor.Renderer.RenderReceipt
   alias MingaEditor.Renderer.Submission
   alias MingaEditor.Renderer.Server, as: RendererServer
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.Render, as: RenderState
 
   @typedoc "Internal editor state."
   @type state :: EditorState.t()
@@ -52,11 +54,32 @@ defmodule MingaEditor.Renderer do
   Every event that changes what is on screen ends in a frame, so this is also where the parser pool learns which buffers are shown (`MingaEditor.HighlightSync.sync_visible/1`), whether or not the frame is deferred.
   """
   @spec render_or_async(state()) :: state()
-  def render_or_async(%EditorState{frontend: %{rendering: :disabled}} = state), do: state
+  def render_or_async(
+        %EditorState{frontend: %{rendering: :disabled}, render: %{deferred_ready: nil}} = state
+      ),
+      do: state
 
   def render_or_async(state) do
     state = MingaEditor.HighlightSync.sync_visible(state)
-    if Arrival.defer_frame?(state), do: state, else: submit_frame(state)
+
+    cond do
+      InFileReview.rejecting_visible_file?(state) ->
+        state
+
+      state.render.deferred_ready != nil ->
+        {origin, render} = RenderState.take_deferred_ready(state.render)
+
+        %{state | render: render}
+        |> MingaEditor.refresh_gui_config_state()
+        |> submit_ready_frame(origin)
+        |> MingaEditor.finish_frontend_ready()
+
+      Arrival.defer_frame?(state) ->
+        state
+
+      true ->
+        submit_frame(state)
+    end
   end
 
   @spec submit_frame(state()) :: state()
@@ -93,9 +116,15 @@ defmodule MingaEditor.Renderer do
   The editor does not wait for the live renderer mailbox.
   """
   @spec frontend_ready(state(), MingaEditor.Frontend.Adapter.ready_origin()) :: state()
-  def frontend_ready(%EditorState{frontend: %{rendering: :disabled}} = state, _origin), do: state
+  def frontend_ready(state, origin) do
+    render_or_async(%{state | render: RenderState.defer_ready(state.render, origin)})
+  end
 
-  def frontend_ready(%EditorState{frontend: %{backend: :headless}} = state, :new_connection) do
+  @spec submit_ready_frame(state(), MingaEditor.Frontend.Adapter.ready_origin()) :: state()
+  defp submit_ready_frame(%EditorState{frontend: %{rendering: :disabled}} = state, _origin),
+    do: state
+
+  defp submit_ready_frame(%EditorState{frontend: %{backend: :headless}} = state, :new_connection) do
     {state, renderer} = ensure_synchronous_renderer(state)
     {state, revision} = EditorState.submit_render_intent(state)
     {_keyframe?, state} = EditorState.take_keyframe_request(state)
@@ -108,7 +137,8 @@ defmodule MingaEditor.Renderer do
     end
   end
 
-  def frontend_ready(%EditorState{render: %{renderer: pid}} = state, origin) when is_pid(pid) do
+  defp submit_ready_frame(%EditorState{render: %{renderer: pid}} = state, origin)
+       when is_pid(pid) do
     state = MingaEditor.Shell.Workflow.ensure_available(state)
 
     if origin == :in_place_reset or async_render?(state) do
@@ -123,7 +153,7 @@ defmodule MingaEditor.Renderer do
     end
   end
 
-  def frontend_ready(state, _origin), do: render(state)
+  defp submit_ready_frame(state, _origin), do: render(state)
 
   @spec render_synchronously_or_reset(state(), pid()) :: state()
   defp render_synchronously_or_reset(state, renderer) do

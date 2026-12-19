@@ -1385,6 +1385,17 @@ defmodule Minga.Buffer.UndoHistory do
       else: :empty
   end
 
+  @doc "Combines exact unit selections from the same observed history revision."
+  @spec combine_review_targets(nonempty_list(review_target())) ::
+          {:ok, review_target()} | {:error, :stale_review}
+  def combine_review_targets([{revision, _} | _] = targets) do
+    if Enum.all?(targets, fn {captured, _} -> captured == revision end) do
+      {:ok, {revision, targets |> Enum.flat_map(&elem(&1, 1)) |> Enum.uniq()}}
+    else
+      {:error, :stale_review}
+    end
+  end
+
   @doc "The tasks whose changes a prepared review target covers, each once. None for a reject's own unit."
   @spec review_target_tasks(review_target() | rejected_unit()) :: [task()]
   def review_target_tasks({:rejected, _id}), do: []
@@ -2707,7 +2718,63 @@ defmodule Minga.Buffer.UndoHistory do
         %Document{} = document,
         <<_::128>> = nonce,
         preserve_cursor?
+      ),
+      do: reject_exact_units(history, units, document, nonce, preserve_cursor?)
+
+  def reject_review(%__MODULE__{}, _target, %Document{}, _nonce, _preserve_cursor?),
+    do: {:error, :stale_review}
+
+  @doc "Decides the captured units in order, retaining independent reversals when one unit refuses."
+  @spec reject_listed_reviews(t(), review_target(), Document.t(), <<_::128>>) ::
+          {:ok, Restore.t(), t(), nonempty_list(rejected_unit()), review_target(),
+           [review_refusal()]}
+          | {:unchanged, nonempty_list(review_refusal())}
+          | {:error, :stale_review}
+  def reject_listed_reviews(
+        %__MODULE__{next_tick: revision} = history,
+        {revision, units},
+        document,
+        nonce
       ) do
+    {history, restore, receipts, accepted, refusals} =
+      Enum.reduce(units, {history, nil, [], [], []}, fn unit,
+                                                        {history, restore, receipts, accepted,
+                                                         refusals} ->
+        current_document = if restore, do: restore.document, else: document
+
+        case reject_exact_units(history, [unit], current_document, nonce, true) do
+          {:ok, next_restore, next_history, [receipt]} ->
+            {next_history, next_restore, [receipt | receipts], [unit | accepted], refusals}
+
+          refusal ->
+            {history, restore, receipts, accepted, [refusal | refusals]}
+        end
+      end)
+
+    case restore do
+      nil ->
+        {:unchanged, Enum.reverse(refusals)}
+
+      restore ->
+        {:ok, restore, history, Enum.reverse(receipts), {revision, Enum.reverse(accepted)},
+         Enum.reverse(refusals)}
+    end
+  end
+
+  def reject_listed_reviews(%__MODULE__{}, _target, _document, _nonce),
+    do: {:error, :stale_review}
+
+  @type review_refusal :: blocked() | {:error, review_error()}
+
+  @spec reject_exact_units(
+          t(),
+          nonempty_list(task_review_unit()),
+          Document.t(),
+          <<_::128>>,
+          boolean()
+        ) ::
+          {:ok, Restore.t(), t(), nonempty_list(rejected_unit())} | review_refusal()
+  defp reject_exact_units(history, units, document, nonce, preserve_cursor?) do
     groups = Enum.flat_map(units, &elem(&1, 1))
 
     with :ok <- review_allowed(history, groups, :reject),
@@ -2717,7 +2784,13 @@ defmodule Minga.Buffer.UndoHistory do
       {version, tick, remaining} = settle_review_reject(remaining, units)
 
       {rejected, receipt} =
-        park_review_units(history, {nonce, revision}, units, document, {provenance, reverted})
+        park_review_units(
+          history,
+          {nonce, history.next_tick},
+          units,
+          document,
+          {provenance, reverted}
+        )
 
       remaining = %{
         remaining
@@ -2735,9 +2808,6 @@ defmodule Minga.Buffer.UndoHistory do
       {:ok, Restore.new(version, restored, :agent), remaining, receipt}
     end
   end
-
-  def reject_review(%__MODULE__{}, _target, %Document{}, _nonce, _preserve_cursor?),
-    do: {:error, :stale_review}
 
   @doc "Restores a rejected unit only when its anchors still allow an exact reapplication."
   @spec restore_review(t(), rejected_unit(), Document.t()) ::

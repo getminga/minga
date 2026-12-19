@@ -203,7 +203,8 @@ defmodule MingaEditor.Input.Target do
   def paste_buffer(state) do
     case FocusOwner.buffer_edit_target(state) do
       :composer -> state.workspace.agent_ui.panel.prompt_buffer
-      _owner -> state.workspace.buffers.active
+      :document -> state.workspace.buffers.active
+      :none -> nil
     end
   end
 

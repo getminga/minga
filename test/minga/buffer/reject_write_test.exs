@@ -5,6 +5,7 @@ defmodule Minga.Buffer.RejectWriteTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer
+  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.FileMutation
   alias Minga.Buffer.Process, as: BufferProcess
@@ -13,18 +14,461 @@ defmodule Minga.Buffer.RejectWriteTest do
   alias Minga.Session.Swap
   alias Minga.Test.Call
   alias Minga.Test.HandledObserver
+  alias Minga.Test.ReceiveTrace
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
   @task {:minga, "task"}
   @source EditSource.minga("task", "step")
 
-  setup %{tmp_dir: dir} do
-    registry = Module.concat(__MODULE__, "Events#{System.unique_integer([:positive])}")
+  setup %{tmp_dir: root} do
+    # ExUnit repeats in one VM; the exact task/file fences intentionally survive.
+    run = System.unique_integer([:positive])
+    dir = Path.join(root, "run-#{run}")
+    File.mkdir!(dir)
+    registry = Module.concat(__MODULE__, "Events#{run}")
     start_supervised!({Registry, keys: :duplicate, name: registry})
     path = Path.join(dir, "file.txt")
     File.write!(path, "one\ntwo\nthree\n")
     %{dir: dir, path: path, swap_dir: Path.join(dir, "swap"), events: registry}
+  end
+
+  describe "exact review-buffer Reject" do
+    test "writes only the offered unit and fences the task in this file across reopen", ctx do
+      buffer = start_buffer(ctx)
+      assert {:ok, _} = mutate(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
+      assert {:ok, _} = mutate(buffer, ctx.path, {:edit, [{"three", "THREE"}]}, step("s2"))
+      assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, {:step, step_key("step")})
+      assert :ok = Buffer.move_to(buffer, {2, 2})
+
+      assert {:ok, [_]} =
+               Buffer.reject_from_review_buffer(buffer, target, :reject_preserving_cursor)
+
+      assert File.read!(ctx.path) == "one\ntwo\nTHREE\n"
+      assert Buffer.content(buffer) == "one\ntwo\nTHREE\n"
+      assert Buffer.cursor(buffer) == {2, 2}
+      refute Buffer.dirty?(buffer)
+      assert {[_], _, {0, 1, _}} = Buffer.task_review_entries(buffer, "task")
+
+      assert {:error, :stopped} =
+               mutate(buffer, ctx.path, {:edit, [{"two", "late"}]}, step("late"))
+
+      assert :ok = GenServer.stop(buffer)
+      alias_path = Path.join(ctx.dir, "alias.txt")
+      File.ln_s!(ctx.path, alias_path)
+      reopened = start_buffer(%{ctx | path: alias_path})
+
+      assert {:error, :stopped} =
+               mutate(reopened, alias_path, {:edit, [{"two", "late"}]}, step("reopened"))
+
+      assert {:ok, _} =
+               mutate(
+                 reopened,
+                 alias_path,
+                 {:edit, [{"two", "new"}]},
+                 EditSource.minga("other-task", "independent")
+               )
+
+      assert File.read!(ctx.path) == "one\nnew\nTHREE\n"
+
+      other_path = Path.join(ctx.dir, "other.txt")
+      File.write!(other_path, "alpha\n")
+      other = start_buffer(%{ctx | path: other_path})
+      assert {:ok, _} = mutate(other, other_path, {:edit, [{"alpha", "ALPHA"}]}, step("other"))
+      assert File.read!(other_path) == "ALPHA\n"
+    end
+
+    test "refuses a symlink retargeted to another file with identical bytes", ctx do
+      original = ctx.path
+      link = Path.join(ctx.dir, "alias.txt")
+      File.ln_s!(original, link)
+      buffer = start_buffer(%{ctx | path: link})
+      assert {:ok, _} = mutate(buffer, link, {:edit, [{"two", "TWO"}]})
+      assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, :latest)
+
+      replacement = Path.join(ctx.dir, "replacement.txt")
+      committed = File.read!(original)
+      File.write!(replacement, committed)
+      File.rm!(link)
+      File.ln_s!(replacement, link)
+
+      assert {:error, :stale_review} = Buffer.reject_from_review_buffer(buffer, target, :reject)
+      assert File.read!(original) == committed
+      assert File.read!(replacement) == committed
+      assert Buffer.content(buffer) == committed
+      assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, "task")
+
+      # A watcher can see unchanged bytes without adopting the new file's identity.
+      assert :unchanged = Buffer.reconcile_disk_change(buffer, link, :native)
+      assert {:ok, refreshed, @task, 1} = Buffer.prepare_review(buffer, :latest)
+
+      assert {:error, :stale_review} =
+               Buffer.reject_from_review_buffer(buffer, refreshed, :reject)
+
+      assert File.read!(replacement) == committed
+    end
+
+    test "refuses an identical-byte symlink retarget during write staging", ctx do
+      link = Path.join(ctx.dir, "alias.txt")
+      File.ln_s!(ctx.path, link)
+
+      buffer =
+        start_buffer(%{ctx | path: link},
+          persistence_file_system: Minga.Buffer.ControllableFileSystem
+        )
+
+      assert {:ok, _} = mutate(buffer, link, {:edit, [{"two", "TWO"}]})
+      assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, :latest)
+      committed = File.read!(ctx.path)
+      replacement = Path.join(ctx.dir, "replacement.txt")
+      File.write!(replacement, committed)
+
+      test = self()
+
+      Call.replace_state(buffer, fn state ->
+        put_in(state.local_persistence.file_system_options, open_controller: test)
+      end)
+
+      reject = Task.async(fn -> Buffer.reject_from_review_buffer(buffer, target, :reject) end)
+      assert_receive {:local_save_temp_opened, ^buffer, _temp}
+      File.rm!(link)
+      File.ln_s!(replacement, link)
+      send(buffer, :continue_local_save_write)
+
+      assert {:error, :stale_review} = Task.await(reject, wait_timeout())
+      assert File.read!(ctx.path) == committed
+      assert File.read!(replacement) == committed
+      assert Buffer.content(buffer) == committed
+    end
+
+    test "rejecting a creation removes the backing file, not the dangling symlink entry", ctx do
+      path = Path.join(ctx.dir, "created.txt")
+      link = Path.join(ctx.dir, "alias.txt")
+      File.ln_s!(path, link)
+      buffer = start_buffer(%{ctx | path: link}, allow_missing: true)
+      assert {:ok, _} = create(buffer, link, "made\n")
+      assert File.read!(path) == "made\n"
+      assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, :latest)
+
+      assert {:ok, [_]} = Buffer.reject_from_review_buffer(buffer, target, :reject)
+      refute File.exists?(path)
+      assert File.read_link!(link) == path
+      assert {:error, :stopped} = create(buffer, link, "late\n")
+    end
+
+    test "the fence follows a verified rename but not Save As", ctx do
+      buffer = start_buffer(ctx)
+      assert {:ok, _} = mutate(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
+      assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, :latest)
+      assert {:ok, [_]} = Buffer.reject_from_review_buffer(buffer, target, :reject)
+
+      renamed = Path.join(ctx.dir, "renamed.txt")
+      File.rename!(ctx.path, renamed)
+      assert :ok = Buffer.retarget_path(buffer, renamed)
+      assert {:error, :stopped} = mutate(buffer, renamed, {:edit, [{"two", "late"}]})
+
+      saved_as = Path.join(ctx.dir, "copy.txt")
+      assert :ok = Buffer.save_as(buffer, saved_as)
+      assert {:ok, _} = mutate(buffer, saved_as, {:edit, [{"two", "new"}]})
+      assert File.read!(saved_as) == "one\nnew\nthree\n"
+
+      reopened = start_buffer(%{ctx | path: renamed})
+      assert {:error, :stopped} = mutate(reopened, renamed, {:edit, [{"two", "late"}]})
+      assert File.read!(renamed) == "one\ntwo\nthree\n"
+    end
+
+    test "a different spelling of the same filesystem object does not bypass the fence", ctx do
+      buffer = start_buffer(ctx)
+      assert {:ok, _} = mutate(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
+      assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, :latest)
+      assert {:ok, [_]} = Buffer.reject_from_review_buffer(buffer, target, :reject)
+      assert :ok = GenServer.stop(buffer)
+
+      alias_path = Path.join(ctx.dir, "FILE.txt")
+      # Case-insensitive volumes already resolve this spelling. On a case-sensitive
+      # volume, a hard link exercises the same filesystem identity check.
+      unless File.exists?(alias_path), do: File.ln!(ctx.path, alias_path)
+      reopened = start_buffer(%{ctx | path: alias_path})
+
+      assert {:error, :stopped} = mutate(reopened, alias_path, {:edit, [{"two", "late"}]})
+      assert File.read!(alias_path) == "one\ntwo\nthree\n"
+    end
+
+    test "fenced descendants stay protected between directory visibility and move settlement",
+         ctx do
+      source = Path.join(ctx.dir, "old")
+      destination = Path.join(ctx.dir, "new")
+      File.mkdir!(source)
+      path = Path.join(source, "reviewed.txt")
+      absent = Path.join(source, "rejected-creation.txt")
+      sibling = Path.join(source, "sibling.txt")
+      File.write!(path, "before")
+      File.write!(sibling, "unfenced")
+      buffer = start_buffer(%{ctx | path: path})
+      assert {:ok, _} = mutate(buffer, path, {:replace, "after"})
+      reject_latest(buffer)
+      created = start_buffer(%{ctx | path: absent}, allow_missing: true)
+      assert {:ok, _} = create(created, absent, "created")
+      reject_latest(created)
+      assert :ok = GenServer.stop(buffer)
+      assert :ok = GenServer.stop(created)
+
+      alias_path = Path.join(ctx.dir, "alias.txt")
+      File.ln!(path, alias_path)
+      alias_buffer = start_buffer(%{ctx | path: alias_path})
+      move = pause_after_rename(source, destination)
+      assert_receive {:rename_visible, worker}
+
+      renamed_path = Path.join(destination, "reviewed.txt")
+      renamed_absent = Path.join(destination, "rejected-creation.txt")
+      renamed_sibling = Path.join(destination, "sibling.txt")
+      parent_alias = another_directory_spelling(destination)
+      aliased_absent = Path.join(parent_alias, Path.basename(renamed_absent))
+      writer = start_buffer(%{ctx | path: renamed_path})
+      missing = start_buffer(%{ctx | path: renamed_absent}, allow_missing: true)
+      independent = start_buffer(%{ctx | path: renamed_sibling})
+
+      assert {:error, :stopped} = mutate(writer, renamed_path, {:replace, "late"})
+      assert {:error, :stopped} = mutate(alias_buffer, alias_path, {:replace, "late alias"})
+      assert {:error, :stopped} = create(missing, renamed_absent, "late creation")
+      assert {:error, :stopped} = CancellationGate.check_review_write(aliased_absent, @source)
+
+      assert :ok =
+               CancellationGate.check_review_write(
+                 Path.join(parent_alias, "another.txt"),
+                 @source
+               )
+
+      assert File.read!(renamed_path) == "before"
+      refute File.exists?(renamed_absent)
+
+      assert {:ok, _} =
+               mutate(
+                 writer,
+                 renamed_path,
+                 {:replace, "other task"},
+                 EditSource.minga("other", "step")
+               )
+
+      assert {:ok, _} = mutate(independent, renamed_sibling, {:replace, "same task"})
+      assert {:ok, sibling_offer, @task, 1} = Buffer.prepare_review(independent, :latest)
+
+      assert {:error, :review_move_in_progress} =
+               Buffer.reject_from_review_buffer(independent, sibling_offer, :reject)
+
+      send(worker, :settle_rename)
+      assert :ok = Task.await(move, wait_timeout())
+
+      assert :ok = GenServer.stop(writer)
+      reopened = start_buffer(%{ctx | path: renamed_path})
+      assert {:error, :stopped} = mutate(reopened, renamed_path, {:replace, "still late"})
+      assert {:error, :stopped} = create(missing, renamed_absent, "still absent")
+      assert {:error, :stopped} = CancellationGate.check_review_write(aliased_absent, @source)
+
+      assert :ok =
+               CancellationGate.check_review_write(
+                 Path.join(parent_alias, "another.txt"),
+                 @source
+               )
+
+      assert File.read!(renamed_path) == "other task"
+      assert File.read!(renamed_sibling) == "same task"
+      refute File.exists?(renamed_absent)
+
+      assert {:ok, [_]} = Buffer.reject_from_review_buffer(independent, sibling_offer, :reject)
+      assert File.read!(renamed_sibling) == "unfenced"
+    end
+
+    test "a source replacement by an unrelated task does not erase the moved name fence", ctx do
+      buffer = start_buffer(ctx)
+      assert {:ok, _} = mutate(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
+      reject_latest(buffer)
+      renamed = Path.join(ctx.dir, "renamed.txt")
+      test = self()
+
+      move =
+        Task.async(fn ->
+          CancellationGate.rename_local_entry(ctx.path, renamed, fn from, to ->
+            monitor = Process.monitor(test)
+            send(test, {:rename_ready, self()})
+
+            receive do
+              :commit_rename -> File.rename(from, to)
+              {:DOWN, ^monitor, :process, ^test, _reason} -> {:error, :eintr}
+            end
+          end)
+        end)
+
+      assert_receive {:rename_ready, worker}
+      %File.Stat{inode: before} = File.stat!(ctx.path)
+
+      assert {:ok, _} =
+               mutate(
+                 buffer,
+                 ctx.path,
+                 {:replace, "other task"},
+                 EditSource.minga("other", "step")
+               )
+
+      refute File.stat!(ctx.path).inode == before
+
+      send(worker, :commit_rename)
+      assert :ok = Task.await(move, wait_timeout())
+
+      reopened = start_buffer(%{ctx | path: renamed})
+      assert {:error, :stopped} = mutate(reopened, renamed, {:replace, "late"})
+      assert File.read!(renamed) == "other task"
+    end
+
+    test "a visible file move keeps its fence when the requesting process exits", ctx do
+      buffer = start_buffer(ctx)
+      assert {:ok, _} = mutate(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
+      reject_latest(buffer)
+      renamed = Path.join(ctx.dir, "renamed.txt")
+      writer = start_buffer(%{ctx | path: renamed}, allow_missing: true)
+      move = pause_after_rename(ctx.path, renamed)
+      assert_receive {:rename_visible, worker}
+      monitor = Process.monitor(worker)
+
+      assert nil == Task.shutdown(move, :brutal_kill)
+      # An existing owner bypasses destination acquisition and may write through
+      # an unrelated task identity while the filesystem result is unsettled.
+      assert :ok = Buffer.reload(writer)
+      assert {:error, :stopped} = mutate(writer, renamed, {:replace, "late"})
+
+      assert {:ok, _} =
+               mutate(
+                 writer,
+                 renamed,
+                 {:replace, "independent"},
+                 EditSource.minga("other", "step")
+               )
+
+      send(worker, :settle_rename)
+      assert_receive {:DOWN, ^monitor, :process, ^worker, :normal}
+      assert {:error, :stopped} = mutate(writer, renamed, {:replace, "still late"})
+      assert File.read!(renamed) == "independent"
+    end
+
+    test "a failed move drops only its provisional destination fence", ctx do
+      buffer = start_buffer(ctx)
+      assert {:ok, _} = mutate(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
+      reject_latest(buffer)
+      destination = Path.join(ctx.dir, "unmoved.txt")
+      target = start_buffer(%{ctx | path: destination}, allow_missing: true)
+      identity = {:buffer, destination}
+      other = EditSource.minga("other", "step")
+
+      assert {:ok, _} =
+               Buffer.conditional_mutate(target, :absent, {:create, "created"}, identity, other)
+
+      assert {:ok, offer, _, 1} = Buffer.prepare_review(target, :latest)
+      assert {:ok, [_]} = Buffer.reject_from_review_buffer(target, offer, :reject)
+      test = self()
+
+      move =
+        Task.async(fn ->
+          CancellationGate.rename_local_entry(ctx.path, destination, fn _from, _to ->
+            monitor = Process.monitor(test)
+            send(test, {:rename_will_refuse, self()})
+
+            receive do
+              :refuse_rename -> {:error, :exdev}
+              {:DOWN, ^monitor, :process, ^test, _reason} -> {:error, :exdev}
+            end
+          end)
+        end)
+
+      assert_receive {:rename_will_refuse, worker}
+      assert {:error, :stopped} = create(target, destination, "too early")
+      send(worker, :refuse_rename)
+      assert {:error, :exdev} = Task.await(move, wait_timeout())
+
+      assert {:error, :stopped} =
+               Buffer.conditional_mutate(
+                 target,
+                 :absent,
+                 {:create, "other task"},
+                 identity,
+                 other
+               )
+
+      assert {:ok, _} = create(target, destination, "unfenced")
+      assert {:error, :stopped} = mutate(buffer, ctx.path, {:replace, "still fenced"})
+      assert File.read!(destination) == "unfenced"
+      assert File.read!(ctx.path) == "one\ntwo\nthree\n"
+    end
+
+    test "an overlapping Reject cannot install beyond a directory move's snapshot", ctx do
+      source = Path.join(ctx.dir, "old")
+      destination = Path.join(ctx.dir, "new")
+      File.mkdir!(source)
+      path = Path.join(source, "reviewed.txt")
+      File.write!(path, "before")
+
+      buffer =
+        start_buffer(%{ctx | path: path},
+          persistence_file_system: Minga.Buffer.ControllableFileSystem
+        )
+
+      assert {:ok, _} = mutate(buffer, path, {:replace, "after"})
+      assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, :latest)
+      test = self()
+
+      Call.replace_state(buffer, fn state ->
+        put_in(state.local_persistence.file_system_options, open_controller: test)
+      end)
+
+      reject = Task.async(fn -> Buffer.reject_from_review_buffer(buffer, target, :reject) end)
+      assert_receive {:local_save_temp_opened, ^buffer, _temp}
+      assert {:error, :review_move_in_progress} = Buffer.rename_local_entry(source, destination)
+      send(buffer, :continue_local_save_write)
+      assert {:ok, [_]} = Task.await(reject, wait_timeout())
+
+      assert :ok = Buffer.rename_local_entry(source, destination)
+      renamed = Path.join(destination, "reviewed.txt")
+      moved = start_buffer(%{ctx | path: renamed})
+      assert {:error, :stopped} = mutate(moved, renamed, {:replace, "late"})
+      assert File.read!(renamed) == "before"
+    end
+
+    test "a create queued behind its exact reject cannot recreate the file", ctx do
+      path = Path.join(ctx.dir, "new.txt")
+      buffer = start_buffer(%{ctx | path: path}, allow_missing: true)
+      assert {:ok, _} = create(buffer, path, "made\n")
+      assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, :latest)
+
+      :ok = :sys.suspend(buffer)
+
+      {reject, retry} =
+        try do
+          reject = Task.async(fn -> Buffer.reject_from_review_buffer(buffer, target, :reject) end)
+          assert_call_queued(buffer, reject)
+          retry = Task.async(fn -> create(buffer, path, "late\n") end)
+          assert_call_queued(buffer, retry)
+          {reject, retry}
+        after
+          :ok = :sys.resume(buffer)
+        end
+
+      assert {:ok, [_]} = Task.await(reject, wait_timeout())
+      assert {:error, :stopped} = Task.await(retry, wait_timeout())
+      refute File.exists?(path)
+    end
+
+    test "refuses an outside change without reloading the offer or fencing the task", ctx do
+      buffer = start_buffer(ctx)
+      assert {:ok, _} = mutate(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
+      assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, :latest)
+      File.write!(ctx.path, "ONE\nTWO\nthree\n")
+
+      assert {:error, :stale_review} = Buffer.reject_from_review_buffer(buffer, target, :reject)
+      assert Buffer.content(buffer) == "one\nTWO\nthree\n"
+      assert File.read!(ctx.path) == "ONE\nTWO\nthree\n"
+
+      assert {:ok, _} = mutate(buffer, ctx.path, {:edit, [{"three", "THREE"}]}, step("retry"))
+      assert File.read!(ctx.path) == "ONE\nTWO\nTHREE\n"
+    end
   end
 
   describe "SPC a d and SPC a u" do
@@ -379,6 +823,45 @@ defmodule Minga.Buffer.RejectWriteTest do
 
     Task.async(fn -> TaskReject.decide_confirmed(entries, last, opts, {owner, nil}) end)
     |> Task.await(wait_timeout())
+  end
+
+  defp reject_latest(buffer) do
+    assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, :latest)
+    assert {:ok, [_]} = Buffer.reject_from_review_buffer(buffer, target, :reject)
+  end
+
+  defp another_directory_spelling(directory) do
+    uppercase = Path.join(Path.dirname(directory), String.upcase(Path.basename(directory)))
+
+    if File.dir?(uppercase) do
+      uppercase
+    else
+      # A real symlink supplies a second spelling of the same parent on Linux.
+      # The gate sees this spelling directly, before a route can normalize it.
+      File.ln_s!(directory, uppercase)
+      uppercase
+    end
+  end
+
+  defp pause_after_rename(source, destination) do
+    test = self()
+
+    Task.async(fn ->
+      CancellationGate.rename_local_entry(source, destination, fn from, to ->
+        monitor = Process.monitor(test)
+        :ok = File.rename(from, to)
+        send(test, {:rename_visible, self()})
+
+        receive do
+          :settle_rename -> :ok
+          {:DOWN, ^monitor, :process, ^test, _reason} -> :ok
+        end
+      end)
+    end)
+  end
+
+  defp assert_call_queued(buffer, %Task{pid: caller}) do
+    ReceiveTrace.await_queued(buffer, &match?({:"$gen_call", {^caller, _tag}, _request}, &1))
   end
 
   defp step(id), do: EditSource.minga("task", id)

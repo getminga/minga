@@ -218,10 +218,27 @@ defmodule MingaEditor.Commands.Formatting do
 
   defp require_save_revision(_continuation, _buffer, _identity), do: {:error, :stale_document}
 
-  @spec cancel_pending_format(state()) :: {:canceled, state()} | :none
+  @spec cancel_pending_format(state()) :: {:canceled | :confirmed_save_canceled, state()} | :none
   def cancel_pending_format(state) do
+    buffer = state.workspace.buffers.active
+    operation = if is_pid(buffer), do: LSPState.format_for_buffer(state.lsp, buffer)
+
+    case operation do
+      %{continuation: {:save_after_format, ^buffer, _, {:confirmed_save_as, _, _}}} ->
+        if MingaEditor.FocusOwner.document_keyboard?(state),
+          do: {:confirmed_save_canceled, cancel_operation(state, operation)},
+          else: cancel_latest_ordinary_format(state)
+
+      _other ->
+        cancel_latest_ordinary_format(state)
+    end
+  end
+
+  @spec cancel_latest_ordinary_format(state()) :: {:canceled, state()} | :none
+  defp cancel_latest_ordinary_format(state) do
     case LSPState.newest_format(state.lsp) do
       nil -> :none
+      %{continuation: {:save_after_format, _, _, {:confirmed_save_as, _, _}}} -> :none
       operation -> {:canceled, cancel_operation(state, operation)}
     end
   end

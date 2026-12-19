@@ -3,6 +3,7 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflowTest do
 
   alias Minga.Buffer
   alias Minga.Buffer.EditSource
+  alias Minga.Buffer.FileMutation
   alias Minga.Config.Options
   alias Minga.Keymap.Active
   alias MingaEditor.Handlers.GuiActionHandler
@@ -15,6 +16,7 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflowTest do
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.BlockedReviewWorkflow
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.ModelineInspection
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State.Feedback
@@ -275,6 +277,47 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflowTest do
     end
   end
 
+  @tag :tmp_dir
+  test "rejecting an inspected blocker in a dirty file asks to save", %{tmp_dir: dir} do
+    state = isolated_state()
+    buffer = state.workspace.buffers.active
+    path = Path.join(dir, "blocked.txt")
+    File.write!(path, "")
+    assert :ok = Buffer.open(buffer, path)
+    assert {:ok, 0} = Buffer.set_option(buffer, :auto_save_delay_ms, 0)
+    assert :ok = Buffer.insert_text(buffer, "hello world")
+    assert :ok = Buffer.save(buffer)
+    {text, version} = Buffer.content_with_version(buffer)
+    identity = {:buffer, path}
+    revision = FileMutation.revision(text, version, identity)
+
+    assert {:ok, _} =
+             Buffer.conditional_mutate(
+               buffer,
+               revision,
+               {:edit, [{"world", "there"}]},
+               identity,
+               EditSource.minga("t", "s1")
+             )
+
+    # Undoing a saved edit leaves the working copy dirty, with the next undo still blocked.
+    assert :ok = Buffer.insert_text(buffer, "!")
+    assert :ok = Buffer.save(buffer)
+    assert :ok = Buffer.undo(buffer)
+    assert Buffer.dirty?(buffer)
+    blocked = BlockedReviewWorkflow.move_history(state, buffer, :undo)
+    assert NoticeWorkflow.message(blocked) == "Undo blocked: Minga t/s1"
+
+    awaiting = blocked |> blocked_inspector() |> keys([9, 13]) |> PickerUI.handle_key(13, 0)
+    assert_receive {[:alias | _ref], _reply} = response
+    assert {:handled, refused} = InFileReview.response(awaiting, response)
+
+    assert NoticeWorkflow.message(refused) =~ "Save the file, then retry the blocked command"
+    assert_pending(buffer, "hello there")
+    assert File.read!(path) == "hello there!"
+    assert Buffer.dirty?(buffer)
+  end
+
   test "a keyless captured Review pointer cannot decide a newer revision" do
     {state, buffer} = blocked_state(:rebound)
     [reject, _keep] = Data.notice_actions(state)
@@ -282,7 +325,7 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflowTest do
     edit_blocker(buffer)
     decided = GuiActionHandler.dispatch(state, {:execute_command, reject.id})
     assert_pending(buffer, "hello there!")
-    assert NoticeWorkflow.message(decided) =~ "Try undo again"
+    assert NoticeWorkflow.message(decided) =~ "The blocker changed. Try undo again"
   end
 
   for {route, expected, message} <- [

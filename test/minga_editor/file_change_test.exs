@@ -24,6 +24,7 @@ defmodule MingaEditor.FileChangeTest do
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.ModalOverlay.Conflict
   alias MingaEditor.StatusBar.Data, as: StatusBarData
+  alias MingaEditor.UI.Panel.MessageStore
 
   @tag :tmp_dir
   test "unmodified buffer silently reloads on file change", %{tmp_dir: tmp_dir} do
@@ -36,6 +37,41 @@ defmodule MingaEditor.FileChangeTest do
 
     assert buffer_content(ctx) == "updated externally"
     assert notice_message(ctx) =~ "reloaded"
+  end
+
+  @tag :tmp_dir
+  test "disk notifications reload and report the local file even behind a remote namesake", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "namesake.txt")
+    File.write!(path, "original")
+    ctx = start_editor("original", file_path: path)
+
+    remote =
+      start_supervised!({BufferProcess, file_path: path, storage: {:remote, node(), path}},
+        id: make_ref()
+      )
+
+    Call.replace_state(ctx.editor, fn state ->
+      buffers = state.workspace.buffers
+
+      updated = %{buffers | list: [remote | buffers.list], active_index: buffers.active_index + 1}
+      %{state | workspace: SessionState.set_buffers(state.workspace, updated)}
+    end)
+
+    File.write!(path, "updated externally")
+    notify_file_changed(ctx, path)
+
+    assert buffer_content(ctx) == "updated externally"
+    assert BufferProcess.content(remote) == "original"
+
+    assert %{id: id} =
+             Enum.find(
+               message_store_entries(ctx),
+               &(&1.text == "External change detected: namesake.txt")
+             )
+
+    assert MessageStore.source(editor_state(ctx).render.message_store, id) == path
   end
 
   @tag :tmp_dir

@@ -880,7 +880,7 @@ defmodule MingaEditor.Window do
   @spec pan_horizontally(t(), integer(), Buffer.position(), non_neg_integer()) :: t()
   def pan_horizontally(%__MODULE__{viewport: viewport} = window, delta, cursor, input_seq) do
     # A clamped or coalesced pan still acknowledges intent, even if left did not change.
-    window = if input_seq == 0, do: window, else: %{window | horizontal_pan_ack: input_seq}
+    window = acknowledge_horizontal_pan(window, input_seq)
     panned = Viewport.pan(viewport, delta)
 
     if panned.left == viewport.left do
@@ -890,6 +890,14 @@ defmodule MingaEditor.Window do
       |> mark_scroll_echo()
     end
   end
+
+  @doc "Retires the frontend's predicted horizontal offset without moving the viewport."
+  @spec acknowledge_horizontal_pan(t(), non_neg_integer()) :: t()
+  def acknowledge_horizontal_pan(%__MODULE__{horizontal_pan_ack: ack} = window, input_seq)
+      when input_seq > ack,
+      do: %{window | horizontal_pan_ack: input_seq}
+
+  def acknowledge_horizontal_pan(%__MODULE__{} = window, _input_seq), do: window
 
   @doc "Sets whether the window should stay pinned to the bottom while content streams."
   @spec set_pinned(t(), boolean()) :: t()
