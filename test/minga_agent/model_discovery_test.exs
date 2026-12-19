@@ -125,7 +125,8 @@ defmodule MingaAgent.ModelDiscoveryTest do
     fail.(second)
 
     waiter = Task.async(fn -> ModelDiscovery.await(parent, nil, opts) end)
-    assert {{:ok, rows, notice, _}, _probes} = answer_probes_until_settled(waiter, fail)
+    assert {{:ok, rows, notice, _}, probes} = answer_probes_until_settled(waiter, fail)
+    assert Enum.all?(probes, &match?({_probe, ^oauth}, &1))
     assert notice =~ "Could not verify"
     assert Enum.any?(rows, &(&1.selection.route.request_provider == :openai))
     refute Enum.any?(rows, &(&1.selection.route.request_provider == :openai_codex))
@@ -137,8 +138,10 @@ defmodule MingaAgent.ModelDiscoveryTest do
         ModelDiscovery.await(parent, nil, opts)
       end)
 
-    assert {{:ok, rows, nil, _}, [_ | _]} =
+    assert {{:ok, rows, nil, _}, [_ | _] = probes} =
              answer_probes_until_settled(waiter, &send(&1, {:inventory, inventory}))
+
+    assert Enum.all?(probes, &match?({_probe, ^oauth}, &1))
 
     assert Enum.any?(rows, &(&1.selection.route.request_provider == :openai_codex))
   end
@@ -594,9 +597,9 @@ defmodule MingaAgent.ModelDiscoveryTest do
         answer.(probe)
         answer_probes_until_settled(waiter, answer, [probe | probes])
 
-      {:codex_probe, probe, _credential} ->
+      {:codex_probe, probe, credential} ->
         answer.(probe)
-        answer_probes_until_settled(waiter, answer, [probe | probes])
+        answer_probes_until_settled(waiter, answer, [{probe, credential} | probes])
 
       {^ref, result} ->
         Process.demonitor(ref, [:flush])
