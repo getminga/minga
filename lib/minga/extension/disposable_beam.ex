@@ -331,15 +331,62 @@ defmodule Minga.Extension.DisposableBeam do
   defp output_size({:noeol, binary}), do: byte_size(binary)
 
   # Stops the worker and the build tools it started; see OSProcessTree for why a process-group signal is not enough.
+  #
+  # Stopping the tree runs `kill` and `ps` through their own ports, and each wait for their output scans this
+  # process's whole mailbox. A flooding worker adds lines faster than those scans get through them, so the stop would
+  # take seconds while the mailbox grew to tens of millions of lines. So the port first goes to a process that drops
+  # its output, the backlog already here is dropped, and only then is the tree stopped. The port stays open until the
+  # tree is stopped, because closing it first could let the worker exit and leave its build tools running.
   @spec kill(port()) :: :ok
   defp kill(port) do
     case Port.info(port, :os_pid) do
-      {:os_pid, pid} -> OSProcessTree.kill(pid)
-      nil -> :ok
+      {:os_pid, os_pid} -> kill_tree(port, os_pid)
+      nil -> flush_port(port)
     end
+  end
 
-    safe_close(port)
+  @spec kill_tree(port(), pos_integer()) :: :ok
+  defp kill_tree(port, os_pid) do
+    owner = self()
+    {sink, sink_ref} = spawn_monitor(fn -> discard_output(owner) end)
+    hand_over(port, sink)
     flush_port(port)
+    OSProcessTree.kill(os_pid)
+    safe_close(port)
+
+    # Killed rather than asked to stop, so the output it has not yet dropped goes with it instead of being read first.
+    Process.exit(sink, :kill)
+
+    receive do
+      {:DOWN, ^sink_ref, :process, ^sink, _reason} -> :ok
+    end
+  end
+
+  # The port may exit between the caller's last look and the hand-over, and then there is nothing left to hand over.
+  @spec hand_over(port(), pid()) :: :ok
+  defp hand_over(port, sink) do
+    Port.connect(port, sink)
+    Process.unlink(port)
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  # Owns the worker's port while its tree is stopped and drops whatever arrives, always from the head of the mailbox,
+  # so each line costs the same however far behind it falls. It exits if the caller dies, and the port, linked to its
+  # owner, closes with it.
+  @spec discard_output(pid()) :: :ok
+  defp discard_output(owner) do
+    owner_ref = Process.monitor(owner)
+    discard_until_owner_down(owner, owner_ref)
+  end
+
+  @spec discard_until_owner_down(pid(), reference()) :: :ok
+  defp discard_until_owner_down(owner, owner_ref) do
+    receive do
+      {:DOWN, ^owner_ref, :process, ^owner, _reason} -> :ok
+      _output -> discard_until_owner_down(owner, owner_ref)
+    end
   end
 
   @spec safe_close(port()) :: :ok
