@@ -121,17 +121,28 @@ defmodule MingaAgent.ModelDiscoveryTest do
       })
 
     send(first, {:inventory, inventory})
-    send(second, {:inventory, {:error, :request_failed}})
+    fail = &send(&1, {:inventory, {:error, :request_failed}})
+    fail.(second)
 
-    assert {:ok, rows, notice, _} = ModelDiscovery.await(parent, nil, opts)
+    waiter = Task.async(fn -> ModelDiscovery.await(parent, nil, opts) end)
+    assert {{:ok, rows, notice, _}, probes} = answer_probes_until_settled(waiter, fail)
+    assert Enum.all?(probes, &match?({_probe, ^oauth}, &1))
     assert notice =~ "Could not verify"
     assert Enum.any?(rows, &(&1.selection.route.request_provider == :openai))
     refute Enum.any?(rows, &(&1.selection.route.request_provider == :openai_codex))
 
-    ModelDiscovery.retry(parent)
-    assert_receive {:codex_probe, retry, ^oauth}
-    send(retry, {:inventory, inventory})
-    assert {:ok, rows, nil, _} = ModelDiscovery.await(parent, nil, opts)
+    # One caller orders the retry before the await, so the await cannot settle on the failed check.
+    waiter =
+      Task.async(fn ->
+        ModelDiscovery.retry(parent)
+        ModelDiscovery.await(parent, nil, opts)
+      end)
+
+    assert {{:ok, rows, nil, _}, [_ | _] = probes} =
+             answer_probes_until_settled(waiter, &send(&1, {:inventory, inventory}))
+
+    assert Enum.all?(probes, &match?({_probe, ^oauth}, &1))
+
     assert Enum.any?(rows, &(&1.selection.route.request_provider == :openai_codex))
   end
 
@@ -407,14 +418,17 @@ defmodule MingaAgent.ModelDiscoveryTest do
     refute Enum.any?(rows, &(&1.selection.route.request_provider == :contributed))
 
     # A newer report with the same account label still supersedes the probe.
-    assert :ok = InferenceRouteRegistry.report_status(registry, reporter, {:ready, "never"})
-    send(current_probe, :never)
-    assert {:ok, _, _, _} = ModelDiscovery.await(parent, nil, opts)
+    # The write may have started two probe generations, so each probe gets a report during its check.
+    supersede = fn probe ->
+      assert :ok = InferenceRouteRegistry.report_status(registry, reporter, {:ready, "never"})
+      send(probe, :never)
+    end
+
+    supersede.(current_probe)
+    assert {{:ok, _, _, _}, _} = settle(parent, opts, supersede)
     assert {:error, refreshing} = ModelDiscovery.route_admission(other, selection, opts)
     assert refreshing =~ "refreshing"
-    assert_receive {:fixture_availability_worker, "fixture", retry_probe}
-    send(retry_probe, :never)
-    assert {:ok, _, _, _} = ModelDiscovery.await(other, nil, opts)
+    assert {{:ok, _, _, _}, [_ | _]} = settle(other, opts)
     assert {:ok, proof} = ModelDiscovery.route_admission(other, selection, opts)
     assert :ok = ModelDiscovery.validate_route_admission(proof)
 
@@ -425,17 +439,13 @@ defmodule MingaAgent.ModelDiscoveryTest do
     assert {:error, _} = ModelDiscovery.validate_route_admission(proof)
     assert {:error, refreshing} = ModelDiscovery.route_admission(other, selection, opts)
     assert refreshing =~ "refreshing"
-    assert_receive {:fixture_availability_worker, "fixture", replacement_probe}
-    send(replacement_probe, :never)
-    assert {:ok, _, _, _} = ModelDiscovery.await(other, nil, opts)
+    assert {{:ok, _, _, _}, [_ | _]} = settle(other, opts)
     assert {:ok, new_proof} = ModelDiscovery.route_admission(other, selection, opts)
     assert :ok = ModelDiscovery.validate_route_admission(new_proof)
 
     assert :ok = MingaAgent.Credentials.store("openai", "another-key", writer_opts)
     assert {:error, _} = ModelDiscovery.validate_route_admission(new_proof)
-    assert_receive {:fixture_availability_worker, "fixture", final_probe}
-    send(final_probe, :never)
-    assert {:ok, _, _, _} = ModelDiscovery.await(other, nil, opts)
+    assert {{:ok, _, _, _}, [_ | _]} = settle(other, opts)
     assert {:ok, last_proof} = ModelDiscovery.route_admission(other, selection, opts)
     Agent.stop(other)
     assert {:error, _} = ModelDiscovery.validate_route_admission(last_proof)
@@ -562,8 +572,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
     send(blocked, :never)
 
     # The first observed probe may have been superseded. Keep answering requests while discovery settles.
-    waiter = Task.async(fn -> ModelDiscovery.await(parent, nil, opts) end)
-    {{:ok, rows, nil, _}, workers} = await_fixture_workers(waiter, [])
+    {{:ok, rows, nil, _}, workers} = settle(parent, opts)
 
     assert Enum.any?(rows, fn candidate ->
              candidate.selection.route.request_provider == :contributed and
@@ -573,16 +582,28 @@ defmodule MingaAgent.ModelDiscoveryTest do
     workers
   end
 
-  # Answers each probe worker as it announces itself until the discovery waiter replies.
-  defp await_fixture_workers(%Task{ref: ref, pid: pid} = waiter, workers) do
+  # Awaits the session's discovery while answering every held route probe.
+  defp settle(session, opts, answer \\ &send(&1, :never)) do
+    waiter = Task.async(fn -> ModelDiscovery.await(session, nil, opts) end)
+    answer_probes_until_settled(waiter, answer)
+  end
+
+  # Calls `answer` with each probe as it announces itself, until the waiter replies; returns the reply and the probes.
+  # One credential write can start two probe generations, because the file poll may see the new file before the
+  # writer's notification invalidates discovery again. So the probe discovery waits on may not be the first announced.
+  defp answer_probes_until_settled(%Task{ref: ref, pid: pid} = waiter, answer, probes \\ []) do
     receive do
-      {:fixture_availability_worker, "fixture", worker} ->
-        send(worker, :never)
-        await_fixture_workers(waiter, [worker | workers])
+      {:fixture_availability_worker, "fixture", probe} ->
+        answer.(probe)
+        answer_probes_until_settled(waiter, answer, [probe | probes])
+
+      {:codex_probe, probe, credential} ->
+        answer.(probe)
+        answer_probes_until_settled(waiter, answer, [{probe, credential} | probes])
 
       {^ref, result} ->
         Process.demonitor(ref, [:flush])
-        {result, workers}
+        {result, probes}
 
       {:DOWN, ^ref, :process, ^pid, reason} ->
         flunk("discovery waiter exited: #{inspect(reason)}")
