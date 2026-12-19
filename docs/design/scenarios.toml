@@ -1885,6 +1885,8 @@ status = "designed"
 boards = { macos = "V41Review.dc.html" }
 reached_by = "Click Review below a completed edit in a conversation opened from the project home"
 exits = [
+  { key = "y", click = "Keep", to = "minga.conversation.review_from_whole_window" },
+  { key = "n", click = "Reject", to = "minga.conversation.review_from_whole_window" },
   { key = "q", click = "Close in Review", to = "minga.conversation.whole_window" },
 ]
 notes = "The conversation began with no file open. Review opens beside it and lists the exact changed file without opening a source pane first."
