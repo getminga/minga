@@ -49,6 +49,7 @@ The keystroke-to-render critical path is instrumented with `:telemetry` spans vi
 | `[:minga, :command, :execute]` | `command` atom | Named command execution |
 | `[:minga, :port, :emit]` | `byte_count` | Protocol encoding + port write |
 | `[:minga, :swap, :write]` | `stage` atom (`snapshot`, `prepare`, `publish`), `byte_count` on `prepare` | One stage of a buffer's swap file write |
+| `[:minga, :agent, :draft_images_discard]` | `paths` | Deleting the opened copies of a sent or cleared draft's images, off the Editor |
 
 **Adding new spans:** Use `Minga.Telemetry.span/3` (not raw `:telemetry.span/3`). It handles the metadata passthrough correctly for telemetry 1.3:
 
