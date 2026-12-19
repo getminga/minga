@@ -168,11 +168,16 @@ defmodule MingaEditor.Handlers.SessionHandler do
   Saves the session now, in the calling process.
 
   Used on quit, where the periodic save would be too late. Does nothing outside a project or with persistence off.
+
+  It first stops the saves already scheduled for the file, because each holds an older snapshot and would overwrite this one if it landed later.
   """
   @spec save_now(EditorState.t()) :: :ok
   def save_now(%EditorState{} = state) do
     if persists_project?(state) do
-      case Session.save(snapshot(state), project_session_opts(state)) do
+      opts = project_session_opts(state)
+      :ok = Save.cancel(state.effect_scheduler, opts)
+
+      case Session.save(snapshot(state), opts) do
         :ok -> :ok
         {:error, reason} -> Minga.Log.warning(:editor, "Session save failed: #{inspect(reason)}")
       end
