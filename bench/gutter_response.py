@@ -4,6 +4,8 @@ Prepare both clean trees with bench/response_pairs.py --prepare. From the
 instrumented base run this script with --out tmp/control, record its printed
 pin and verdict, then --out tmp/trial --head PATH --controls tmp/control --pin PIN.
 Use --sample 40 or --sample 100 with --out for a single fit/probe check only.
+For the separate continuous-observer experiment use --continuous throughout:
+an independent modeline beacon and 2x aperture, unchanged actions and budgets.
 After physical interference, repeat with --resume; completed windows stay pinned.
 """
 
@@ -44,34 +46,40 @@ def plan():
                 yield dict(action="scroll", case="scroll", run=run, lines=step, intervalMs=16, pause=140)
 
 
-def capture(folder, rows):
+def capture(folder, rows, continuous):
     replay.DRIVE["install_exit_signals"]()
     replay.capture(folder, source=True, actions=list(plan()), config_text=CONFIG,
-                   gtk_env=dict(MINGA_GUI_RENDERER=str(replay.APP), MINGA_GUTTER_ROWS=str(rows)))
+                   gtk_env=dict(MINGA_GUI_RENDERER=str(replay.APP), MINGA_GUTTER_ROWS=str(rows),
+                                MINGA_GUTTER_CONTINUOUS=str(int(continuous))))
 
 
-def ranks(images, captures, window, start):
+def ranks(images, captures, window, start, density=1):
     """Compare the gutter and row labels together at one shared vertical offset.
 
     The first window contains every strip needed for ranks 0..17. Stay clear of
     cursor emphasis, the scrollbar and the bottom edge, even at 40 rows.
     """
-    x, y = map(round, window["origin"])
-    cw, pitch = window["cell"]
+    x, y = (round(v * density) for v in window["origin"])
+    cw, pitch = (v * density for v in window["cell"])
     require(int(pitch) == pitch, "Need an integral row pitch")
     pitch = int(pitch)
     first = next(c for c in reversed(captures) if c["time"] < start and not c["missing"])
-    columns = np.r_[6:x - 14, x + round(4 * cw):x + round(9 * cw)]
-    strips = images[:, :, :, 1][:, :, columns]
-    base = strips[first["image"]].astype(np.float32)
+    columns = np.r_[6*density:x - 14*density, x + round(4 * cw):x + round(9 * cw)]
+    def panel(c):
+        return images[c["image"], :, :, 1][:, columns]
+
+    base = panel(first).astype(np.int16 if density == 2 else np.float32)
     lines = y + np.arange(4 * pitch, 17 * pitch)
     rows = lines + np.arange(18)[:, None] * pitch
     reference = base[rows]
     # On a 2x display a settle draw can move one backing pixel, half of a
     # capture pixel. Compare those samples on the intervening quarter-point
     # grid, interpolating each side equally, rather than loosening the cutoff.
-    quarter = .75 * reference + .25 * base[rows + 1]
-    digits = x - 20
+    if density == 1:
+        quarter = .75 * reference + .25 * base[rows + 1]
+    reach = 2 * density
+    phases = lines + np.arange(-reach, reach + 1)[:, None]
+    digits = x - 20 * density
     require(digits > 0 and np.ptp(reference[:, :, :digits]) > 20, "Blank number column")
     previous = None
     for c in captures:
@@ -80,14 +88,18 @@ def ranks(images, captures, window, start):
             yield c
             continue
         if not c["idle"]:
-            strip = strips[c["image"]]
-            # The whole-point wheel steps overshoot/undershoot by one point.
-            sample = strip[lines + np.arange(-2, 3)[:, None]].astype(np.float32)
-            whole = np.abs(reference[:, None] - sample)
-            half = np.abs(quarter[:, None] - (.75 * sample[1:] + .25 * sample[:-1]))
+            strip = panel(c)
+            current = strip[lines]
+            same = previous is not None and np.array_equal(previous, current)
+            previous = current
+            sample = strip[phases].astype(base.dtype)
+            # At native resolution every backing-pixel displacement is integral.
+            diffs = [np.abs(reference[:, None] - sample)]
+            if density == 1:
+                diffs.append(np.abs(quarter[:, None] - (.75 * sample[1:] + .25 * sample[:-1])))
             match = None
             for band in (slice(None, digits), slice(digits, None)):
-                scores = np.concatenate([diff[..., band].mean(axis=(2, 3)) for diff in (whole, half)], axis=1)
+                scores = np.concatenate([diff[..., band].mean(axis=(2, 3)) for diff in diffs], axis=1)
                 rank, phase = np.unravel_index(scores.argmin(), scores.shape)
                 best = scores[rank, phase]
                 other = np.partition(scores.min(axis=1), 1)[1]
@@ -95,11 +107,8 @@ def ranks(images, captures, window, start):
                     match = None
                     break
                 match = rank, phase
-            current = strip[lines]
-            same = previous is not None and np.array_equal(previous, current)
-            previous = current
             top = int(match[0]) if match else None
-            at_rest = bool(match and match[1] == 2)  # unshifted, whole-point sample
+            at_rest = bool(match and match[1] == reach)
         else:
             same = True
         yield dict(c, top=top, at_rest=at_rest, same_as_previous=same)
@@ -144,8 +153,11 @@ def reduce_window(folder, rows, settings):
         draw["atlas"] = atlas.get(draw["attempt"])
         require(not draw.get("render_submit") or draw["atlas"], "Missing renderer counters")
     probe.write_lines(folder / "draws.jsonl", draws)
-    images, captures = probe.read_pixels(folder, window, events)
-    timeline = list(ranks(images, captures, window, inputs[0, 0]["sent"]))
+    continuous = settings.get("continuous", False)
+    density = 2 if continuous else 1
+    extent = dict(width=320, height=window["height"] * 2) if continuous else window
+    images, captures = probe.read_pixels(folder, extent, events)
+    timeline = list(ranks(images, captures, window, inputs[0, 0]["sent"], density))
     require(len(timeline) == len(captures), "Truncated pixel timeline")
     cells = {f"{rows}/{phase}/scroll/editor": [] for phase in ("cold", "warm")}
     records = []
@@ -176,13 +188,21 @@ def reduce_window(folder, rows, settings):
     # Keep only a small strip of this generated fixture for visual inspection.
     # The uncompressed full-window stream is removed after reduction.
     crop = [c for c in timeline if not c["missing"] and c["time"] < inputs[0, 0]["sent"]][-1]
-    y = round(window["origin"][1])
+    y = round(window["origin"][1] * density)
     selected = [crop] + [r["last_observation"] for r in records[:2]]
     if all(c and not c["missing"] for c in selected):
-        np.save(folder / "strips.npy", images[[c["image"] for c in selected], y:y + 150, :160])
+        np.save(folder / "strips.npy", images[[c["image"] for c in selected], y:y + 150*density, :160*density])
     ledger = dict(**budgets.work(events), **dict(render_work(draws, records)),
                   missing_captures=sum(c["missing"] for c in captures),
                   no_presented_time=sum(not d.get("displayed") for d in draws), refresh_ms=period)
+    if continuous:
+        # The clock is outside both label bands. It proves the listener is
+        # active, never that an editor gesture matched or was presented.
+        beacon = images[:, -20, 256, 1]
+        require(window["scale"] == 2 and np.ptp(beacon) > 128, "No compositor beacon")
+        gaps = np.diff([c["time"] for c in captures]) * 1000
+        ledger["listener"] = dict(samples=len(captures), changes=int(np.count_nonzero(np.diff(beacon))),
+                                  max_gap_ms=float(gaps.max()), gaps=int((gaps >= period * budgets.MAX_INTERVAL_PERIODS).sum()))
     return cells, ledger, events[0]["t"], events[-1]["t"]
 
 
@@ -204,9 +224,12 @@ def desktop_guard():
     return check
 
 
-def collect(root, folder, rows, check):
+def collect(root, folder, rows, check, continuous=False):
     check()
-    with subprocess.Popen([sys.executable, "bench/gutter_response.py", "--out", str(folder), "--capture", str(rows)], cwd=root) as p:
+    command = [sys.executable, "bench/gutter_response.py", "--out", str(folder), "--capture", str(rows)]
+    if continuous:
+        command.append("--continuous")
+    with subprocess.Popen(command, cwd=root) as p:
         try:
             while True:
                 check()
@@ -223,7 +246,7 @@ def collect(root, folder, rows, check):
                 p.wait()
 
 
-def run(out, head=None, controls=None, pin=None, resume=False):
+def run(out, head=None, controls=None, pin=None, resume=False, continuous=False):
     base = replay.ROOT
     def ruler(root):
         return (pairs.ruler(root), pairs.fingerprint([root / "bench/gutter_response.py"]))
@@ -233,7 +256,7 @@ def run(out, head=None, controls=None, pin=None, resume=False):
         build = replay.verified_build(root / replay.APP.relative_to(base), root / replay.RECEIPT.relative_to(base))
         pairs.verify(root, build)
         builds[side] = build
-    settings = dict(displays=pairs.displays(), config=CONFIG, ruler=list(ruler(base)), system=platform.platform(),
+    settings = dict(continuous=continuous, displays=pairs.displays(), config=CONFIG, ruler=list(ruler(base)), system=platform.platform(),
                     fixture=hashlib.sha256(replay.fixture(True).encode()).hexdigest())
     order = [f"{name}/{rows}" for name in pairs.schedule(pairs.MIN_PAIRS) for rows in ROWS]
     data = dict(settings=settings, builds=builds, control_pin=pin,
@@ -243,6 +266,11 @@ def run(out, head=None, controls=None, pin=None, resume=False):
         baseline = json.loads((controls / "pairs.json").read_text())
         require(baseline["builds"]["head"] == baseline["builds"]["base"] == builds["base"] and
                 list(baseline["receipts"]) == order, "Different or incomplete controls")
+        require(baseline["settings"]["continuous"] == continuous, "Different window observer")
+        if continuous:
+            qualification = budgets.decide(baseline)
+            require(not qualification["work_issues"] and qualification["surfaces"]["scrolling"] == budgets.PASS,
+                    "Continuous controls did not qualify")
         for name, digest in baseline["receipts"].items():
             require(digest == receipt(controls / name), "Changed control receipt")
     checkpoint = out / "interrupted.json"
@@ -268,7 +296,7 @@ def run(out, head=None, controls=None, pin=None, resume=False):
         pairs.verify(root, builds[side])
         require(pairs.displays() == settings["displays"], "Display changed")
         try:
-            collect(root, folder, int(height), check)
+            collect(root, folder, int(height), check, continuous)
         except InterruptedError as error:
             data["interruptions"].append(dict(before=path, reason=str(error)))
             if folder.exists():
@@ -301,6 +329,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sample", type=int, choices=ROWS)
+    parser.add_argument("--continuous", action="store_true")
     parser.add_argument("--capture", type=int, choices=ROWS, help=argparse.SUPPRESS)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--head", type=Path)
@@ -309,13 +338,13 @@ if __name__ == "__main__":
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     if args.capture:
-        capture(args.out.resolve(), args.capture)
+        capture(args.out.resolve(), args.capture, args.continuous)
     elif args.sample:
         folder = args.out.resolve()
-        collect(replay.ROOT, folder, args.sample, desktop_guard())
-        cells, counters, *_ = reduce_window(folder, args.sample, {})
+        collect(replay.ROOT, folder, args.sample, desktop_guard(), args.continuous)
+        cells, counters, *_ = reduce_window(folder, args.sample, dict(continuous=args.continuous))
         print(counters, {key: budgets.describe(items) for key, items in cells.items()})
         (folder / "window.bgra").unlink()
     else:
         require(bool(args.head) == bool(args.controls) == bool(args.pin), "Provide --head, --controls and --pin together")
-        sys.exit(run(args.out.resolve(), args.head.resolve() if args.head else None, args.controls, args.pin, args.resume))
+        sys.exit(run(args.out.resolve(), args.head.resolve() if args.head else None, args.controls, args.pin, args.resume, args.continuous))

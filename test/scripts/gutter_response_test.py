@@ -43,6 +43,40 @@ class GutterResponseTests(unittest.TestCase):
         observed = list(gutter.ranks(images, captures, window, .5))
         self.assertEqual([sample["top"] for sample in observed], [0, 1, None, 1, 2])
         self.assertEqual([sample["at_rest"] for sample in observed], [True, False, False, False, False])
+
+    def test_backing_pixel_phase_requires_both_bands_and_rejects_a_neighbor(self):
+        original = np.random.default_rng(9).integers(0, 256, (800, 320, 3), dtype=np.uint8)
+        def scroll(px):
+            return np.roll(original, -px, axis=0)
+
+        mixed = scroll(17)
+        mixed[:, :112] = scroll(18)[:, :112]
+        neighbor = scroll(18)
+        neighbor[:, 112:] = scroll(36)[:, 112:]
+        outside = original.copy()
+        outside[:, 220:] = scroll(18)[:, 220:]
+        outside[-20, 256] = 255
+        images = np.stack([original, scroll(17), mixed, neighbor, outside, scroll(19), scroll(18)])
+        captures = [dict(time=i, image=i, missing=False, idle=False) for i in range(len(images))]
+        window = dict(origin=[56, 28], cell=[4.25, 9])
+        observed = list(gutter.ranks(images, captures, window, .5, density=2))
+        self.assertEqual([s["top"] for s in observed], [0, 1, None, None, 0, 1, 1])
+        self.assertEqual([s["at_rest"] for s in observed], [True, False, False, False, True, False, True])
+
+    def test_one_refresh_of_stale_numbers_and_text_delays_first_match(self):
+        initial = np.random.default_rng(10).integers(0, 256, (800, 320, 3), dtype=np.uint8)
+        target = np.roll(initial, -18, axis=0)
+        def observe(images):
+            captures = [dict(id=i, time=i / 60, image=i, missing=False, idle=False) for i in range(len(images))]
+            window = dict(origin=[56, 28], cell=[4.25, 9])
+            before, *frames = gutter.ranks(np.stack(images), captures, window, .001, density=2)
+            return gutter.probe.observe(.001, before, frames, lambda c: c["top"] == 1, 1000 / 60)
+
+        prompt = observe([initial, target, target, target])
+        delayed = observe([initial, initial, target, target, target])
+        self.assertEqual((prompt["status"], delayed["status"]), ("matched", "matched"))
+        self.assertEqual(delayed["sample"], prompt["sample"] + 1)
+        self.assertAlmostEqual(delayed["time"] - prompt["time"], 1 / 60)
     def test_repeated_row_text_is_not_a_unique_viewport_even_with_unique_numbers(self):
         original = np.random.default_rng(8).integers(0, 256, (400, 120, 3), dtype=np.uint8)
         original[:, 56:] = 60

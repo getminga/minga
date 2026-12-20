@@ -30,6 +30,7 @@ enum VisibleTrace {
 
     static let stages = ProcessInfo.processInfo.environment["MINGA_RESPONSE_TRACE"] == "1"
     static let gutterRows = ProcessInfo.processInfo.environment["MINGA_GUTTER_ROWS"].flatMap(Int.init)
+    static let continuous = gutterRows != nil && ProcessInfo.processInfo.environment["MINGA_GUTTER_CONTINUOUS"] == "1"
     static let events = Mutex<[Stamp]>([])
 
     static func record(_ event: Event, always: Bool = false) {
@@ -62,6 +63,7 @@ private final class WindowSamples: NSObject, SCStreamOutput, Sendable {
     let file: FileHandle
     let queue = DispatchQueue(label: "minga.bench.window")
     let failure = Mutex<String?>(nil)
+    private let strip = Mutex(Data())
 
     init(_ url: URL) throws {
         try Data().write(to: url)
@@ -72,8 +74,9 @@ private final class WindowSamples: NSObject, SCStreamOutput, Sendable {
         let content = try await SCShareableContent.currentProcess
         guard let window = content.windows.first(where: { $0.windowID == id }) else { throw Failure("Editor window not shareable") }
         let config = SCStreamConfiguration()
-        config.width = width
-        config.height = height
+        let density = VisibleTrace.continuous ? 2 : 1
+        config.width = width * density
+        config.height = height * density
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.showsCursor = false
         config.ignoreShadowsSingleWindow = true
@@ -104,9 +107,27 @@ private final class WindowSamples: NSObject, SCStreamOutput, Sendable {
             return
         }
         let height = CVPixelBufferGetHeight(buffer), stride = CVPixelBufferGetBytesPerRow(buffer)
-        record(width: CVPixelBufferGetWidth(buffer), height: height, stride: stride)
         do {
-            try file.write(contentsOf: Data(bytesNoCopy: base, count: stride * height, deallocator: .none))
+            if VisibleTrace.continuous {
+                // Keep the left 160 points at native 2x. Do not write the rest
+                // of a full Retina window sixty times per second.
+                let width = min(CVPixelBufferGetWidth(buffer), 320)
+                let bytes = width * 4
+                record(width: width, height: height, stride: bytes)
+                try strip.withLock { data in
+                    if data.count != bytes * height { data.count = bytes * height }
+                    data.withUnsafeMutableBytes { destination in
+                        guard let start = destination.baseAddress else { return }
+                        for row in 0..<height {
+                            memcpy(start + row * bytes, base + row * stride, bytes)
+                        }
+                    }
+                    try file.write(contentsOf: data)
+                }
+            } else {
+                record(width: CVPixelBufferGetWidth(buffer), height: height, stride: stride)
+                try file.write(contentsOf: Data(bytesNoCopy: base, count: stride * height, deallocator: .none))
+            }
         } catch {
             failure.withLock { $0 = error.localizedDescription }
         }
@@ -153,6 +174,24 @@ private struct Failure: Error {
               resized.paneGeometry.textRect.height == target, window.screen?.visibleFrame.contains(window.frame) == true else {
             throw Failure("Expected \(target) fully on-screen rows; got \(String(describing: editor.dispatcher.visibleEditorPresentation?.snapshot.activeSurface?.paneGeometry.textRect.height)) in \(window.frame)")
         }
+    }
+
+    /// A compositor-side change every refresh keeps the window stream sampling
+    /// through a motionless editor. No editor invalidation or display-link work.
+    private func beacon(in window: NSWindow) throws -> NSView {
+        guard let parent = window.contentView, window.backingScaleFactor == 2 else {
+            throw Failure("Continuous gutter sampling requires a 2x window")
+        }
+        let view = NSView(frame: parent.convert(CGRect(x: 125, y: 7, width: 6, height: 6), from: nil))
+        view.wantsLayer = true
+        parent.addSubview(view, positioned: .above, relativeTo: nil)
+        let animation = CABasicAnimation(keyPath: "backgroundColor")
+        animation.fromValue = NSColor.black.cgColor
+        animation.toValue = NSColor.white.cgColor
+        animation.duration = 0.4
+        animation.repeatCount = .infinity
+        view.layer?.add(animation, forKey: "clock")
+        return view
     }
 
     private var lostFocus = false
@@ -203,6 +242,8 @@ private struct Failure: Error {
         let link = window.displayLink(target: self, selector: #selector(tick))
         link.add(to: .main, forMode: .common)
         defer { link.invalidate() }
+        let clock = VisibleTrace.continuous ? try beacon(in: window) : nil
+        defer { clock?.removeFromSuperview() }
         let samples = try WindowSamples(output.appending(path: "window.bgra"))
         let pixels = ProcessInfo.processInfo.environment["MINGA_RESPONSE_PIXELS"] == "1"
         let stream = pixels ? try await samples.start(id: CGWindowID(window.windowNumber), width: Int(size.width), height: Int(size.height)) : nil
