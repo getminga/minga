@@ -159,6 +159,32 @@ defmodule MingaEditor.UI.Picker.TodoSearchSourceTest do
                MatchEffect.run(match_effect)
     end
 
+    test "sending TODO matches to Quickfix sees unsaved edits in a buffer opened through a symlink" do
+      base = Minga.Test.TempDir.create!()
+      root_path = Path.join(base, "real")
+      link_path = Path.join(base, "link")
+      File.mkdir_p!(root_path)
+      :ok = File.ln_s(root_path, link_path)
+      file = Path.join(root_path, "example.ex")
+      File.write!(file, "  # TODO first\nmiddle\n  # TODO finish this\nlast\n")
+      {"", 0} = System.cmd("git", ["-C", root_path, "init", "-q"])
+      {"", 0} = System.cmd("git", ["-C", root_path, "add", "."])
+      buffer = start_supervised!({BufferProcess, file_path: Path.join(link_path, "example.ex")})
+
+      assert {:ok, %TodoSearch.Result{items: [valid, stale] = items}} =
+               TodoSearch.run(effect(root_path))
+
+      assert %{path: ^file} = stale.id
+      picker = Picker.new(items, title: "Search TODOs")
+      match_effect = MatchEffect.new({1, 1, 0, valid, {:locations, picker, 2}}, :quickfix)
+
+      :ok = BufferProcess.move_to(buffer, {1, 0})
+      :ok = BufferProcess.insert_text(buffer, "inserted\n")
+
+      assert {:error, "Could not resolve #{stale.label}; no matches were applied"} ==
+               MatchEffect.run(match_effect)
+    end
+
     test "CRLF TODO matches remain exact in clean and dirty buffers during Enter and Quickfix" do
       root_path = temporary_root()
       file = Path.join(root_path, "example.ex")

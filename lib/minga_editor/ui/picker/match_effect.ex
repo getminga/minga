@@ -325,7 +325,7 @@ defmodule MingaEditor.UI.Picker.MatchEffect do
   @spec read_file(String.t(), pos_integer()) ::
           {:ok, String.t(), {pid(), TextSnapshot.identity()} | nil} | :unavailable
   defp read_file(path, limit) do
-    case Buffer.pid_for_path(path) do
+    case Buffer.pid_for_file(path) do
       {:ok, buffer} ->
         snap = Buffer.text_snapshot(buffer)
         {:ok, snap.content, {buffer, TextSnapshot.identity(snap)}}
