@@ -918,7 +918,13 @@ extension CoreTextMetalRenderer {
         frameState: FrameState,
         preparedSurfaces: [PreparedPresentedSurface]
     ) -> Int {
-        let bufferRows = preparedSurfaces.reduce(0) { $0 + $1.slice.rows.count }
+        let rowTextures = preparedSurfaces.reduce(0) { total, pane in
+            // Each capsule can have its own label. Icons share a slot per
+            // pane and style: photo, photo under the cursor, and the one
+            // hovered object's remove button (armed or not).
+            let objects = pane.prepared.inlineObjectCount
+            return total + pane.slice.rows.count + objects + min(objects, 3)
+        }
 
         let lineAnnotations = preparedSurfaces.reduce(0) { total, preparedSurface in
             if preparedSurface.surface.residentSemantics != nil {
@@ -941,7 +947,7 @@ extension CoreTextMetalRenderer {
             return total + gutterTextureDemand(surface.renderGutter, authorship: surface.authorship, slice: preparedSurface.slice)
         }
 
-        let demand = bufferRows + lineAnnotations + gutterTextures
+        let demand = rowTextures + lineAnnotations + gutterTextures
         let slack = max(Int(frameState.rows), 32)
         return max(demand + slack, 1)
     }

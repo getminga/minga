@@ -1375,6 +1375,64 @@ struct TemporalOffscreenMetalTests {
         #expect(image.pixel(x: paneRight + 2, y: height / 2).rgbDistanceSquared(to: red) > 0.02)
     }
 
+    @Test("more visible inline labels than spare slots present alongside the gutter")
+    @MainActor
+    func saturatedInlineObjects() async throws {
+        guard let (device, queue) = requireDevice() else { return }
+        let font = FontManager(name: "Menlo", size: 13, scale: 1)
+        let cols: UInt16 = 64, visible: UInt16 = 12
+        let perRow = 4
+        let rows = (0..<80).map { index -> GUIVisualRow in
+            var text = ""
+            var objects: [GUIInlineObject] = []
+            for col in 0..<perRow {
+                let id = UInt32(index * perRow + col + 1)
+                let label = "X [Image \(id)]"
+                let start = UInt16(text.count)
+                text += label
+                objects.append(GUIInlineObject(startCol: start, endCol: UInt16(text.count), kind: .image,
+                                               objectId: id, label: label))
+                text += " "
+            }
+            let span = GUIHighlightSpan(startCol: 0, endCol: UInt16(text.count), fg: Self.colorA, bg: Self.neutral,
+                                        attrs: 0, fontWeight: 0, fontId: 0)
+            return GUIVisualRow(kind: .normal, rowId: UInt64(index + 1), bufLine: UInt32(index),
+                                contentHash: UInt32(index + 1), text: text, spans: [span], inlineObjects: objects)
+        }
+        let content = try windowWithGutter(windowId: 1, rows: rows)
+        var metadata = EditorSnapshotMetadata()
+        metadata.textPresentations[1] = 1
+        var fs = FrameState(cols: cols, rows: visible)
+        fs.totalLineCount = UInt32(rows.count)
+        fs.defaultBg = Self.neutral
+        let snapshot = rendererSnapshot(frameState: fs, windowContents: [1: content],
+            windowGutters: [1: gutter(windowId: 1, cols: cols, rows: visible)], metadata: metadata)
+        let waiter = PresentationWaiter()
+        var factories = nativeTestFactories()
+        factories.reportFailure = { waiter.fail($0) }
+        let renderer = try #require(makeRenderer(factories: factories, fontManager: font))
+        let width = Int(ceil(CGFloat(cols) * font.cellWidth))
+        let height = Int(visible) * font.cellHeight
+        let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height))
+        let drawable = ReadbackDrawable(texture: texture)
+        let outcome = await waiter.awaitOutcome {
+            renderer.render(snapshot: snapshot, fontManager: font, cursorBlinkVisible: false,
+                drawableProvider: { drawable }, viewportSize: CGSize(width: width, height: height), contentScale: 1,
+                presentationWindowId: 1, presentationInputSeq: 1, onPresented: { waiter.succeed($0) })
+        }
+        guard case .presented = outcome else {
+            Issue.record("Visible image capsules exhausted the atlas: \(outcome)")
+            return
+        }
+        let atlas = try #require(renderer.atlas)
+        // Each visible row, its number, its four labels, and a shared photo.
+        #expect(atlas.allocator.occupiedCount == Int(visible) * (perRow + 2) + 1)
+        #expect(atlas.slotCount < rows.count * perRow)
+        let image = try #require(await OffscreenReadback.read(texture: texture, queue: queue))
+        #expect(image.matching(x0: width / 2, y0: height - font.cellHeight, x1: width, y1: height,
+                               reference: Self.expectedColor(Self.colorA), thresholdSquared: 0.05) > 0)
+    }
+
     @Test("resident gutter scrolls by a row, reverses and jumps a page", arguments: [UInt16(40), 100])
     @MainActor
     func residentGutterScroll(visible: UInt16) async throws {
