@@ -1107,7 +1107,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           conversation: [
             prompt: @review_task[:title],
             turn: :completed,
-            review_edits: &review_edits/1
+            review_edits: &review_edits/1,
+            # Minga's edits are on disk, as they always are (ADR-0012), so Reject restores the file without asking to save.
+            save_review_edits?: true
           ]
         ],
         reach: "SPC a r n Y y",
@@ -1286,12 +1288,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           ]
         ],
         reach: "SPC a v esc esc",
+        # The source file is open beside the conversation; the same transcript filling the window is minga.conversation.whole_window.
         recognize: fn
           %Model{
             focus: %{surface: :agent},
             mode: :normal,
             conversation: %{blocks: blocks},
-            ui: %{agent_chat: %{input_focused: false}}
+            ui: %{agent_chat: %{input_focused: false}, split_separators: %{verticals: [_ | _]}}
           } = model ->
             conversation?(model, :working) and {:source_link, "Edited", "retry.ex"} in blocks
 
