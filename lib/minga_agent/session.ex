@@ -6056,6 +6056,9 @@ defmodule MingaAgent.Session do
 
   @spec reset_new_session(state(), String.t()) :: state()
   defp reset_new_session(state, session_id) do
+    # The reset drops the stopped turn before announcing, so the withdrawn Continue offer is judged against this.
+    previous = state
+
     # A send still being admitted belongs to the conversation that is being replaced.
     CancellationGate.cancel_session(self())
     CancellationGate.retire_session(self(), state.session_id, active_turn_target(state))
@@ -6134,7 +6137,10 @@ defmodule MingaAgent.Session do
       background_subagent: state.background_subagent
     })
 
-    state = announce_turn_status(state, execution)
+    state =
+      state
+      |> announce_continue_target_change(previous, state)
+      |> announce_turn_status(execution)
 
     state = Map.put(state, :turn_execution, execution)
 
@@ -6150,12 +6156,13 @@ defmodule MingaAgent.Session do
 
     case persist_session_transition(candidate) do
       {:ok, persisted} ->
-        finish_cleared_mcp_session(persisted, :ok)
+        finish_cleared_mcp_session(state, persisted, :ok)
 
       {:error, {:snapshot_commit_uncertain, reason}} ->
         uncertain = mark_uncertain_persistence(candidate, reason)
 
         finish_cleared_mcp_session(
+          state,
           uncertain,
           {:error, {:conversation_persistence_uncertain, reason}}
         )
@@ -6200,9 +6207,9 @@ defmodule MingaAgent.Session do
     }
   end
 
-  @spec finish_cleared_mcp_session(state(), :ok | {:error, term()}) ::
+  @spec finish_cleared_mcp_session(state(), state(), :ok | {:error, term()}) ::
           {:reply, :ok | {:error, term()}, state()}
-  defp finish_cleared_mcp_session(state, reply_outcome) do
+  defp finish_cleared_mcp_session(previous, state, reply_outcome) do
     next =
       state
       |> cancel_save_timer()
@@ -6210,9 +6217,12 @@ defmodule MingaAgent.Session do
 
     {next, provider_result} = clear_or_restart_provider_session(next)
 
+    # The candidate already dropped the stopped turn, so announce its Continue offer and status against `previous`.
     finalized =
-      next
+      %{next | turn_execution: previous.turn_execution}
+      |> announce_continue_target_change(previous, next)
       |> announce_turn_status(next.turn_execution)
+      |> Map.put(:turn_execution, next.turn_execution)
       |> publish_checklist()
       |> publish_connection()
       |> broadcast_context_usage(next.continuation.messages)

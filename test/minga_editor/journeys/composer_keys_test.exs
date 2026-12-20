@@ -676,6 +676,50 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     end
   end
 
+  test "Enter after an MCP history clear sends the draft instead of continuing the cleared turn",
+       %{
+         editor_ctx: ctx,
+         session: session
+       } do
+    send_keys_async(ctx, "go")
+    send_key_sync(ctx, 13, @cmd)
+    await_working(ctx)
+
+    %{stop_target: interrupted} = Session.editor_snapshot(session)
+    send_key_sync(ctx, ?., @cmd)
+
+    wait_until(ctx, fn state ->
+      MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state).continue_target ==
+        {session, interrupted}
+    end)
+
+    req_id = Session.request_clear_mcp_session(session, Session.session_id(session))
+    assert {:reply, :ok} = :gen_server.wait_response(req_id, 5_000)
+
+    # The cleared turn is gone, so the composer must stop offering Continue for it.
+    wait_until(
+      ctx,
+      fn state ->
+        agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+        agent.continue_target == nil and agent.runtime.status == :idle
+      end,
+      message: "expected the clear to withdraw the Continue offer"
+    )
+
+    assert {:ok, %{status: :idle}} =
+             Conversations.fetch(editor_state(ctx), Conversations.focused_id(editor_state(ctx)))
+
+    # The clear republishes the connection, and the mock provider names no model, so name one again.
+    configure_model(ctx)
+    send_keys_async(ctx, "fresh start")
+    send_key_sync(ctx, 13, 0)
+
+    wait_until(ctx, fn _state -> user_messages(session) == ["fresh start"] end,
+      observe: [session],
+      message: "expected Enter to send the draft as a new prompt"
+    )
+  end
+
   for {label, to_front} <- [
         {"the conversation's split is closed", "<Esc><Esc><SPC>av"},
         {"SPC a l went back to the file", "<Esc><Esc><SPC>al"},

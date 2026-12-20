@@ -4327,6 +4327,85 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert List.last(Call.state(session).continuation.boundaries).transcript_id > prior_max_id
   end
 
+  describe "clearing a stopped turn" do
+    test "/clear withdraws the Continue offer and the stopped status before announcing idle", %{
+      tmp_dir: dir
+    } do
+      {session, target} = start_stopped_continuable_session(dir)
+
+      assert :ok = Session.new_session(session)
+
+      events = events_until_status(session)
+      assert [{:continue_target_changed, nil}] = Enum.filter(events, &continue_target_event?/1)
+      assert {:display_status_changed, :idle} in events
+
+      assert Session.editor_snapshot(session).continue_target == nil
+      assert {:error, :stale_turn} = Session.continue_stopped(session, target)
+    end
+
+    test "an MCP history clear withdraws the Continue offer and the stopped status before announcing idle",
+         %{
+           tmp_dir: dir
+         } do
+      {session, target} = start_stopped_continuable_session(dir)
+      session_id = Session.session_id(session)
+
+      req_id = Session.request_clear_mcp_session(session, session_id)
+      assert {:reply, :ok} = :gen_server.wait_response(req_id, wait_timeout())
+
+      events = events_until_status(session)
+      assert [{:continue_target_changed, nil}] = Enum.filter(events, &continue_target_event?/1)
+      assert {:display_status_changed, :idle} in events
+
+      assert Session.editor_snapshot(session).continue_target == nil
+      assert {:error, :stale_turn} = Session.continue_stopped(session, target)
+    end
+  end
+
+  defp start_stopped_continuable_session(dir) do
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    assert :ok = Session.subscribe(session)
+    assert :ok = Session.send_prompt(session, "will stop before clear")
+    assert_receive {:continuation_request, req}
+    %{stop_target: stop_target} = Session.editor_snapshot(session)
+    assert :ok = Session.stop_turn(session, stop_target)
+    target = {Session.session_id(session), req.request_id}
+    assert_receive {:agent_event, ^session, {:continue_target_changed, ^target}}
+    assert_receive {:agent_event, ^session, {:status_changed, :stopped}}
+    flush_agent_events(session)
+    {session, target}
+  end
+
+  defp flush_agent_events(session) do
+    receive do
+      {:agent_event, ^session, _event} -> flush_agent_events(session)
+    after
+      0 -> :ok
+    end
+  end
+
+  # Collects this session's events in arrival order up to and including the next status change.
+  defp events_until_status(session, acc \\ []) do
+    receive do
+      {:agent_event, ^session, {:status_changed, _status} = event} ->
+        Enum.reverse([event | acc])
+
+      {:agent_event, ^session, event} ->
+        events_until_status(session, [event | acc])
+    after
+      wait_timeout() -> flunk("no status change arrived; saw #{inspect(Enum.reverse(acc))}")
+    end
+  end
+
+  defp continue_target_event?(event), do: match?({:continue_target_changed, _target}, event)
+
   test "Group-2 Stop and Reload before Group-2 ToolStart create boundaries strictly above active and archived branch boundaries with selectable rows",
        %{tmp_dir: dir} do
     {session, prior_max_stop, assistant2} = setup_archived_branch_at_group2(dir, "g2 stop race")
