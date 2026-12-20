@@ -4336,8 +4336,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert :ok = Session.new_session(session)
 
       events = events_until_status(session)
-      assert [{:continue_target_changed, nil}] = Enum.filter(events, &continue_target_event?/1)
-      assert {:display_status_changed, :idle} in events
+      assert_withdrawn_before_idle(events)
 
       assert Session.editor_snapshot(session).continue_target == nil
       assert {:error, :stale_turn} = Session.continue_stopped(session, target)
@@ -4354,8 +4353,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert {:reply, :ok} = :gen_server.wait_response(req_id, wait_timeout())
 
       events = events_until_status(session)
-      assert [{:continue_target_changed, nil}] = Enum.filter(events, &continue_target_event?/1)
-      assert {:display_status_changed, :idle} in events
+      assert_withdrawn_before_idle(events)
 
       assert Session.editor_snapshot(session).continue_target == nil
       assert {:error, :stale_turn} = Session.continue_stopped(session, target)
@@ -4405,6 +4403,14 @@ defmodule MingaAgent.SessionPersistenceTest do
   end
 
   defp continue_target_event?(event), do: match?({:continue_target_changed, _target}, event)
+
+  # One withdrawal, and it reaches subscribers before the idle display status and the status that ends `events`.
+  defp assert_withdrawn_before_idle(events) do
+    assert [{:continue_target_changed, nil}] = Enum.filter(events, &continue_target_event?/1)
+    withdrawn = Enum.find_index(events, &(&1 == {:continue_target_changed, nil}))
+    idle = Enum.find_index(events, &(&1 == {:display_status_changed, :idle}))
+    assert is_integer(idle) and withdrawn < idle
+  end
 
   test "Group-2 Stop and Reload before Group-2 ToolStart create boundaries strictly above active and archived branch boundaries with selectable rows",
        %{tmp_dir: dir} do
