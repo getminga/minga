@@ -129,7 +129,8 @@ defmodule Minga.Storyboard.SubagentPeekTest do
 
         with %{token: ^first, prompt: "", sending?: false} <- peek.pane,
              {_, messages, _} <- peek.transcript do
-          Enum.any?(messages, &match?({_, {:user, "exact child follow-up"}}, &1))
+          # A transcript row is `{id, body}` or, for a turn row, `{id, body, presentation}`.
+          Enum.any?(messages, &match?({:user, "exact child follow-up"}, elem(&1, 1)))
         else
           _ -> false
         end

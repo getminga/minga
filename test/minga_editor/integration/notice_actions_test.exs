@@ -5,6 +5,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.FileMutation
   alias Minga.Keymap.Active
+  alias Minga.RenderModel.Window.ScrollAuthority
   alias Minga.Test.Call
   alias Minga.Test.HeadlessPort
   alias Minga.Test.ParserQueryFixture
@@ -534,7 +535,11 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       handled = :sys.get_state(editor.editor, 1_000)
       resynced = Map.fetch!(handled.workspace.windows.map, window.id)
       assert Window.scroll_ack(resynced) == ack
-      assert Window.authoritative_scroll_seq(resynced) == sequence + 1
+
+      # The Editor issues its next scroll token, which moves the editor half and not the packed integer by one.
+      assert Window.authoritative_scroll_seq(resynced) ==
+               ScrollAuthority.next_editor(sequence, sequence)
+
       assert resynced.viewport == window.viewport
 
       pan_seq = resynced.horizontal_pan_ack + 1

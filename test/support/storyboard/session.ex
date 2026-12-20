@@ -126,7 +126,7 @@ defmodule Minga.Test.Storyboard.Session do
   `:new_task?` sets up an offline Native session with a resolved model and a held first response, so tasks with captured context can admit their durable draft and remain working.
 
   `:review_edits` opens the fixture file and applies attributed edits before the keys or clicks that lead to a review scenario.
-  `:save_review_edits?` saves those edits before input for scenarios that need the saved-file review path.
+  `:save_review_edits?` saves those edits before input for scenarios that need the saved-file review path. Within `:conversation`, it saves the conversation's `review_edits` the same way.
 
   `:review_neighbor` (`{relative_path, edits}`) tracks a second project file with its own attributed edits for a multi-file review journey.
   `:review_created` (`{relative_path, text, edit_source}`) writes a newly created project file through conditional mutation.
@@ -778,7 +778,8 @@ defmodule Minga.Test.Storyboard.Session do
           native_models?: boolean(),
           open?: boolean(),
           whole_window?: boolean(),
-          review_edits: (String.t() -> [review_edit()]) | nil
+          review_edits: (String.t() -> [review_edit()]) | nil,
+          save_review_edits?: boolean()
         ]
 
   @spec conversation_editor_opts(conversation() | nil, Path.t()) :: {keyword(), [term()]}
@@ -1059,7 +1060,8 @@ defmodule Minga.Test.Storyboard.Session do
         native_models?: false,
         open?: false,
         whole_window?: false,
-        review_edits: nil
+        review_edits: nil,
+        save_review_edits?: false
       )
 
     open_conversation_fixture(ctx, parser, file, conversation[:whole_window?])
@@ -1104,7 +1106,14 @@ defmodule Minga.Test.Storyboard.Session do
       end
 
     unless conversation[:tasks_approval?], do: await_transcript!(ctx, session)
-    seed_conversation_review(ctx, file, session, conversation[:review_edits])
+
+    seed_conversation_review(
+      ctx,
+      file,
+      session,
+      conversation[:review_edits],
+      conversation[:save_review_edits?]
+    )
 
     if conversation[:open?] do
       await_queue_contents!(ctx, conversation[:queue])
@@ -1289,11 +1298,12 @@ defmodule Minga.Test.Storyboard.Session do
           EditorCase.editor_ctx(),
           Path.t(),
           pid(),
-          (String.t() -> [review_edit()]) | nil
+          (String.t() -> [review_edit()]) | nil,
+          boolean()
         ) :: :ok
-  defp seed_conversation_review(_ctx, _file, _session, nil), do: :ok
+  defp seed_conversation_review(_ctx, _file, _session, nil, _save?), do: :ok
 
-  defp seed_conversation_review(ctx, file, session, edits) do
+  defp seed_conversation_review(ctx, file, session, edits, save?) do
     state =
       EditorCase.wait_until(ctx, fn state ->
         match?(
@@ -1308,7 +1318,9 @@ defmodule Minga.Test.Storyboard.Session do
     %{content: {:buffer, buffer}} = Map.fetch!(state.workspace.windows.map, launching)
     ^file = Buffer.file_path(buffer)
 
-    apply_review_edits(buffer, edits.(id))
+    :ok = apply_review_edits(buffer, edits.(id))
+    if save?, do: :ok = Buffer.save(buffer)
+    :ok
   end
 
   @spec await_queue_contents!(EditorCase.editor_ctx(), [String.t()]) :: :ok
