@@ -13,6 +13,8 @@ enum VisibleTrace {
         case begin(generation: UInt32, frame: UInt32)
         case apply(generation: UInt32, frame: UInt32, input: UInt32, mode: String, drawer: Bool)
         case draw(generation: UInt32, frame: UInt32, attempt: UInt64, row: Int, col: Int, origin: Int, offset: Float)
+        case atlas(attempt: UInt64, poolSlot: Int, occupied: Int, capacity: Int, text: Int, rows: Int,
+                   uploads: Int, bytes: Int, evictions: Int)
         case submit(attempt: UInt64, copy: Bool)
         case gpu(attempt: UInt64, copy: Bool, start: Double, end: Double, completed: Bool)
         case present(attempt: UInt64, drawable: Int)
@@ -27,6 +29,7 @@ enum VisibleTrace {
     }
 
     static let stages = ProcessInfo.processInfo.environment["MINGA_RESPONSE_TRACE"] == "1"
+    static let gutterRows = ProcessInfo.processInfo.environment["MINGA_GUTTER_ROWS"].flatMap(Int.init)
     static let events = Mutex<[Stamp]>([])
 
     static func record(_ event: Event, always: Bool = false) {
@@ -136,6 +139,22 @@ private struct Failure: Error {
         }
     }
 
+    /// Resize by the difference in *presented* rows, preserving the chrome and sub-row remainder.
+    private func fit(_ target: Int, in window: NSWindow, editor: EditorNSView) async throws {
+        guard let pane = editor.dispatcher.visibleEditorPresentation?.snapshot.activeSurface else {
+            throw Failure("No presented pane for row fit")
+        }
+        var frame = window.frame
+        frame.size.height += CGFloat(target - Int(pane.paneGeometry.textRect.height)) * editor.effectiveCellHeight
+        window.setFrame(frame, display: true)
+        window.center()
+        try await Task.sleep(for: .seconds(1))
+        guard let resized = editor.dispatcher.visibleEditorPresentation?.snapshot.activeSurface,
+              resized.paneGeometry.textRect.height == target, window.screen?.visibleFrame.contains(window.frame) == true else {
+            throw Failure("Expected \(target) fully on-screen rows; got \(String(describing: editor.dispatcher.visibleEditorPresentation?.snapshot.activeSurface?.paneGeometry.textRect.height)) in \(window.frame)")
+        }
+    }
+
     private var lostFocus = false
     private weak var window: NSWindow?
 
@@ -156,6 +175,7 @@ private struct Failure: Error {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
         try await Task.sleep(for: .seconds(1))
+        if let rows = VisibleTrace.gutterRows { try await fit(rows, in: window, editor: editor) }
         guard focused, let pane = editor.dispatcher.visibleEditorPresentation?.snapshot.activeSurface else {
             throw Failure("The benchmark needs the foreground editor window and a presented pane")
         }

@@ -107,10 +107,11 @@ def plan(source, smoke):
         yield key("reset", "gg0", 280)
 
 
-def capture(out, source=False, smoke=False, trace=True, pixels=True, *, gtk_env=None, config_text=CONFIG):
+def capture(out, source=False, smoke=False, trace=True, pixels=True, *, gtk_env=None, config_text=CONFIG, actions=None):
     out.mkdir(mode=0o700)
     # Preserve the same intervening edits and gestures in both observer controls.
-    actions = list(plan(source, smoke))
+    if actions is None:
+        actions = list(plan(source, smoke))
     (out / "plan.json").write_text(json.dumps(actions, indent=2))
     instance = DRIVE["Driven"](tempfile.mkdtemp(prefix="response-"), out, timeout=30)
     try:
