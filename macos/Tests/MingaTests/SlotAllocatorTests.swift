@@ -214,19 +214,27 @@ struct SlotAllocatorCapacityTests {
         }
     }
 
-    @Test("gutter atlas keys stay distinct across presentation rows")
-    func gutterAtlasKeysStayDistinctAcrossPresentationRows() {
-        let windowId: UInt16 = 7
-        let lineNumberKey0 = AtlasKey.gutterLineNumber(windowId: windowId, row: 0)
-        let lineNumberKey1 = AtlasKey.gutterLineNumber(windowId: windowId, row: 1)
-        let diagnosticKey0 = AtlasKey.diagnosticSign(windowId: windowId, row: 0)
-        let diagnosticKey1 = AtlasKey.diagnosticSign(windowId: windowId, row: 1)
-        let annotationKey0 = AtlasKey.annotationIcon(windowId: windowId, row: 0)
-        let annotationKey1 = AtlasKey.annotationIcon(windowId: windowId, row: 1)
-
-        #expect(lineNumberKey0 != lineNumberKey1)
-        #expect(diagnosticKey0 != diagnosticKey1)
-        #expect(annotationKey0 != annotationKey1)
+    @Test("a failed reservation cannot reuse evicted pixels or overwrite this draw")
+    func failedReservation() {
+        var allocator = SlotAllocator()
+        allocator.ensureCapacity(maxSlots: 1)
+        let key = testKey(2)
+        allocator.beginFrame()
+        let old = testKey(1)
+        #expect(allocator.lookupOrReserve(key: old, contentHash: 0) == .reserved(slotIndex: 0, reason: .newKey))
+        allocator.markUploaded(slotIndex: 0, contentHash: 0, pixelWidth: 12)
+        #expect(allocator.lookupOrReserve(key: key, contentHash: 0) == .full)
+        allocator.beginFrame()
+        #expect(allocator.lookupOrReserve(key: key, contentHash: 0) == .reserved(slotIndex: 0, reason: .evicted(oldKey: old)))
+        // No markUploaded: shaping or the subsequent upload failed.
+        allocator.beginFrame()
+        guard case .reserved = allocator.lookupOrReserve(key: key, contentHash: 0) else {
+            Issue.record("Unwritten reservation returned the old owner's pixels")
+            return
+        }
+        allocator.markUploaded(slotIndex: 0, contentHash: 0, pixelWidth: 18)
+        #expect(allocator.lookupOrReserve(key: key, contentHash: 0) == .hit(slotIndex: 0))
+        #expect(allocator.pixelWidth(forSlot: 0) == 18)
     }
 }
 
@@ -374,13 +382,13 @@ struct SlotAllocatorEvictionScalingTests {
             if index.isMultiple(of: 2) { allocator.beginFrame(); frame += 1 }
             let key = rowKey(nextRow)
             nextRow += 1
-            let (result, scanned) = allocator.lookupOrReserveCountingEvictionScan(key: key, contentHash: Int(key.row))
+            let (result, scanned) = allocator.lookupOrReserveCountingEvictionScan(key: key, contentHash: 0)
             fillScans.append(scanned)
             guard case .reserved(let slot, .newKey) = result else {
                 Issue.record("Expected a free slot while filling, got \(result)")
                 return
             }
-            allocator.markUploaded(slotIndex: slot, contentHash: Int(key.row), pixelWidth: 10)
+            allocator.markUploaded(slotIndex: slot, contentHash: 0, pixelWidth: 10)
             model.write(slot: slot, key: key, frame: frame)
         }
         #expect(allocator.occupiedCount == capacity)
@@ -392,7 +400,7 @@ struct SlotAllocatorEvictionScalingTests {
         var refreshScans: [Int] = []
         for slot in stride(from: 0, to: capacity, by: 3) {
             guard let key = model.owners[slot] else { continue }
-            let (result, scanned) = allocator.lookupOrReserveCountingEvictionScan(key: key, contentHash: Int(key.row))
+            let (result, scanned) = allocator.lookupOrReserveCountingEvictionScan(key: key, contentHash: 0)
             refreshScans.append(scanned)
             #expect(result == .hit(slotIndex: slot))
             model.write(slot: slot, key: key, frame: frame)
@@ -412,14 +420,14 @@ struct SlotAllocatorEvictionScalingTests {
             expected.append(Eviction(slot: victim.slot, evicted: victim.key))
             let key = rowKey(nextRow)
             nextRow += 1
-            let (result, scanned) = allocator.lookupOrReserveCountingEvictionScan(key: key, contentHash: Int(key.row))
+            let (result, scanned) = allocator.lookupOrReserveCountingEvictionScan(key: key, contentHash: 0)
             evictionScans.append(scanned)
             guard case .reserved(let slot, .evicted(let evicted)) = result else {
                 Issue.record("Expected an eviction from the full atlas, got \(result)")
                 return
             }
             actual.append(Eviction(slot: slot, evicted: evicted))
-            allocator.markUploaded(slotIndex: slot, contentHash: Int(key.row), pixelWidth: 10)
+            allocator.markUploaded(slotIndex: slot, contentHash: 0, pixelWidth: 10)
             model.write(slot: slot, key: key, frame: frame)
         }
 

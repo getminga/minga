@@ -1403,16 +1403,20 @@ struct TemporalOffscreenMetalTests {
             .init(bufLine: 105, displayType: .normal, signType: .gitRemoved),
             .init(bufLine: 106, displayType: .normal, signType: .annotation, signFg: 0xFFAA00, signText: "X")
         ]
-        let gutter = Wire.WindowGutter(windowId: 1, contentRow: 0, contentCol: 0, contentHeight: visible,
-            isActive: true, contentWidth: cols, cursorLine: 0, lineNumberStyle: .absolute,
-            lineNumberWidth: 5, signColWidth: 3,
-            entries: try #require(Wire.GutterEntries.resident(contentEpoch: 1, lineCount: total, overrides: signs)))
+        func gutter(_ style: Wire.LineNumberStyle, cursor: UInt32, signs: [Wire.GutterEntry]) throws -> Wire.WindowGutter {
+            Wire.WindowGutter(windowId: 1, contentRow: 0, contentCol: 0, contentHeight: visible,
+                isActive: true, contentWidth: cols, cursorLine: cursor, lineNumberStyle: style,
+                lineNumberWidth: 5, signColWidth: 3,
+                entries: try #require(Wire.GutterEntries.resident(contentEpoch: 1, lineCount: total, overrides: signs)))
+        }
         var fs = FrameState(cols: cols, rows: visible)
         fs.totalLineCount = total
         fs.defaultBg = Self.neutral
         fs.gutterColors.fgRGB = 0xBBBBBB
+        fs.gutterColors.currentFgRGB = 0x33FF99
         let frames = CoreEditorFrames(frameState: fs)
-        let snapshot = try #require(frames.keyframe([.guiWindowContent(data: content), .guiGutter(data: gutter)]))
+        let initial = try gutter(.absolute, cursor: 0, signs: signs)
+        var snapshot = try #require(frames.keyframe([.guiWindowContent(data: content), .guiGutter(data: initial)]))
         let waiter = PresentationWaiter()
         var factories = nativeTestFactories()
         factories.reportFailure = { waiter.fail($0) }
@@ -1435,13 +1439,77 @@ struct TemporalOffscreenMetalTests {
             return try #require(await OffscreenReadback.read(texture: texture, queue: queue))
         }
         let page = Int(visible)
-        for offset in [0, 0, 0, 0, 1, 0, page, 2 * page, 3 * page, 0] {
+        let generations = LineTextureAtlas.textureGenerationCount
+        let offsets = Array(repeating: 0, count: generations) + [0, 1, 0, page, 2 * page, 3 * page, 0]
+        var capacity: Int?
+        var evictions = 0
+        let cold = try #require(makeRenderer(factories: factories, fontManager: font))
+        let report = ProcessInfo.processInfo.environment["MINGA_GUTTER_METRICS"] != nil
+        for (index, offset) in offsets.enumerated() {
             let image = try await draw(offset, using: renderer)
             let atlas = try #require(renderer.atlas)
-            print("GUTTER rows=\(visible) offset=\(offset) occupied=\(atlas.allocator.occupiedCount)/\(atlas.slotCount) \(metrics)")
-            let cold = try #require(makeRenderer(factories: factories, fontManager: font))
+            capacity = capacity ?? atlas.slotCount
+            if report {
+                print("GUTTER rows=\(visible) offset=\(offset) occupied=\(atlas.allocator.occupiedCount)/\(atlas.slotCount) \(metrics)")
+            }
+            #expect(atlas.slotCount == capacity)
+            evictions += metrics.atlasEvictions
+            if index < generations {
+                #expect(metrics.otherTexturesRasterized == page + 2)
+            } else if index == generations + 1 {
+                // The two signs moved with their rows. Just one number and
+                // one source row entered this physical atlas generation.
+                #expect(metrics.otherTexturesRasterized == 1)
+                #expect(metrics.otherTexturesReused == page + 1)
+                #expect(metrics.textureUploads == 2)
+            } else if index == generations || index == generations + 2 {
+                #expect(metrics.textureUploads == 0)
+            }
+            cold.setupRenderers(fontManager: font)
             let reference = try await draw(offset, using: cold)
             #expect(image.bytes == reference.bytes, "Moved gutter differs from cold rendering at \(offset)")
+        }
+        #expect(evictions > 0)
+
+        // A refused page draw has already filled a private generation. It
+        // cannot promote, or leave old keys pointing at its new pixels.
+        let goodGeneration = renderer.lastCompletedPresentationGeneration
+        let failure = await waiter.awaitOutcome {
+            renderer.render(snapshot: snapshot, fontManager: font, cursorBlinkVisible: false,
+                drawableProvider: { nil }, viewportSize: CGSize(width: width, height: height), contentScale: 1,
+                scrollOffset: SIMD2<Float>(0, Float(4 * page) * Float(font.cellHeight)),
+                presentationWindowId: 1, presentationInputSeq: 1, onPresented: { waiter.succeed($0) })
+        }
+        guard case .failed(let rejected) = failure else {
+            Issue.record("nil drawable unexpectedly presented")
+            return
+        }
+        #expect(rejected.phase == .drawable)
+        #expect(renderer.lastCompletedPresentationGeneration == goodGeneration)
+        let original = try await draw(0, using: cold)
+        for _ in 0..<generations {
+            let recovered = try await draw(0, using: renderer)
+            #expect(recovered.bytes == original.bytes)
+        }
+
+        let changed = [signs[0], Wire.GutterEntry(bufLine: 107, displayType: .normal, signType: .annotation,
+                                                  signFg: 0x00AAFF, signText: "X")]
+        for (index, style) in [Wire.LineNumberStyle.absolute, .relative, .hybrid].enumerated() {
+            let updated = try gutter(style, cursor: 105 + UInt32(index), signs: changed)
+            snapshot = try #require(frames.delta([.guiGutter(data: updated)]))
+            let image = try await draw(0, using: renderer)
+            if report {
+                print("GUTTER rows=\(visible) style=\(style) \(metrics)")
+            }
+            if style == .absolute {
+                // Only the emphasized number and the recolored icon changed.
+                #expect(metrics.otherTexturesRasterized == 2)
+                #expect(metrics.textureUploads == 2)
+            }
+            cold.setupRenderers(fontManager: font)
+            let reference = try await draw(0, using: cold)
+            #expect(image.bytes == reference.bytes, "Stale cursor, number or sign after switching to \(style)")
+            #expect(image.bytes != original.bytes)
         }
     }
 

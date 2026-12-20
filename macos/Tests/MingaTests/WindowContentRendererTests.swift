@@ -423,6 +423,35 @@ struct DisplayColumnMappingTests {
         #expect(CTLineGetStringRange(layout).length == wide.text.utf16.count)
     }
 
+    @Test("gutter text reuses only the same spelling, ink, face and pane")
+    func gutterAppearance() throws {
+        let (renderer, atlas) = try #require(makeRendererAndAtlas())
+        var metrics = FrameMetrics()
+        func slot(_ text: String, ink: UInt32 = 0xCCCCCC, face: GutterRaster.Face = .regular,
+                  pane: UInt16 = 1) throws -> Int {
+            let entry = renderer.renderGutterText(text, fg: ink, face: face, windowId: pane,
+                                                  atlas: atlas, metrics: &metrics)
+            return try #require(entry).slotIndex
+        }
+        atlas.beginFrame()
+        let normal = try slot("42")
+        let other = try slot("42", pane: 2)
+        let variants = try [normal, other, slot("42", face: .bold), slot("42", face: .italic),
+                            slot("42", ink: 0xEE4433), slot("65578"), slot("é"), slot("e\u{301}")]
+        #expect(Set(variants).count == variants.count)
+        #expect(metrics.otherTexturesRasterized == variants.count)
+        atlas.finishFrame()
+
+        atlas.beginFrame()
+        #expect(try slot("42") == normal)
+        #expect(atlas.frameTextureUploads == 0)
+        atlas.invalidateWindow(1)
+        #expect(try slot("42", pane: 2) == other)
+        #expect(atlas.frameTextureUploads == 0)
+        _ = try slot("42")
+        #expect(atlas.frameTextureUploads == 1)
+    }
+
     @Test("Atlas slot demand accounts for split-window texture entries")
     func atlasDemandCountsSplitWindows() throws {
         let rows = [GUIVisualRow(kind: .normal, rowId: 700, bufLine: 0, contentHash: 1, text: "row", spans: [])]

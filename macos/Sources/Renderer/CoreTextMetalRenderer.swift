@@ -635,6 +635,7 @@ package final class CoreTextMetalRenderer {
         candidateWindowRenderer.updateViewportWidth(cols: frameState.cols)
         if let tc = themeColors { candidateWindowRenderer.defaultFgRGB = tc.editorFgRGB }
         candidateAtlas.beginFrame()
+        defer { candidateAtlas.finishFrame() }
         let presentedWindowIDs = Set(surfaces.map(\.windowId))
         var candidateFullRefreshIdentities = atlasFullRefreshIdentities.filter {
             presentedWindowIDs.contains($0.key)

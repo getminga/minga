@@ -55,7 +55,6 @@ extension CoreTextMetalRenderer {
         for (offset, row) in slice.rows.enumerated() {
             let rowIndex = slice.rowIndices[offset]
             let presentationRow = offset - slice.overscanBeforeRows
-            let atlasRow = UInt16(clamping: offset)
             let rowY = Self.viewportLocalRowY(localRow: presentationRow, origin: rowOrigin, cellHeight: cellH, scale: scale, motion: foldMotion)
             // A fold row in motion shows only inside the fold's open part.
             let clipBottom = foldMotion?.clipBottomPx(row: presentationRow, originPx: rowOrigin, pitchPx: cellH * scale, paneBottom: paneClipBottom) ?? paneClipBottom
@@ -131,7 +130,7 @@ extension CoreTextMetalRenderer {
             ) {
                 renderGutterLineNumber(
                     paint: paint, gutter: gutter,
-                    atlasRow: atlasRow, yPos: yPos + textYOffset, xOffset: xOffset,
+                    yPos: yPos + textYOffset, xOffset: xOffset,
                     cellW: cellW, scale: scale,
                     clipTop: clipTop, clipBottom: clipBottom,
                     atlas: atlas, windowRenderer: windowRenderer, lineInstances: &lineInstances
@@ -142,7 +141,7 @@ extension CoreTextMetalRenderer {
             // Keep signs to the right of the digits and dedicated fold control.
             if signColWidth > 0 {
                 renderGutterSign(
-                    entry: entry, windowId: gutter.windowId, atlasRow: atlasRow, yPos: yPos,
+                    entry: entry, windowId: gutter.windowId, yPos: yPos,
                     textYOffset: textYOffset, xOffset: signX,
                     cellW: cellW, cellH: cellH, scale: scale,
                     frameState: frameState,
@@ -282,7 +281,7 @@ extension CoreTextMetalRenderer {
 
     /// Draws themed diagnostic marks and Git bars as quads, and text signs through the atlas.
     private func renderGutterSign(
-        entry: Wire.GutterEntry, windowId: UInt16, atlasRow: UInt16, yPos: Float, textYOffset: Float, xOffset: Float,
+        entry: Wire.GutterEntry, windowId: UInt16, yPos: Float, textYOffset: Float, xOffset: Float,
         cellW: Float, cellH: Float, scale: Float,
         frameState: FrameState,
         clipTop: Float, clipBottom: Float,
@@ -304,26 +303,18 @@ extension CoreTextMetalRenderer {
             let barHeight = round(2.0 * scale)
             appendClippedGutterQuad(x: xOffset, y: yPos + cellH * scale - barHeight, width: cellW * 2 * scale, height: barHeight, color: gutterSignColor(entry.signType, frameState: frameState), alpha: 1.0, clipTop: clipTop, clipBottom: clipBottom, quads: &bgQuads)
 
-        case .gitRemoved:
-            let (text, fg) = gutterTextSignAndColor(entry.signType, frameState: frameState)
-            let cacheKey = AtlasKey.diagnosticSign(windowId: windowId, row: atlasRow)
-            let contentHash = gutterContentHash(text: text, fg: fg)
-            if let entry = windowRenderer.renderSimpleText(text, fg: fg, bold: true,
-                                                 key: cacheKey, contentHash: contentHash, atlas: atlas, metrics: &frameMetrics) {
-                let (uvOrigin, uvSize) = atlas.uvForSlot(entry.slotIndex, pixelWidth: entry.pixelWidth)
-                appendClippedGutterLine(x: xOffset, y: yPos + textYOffset, width: Float(entry.pixelWidth), height: Float(entry.pixelHeight), uvOrigin: uvOrigin, uvSize: uvSize, clipTop: clipTop, clipBottom: clipBottom, lineInstances: &lineInstances)
-            }
-
-        case .annotation:
-            // Render annotation icon text with the annotation's custom fg color.
-            let text = entry.signText.isEmpty ? "●" : entry.signText
-            let fg = entry.signFg
-            let cacheKey = AtlasKey.annotationIcon(windowId: windowId, row: atlasRow)
-            let contentHash = gutterContentHash(text: text, fg: fg)
-            if let atlasEntry = windowRenderer.renderSimpleText(text, fg: fg, bold: false,
-                                                      key: cacheKey, contentHash: contentHash, atlas: atlas, metrics: &frameMetrics) {
-                let (uvOrigin, uvSize) = atlas.uvForSlot(atlasEntry.slotIndex, pixelWidth: atlasEntry.pixelWidth)
-                appendClippedGutterLine(x: xOffset, y: yPos + textYOffset, width: Float(atlasEntry.pixelWidth), height: Float(atlasEntry.pixelHeight), uvOrigin: uvOrigin, uvSize: uvSize, clipTop: clipTop, clipBottom: clipBottom, lineInstances: &lineInstances)
+        case .gitRemoved, .annotation:
+            let removed = entry.signType == .gitRemoved
+            let text = removed ? "-" : (entry.signText.isEmpty ? "●" : entry.signText)
+            let fg = removed ? frameState.gutterColors.gitDeletedFg : entry.signFg
+            if let sign = windowRenderer.renderGutterText(
+                text, fg: fg, face: removed ? .bold : .regular, windowId: windowId,
+                atlas: atlas, metrics: &frameMetrics
+            ) {
+                let (uvOrigin, uvSize) = atlas.uvForSlot(sign.slotIndex, pixelWidth: sign.pixelWidth)
+                appendClippedGutterLine(x: xOffset, y: yPos + textYOffset, width: Float(sign.pixelWidth),
+                    height: Float(sign.pixelHeight), uvOrigin: uvOrigin, uvSize: uvSize,
+                    clipTop: clipTop, clipBottom: clipBottom, lineInstances: &lineInstances)
             }
 
         case .none:
@@ -827,7 +818,7 @@ extension CoreTextMetalRenderer {
 
     private func renderGutterLineNumber(
         paint: (text: String, fg: UInt32, bold: Bool), gutter: CommittedGutter,
-        atlasRow: UInt16, yPos: Float, xOffset: Float,
+        yPos: Float, xOffset: Float,
         cellW: Float, scale: Float,
         clipTop: Float, clipBottom: Float,
         atlas: LineTextureAtlas,
@@ -840,10 +831,10 @@ extension CoreTextMetalRenderer {
         // Right-align the number within the line number column space.
         let padCols = max(lnWidth - numberStr.count - 1, 0)
 
-        let cacheKey = AtlasKey.gutterLineNumber(windowId: gutter.windowId, row: atlasRow)
-        let contentHash = gutterContentHash(text: numberStr, fg: fg, bold: bold)
-        if let entry = windowRenderer.renderSimpleText(numberStr, fg: fg, bold: bold,
-                                             key: cacheKey, contentHash: contentHash, atlas: atlas, metrics: &frameMetrics) {
+        if let entry = windowRenderer.renderGutterText(
+            numberStr, fg: fg, face: bold ? .bold : .regular, windowId: gutter.windowId,
+            atlas: atlas, metrics: &frameMetrics
+        ) {
             let (uvOrigin, uvSize) = atlas.uvForSlot(entry.slotIndex, pixelWidth: entry.pixelWidth)
             let xPos = xOffset + Float(padCols) * cellW * scale
             appendClippedGutterLine(x: xPos, y: yPos, width: Float(entry.pixelWidth), height: Float(entry.pixelHeight), uvOrigin: uvOrigin, uvSize: uvSize, clipTop: clipTop, clipBottom: clipBottom, lineInstances: &lineInstances)
@@ -906,23 +897,6 @@ extension CoreTextMetalRenderer {
         case .annotation: return .zero  // Annotation color is per-entry, not from theme
         case .none: return .zero
         }
-    }
-
-    /// Returns the sign character and fg color (as U24) for a text-rendered gutter sign.
-    private func gutterTextSignAndColor(_ signType: Wire.GutterSignType, frameState: FrameState) -> (String, UInt32) {
-        switch signType {
-        case .gitRemoved: return ("-", frameState.gutterColors.gitDeletedFg)
-        default: return ("", 0)
-        }
-    }
-
-    /// Simple content hash for gutter entries.
-    func gutterContentHash(text: String, fg: UInt32, bold: Bool = false) -> Int {
-        var hasher = Hasher()
-        hasher.combine(text)
-        hasher.combine(fg)
-        hasher.combine(bold)
-        return hasher.finalize()
     }
 
     /// Invalidates one newly presented full-refresh value once, not on every local redraw of the same immutable content.
