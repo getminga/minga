@@ -63,6 +63,20 @@ class GutterResponseTests(unittest.TestCase):
         self.assertEqual([s["top"] for s in observed], [0, 1, None, None, 0, 1, 1])
         self.assertEqual([s["at_rest"] for s in observed], [True, False, False, False, True, False, True])
 
+    def test_split_rounding_cannot_hide_a_stale_or_differently_aligned_band(self):
+        original = np.random.default_rng(11).integers(0, 256, (800, 320, 3), dtype=np.uint8)
+        rows = np.arange(len(original))
+        mixed = original[(rows + 18 + (rows - 56) // 18 % 2) % len(rows)]
+        stale, neighbor, shifted = (mixed.copy() for _ in range(3))
+        stale[:, :112] = original[:, :112]
+        neighbor[:, 112:] = np.roll(mixed[:, 112:], -18, axis=0)
+        shifted[:, 112:] = np.roll(mixed[:, 112:], -1, axis=0)
+        images = np.stack([original, mixed, stale, neighbor, shifted])
+        captures = [dict(time=i, image=i, missing=False, idle=False) for i in range(len(images))]
+        window = dict(origin=[56, 28], cell=[4.25, 9])
+        observed = list(gutter.ranks(images, captures, window, .5, density=2))
+        self.assertEqual([s["top"] for s in observed], [0, 1, None, None, None])
+        self.assertFalse(observed[1]["at_rest"])
     def test_one_refresh_of_stale_numbers_and_text_delays_first_match(self):
         initial = np.random.default_rng(10).integers(0, 256, (800, 320, 3), dtype=np.uint8)
         target = np.roll(initial, -18, axis=0)

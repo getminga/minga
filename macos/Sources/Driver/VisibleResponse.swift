@@ -179,18 +179,25 @@ private struct Failure: Error {
     /// A compositor-side change every refresh keeps the window stream sampling
     /// through a motionless editor. No editor invalidation or display-link work.
     private func beacon(in window: NSWindow) throws -> NSView {
-        guard let parent = window.contentView, window.backingScaleFactor == 2 else {
+        guard let parent = window.contentView?.superview, window.backingScaleFactor == 2 else {
             throw Failure("Continuous gutter sampling requires a 2x window")
         }
         let view = NSView(frame: parent.convert(CGRect(x: 125, y: 7, width: 6, height: 6), from: nil))
+        let backdrop = CALayer(), clock = CALayer()
+        backdrop.backgroundColor = NSColor.black.cgColor
+        clock.frame = view.bounds
+        clock.backgroundColor = NSColor.white.cgColor
+        backdrop.addSublayer(clock)
+        view.layer = backdrop
         view.wantsLayer = true
         parent.addSubview(view, positioned: .above, relativeTo: nil)
-        let animation = CABasicAnimation(keyPath: "backgroundColor")
-        animation.fromValue = NSColor.black.cgColor
-        animation.toValue = NSColor.white.cgColor
+        let animation = CABasicAnimation(keyPath: "opacity")
+        animation.fromValue = 0
+        animation.toValue = 1
         animation.duration = 0.4
         animation.repeatCount = .infinity
-        view.layer?.add(animation, forKey: "clock")
+        animation.timingFunction = CAMediaTimingFunction(name: .linear)
+        clock.add(animation, forKey: "clock")
         return view
     }
 

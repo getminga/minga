@@ -65,6 +65,7 @@ def ranks(images, captures, window, start, density=1):
     pitch = int(pitch)
     first = next(c for c in reversed(captures) if c["time"] < start and not c["missing"])
     columns = np.r_[6*density:x - 14*density, x + round(4 * cw):x + round(9 * cw)]
+
     def panel(c):
         return images[c["image"], :, :, 1][:, columns]
 
@@ -89,9 +90,12 @@ def ranks(images, captures, window, start, density=1):
             continue
         if not c["idle"]:
             strip = panel(c)
-            current = strip[lines]
-            same = previous is not None and np.array_equal(previous, current)
-            previous = current
+            aperture = strip[lines[0] - reach:lines[-1] + reach + 1]
+            same = previous is not None and np.array_equal(previous[reach:-reach], aperture[reach:-reach])
+            if same and np.array_equal(previous, aperture):
+                yield dict(c, top=top, at_rest=at_rest, same_as_previous=True)
+                continue
+            previous = aperture
             sample = strip[phases].astype(base.dtype)
             # At native resolution every backing-pixel displacement is integral.
             diffs = [np.abs(reference[:, None] - sample)]
@@ -99,7 +103,18 @@ def ranks(images, captures, window, start, density=1):
                 diffs.append(np.abs(quarter[:, None] - (.75 * sample[1:] + .25 * sample[:-1])))
             match = None
             for band in (slice(None, digits), slice(digits, None)):
-                scores = np.concatenate([diff[..., band].mean(axis=(2, 3)) for diff in diffs], axis=1)
+                if density == 2:
+                    # At a nearest-filter rounding boundary different quads
+                    # can land on either adjacent pixel. A split phase needs
+                    # evidence of both shifts in *each* band. Uniformly shifted
+                    # text and uniformly unshifted numbers must not match.
+                    error = diffs[0][..., band].reshape(18, len(phases), 13, -1).mean(axis=3)
+                    low, high = error[:, :-1], error[:, 1:]
+                    mixed = (low < high).any(axis=2) & (high < low).any(axis=2)
+                    split = np.where(mixed, np.minimum(low, high).mean(axis=2), np.inf)
+                    scores = np.concatenate([error.mean(axis=2), split], axis=1)
+                else:
+                    scores = np.concatenate([diff[..., band].mean(axis=(2, 3)) for diff in diffs], axis=1)
                 rank, phase = np.unravel_index(scores.argmin(), scores.shape)
                 best = scores[rank, phase]
                 other = np.partition(scores.min(axis=1), 1)[1]
