@@ -53,6 +53,28 @@ def capture(folder, rows, continuous):
                                 MINGA_GUTTER_CONTINUOUS=str(int(continuous))))
 
 
+def native_position(reference, sample, digits):
+    """Require *every* pixel in both bands at one shared backing-pixel phase.
+
+    At a nearest-filter tie, either neighbor can win per texel, even
+    within a glyph. Compare the same observed pixel to both references.
+    Pure phase mismatches cannot masquerade as mixed: the first exact
+    single offset wins over that band's adjacent pairs.
+    """
+    difference = np.abs(reference - sample)
+    nearest = np.minimum(difference[:, :-1], difference[:, 1:])
+    match = None
+    for band in (slice(None, digits), slice(digits, None)):
+        scores = np.concatenate([diff[..., band].mean(axis=(2, 3)) for diff in (difference, nearest)], axis=1)
+        rank, phase = np.unravel_index(scores.argmin(), scores.shape)
+        if scores[rank, phase] != 0 or np.partition(scores.min(axis=1), 1)[1] <= .5:
+            return None
+        if match and match != (rank, phase):
+            return None
+        match = rank, phase
+    return match
+
+
 def ranks(images, captures, window, start, density=1):
     """Compare the gutter and row labels together at one shared vertical offset.
 
@@ -76,10 +98,13 @@ def ranks(images, captures, window, start, density=1):
     # On a 2x display a settle draw can move one backing pixel, half of a
     # capture pixel. Compare those samples on the intervening quarter-point
     # grid, interpolating each side equally, rather than loosening the cutoff.
-    if density == 1:
-        quarter = .75 * reference + .25 * base[rows + 1]
     reach = 2 * density
-    phases = lines + np.arange(-reach, reach + 1)[:, None]
+    offsets = np.arange(-reach, reach + 1)[:, None]
+    if density == 2:
+        native = base[rows[:, None] - offsets]
+    else:
+        quarter = .75 * reference + .25 * base[rows + 1]
+        phases = lines + offsets
     digits = x - 20 * density
     require(digits > 0 and np.ptp(reference[:, :, :digits]) > 20, "Blank number column")
     previous = None
@@ -93,40 +118,31 @@ def ranks(images, captures, window, start, density=1):
             aperture = strip[lines[0] - reach:lines[-1] + reach + 1]
             same = previous is not None and np.array_equal(previous[reach:-reach], aperture[reach:-reach])
             if same and np.array_equal(previous, aperture):
-                yield dict(c, top=top, at_rest=at_rest, same_as_previous=True)
+                yield dict(c, top=top, at_rest=at_rest, mixed=mixed, same_as_previous=True)
                 continue
             previous = aperture
-            sample = strip[phases].astype(base.dtype)
-            # At native resolution every backing-pixel displacement is integral.
-            diffs = [np.abs(reference[:, None] - sample)]
-            if density == 1:
-                diffs.append(np.abs(quarter[:, None] - (.75 * sample[1:] + .25 * sample[:-1])))
-            match = None
-            for band in (slice(None, digits), slice(digits, None)):
-                if density == 2:
-                    # At a nearest-filter rounding boundary different quads
-                    # can land on either adjacent pixel. A split phase needs
-                    # evidence of both shifts in *each* band. Uniformly shifted
-                    # text and uniformly unshifted numbers must not match.
-                    error = diffs[0][..., band].reshape(18, len(phases), 13, -1).mean(axis=3)
-                    low, high = error[:, :-1], error[:, 1:]
-                    mixed = (low < high).any(axis=2) & (high < low).any(axis=2)
-                    split = np.where(mixed, np.minimum(low, high).mean(axis=2), np.inf)
-                    scores = np.concatenate([error.mean(axis=2), split], axis=1)
-                else:
-                    scores = np.concatenate([diff[..., band].mean(axis=(2, 3)) for diff in diffs], axis=1)
-                rank, phase = np.unravel_index(scores.argmin(), scores.shape)
-                best = scores[rank, phase]
-                other = np.partition(scores.min(axis=1), 1)[1]
-                if best >= 5 or other <= best + .5 or (match and match != (rank, phase)):
-                    match = None
-                    break
-                match = rank, phase
+            if density == 2:
+                match = native_position(native, strip[lines], digits)
+            else:
+                sample = strip[phases].astype(base.dtype)
+                whole = np.abs(reference[:, None] - sample)
+                half = np.abs(quarter[:, None] - (.75 * sample[1:] + .25 * sample[:-1]))
+                match = None
+                for band in (slice(None, digits), slice(digits, None)):
+                    scores = np.concatenate([diff[..., band].mean(axis=(2, 3)) for diff in (whole, half)], axis=1)
+                    rank, phase = np.unravel_index(scores.argmin(), scores.shape)
+                    best = scores[rank, phase]
+                    other = np.partition(scores.min(axis=1), 1)[1]
+                    if best >= 5 or other <= best + .5 or (match and match != (rank, phase)):
+                        match = None
+                        break
+                    match = rank, phase
             top = int(match[0]) if match else None
             at_rest = bool(match and match[1] == reach)
+            mixed = bool(density == 2 and match and match[1] >= len(offsets))
         else:
             same = True
-        yield dict(c, top=top, at_rest=at_rest, same_as_previous=same)
+        yield dict(c, top=top, at_rest=at_rest, mixed=mixed, same_as_previous=same)
 
 
 def render_work(draws, records):
@@ -184,14 +200,20 @@ def reduce_window(folder, rows, settings):
         end = inputs[i + 1, 0]["sent"] if i + 1 < len(actions) else float("inf")
         before = next((c for c in reversed(timeline) if c["time"] <= start), None)
         frames = [c for c in timeline if start < c["time"] < end]
+        # A nearest-filter tie may explain an intermediate settle frame,
+        # never first response or the final settled grid.
+        ties = [c["id"] for c in frames if c.get("mixed")]
         visible = probe.observe(start, before, frames,
                                 lambda c: None if c["top"] is None else c["top"] == top, period)
+        if visible.get("sample") in ties or (before and before.get("mixed")):
+            visible["status"] = "unresolved first phase"
         # A moving image can be the first correct row. It cannot also serve as
         # a stable final position if the gesture never reached the exact grid.
         if visible["status"] == "matched" and not frames[-1].get("at_rest"):
             visible["status"] = "unsettled"
         target = dict(top=top)
-        record = dict(sent=start, requested=target, visible=visible, last_observation=frames[-1] if frames else None)
+        record = dict(sent=start, requested=target, visible=visible, mixed_samples=ties,
+                      last_observation=frames[-1] if frames else None)
         group = dict(status=visible["status"], first_sample=visible.get("sample"), first_ms=visible.get("upper_ms"))
         result = budgets.observations(action, [record], group, period, captures)["editor"]
         cells[f"{rows}/{phase}/scroll/editor"].append(dict(action=i, **result))

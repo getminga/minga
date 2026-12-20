@@ -71,12 +71,19 @@ class GutterResponseTests(unittest.TestCase):
         stale[:, :112] = original[:, :112]
         neighbor[:, 112:] = np.roll(mixed[:, 112:], -18, axis=0)
         shifted[:, 112:] = np.roll(mixed[:, 112:], -1, axis=0)
-        images = np.stack([original, mixed, stale, neighbor, shifted])
+        # At a tie neighboring samples can win even inside the same glyph.
+        inside = mixed.copy()
+        inside[::2, ::3] = original[(rows[::2] + 18) % len(rows), ::3]
+        corrupted = inside.copy()
+        corrupted[150, 48] ^= 127
+        images = np.stack([original, mixed, stale, neighbor, shifted, inside, corrupted])
         captures = [dict(time=i, image=i, missing=False, idle=False) for i in range(len(images))]
         window = dict(origin=[56, 28], cell=[4.25, 9])
         observed = list(gutter.ranks(images, captures, window, .5, density=2))
-        self.assertEqual([s["top"] for s in observed], [0, 1, None, None, None])
+        self.assertEqual([s["top"] for s in observed], [0, 1, None, None, None, 1, None])
         self.assertFalse(observed[1]["at_rest"])
+        self.assertTrue(observed[1]["mixed"])
+        self.assertTrue(observed[5]["mixed"])
     def test_one_refresh_of_stale_numbers_and_text_delays_first_match(self):
         initial = np.random.default_rng(10).integers(0, 256, (800, 320, 3), dtype=np.uint8)
         target = np.roll(initial, -18, axis=0)
