@@ -373,11 +373,26 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert File.read!(opened) == bytes
       assert {:ok, %{access: :read}} = File.stat(opened)
 
-      # Clearing the draft deletes the copy.
+      # Clearing the draft deletes the copy, in a task off the Editor; the discard span's stop says it is done.
+      handler_id = {__MODULE__, :draft_images_discard, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler_id,
+          [:minga, :agent, :draft_images_discard, :stop],
+          fn _event, _measurements, %{paths: paths}, recipient ->
+            if opened in paths, do: send(recipient, :opened_copy_discarded)
+          end,
+          test
+        )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
       Call.replace_state(ctx.editor, fn state ->
         Workflow.install_agent_ui(state, PromptBuffer.clear_input(state.workspace.agent_ui))
       end)
 
+      assert_receive :opened_copy_discarded
       refute File.exists?(opened)
     end
 
