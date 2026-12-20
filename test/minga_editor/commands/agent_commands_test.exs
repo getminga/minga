@@ -1075,6 +1075,47 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
     end
   end
 
+  describe "the composer's Enter while the Session offers Continue" do
+    # The Session announces the Continue offer before the stopped status, so the Editor can hold the offer
+    # beside the working status of the turn it stopped. Enter acts on the offer.
+    for draft <- ["", "not yet"] do
+      test "continues the stopped turn before the stopped status arrives, with draft #{inspect(draft)}" do
+        state = base_state()
+        session = Conversations.session(state)
+        target = {"record", "stopped-request"}
+        :ok = :sys.suspend(session)
+        on_exit(fn -> if Process.alive?(session), do: :sys.resume(session) end)
+
+        agent =
+          state.shell_runtime.state
+          |> MingaEditor.Shell.Traditional.State.agent()
+          |> AgentState.apply_session_snapshot(session, :thinking, nil, nil, nil)
+          |> AgentState.project_continue_target(session, target)
+
+        state =
+          state
+          |> Workflow.install_agent_state(agent)
+          |> then(fn state ->
+            Workflow.install_agent_ui(
+              state,
+              MingaEditor.Agent.PromptBuffer.set_prompt_text(
+                state.workspace.agent_ui,
+                unquote(draft)
+              )
+            )
+          end)
+
+        asked = AgentCommands.scope_send_or_queue(state)
+
+        assert [%TurnRequest{session: ^session, work: {:continue, ^target}}] =
+                 Map.values(asked.agent_connection.turn_requests)
+
+        assert MingaEditor.Agent.PromptBuffer.prompt_text(asked.workspace.agent_ui.panel) ==
+                 unquote(draft)
+      end
+    end
+  end
+
   describe "scope_queue_follow_up/1" do
     test "sensitive slash commands do not enter history when queued as follow-up" do
       state = base_state()

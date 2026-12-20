@@ -29,6 +29,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   alias MingaEditor.Agent.View.PromptFrame
   alias MingaEditor.Layout
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.State.Agent, as: AgentState
   alias Minga.RenderModel.UI.AgentChat
   alias Minga.RenderModel.UI.AgentChat.ApprovalView
   alias Minga.RenderModel.UI.AgentChat.PromptCompletion
@@ -628,7 +629,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   # ↩ queues exactly while the send command would queue (`MingaEditor.Commands.Agent.scope_send_or_queue/1`).
   @spec busy?(term()) :: boolean()
   defp busy?(shell_state),
-    do: MingaAgent.RuntimeState.busy?(TraditionalState.agent(shell_state).runtime)
+    do: AgentState.composer_working?(TraditionalState.agent(shell_state))
 
   # A second ↩ on an empty draft sends the first queued message now (QueueWorkflow.send_first_now/1).
   @spec sends_queued?(Context.t()) :: boolean()

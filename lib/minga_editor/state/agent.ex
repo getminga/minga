@@ -75,7 +75,11 @@ defmodule MingaEditor.State.Agent do
     )
   end
 
-  @doc "Sets the agent status (delegates to RuntimeState)."
+  @doc """
+  Sets the agent status (delegates to RuntimeState).
+
+  A working status also drops a Continue offer. The Session withdraws its offer before a resumed turn reports working, so an offer still held when a working status arrives belongs to a turn the Session has already let go, as after a session reset.
+  """
   @spec set_status(t(), status()) :: t()
   def set_status(%__MODULE__{} = agent, status) do
     runtime =
@@ -83,7 +87,9 @@ defmodule MingaEditor.State.Agent do
       |> RuntimeState.set_status(status)
       |> maybe_clear_active_tool_name(status)
 
-    %{agent | runtime: runtime}
+    agent = %{agent | runtime: runtime}
+
+    if RuntimeState.busy?(runtime), do: %{agent | continue_target: nil}, else: agent
   end
 
   @doc "Returns the active tool name from RuntimeState."
@@ -362,4 +368,16 @@ defmodule MingaEditor.State.Agent do
   @doc "Returns true if the agent is actively working."
   @spec busy?(t()) :: boolean()
   def busy?(%__MODULE__{runtime: rt}), do: RuntimeState.busy?(rt)
+
+  @doc """
+  Returns true while the composer's `↩` acts on a working turn, queueing the draft or sending the first queued message now.
+
+  An offer to continue a stopped turn of the bound Session outranks a working status. The Session offers Continue only for a turn it has stopped, announces the offer before the stopped status, and withdraws it before a resumed turn reports working, so a working status held beside the offer is stale.
+  """
+  @spec composer_working?(t()) :: boolean()
+  def composer_working?(%__MODULE__{session: session, continue_target: {session, _target}})
+      when is_pid(session),
+      do: false
+
+  def composer_working?(%__MODULE__{} = agent), do: busy?(agent)
 end
