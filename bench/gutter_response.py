@@ -4,6 +4,7 @@ Prepare both clean trees with bench/response_pairs.py --prepare. From the
 instrumented base run this script with --out tmp/control, record its printed
 pin and verdict, then --out tmp/trial --head PATH --controls tmp/control --pin PIN.
 Use --sample 40 or --sample 100 with --out for a single fit/probe check only.
+After physical interference, repeat with --resume; completed windows stay pinned.
 """
 
 import argparse
@@ -26,7 +27,9 @@ import response_pairs as pairs
 import visible_response as replay
 import visible_response_report as probe
 
-CONFIG = replay.CONFIG.replace(":font_size, 14", ":font_size, 7").replace(":wrap, true", ":wrap, false")
+# The GUI promotes the unchanged 1.0 default to 1.2. Request the same 1.00
+# wire pitch explicitly (spacing is encoded in hundredths) at both heights.
+CONFIG = replay.CONFIG.replace(":font_size, 14", ":font_size, 7\nset :line_spacing, 1.001").replace(":wrap, true", ":wrap, false")
 ROWS = (40, 100)
 
 
@@ -61,7 +64,7 @@ def ranks(images, captures, window, start):
     lines = y + np.arange(4 * pitch, 17 * pitch)
     reference = base[lines + np.arange(18)[:, None] * pitch]
     digits = x - 20
-    require(np.ptp(reference[:, :, :digits]) > 20, "Blank number column")
+    require(digits > 0 and np.ptp(reference[:, :, :digits]) > 20, "Blank number column")
     previous = None
     for c in captures:
         if c["missing"]:
@@ -89,10 +92,27 @@ def ranks(images, captures, window, start):
         yield dict(c, top=top, same_as_previous=same)
 
 
+def render_work(draws, records):
+    """Count every draw in each gesture interval, not just the best presentation."""
+    by_attempt = {draw["attempt"]: draw for draw in draws}
+    for phase in ("cold", "warm"):
+        gestures = [r for r in records if r["phase"] == phase]
+        frames = [by_attempt[i] for r in gestures for i in r["draws"]]
+        atlas = [d["atlas"] for d in frames if d["atlas"]]
+        totals = {k: sum(a[k] for a in atlas) for k in ("text", "rows", "uploads", "bytes", "evictions")}
+        yield phase, dict(gestures=len(gestures), draws=len(frames), submitted=len(atlas), **totals,
+                          occupied=probe.stats(a["occupied"] for a in atlas),
+                          capacity=probe.stats(a["capacity"] for a in atlas),
+                          prep_ms=probe.stats(d.get("cpu_prep_ms") for d in frames),
+                          metal_ms=probe.stats(r["metal_ms"] for r in gestures))
+
+
 def reduce_window(folder, rows, settings):
     window = json.loads((folder / "window.json").read_text())
     require(window["rows"] == rows and window["totalLines"] == window["visualRows"] == 10_000 and window["foreground"],
             f"Wrong foreground fixture: {window}")
+    font = [window["font"], window["fontSize"], window["cell"], window["scale"]]
+    require(settings.setdefault("font", font) == font, "Different font, pitch or scale")
     require(max(map(abs, window.pop("hostMinusCASeconds"))) < .001 and settings.setdefault(str(rows), window) == window,
             "Different clock, window, power or display")
     actions = json.loads((folder / "plan.json").read_text())
@@ -106,12 +126,14 @@ def reduce_window(folder, rows, settings):
         require([(e["action"], e["step"]) for e in events if e["kind"] == kind] ==
                 [(i, j) for i in range(len(actions)) for j in range(3)], "Incomplete wheel dispatch")
     atlas = {e["attempt"]: e for e in events if e["kind"] == "atlas"}
+    require(len(atlas) == sum(e["kind"] == "atlas" for e in events), "Repeated renderer counters")
     for draw in draws:
         draw["atlas"] = atlas.get(draw["attempt"])
         require(not draw.get("render_submit") or draw["atlas"], "Missing renderer counters")
     probe.write_lines(folder / "draws.jsonl", draws)
     images, captures = probe.read_pixels(folder, window, events)
     timeline = list(ranks(images, captures, window, inputs[0, 0]["sent"]))
+    require(len(timeline) == len(captures), "Truncated pixel timeline")
     cells = {f"{rows}/{phase}/scroll/editor": [] for phase in ("cold", "warm")}
     records = []
     top = 0
@@ -134,13 +156,21 @@ def reduce_window(folder, rows, settings):
         records.append(dict(action=i, phase=phase, **record, **result, metal_ms=linked.get("input_to_drawable_ms"),
                             draws=[d["attempt"] for d in work]))
     probe.write_lines(folder / "samples.jsonl", records)
-    ledger = dict(**budgets.work(events), missing_captures=sum(c["missing"] for c in captures),
+    # Keep only a small strip of this generated fixture for visual inspection.
+    # The uncompressed full-window stream is removed after reduction.
+    crop = [c for c in timeline if not c["missing"] and c["time"] < inputs[0, 0]["sent"]][-1]
+    y = round(window["origin"][1])
+    selected = [crop] + [r["last_observation"] for r in records[:2]]
+    if all(c and not c["missing"] for c in selected):
+        np.save(folder / "strips.npy", images[[c["image"] for c in selected], y:y + 150, :160])
+    ledger = dict(**budgets.work(events), **dict(render_work(draws, records)),
+                  missing_captures=sum(c["missing"] for c in captures),
                   no_presented_time=sum(not d.get("displayed") for d in draws), refresh_ms=period)
     return cells, ledger, events[0]["t"], events[-1]["t"]
 
 
 def receipt(folder):
-    return pairs.fingerprint(folder / str(rows) / file for rows in ROWS for file in
+    return pairs.fingerprint(folder / file for file in
                              ("plan.json", "window.json", "events.json", "draws.jsonl", "samples.jsonl"))
 
 
@@ -151,8 +181,9 @@ def desktop_guard():
     start = time.monotonic()
 
     def check():
-        if min(idle(1, event) for event in pairs.HID_INPUTS) < time.monotonic() - start:
+        if min(idle(1, event) for event in pairs.HID_INPUTS) < time.monotonic() - start + .5:
             raise InterruptedError("Physical input during replay")
+    check()
     return check
 
 
@@ -167,15 +198,15 @@ def collect(root, folder, rows, check):
                     break
                 except subprocess.TimeoutExpired:
                     pass
-            require(status == 0, f"Interrupted or incomplete capture in {folder}")
             check()
+            require(status == 0, f"Interrupted or incomplete capture in {folder}")
         finally:
             if p.poll() is None:
                 p.terminate()
                 p.wait()
 
 
-def run(out, head=None, controls=None, pin=None):
+def run(out, head=None, controls=None, pin=None, resume=False):
     base = replay.ROOT
     def ruler(root):
         return (pairs.ruler(root), pairs.fingerprint([root / "bench/gutter_response.py"]))
@@ -187,40 +218,56 @@ def run(out, head=None, controls=None, pin=None):
         builds[side] = build
     settings = dict(displays=pairs.displays(), config=CONFIG, ruler=list(ruler(base)), system=platform.platform(),
                     fixture=hashlib.sha256(replay.fixture(True).encode()).hexdigest())
-    data = dict(settings=settings, builds=builds, receipts={}, interruptions=[], runs={}, work={}, periods=[])
+    order = [f"{name}/{rows}" for name in pairs.schedule(pairs.MIN_PAIRS) for rows in ROWS]
+    data = dict(settings=settings, builds=builds, control_pin=pin,
+                receipts={}, interruptions=[], runs={}, work={}, periods=[], last_end=0)
     if head:
         require(pairs.fingerprint([controls / "pairs.json"]) == pin, "Mismatched control pin")
         baseline = json.loads((controls / "pairs.json").read_text())
         require(baseline["builds"]["head"] == baseline["builds"]["base"] == builds["base"] and
-                list(baseline["runs"]) == list(pairs.schedule(3)), "Different or incomplete controls")
+                list(baseline["receipts"]) == order, "Different or incomplete controls")
         for name, digest in baseline["receipts"].items():
             require(digest == receipt(controls / name), "Changed control receipt")
-    out.mkdir(mode=0o700, parents=True)
+    checkpoint = out / "interrupted.json"
+    if resume:
+        data = json.loads(checkpoint.read_text())
+        require(data["builds"] == builds and data["control_pin"] == pin and
+                all(data["settings"][k] == v for k, v in settings.items()), "Changed replay conditions")
+        done = data["receipts"]
+        require(list(done) == order[:len(done)] and not (out / "pairs.json").exists()
+                and data["interruptions"][-1]["before"] == order[len(done)], "Invalid interruption point")
+        for name, digest in done.items():
+            require(receipt(out / name) == digest, f"Changed completed window: {name}")
+    else:
+        out.mkdir(mode=0o700, parents=True)
     check = desktop_guard()
-    previous = 0
-    for name in pairs.schedule(3):
+    for path in order[len(data["receipts"]):]:
+        print(path, flush=True)
+        name, height = path.split("/")
         side = name.split("-")[0]
         root = head if side == "head" and head else base
-        runs, work = {}, {}
-        for rows in ROWS:
-            print(name, rows, flush=True)
-            folder = out / name / str(rows)
-            folder.parent.mkdir(exist_ok=True)
-            pairs.verify(root, builds[side])
-            require(pairs.displays() == settings["displays"], "Display changed")
-            collect(root, folder, rows, check)
-            pairs.verify(root, builds[side])
-            cells, counters, start, end = reduce_window(folder, rows, settings)
-            require(start > previous and end > start, "Reused or out-of-order capture")
-            previous = end
-            runs.update(cells)
-            work[str(rows)] = counters
-            data["periods"].append(counters["refresh_ms"])
-            (folder / "window.bgra").unlink()
-        data["runs"][name] = runs
-        data["work"][name] = work
-        data["receipts"][name] = receipt(out / name)
-    check()
+        folder = out / path
+        folder.parent.mkdir(exist_ok=True)
+        pairs.verify(root, builds[side])
+        require(pairs.displays() == settings["displays"], "Display changed")
+        try:
+            collect(root, folder, int(height), check)
+        except InterruptedError as error:
+            data["interruptions"].append(dict(before=path, reason=str(error)))
+            if folder.exists():
+                (folder / "window.bgra").unlink(missing_ok=True)
+                folder.rename(out / f"interrupted-{len(data['interruptions'])}")
+            checkpoint.write_text(json.dumps(data, indent=2))
+            raise
+        pairs.verify(root, builds[side])
+        cells, counters, start, end = reduce_window(folder, int(height), data["settings"])
+        require(start > data["last_end"] and end > start, "Reused or out-of-order capture")
+        data["last_end"] = end
+        data["runs"].setdefault(name, {}).update(cells)
+        data["work"].setdefault(name, {})[height] = counters
+        data["periods"].append(counters["refresh_ms"])
+        data["receipts"][path] = receipt(folder)
+        (folder / "window.bgra").unlink()
     require(pairs.displays() == settings["displays"], "Display changed")
     (out / "pairs.json").write_text(json.dumps(data, indent=2))
     report = budgets.decide(baseline, data) if head else budgets.decide(data)
@@ -242,6 +289,7 @@ if __name__ == "__main__":
     parser.add_argument("--head", type=Path)
     parser.add_argument("--controls", type=Path)
     parser.add_argument("--pin")
+    parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     if args.capture:
         capture(args.out.resolve(), args.capture)
@@ -253,4 +301,4 @@ if __name__ == "__main__":
         (folder / "window.bgra").unlink()
     else:
         require(bool(args.head) == bool(args.controls) == bool(args.pin), "Provide --head, --controls and --pin together")
-        sys.exit(run(args.out.resolve(), args.head.resolve() if args.head else None, args.controls, args.pin))
+        sys.exit(run(args.out.resolve(), args.head.resolve() if args.head else None, args.controls, args.pin, args.resume))
