@@ -1,0 +1,25 @@
+"""Run with the same Python environment as the benchmark, after prepare."""
+
+import unittest
+
+from report import opportunity
+
+
+class OpportunityTests(unittest.TestCase):
+    def test_an_earlier_submission_does_not_mean_an_earlier_display(self):
+        ticks = [1, 1.016, 1.032, 1.048]
+        self.assertEqual(opportunity(ticks, 1.011, 1.03204, .016), 2)
+        self.assertEqual(opportunity(ticks, 1.002, 1.03197, .016), 2)
+        self.assertEqual(opportunity(ticks, 1.011, 1.016, .016), 1)
+
+    def test_dropped_callback_straddling_dispatch_cannot_claim_one_refresh(self):
+        self.assertIsNone(opportunity([1, 1.032, 1.048], 1.022, 1.032, .016))
+
+    def test_an_unobserved_or_off_phase_drawable_never_wins(self):
+        for shown in (None, 0, 1.002, 1.024, 1.048):
+            with self.subTest(shown=shown):
+                self.assertIsNone(opportunity([1, 1.016, 1.032], 1.003, shown, .016))
+
+
+if __name__ == "__main__":
+    unittest.main()
