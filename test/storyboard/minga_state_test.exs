@@ -203,6 +203,19 @@ defmodule Minga.Storyboard.MingaStateTest do
           end
 
         refute :minibuffer in Session.model(session).surfaces
+
+        # Reject all writes the files after the prompt closes, and says so when every write has returned.
+        state =
+          EditorCase.wait_until(
+            session.ctx,
+            fn state ->
+              message = NoticeWorkflow.message(state)
+              is_binary(message) and message =~ ~r/rejected/i
+            end,
+            message: "expected Reject all to report its result"
+          )
+
+        assert NoticeWorkflow.message(state) =~ ~r/^Rejected /
         assert File.read!(session.file) == local_only
         refute File.exists?(created)
       after
