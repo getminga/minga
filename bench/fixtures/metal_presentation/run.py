@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """One private Release build, one replay and one budget checker. Never edits the live sources.
 
+The patch targets the sources at aa038c995545efed335bc0f3b7d9fd301c5e092a.
+Use a clean checkout of this PR, not the latest main. The hardware series ran on
+ca91cc1e19564e010988f699c8fca7391767da3d; the subsequent report reads those same
+receipts. Xcode 27.3 (27C47), Swift 6.4.4, Rust 1.100.1, Python 3.15.3, NumPy 2.5.5.
 Run from the root with the #5854 prerequisites (including the NumPy venv):
   run.py prepare
   run.py pilot tmp/pilot
@@ -8,6 +12,9 @@ Run from the root with the #5854 prerequisites (including the NumPy venv):
   run.py controls tmp/results
   run.py direct tmp/results --pin DIGEST   # repeat for link, early
 Add --resume only after an interrupted pair. No raw images survive completed runs.
+For each completed arm run report.py tmp/results/ARM (also tmp/faults/ARM).
+Exit codes are the #5854 verdicts: 0 pass, 1 regression, 2 insufficient evidence.
+A missing verdict file means collection failed. Keep all receipts private.
 """
 
 import argparse

@@ -28,6 +28,41 @@ def opportunity(ticks, sent, shown, period):
     return slot - first + 1
 
 
+def feedback(draw, callback):
+    """Treat a missing or zero callback as unknown, not a presented frame or a pending GPU command."""
+    if not draw.get("present"):
+        return "no_return"
+    if not callback:
+        return "no_feedback"
+    if draw["drawable"] != callback["drawable"]:
+        return "wrong_drawable"
+    return "positive" if callback["presented"] > 0 else "zero"
+
+
+def dispatch_quarter(ticks, sent, period):
+    """Bin by remaining time until the first opportunity. Do not infer phase across a gap."""
+    i = bisect_right(ticks, sent)
+    if not i or i == len(ticks) or abs(ticks[i] - ticks[i-1] - period) > .0001:
+        return None
+    return min(3, int(4 * (ticks[i] - sent) / period))
+
+
+def key_outcome(sample, candidates, callbacks):
+    """#5850 joins the first positive matching draw, even when the pixel tail is unsettled."""
+    stage = sample["stages"]
+    if stage.get("displayed"):
+        return "positive"
+    if "frame" not in stage:
+        return "no_echo"
+    target = sample["requested"]["cursor"]
+    draw = next((d for d in candidates if [d["row"], d["col"]] == target), None)
+    if not draw:
+        return "no_matching_draw"
+    result = feedback(draw, callbacks.get(draw["attempt"]))
+    # A later redraw outside this input window cannot rescue a missing response.
+    return "outside_window" if result == "positive" else result
+
+
 def read(folder, arm, pixels):
     events = list(probe.frame_events(folder))
     ticks = [e["timestamp"] for e in events if e["kind"] == "refresh"]
@@ -46,7 +81,8 @@ def read(folder, arm, pixels):
     times = [t for t, _, _ in applies]
     counts = Counter()
     values = defaultdict(list)
-    identities, revisions = set(), set()
+    identities, revisions = {}, set()
+    candidates = defaultdict(list)
     shown = sorted((d["displayed"], d["attempt"]) for d in draws if d.get("displayed"))
     counts["out_of_order"] = sum(a[1] >= b[1] for a, b in zip(shown, shown[1:]) if b[0] >= start)
     attempts = [d for d in draws if d["t"] >= start]
@@ -70,20 +106,34 @@ def read(folder, arm, pixels):
         counts["copy"] += "copy_submit" in d
         if a := by_kind["acquire"].get(n):
             values["provider_ms"].append(probe.delta(a["start"], a["t"]))
-        if not d.get("present"):
-            counts["no_return"] += 1
+        identity = (d["generation"], d["frame"])
+        candidates[identity].append(d)
+        status = feedback(d, by_kind["display"].get(n))
+        counts[status] += 1
+        if status == "no_return":
             continue
         request = by_kind["request"][n]["t"]
         values["present_call_ms"].append(probe.delta(request, d["present"]))
         values["copy_path_ms"].append(probe.delta(d.get("render_gpu_end"), request) if "copy_submit" in d else None)
-        if not d.get("displayed"):
-            counts["zero" if n in by_kind["display"] else "no_feedback"] += 1
+        if arm == "link":
+            link = by_kind["link"][revision]
+            if link["drawable"] != d["drawable"]:
+                raise ValueError("Link update and requested drawable differ")
+            counts["link_bound"] += 1
+            values["link_to_draw_ms"].append(probe.delta(link["t"], d["t"]))
+            values["target_lead_ms"].append((link["target"] - link["reference"]) * 1000)
+            counts["handoff_after_reference"] += request > link["reference"] + .0001
+        if status != "positive":
             continue
-        counts["positive"] += 1
         t = d["displayed"]
-        identity = (d["generation"], d["frame"])
-        counts["repeated_identity"] += identity in identities
-        identities.add(identity)
+        # Repeating a frame can be legitimate (local scroll). Neither a projection nor a revision is a pixel hash.
+        projection = (d["origin"], d["offset"], d["row"], d["col"])
+        if identity in identities:
+            previous, route = identities[identity]
+            counts["repeated_identity"] += 1
+            counts["same_projection"] += previous == projection
+            counts["appkit_after_early"] += route == "early" and meta["route"] == "appkit"
+        identities[identity] = projection, meta["route"]
         for label, stamp in (("handoff", request), ("display", t)):
             i = bisect_right(times, stamp) - 1
             counts["newer_apply_at_" + label] += i >= 0 and applies[i][1:] != identity
@@ -94,20 +144,15 @@ def read(folder, arm, pixels):
         if i and abs(shown[i-1][0] + period - t) <= .0001 and shown[i-1][1] < n:
             counts["preceding_slot_occupied"] += 1
         if arm == "link":
-            link = by_kind["link"][revision]
-            if link["drawable"] != d["drawable"]:
-                raise ValueError("Link update and reported drawable differ")
-            values["link_to_draw_ms"].append(probe.delta(link["t"], d["t"]))
-            values["target_lead_ms"].append((link["target"] - link["reference"]) * 1000)
-            values["target_error_ms"].append((t - link["target"]) * 1000)
-            counts["after_target"] += t > link["target"] + .0001
-            counts["before_target"] += t < link["target"] - .0001
-            counts["handoff_after_reference"] += request > link["reference"] + .0001
+            error = t - link["target"]
+            values["target_error_ms"].append(error * 1000)
+            counts["after_target" if error > .0001 else "before_target" if error < -.0001 else "on_target"] += 1
+            counts[f"target_offset_{round(error / period)}"] += 1
     counts["failure"] = sum(e["kind"] == "failure" and e["t"] >= start for e in events)
     counts["incomplete_transition"] = sum(not item["distinct"] for item in pixels["isolated"])
     counts["other_patch"] = sum(item["other"] for item in pixels["isolated"])
     counts["transition_samples"] = sum(item["complete"] for item in pixels["isolated"])
-    if (arm == "direct" and counts["copy"]) or not counts["positive"] or not counts[arm if arm in ("early", "link") else "appkit"]:
+    if (arm == "direct" and counts["copy"]) or not counts[arm if arm in ("early", "link") else "appkit"]:
         raise ValueError(f"Missing path evidence for {arm}")
     checkpoints = {e["phase"]: e for e in events if e["kind"] == "checkpoint"}
     if checkpoints:
@@ -124,10 +169,18 @@ def read(folder, arm, pixels):
             continue
         case = sample["case"]
         values[case + "_feedback_ms"].append(stage.get("input_to_drawable_ms"))
-        if stage["link"] == "input sequence":
+        if case == "isolated":
+            identity = stage.get("generation"), stage.get("frame")
+            result = key_outcome(sample, candidates.get(identity, ()), by_kind["display"])
+            counts["isolated_" + result] += 1
+            if "upper_ms" in sample["visible"]:
+                values["isolated_first_patch_including_unsettled_ms"].append(sample["visible"]["upper_ms"])
+        if stage["link"] == "input sequence" or case == "isolated":
             slot = opportunity(ticks, sample["sent"], stage.get("displayed"), period)
-            slots[sample["action"], sample["step"], case] = slot if sample["status"] == "matched" else None
-            counts[f"{case}_slot_{slot}"] += 1
+            quarter = dispatch_quarter(ticks, sample["sent"], period)
+            slots[sample["action"], sample["step"], case] = slot, quarter
+            if stage.get("displayed"):
+                counts[f"{case}_slot_{slot if slot else 'ambiguous'}"] += 1
     for line in (folder / "actions.jsonl").read_text().splitlines():
         action = json.loads(line)
         if action["run"] and action["status"] == "matched":
@@ -170,8 +223,12 @@ def report(path):
             for i in range(1, manifest["pairs"] + 1):
                 base, head = f"base-{i}", f"head-{i}"
                 for key in slots[base].keys() | slots[head].keys():
-                    a, b = slots[base].get(key), slots[head].get(key)
-                    changes[key[2]][f"{a}->{b}" if a and b else "unresolved"] += 1
+                    a, qa = slots[base].get(key, (None, None))
+                    b, qb = slots[head].get(key, (None, None))
+                    transition = f"{a}->{b}" if a and b else "unresolved"
+                    changes[key[2]][transition] += 1
+                    if qa is not None and qa == qb:
+                        changes[key[2] + "_same_quarter"][transition] += 1
                 for a, b in zip(finals[base], finals[head], strict=True):
                     changes["patches"]["missing" if not a or not b else "same" if a == b else "different"] += 1
             result[fixture]["paired"] = changes
