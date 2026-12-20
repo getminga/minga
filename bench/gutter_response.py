@@ -38,7 +38,10 @@ def plan():
         count = 17 if run else 1
         for step in (1, -1):
             for _ in range(count):
-                yield dict(action="scroll", case="scroll", run=run, lines=step, intervalMs=16, pause=200)
+                # Keep consecutive gestures close enough that the window stream
+                # does not throttle after settling. The three-sample stable-tail
+                # gate still applies in full to every individual gesture.
+                yield dict(action="scroll", case="scroll", run=run, lines=step, intervalMs=16, pause=140)
 
 
 def capture(folder, rows):
@@ -62,7 +65,12 @@ def ranks(images, captures, window, start):
     strips = images[:, :, :, 1][:, :, columns]
     base = strips[first["image"]].astype(np.float32)
     lines = y + np.arange(4 * pitch, 17 * pitch)
-    reference = base[lines + np.arange(18)[:, None] * pitch]
+    rows = lines + np.arange(18)[:, None] * pitch
+    reference = base[rows]
+    # On a 2x display a settle draw can move one backing pixel, half of a
+    # capture pixel. Compare those samples on the intervening quarter-point
+    # grid, interpolating each side equally, rather than loosening the cutoff.
+    quarter = .75 * reference + .25 * base[rows + 1]
     digits = x - 20
     require(digits > 0 and np.ptp(reference[:, :, :digits]) > 20, "Blank number column")
     previous = None
@@ -74,22 +82,27 @@ def ranks(images, captures, window, start):
         if not c["idle"]:
             strip = strips[c["image"]]
             # The whole-point wheel steps overshoot/undershoot by one point.
-            sample = strip[lines + np.arange(-2, 3)[:, None]]
-            diff = np.abs(reference[:, None] - sample)
-            errors = diff.mean(axis=(2, 3))
-            rank, shift = np.unravel_index(errors.argmin(), errors.shape)
-            matched = True
-            for part in (diff[:, :, :, :digits], diff[:, :, :, digits:]):
-                scores = part.mean(axis=(2, 3))
+            sample = strip[lines + np.arange(-2, 3)[:, None]].astype(np.float32)
+            whole = np.abs(reference[:, None] - sample)
+            half = np.abs(quarter[:, None] - (.75 * sample[1:] + .25 * sample[:-1]))
+            match = None
+            for band in (slice(None, digits), slice(digits, None)):
+                scores = np.concatenate([diff[..., band].mean(axis=(2, 3)) for diff in (whole, half)], axis=1)
+                rank, phase = np.unravel_index(scores.argmin(), scores.shape)
+                best = scores[rank, phase]
                 other = np.partition(scores.min(axis=1), 1)[1]
-                matched &= scores[rank, shift] < 5 and other > scores[rank, shift] + .5
+                if best >= 5 or other <= best + .5 or (match and match != (rank, phase)):
+                    match = None
+                    break
+                match = rank, phase
             current = strip[lines]
             same = previous is not None and np.array_equal(previous, current)
             previous = current
-            top = int(rank) if matched else None
+            top = int(match[0]) if match else None
+            at_rest = bool(match and match[1] == 2)  # unshifted, whole-point sample
         else:
             same = True
-        yield dict(c, top=top, same_as_previous=same)
+        yield dict(c, top=top, at_rest=at_rest, same_as_previous=same)
 
 
 def render_work(draws, records):
@@ -146,6 +159,10 @@ def reduce_window(folder, rows, settings):
         frames = [c for c in timeline if start < c["time"] < end]
         visible = probe.observe(start, before, frames,
                                 lambda c: None if c["top"] is None else c["top"] == top, period)
+        # A moving image can be the first correct row. It cannot also serve as
+        # a stable final position if the gesture never reached the exact grid.
+        if visible["status"] == "matched" and not frames[-1].get("at_rest"):
+            visible["status"] = "unsettled"
         target = dict(top=top)
         record = dict(sent=start, requested=target, visible=visible, last_observation=frames[-1] if frames else None)
         group = dict(status=visible["status"], first_sample=visible.get("sample"), first_ms=visible.get("upper_ms"))
