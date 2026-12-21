@@ -167,6 +167,7 @@ enum TranscriptWire {
             records.append(presentation.footerKind)
             appendBytes16(presentation.footerLabel, to: &records)
             appendBytes16(presentation.footerDuration, to: &records)
+            withUnsafeBytes(of: UInt64(0).bigEndian) { records.append(contentsOf: $0) }
         }
         guard count > 0 else { return Data() }
         var payload = Data()

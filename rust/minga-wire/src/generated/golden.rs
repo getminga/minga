@@ -543,6 +543,7 @@ pub fn golden_agent_transcript_entry_details(value: &AgentTranscriptEntryDetails
         ("FooterKind", GoldenValue::Int(u64::from(value.footer_kind))),
         ("FooterLabel", GoldenValue::Bytes(value.footer_label.clone())),
         ("FooterDuration", GoldenValue::Bytes(value.footer_duration.clone())),
+        ("OccurredAtUnixMs", GoldenValue::Int(value.occurred_at_unix_ms)),
     ])
 }
 

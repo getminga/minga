@@ -1987,6 +1987,7 @@ pub fn encode_agent_transcript_entry_details(value: &AgentTranscriptEntryDetails
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    write_u64(out, value.occurred_at_unix_ms);
     Ok(())
 }
 

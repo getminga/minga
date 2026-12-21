@@ -1639,6 +1639,37 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
   end
 
   describe "streamed transcript transfer" do
+    test "carries occurred_at_unix_ms on annotated transcript entries and omits it when absent" do
+      session = fake_session_pid()
+      at = ~U[2026-12-20 18:15:30.456Z]
+      style = {nil, %{}, fn _message, _id, _syntax -> nil end}
+
+      source =
+        SourceTranscript.new([], at, make_ref())
+        |> SourceTranscript.append(MingaAgent.TranscriptEntry.occurring({:user, "Hello"}, at))
+
+      {:snapshot, snapshot} = SourceTranscript.since(source, :snapshot)
+
+      projection =
+        TranscriptProjection.replace(
+          TranscriptProjection.new(),
+          snapshot.entries,
+          snapshot.pinned_ids,
+          snapshot.cursor,
+          style
+        )
+
+      panel = Panel.install_transcript(Panel.new(), projection, :keep)
+      model = session |> context(panel) |> AgentChatBuilder.build()
+
+      assert [{1, {:user, "Hello"}, presentation} | _rest] = model.resident_messages
+      assert presentation.occurred_at_unix_ms == DateTime.to_unix(at, :millisecond)
+
+      plain_panel = synced_panel([{:user, "Legacy"}])
+      plain_model = session |> context(plain_panel) |> AgentChatBuilder.build()
+      assert [{1, {:user, "Legacy"}} | _rest] = plain_model.resident_messages
+    end
+
     test "a streamed text batch sends only the changed tail entry within the epoch" do
       frame = streamed_frame(100)
 

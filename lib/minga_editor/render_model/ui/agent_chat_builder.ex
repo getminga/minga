@@ -896,10 +896,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
           AgentChat.message()
   defp present_turn({id, body} = message, at, summary) do
     timestamp = if at, do: Minga.Log.LocalTime.format(at, "%-I:%M %p")
+    occurred_at_unix_ms = if at, do: DateTime.to_unix(at, :millisecond)
     footer = reply_footer(body, summary)
 
-    if timestamp || footer,
-      do: {id, body, %{timestamp: timestamp, footer: footer}},
+    if timestamp || occurred_at_unix_ms || footer,
+      do:
+        {id, body,
+         %{timestamp: timestamp, occurred_at_unix_ms: occurred_at_unix_ms, footer: footer}},
       else: message
   end
 

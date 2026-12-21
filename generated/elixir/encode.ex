@@ -1012,6 +1012,7 @@ defmodule Minga.Protocol.Encode do
       (fn value -> validate_uint!(command, [:footer_kind | path], value, 255); <<value::8>> end).(Map.fetch!(model, :footer_kind)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:footer_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :footer_label)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:footer_duration | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :footer_duration)),
+      (fn value -> validate_uint!(command, [:occurred_at_unix_ms | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :occurred_at_unix_ms)),
     ]
   end
 
