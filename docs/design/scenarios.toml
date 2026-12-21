@@ -1921,7 +1921,7 @@ exits = [
   { key = "esc esc y", click = "Allow once", to = "minga.conversation.source_link", back = false },
   { key = "⌘.", click = "Stop", to = "minga.conversation.stopped", back = true },
 ]
-notes = "The real conditional edit is still waiting for approval. Its header shows the target filename and the exact number of lines added and removed, independently of how many lines the preview shows. The reply ends with a quiet Waiting for you footer."
+notes = "The real conditional edit is still waiting for approval. Its header shows the target filename and the exact number of lines added and removed, independently of how many lines the preview shows. The approval card stands on its own without a duplicate footer strip."
 
 [[scenario]]
 id = "minga.queue"

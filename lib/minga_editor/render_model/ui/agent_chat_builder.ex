@@ -904,9 +904,6 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   end
 
   @spec reply_footer(AgentChat.message_body(), map() | nil) :: AgentChat.reply_footer() | nil
-  defp reply_footer({:approval_tool_call, %ApprovalView{}}, _summary),
-    do: {:waiting, "Waiting for you"}
-
   defp reply_footer(_body, %{files_changed: count, duration_ms: elapsed}) do
     label = if count == 1, do: "1 file changed", else: "#{count} files changed"
     seconds = max(div(elapsed + 500, 1_000), 1)

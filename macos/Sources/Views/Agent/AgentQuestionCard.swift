@@ -38,7 +38,7 @@ struct AgentQuestionCard: View {
     private var selection: Color { theme.roleColor(.focus) }
     private var border: Color { theme.roleColor(.border) }
     private var needsYou: Color { theme.agentStatusNeedsYou }
-    private var surface: Color { theme.roleColor(.surfaceRaised) }
+    private var surface: Color { theme.roleColor(.surfaceBar) }
     private var highlighted: Highlight {
         Highlight(step: question.step, row: question.highlight, focused: question.focused)
     }
@@ -58,11 +58,15 @@ struct AgentQuestionCard: View {
         .background(surface, in: RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius))
         .overlay {
             RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
-                .strokeBorder(question.focused ? needsYou : border)
+                .strokeBorder(
+                    question.focused
+                        ? needsYou.opacity(0.75)
+                        : border.opacity(0.55)
+                )
                 .allowsHitTesting(false)
         }
         .background { Color.clear.anatomyPart("conversation.question").accessibilityHidden(true).allowsHitTesting(false) }
-        .padding(.horizontal, ConversationMetrics.outerInset)
+        .conversationColumn()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Minga asks")
     }
@@ -87,7 +91,7 @@ struct AgentQuestionCard: View {
                         .fixedSize()
                 }
             }
-            .font(Typography.font(.emphasis))
+            .font(Typography.font(.body))
             if question.steps.count > 1 {
                 TasksActionFlow(horizontalSpacing: Spacing.xs, verticalSpacing: Spacing.xs) {
                     ForEach(question.steps.indices, id: \.self) { index in
@@ -141,7 +145,7 @@ struct AgentQuestionCard: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
                     Text(question.prompt)
-                        .font(Typography.font(.title))
+                        .font(Typography.relative(to: ConversationMetrics.proseFontSize))
                         .foregroundStyle(theme.agentTextFg)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.bottom, Spacing.xs)
@@ -228,7 +232,7 @@ struct AgentQuestionCard: View {
                 rowNumber(index)
                 if question.multiSelect {
                     Image(systemName: checkIconName)
-                        .font(Typography.font(.emphasis))
+                        .font(Typography.font(.body))
                         .foregroundStyle(checkIconColor)
                         .frame(width: 18)
                         .accessibilityHidden(true)
@@ -280,7 +284,7 @@ struct AgentQuestionCard: View {
 
     private func optionLabel(_ label: String) -> some View {
         Text(label)
-            .font(Typography.font(.emphasis, weight: .semibold))
+            .font(Typography.relative(to: ConversationMetrics.questionOptionFontSize, weight: .semibold))
             .foregroundStyle(theme.agentTextFg)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -412,10 +416,10 @@ struct AgentQuestionCard: View {
         } label: {
             HStack(spacing: Spacing.xs) {
                 Text(key)
-                    .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+                    .font(Typography.font(.small, weight: .semibold, design: .monospaced))
                     .foregroundStyle(theme.accent)
                 Text(label)
-                    .font(Typography.font(.body))
+                    .font(Typography.font(.small))
                     .foregroundStyle(theme.agentSecondaryFg)
             }
             .padding(.horizontal, Spacing.sm)

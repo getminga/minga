@@ -1219,7 +1219,7 @@ struct AgentChatViewTests {
         return state
     }
 
-    @Test("Timestamps come from the user row and the first row of a Minga reply starting with a rail")
+    @Test("Segmentation keeps timestamps on the user row and the first row of a Minga reply starting with a rail")
     @MainActor func turnTimestampsFollowBoxOpenings() throws {
         let state = chatState()
         state.publishRows([
@@ -1229,11 +1229,17 @@ struct AgentChatViewTests {
             (.assistant(id: 4, text: "The retries have no cap."), .init(timestamp: "8:58 PM", footer: nil))
         ])
 
+        let segments = AgentTranscriptSegmentation.build(state.messages, peekState: nil, showWorkingTail: false).segments
+        #expect(segments.compactMap(\.timestamp) == ["8:55 PM", "8:56 PM"])
+
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-        #expect(strings.filter { $0.hasSuffix(" PM") } == ["8:55 PM", "8:56 PM"])
+        // Resting turns omit repeated visual You/Minga headers and inline timestamps (#6006; Wave 3 adds hover metadata).
+        #expect(!strings.contains("You"))
+        #expect(!strings.contains("Minga"))
+        #expect(!strings.contains { $0.hasSuffix(" PM") })
     }
 
     @Test("A closing activity rail reviews the displayed Talk pane even without a bound key")
@@ -2143,10 +2149,11 @@ struct AgentChatViewTests {
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         let roles = body.findAll(ViewType.VStack.self).compactMap { try? $0.accessibilityLabel().string() }
 
-        // The three replies are one turn box, named once; each reply still tells assistive technology who wrote it.
-        #expect(strings.filter { $0 == "Minga" }.count == 1)
+        // Visual You/Minga speaker headers are omitted while assistive technology keeps speaker labels.
+        #expect(!strings.contains("Minga"))
+        #expect(!strings.contains("You"))
         #expect(roles.filter { $0 == "Minga" }.count == 3)
-        #expect(strings.contains("You"))
+        #expect(roles.contains("You"))
         for reply in ["Plain reply", "Styled reply", "Markdown reply"] {
             #expect(strings.contains(reply))
         }

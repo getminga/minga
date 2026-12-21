@@ -125,26 +125,52 @@ public enum EmptyStateMetrics {
 public enum ConversationMetrics {
     /// 16pt: shared horizontal outer inset for pane label, transcript, queue, question card, and composer.
     public static let outerInset = Spacing.xl
+    /// 760pt: centered reading column max width shared across all conversation layers.
+    public static let readingMaxWidth: CGFloat = 760
     /// 10pt: rounded corner radius for turn boxes, approval cards, question cards, completion popups, and hover cards.
     public static let cardRadius: CGFloat = Spacing.md + Spacing.hairline
     /// 12pt: rounded corner radius for the composer capsule and its footer toolbar.
     public static let composerRadius: CGFloat = Radius.xl
-    /// 14pt: horizontal padding inside turn boxes (beyond the 3pt leading edge bar).
+    /// 14pt: horizontal padding inside user prompt cards.
     public static let turnPaddingH: CGFloat = Spacing.lg + Spacing.hairline
-    /// 9pt: top padding inside the opening row of a turn box.
+    /// 9pt: top padding inside user prompt cards.
     public static let turnPaddingTop: CGFloat = Spacing.md + Spacing.pixel
-    /// 11pt: bottom padding inside the closing row of a turn box.
+    /// 11pt: bottom padding inside user prompt cards.
     public static let turnPaddingBottom: CGFloat = Spacing.lg - Spacing.pixel
-    /// 5pt: gap between speaker header and body inside a turn box.
+    /// 5pt: gap between rows inside a turn container.
     public static let turnSpeakerGap: CGFloat = Spacing.xs + Spacing.pixel
-    /// 21pt: line height for 14pt conversation prose.
-    public static let proseLineHeight: CGFloat = 21
-    /// Line spacing added to 14pt system prose to reach 21pt leading.
+    /// 0.65: neutral `surfaceRaised` tint opacity for resting user prompt cards.
+    public static let userCardFillOpacity: Double = 0.65
+    /// 0.45: hairline neutral border opacity for resting user prompt cards.
+    public static let userCardBorderOpacity: Double = 0.45
+    /// 13.5pt: answer prose and user prompt reading size.
+    public static let proseFontSize: CGFloat = 13.5
+    /// 21.5pt: line height for 13.5pt conversation prose.
+    public static let proseLineHeight: CGFloat = 21.5
+    /// Line spacing added to 13.5pt system prose to reach 21.5pt leading.
     public static let proseLineSpacing: CGFloat = lineSpacing(
-        for: NSFont.systemFont(ofSize: Typography.Step.title.rawValue, weight: .regular),
+        for: NSFont.systemFont(ofSize: proseFontSize, weight: .regular),
         lineHeight: proseLineHeight
     )
-    /// Scale factor for 13pt inline code spans inside 14pt prose.
+    /// 0.85: regular prose foreground opacity so bold anchors and headings stand out at 100%.
+    public static let proseOpacity: Double = 0.85
+    /// 16pt: hanging-indent base marker column width and nested indent step for list items.
+    public static let listIndentStep: CGFloat = Spacing.xl
+    /// 0.35: muted foreground opacity for bullet and ordinal list markers.
+    public static let listMarkerOpacity: Double = 0.35
+    /// 12.5pt: option label size inside the pinned question card.
+    public static let questionOptionFontSize: CGFloat = 12.5
+    /// 2.5pt: leading needs-you accent edge width on focused approval cards.
+    public static let approvalEdgeWidth: CGFloat = 2.5
+    /// 0.05: subtle needs-you fill tint for focused approval cards sitting on the canvas.
+    public static let approvalFocusedTintOpacity: Double = 0.05
+    /// 0.45: muted border opacity for unfocused approval cards.
+    public static let approvalUnfocusedBorderOpacity: Double = 0.45
+    /// 0.55: subtle background opacity for the compact reply footer chip.
+    public static let replyFooterBgOpacity: Double = 0.55
+    /// 0.35: subtle border opacity for the compact reply footer chip.
+    public static let replyFooterBorderOpacity: Double = 0.35
+    /// Scale factor for ~12.5pt inline code spans inside 13.5pt prose.
     public static let inlineCodeScale: CGFloat = Typography.Step.emphasis.rawValue / Typography.Step.title.rawValue
     /// 12pt: fixed leading mark column width for tool steps and thinking headers.
     public static let stepMarkColumnWidth: CGFloat = Typography.Step.body.rawValue

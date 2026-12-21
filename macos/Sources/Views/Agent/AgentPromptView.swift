@@ -81,8 +81,7 @@ public struct AgentPromptView: View {
                     AgentPromptCompletionPopup(completion: completion) { id in
                         sendAction?(.acceptCompletion(id))
                     }
-                    .padding(.horizontal, ConversationMetrics.outerInset)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .conversationColumn()
                     // A zero-height frame pinned to the composer's top edge; the popup hangs upward from it.
                     .frame(height: 0, alignment: .bottom)
                     .offset(y: -Spacing.sm)
@@ -120,7 +119,7 @@ public struct AgentPromptView: View {
                 AgentComposerHints(hints: state.composerHints)
             }
         }
-        .padding(.horizontal, ConversationMetrics.outerInset)
+        .conversationColumn()
         .padding(.top, Spacing.xs)
         .padding(.bottom, Spacing.sm)
         .accessibilityElement(children: .contain)

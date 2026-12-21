@@ -26,7 +26,7 @@
           "cols": 183,
           "rows": 45,
           "text_inset": 0,
-          "prompt": {"cols": 176, "rows": 8}
+          "prompt": {"cols": 93, "rows": 8}
         },
         "agent_chat+edit_timeline": {
           "cols": 183,
@@ -42,7 +42,7 @@
           "cols": 183,
           "rows": 45,
           "text_inset": 0,
-          "prompt": {"cols": 116, "rows": 8}
+          "prompt": {"cols": 93, "rows": 8}
         },
         "empty_state": {
           "cols": 183,

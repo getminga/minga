@@ -26,6 +26,17 @@ extension EnvironmentValues {
     }
 }
 
+extension View {
+    /// Centers conversation layers in a shared `760 pt` reading column in wide windows,
+    /// and expands to full width minus `16 pt` side insets in narrow splits.
+    func conversationColumn(inset: CGFloat = ConversationMetrics.outerInset) -> some View {
+        self
+            .frame(maxWidth: ConversationMetrics.readingMaxWidth, alignment: .leading)
+            .padding(.horizontal, inset)
+            .frame(maxWidth: .infinity, alignment: .center)
+    }
+}
+
 public struct AgentChatView: View {
     public enum Action: Equatable, Sendable {
         case toolApproval(AgentApprovalCard.Action)
@@ -198,9 +209,8 @@ public struct AgentChatView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, ConversationMetrics.outerInset)
         .padding(.vertical, Spacing.lg)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .conversationColumn()
         .accessibilityElement(children: .combine)
         .accessibilityActions {
             if let remedy = lifecycleRemedy, sendAction != nil {
@@ -302,9 +312,9 @@ struct AgentConversationList: View {
                         .transition(segment.isLiveActivity && !animationsDisabled ? .opacity : .identity)
                     }
                 }
-                .padding(.horizontal, ConversationMetrics.outerInset)
                 .padding(.top, Spacing.lg)
                 .padding(.bottom, Spacing.xl)
+                .conversationColumn()
                 .animation(liveRailID != nil && !animationsDisabled ? AgentActivityRailView.liveAnimation : nil, value: liveRailID)
             }
             .coordinateSpace(name: "transcriptScroll")
@@ -365,8 +375,8 @@ struct AgentConversationList: View {
                 VStack(spacing: 0) {
                     VStack(spacing: 0) {
                         stickyPromptBar(id: activeUserID, text: activeUserText)
-                            .padding(.horizontal, ConversationMetrics.outerInset)
                             .padding(.vertical, Spacing.sm)
+                            .conversationColumn()
                         Rectangle()
                             .fill(theme.roleColor(.border).opacity(0.45))
                             .frame(height: Spacing.pixel)
@@ -433,18 +443,52 @@ struct AgentConversationList: View {
             systemSegmentView(segment, messages: messages)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, placement.gap.height)
-        } else {
-            let role: ColorRole = placement.speaker == .you ? .you : .minga
-            let shape = UnevenRoundedRectangle(
-                topLeadingRadius: placement.opens ? ConversationMetrics.cardRadius : 0,
-                bottomLeadingRadius: placement.closes ? ConversationMetrics.cardRadius : 0,
-                bottomTrailingRadius: placement.closes ? ConversationMetrics.cardRadius : 0,
-                topTrailingRadius: placement.opens ? ConversationMetrics.cardRadius : 0
-            )
+        } else if placement.speaker == .you {
+            let shape = RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
             let baseRow = VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
-                if placement.opens {
-                    turnSpeaker(placement.speaker, timestamp: segment.timestamp)
+                switch segment.kind {
+                case .message(let offset):
+                    messageView(messages[offset], index: offset)
+                default:
+                    EmptyView()
                 }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, ConversationMetrics.turnPaddingH)
+            .padding(.top, ConversationMetrics.turnPaddingTop)
+            .padding(.bottom, ConversationMetrics.turnPaddingBottom)
+            .background {
+                shape.fill(theme.roleColor(.surfaceRaised).opacity(ConversationMetrics.userCardFillOpacity))
+                    .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(ConversationMetrics.userCardBorderOpacity), lineWidth: Spacing.pixel))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("You")
+            .accessibilityAddTraits(.isHeader)
+            .padding(.top, placement.gap.height)
+
+            if case .message(let offset) = segment.kind,
+               let activeUserID,
+               messages[offset].id == activeUserID {
+                baseRow
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.frame(in: .named("transcriptScroll")).maxY
+                    } action: { _, maxY in
+                        activePromptLastMaxY = maxY
+                        activePromptScrolledPastTop = maxY < Spacing.lg
+                    }
+                    .onDisappear {
+                        if let lastMaxY = activePromptLastMaxY {
+                            let midpoint = max(transcriptViewportHeight / 2, Spacing.section)
+                            activePromptScrolledPastTop = lastMaxY < midpoint
+                        }
+                    }
+            } else {
+                baseRow
+            }
+        } else {
+            VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
                 switch segment.kind {
                 case .message(let offset):
                     messageView(messages[offset], index: offset)
@@ -475,40 +519,8 @@ struct AgentConversationList: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, ConversationMetrics.turnPaddingH + Self.turnEdgeWidth)
-            .padding(.trailing, ConversationMetrics.turnPaddingH)
-            .padding(.top, placement.opens ? ConversationMetrics.turnPaddingTop : Spacing.xs)
-            .padding(.bottom, placement.closes ? ConversationMetrics.turnPaddingBottom : Spacing.xs)
-            .background {
-                shape.fill(theme.roleColor(role).opacity(placement.speaker == .you ? Self.youFill : Self.mingaFill))
-                    .overlay(alignment: .leading) {
-                        Rectangle().fill(theme.roleColor(role)).frame(width: Self.turnEdgeWidth)
-                    }
-                    .clipShape(shape)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-            .padding(.top, placement.gap.height)
-
-            if case .message(let offset) = segment.kind,
-               let activeUserID,
-               messages[offset].id == activeUserID {
-                baseRow
-                    .onGeometryChange(for: CGFloat.self) { proxy in
-                        proxy.frame(in: .named("transcriptScroll")).maxY
-                    } action: { _, maxY in
-                        activePromptLastMaxY = maxY
-                        activePromptScrolledPastTop = maxY < Spacing.lg
-                    }
-                    .onDisappear {
-                        if let lastMaxY = activePromptLastMaxY {
-                            let midpoint = max(transcriptViewportHeight / 2, Spacing.section)
-                            activePromptScrolledPastTop = lastMaxY < midpoint
-                        }
-                    }
-            } else {
-                baseRow
-            }
+            .padding(.top, placement.opens ? placement.gap.height : Spacing.xs)
+            .padding(.bottom, placement.closes ? Spacing.xs : 0)
         }
     }
 
@@ -563,26 +575,20 @@ struct AgentConversationList: View {
             }
         } label: {
             HStack(spacing: Spacing.md) {
-                HStack(spacing: Spacing.sm) {
-                    Text("You")
-                        .font(Typography.font(.body, weight: .semibold))
-                        .foregroundStyle(theme.roleColor(.you))
-                        .fixedSize()
-                    Text(AgentInlineCode.attributedString(firstLine, step: .body, color: theme.agentSecondaryFg, theme: theme))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(AgentInlineCode.attributedString(firstLine, step: .body, color: theme.agentSecondaryFg, theme: theme))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 Text("Jump to prompt ↑")
                     .font(Typography.font(.small, weight: .medium))
-                    .foregroundStyle(theme.roleColor(.you))
+                    .foregroundStyle(theme.agentMutedFg)
                     .fixedSize()
             }
             .padding(.horizontal, ConversationMetrics.stickyBarPaddingH)
             .padding(.vertical, ConversationMetrics.stickyBarPaddingV)
-            .background(theme.roleColor(.surfaceBar).opacity(0.95), in: shape)
-            .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(0.75), lineWidth: Spacing.pixel))
+            .background(theme.roleColor(.surfaceRaised).opacity(0.95), in: shape)
+            .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(ConversationMetrics.userCardBorderOpacity), lineWidth: Spacing.pixel))
             .contentShape(shape)
         }
         .buttonStyle(.plain)
@@ -590,29 +596,10 @@ struct AgentConversationList: View {
         .accessibilityLabel("Jump to prompt: \(firstLine)")
     }
 
-    /// The coloured leading edge that tells you and Minga apart at a glance.
+    /// The accent bar width kept for quiet `sent now` notices.
     static let turnEdgeWidth: CGFloat = Spacing.pixel * 3
-    /// Your message's fill is a faint wash of the you role; Minga's reply is fainter, so the conversation reads as alternating boxes.
     static let youFill = 0.08
     static let mingaFill = 0.035
-
-    private func turnSpeaker(_ speaker: AgentTurnPlacement.Speaker, timestamp: String?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.xl) {
-            Text(speaker == .you ? "You" : "Minga")
-                .font(Typography.font(.emphasis, weight: .semibold))
-                .foregroundStyle(theme.roleColor(speaker == .you ? .you : .minga))
-                .accessibilityAddTraits(.isHeader)
-
-            if let timestamp {
-                Spacer(minLength: 0)
-                Text(timestamp)
-                    .font(Typography.font(.small))
-                    .foregroundStyle(theme.roleColor(.textMuted))
-                    .fixedSize()
-                    .anatomyPart("conversation.turnTimestamp", text: timestamp, font: .small)
-            }
-        }
-    }
 
     @ViewBuilder
     private func messageView(_ msg: ChatMessageEntry, index: Int) -> some View {
@@ -702,46 +689,42 @@ struct AgentConversationList: View {
     }
 
     private func userMessage(_ text: String) -> some View {
-        // The turn's "You" heading names the speaker. Overriding the label on
+        // The enclosing card provides the VoiceOver "You" label. Overriding the label on
         // selectable Text can recurse through its AppKit view when a row is recreated.
-        Text(AgentInlineCode.attributedString(text, step: .title, color: theme.agentTextFg, theme: theme))
+        Text(AgentInlineCode.attributedString(text, fontSize: ConversationMetrics.proseFontSize, color: theme.agentTextFg, theme: theme))
             .textSelection(.enabled)
             .lineSpacing(ConversationMetrics.proseLineSpacing)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // A message sent into a working turn stays inside Minga's reply, where Minga read it, under a small "You ↑ sent now" header.
+    // A message sent into a working turn stays inside Minga's reply, where Minga read it, under a quiet "You ↑ sent now" state label.
     private func sentNowMessage(_ text: String) -> some View {
         let shape = RoundedRectangle(cornerRadius: Radius.md)
         return VStack(alignment: .leading, spacing: Spacing.xs) {
             HStack(spacing: Spacing.sm) {
                 Text("You")
-                    .font(Typography.font(.body, weight: .semibold))
-                    .foregroundStyle(theme.roleColor(.you))
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.agentSecondaryFg)
                 Spacer(minLength: Spacing.sm)
                 HStack(spacing: Spacing.hairline) {
                     Image(systemName: "arrow.up")
                         .font(Typography.font(.small))
                     Text("sent now")
-                        .font(Typography.font(.body))
+                        .font(Typography.font(.small))
                 }
                 .foregroundStyle(theme.roleColor(.warning))
             }
             .accessibilityHidden(true)
-            Text(AgentInlineCode.attributedString(text, step: .title, color: theme.agentTextFg, theme: theme))
+            Text(AgentInlineCode.attributedString(text, fontSize: ConversationMetrics.proseFontSize, color: theme.agentTextFg, theme: theme))
                 .textSelection(.enabled)
                 .lineSpacing(ConversationMetrics.proseLineSpacing)
         }
         .padding(.vertical, Spacing.sm)
-        .padding(.leading, Spacing.md)
-        .padding(.trailing, Spacing.sm)
+        .padding(.horizontal, Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            shape.fill(theme.roleColor(.you).opacity(Self.youFill))
-                .overlay(alignment: .leading) {
-                    Rectangle().fill(theme.roleColor(.you)).frame(width: Self.turnEdgeWidth)
-                }
-                .clipShape(shape)
+            shape.fill(theme.roleColor(.surfaceRaised).opacity(ConversationMetrics.userCardFillOpacity))
+                .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(ConversationMetrics.userCardBorderOpacity), lineWidth: Spacing.pixel))
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -752,8 +735,8 @@ struct AgentConversationList: View {
     @ViewBuilder
     private func assistantBlock(_ text: String) -> some View {
         Text(text)
-            .font(Typography.font(.title))
-            .foregroundStyle(theme.agentTextFg)
+            .font(Typography.relative(to: ConversationMetrics.proseFontSize))
+            .foregroundStyle(theme.agentTextFg.opacity(ConversationMetrics.proseOpacity))
             .textSelection(.enabled)
             .lineSpacing(ConversationMetrics.proseLineSpacing)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -763,7 +746,7 @@ struct AgentConversationList: View {
     private func styledAssistantBlock(_ lines: [[Wire.StyledTextRun]]) -> some View {
         VStack(alignment: .leading, spacing: Spacing.hairline) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
-                styledLineView(runs, baseFontSize: Typography.Step.title.rawValue, monospaced: false)
+                styledLineView(runs, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -783,14 +766,13 @@ struct AgentConversationList: View {
     private func markdownBlockView(_ block: Wire.AgentMarkdownBlock) -> some View {
         switch block.kind {
         case .paragraph:
-            markdownLines(block.lines, baseFontSize: Typography.Step.title.rawValue, monospaced: false)
+            markdownLines(block.lines, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
         case .heading:
-            markdownLines(block.lines, baseFontSize: block.level == 1 ? Typography.Step.heading.rawValue : Typography.Step.toolbar.rawValue, monospaced: false)
+            markdownLines(block.lines, baseFontSize: block.level == 1 ? Typography.Step.heading.rawValue : Typography.Step.toolbar.rawValue, monospaced: false, softenProse: false)
         case .listItem:
-            markdownLines(block.lines, baseFontSize: Typography.Step.title.rawValue, monospaced: false)
-                .padding(.leading, CGFloat(block.indent) * Spacing.lg)
+            markdownListItemView(block)
         case .blockquote:
-            markdownLines(block.lines, baseFontSize: Typography.Step.title.rawValue, monospaced: false)
+            markdownLines(block.lines, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
                 .padding(.leading, Spacing.md)
                 .overlay(alignment: .leading) {
                     Rectangle().fill(theme.agentToolBorder.opacity(0.35)).frame(width: ConversationMetrics.thinkingRuleWidth)
@@ -804,11 +786,71 @@ struct AgentConversationList: View {
         }
     }
 
+    private func markdownListItemView(_ block: Wire.AgentMarkdownBlock) -> some View {
+        let fallbackMarker = block.ordered ? "\(block.ordinal)." : "•"
+        let firstLine = block.lines.first ?? []
+        let (marker, strippedFirst) = Self.extractListMarker(from: firstLine, fallback: fallbackMarker)
+        let bodyLines = block.lines.isEmpty ? [] : ([strippedFirst] + block.lines.dropFirst())
+        return HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text(marker)
+                .font(Typography.relative(to: ConversationMetrics.proseFontSize, weight: .medium))
+                .foregroundStyle(theme.agentTextFg.opacity(ConversationMetrics.listMarkerOpacity))
+                .frame(minWidth: ConversationMetrics.listIndentStep, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.trailing, block.ordered ? Spacing.xs : 0)
+            markdownLines(bodyLines, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.leading, CGFloat(block.indent) * ConversationMetrics.listIndentStep)
+    }
+
+    static func extractListMarker(from runs: [Wire.StyledTextRun], fallback: String) -> (marker: String, runs: [Wire.StyledTextRun]) {
+        guard let first = runs.first else { return (fallback, runs) }
+        var text = first.text
+        // Strip indentation spaces added by markdown_highlight.ex for nested lists.
+        while text.hasPrefix(" ") {
+            text.removeFirst()
+        }
+        let marker: String
+        if text.hasPrefix("• ") {
+            marker = "•"
+            text.removeFirst(2)
+        } else if text.hasPrefix("- ") || text.hasPrefix("* ") {
+            marker = "•"
+            text.removeFirst(2)
+        } else if let dotRange = text.range(of: #"^\d+\. "#, options: .regularExpression) {
+            marker = String(text[dotRange]).trimmingCharacters(in: .whitespaces)
+            text.removeSubrange(dotRange)
+        } else {
+            return (fallback, runs)
+        }
+        var updated = runs
+        if text.isEmpty {
+            updated.removeFirst()
+        } else {
+            updated[0] = Wire.StyledTextRun(
+                text: text,
+                fgR: first.fgR,
+                fgG: first.fgG,
+                fgB: first.fgB,
+                bgR: first.bgR,
+                bgG: first.bgG,
+                bgB: first.bgB,
+                bold: first.bold,
+                italic: first.italic,
+                underline: first.underline,
+                code: first.code,
+                linkURL: first.linkURL
+            )
+        }
+        return (marker, updated)
+    }
+
     @ViewBuilder
-    private func markdownLines(_ lines: [[Wire.StyledTextRun]], baseFontSize: CGFloat, monospaced: Bool) -> some View {
+    private func markdownLines(_ lines: [[Wire.StyledTextRun]], baseFontSize: CGFloat, monospaced: Bool, softenProse: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: Spacing.hairline) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
-                styledLineView(runs, baseFontSize: baseFontSize, monospaced: monospaced)
+                styledLineView(runs, baseFontSize: baseFontSize, monospaced: monospaced, softenProse: softenProse)
             }
         }
     }
@@ -857,8 +899,8 @@ struct AgentConversationList: View {
         return "Code block, \(language), \(block.lines.count) lines, \(state)"
     }
 
-    private func styledLineView(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat, monospaced: Bool, allowHorizontalScroll: Bool = true) -> AgentStyledLine {
-        AgentStyledLine(runs: runs, baseFontSize: baseFontSize, monospaced: monospaced, allowHorizontalScroll: allowHorizontalScroll)
+    private func styledLineView(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat, monospaced: Bool, allowHorizontalScroll: Bool = true, softenProse: Bool = false) -> AgentStyledLine {
+        AgentStyledLine(runs: runs, baseFontSize: baseFontSize, monospaced: monospaced, allowHorizontalScroll: allowHorizontalScroll, softenProse: softenProse)
     }
 
     /// Live thinking shows its last few lines under "Thinking…" as they arrive. When the answer starts or the turn stops, the
@@ -1062,6 +1104,7 @@ private struct AgentReplyFooterView: View {
     @Environment(\.themeColors) private var theme
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.md)
         Group {
             switch footer {
             case .waiting(let label):
@@ -1072,7 +1115,6 @@ private struct AgentReplyFooterView: View {
                     Text(label)
                         .foregroundStyle(theme.stateColor(.needsYou))
                 }
-                .padding(.vertical, Spacing.sm)
 
             case let .changed(label, duration):
                 // Capture the target with this button, not from state when the click arrives.
@@ -1083,30 +1125,22 @@ private struct AgentReplyFooterView: View {
         .font(Typography.font(.small))
         .foregroundStyle(theme.roleColor(.textMuted))
         .padding(.horizontal, Spacing.md)
+        .padding(.vertical, Spacing.xs)
+        .background(theme.roleColor(.surfaceBar).opacity(ConversationMetrics.replyFooterBgOpacity), in: shape)
+        .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(ConversationMetrics.replyFooterBorderOpacity), lineWidth: Spacing.pixel))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.roleColor(.surfaceBar).opacity(0.55), in: RoundedRectangle(cornerRadius: Radius.sm))
         .anatomyPart("conversation.replyFooter")
     }
 
     private func changedSummary(label: String, duration: String, reviewKey: String?, target: AgentPaneTarget?) -> some View {
-        let elapsed = Text(duration).fixedSize()
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
-                Text(label).fixedSize()
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+            Text(label).fixedSize()
+            Text("·").accessibilityHidden(true)
+            reviewButton(key: reviewKey, target: target).fixedSize()
+            if !duration.isEmpty {
                 Text("·").accessibilityHidden(true)
-                reviewButton(key: reviewKey, target: target).fixedSize()
-                Spacer(minLength: Spacing.md)
-                elapsed
+                Text(duration).fixedSize()
             }
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
-                    Text(label)
-                    Spacer(minLength: 0)
-                    elapsed
-                }
-                reviewButton(key: reviewKey, target: target)
-            }
-            .padding(.top, Spacing.xs)
         }
     }
 
@@ -1125,7 +1159,6 @@ private struct AgentReplyFooterView: View {
                 Text("review")
             }
             .lineLimit(1)
-            .padding(.vertical, Spacing.sm)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

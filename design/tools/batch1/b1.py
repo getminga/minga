@@ -196,16 +196,18 @@ write("Batch1_minga_task_new_started.dc.html",board("Batch 1: new task started",
 # ===== 3. minga.conversation.stopped
 conv=f'''<div style="flex:1;min-width:0;display:flex;flex-direction:column;border-left:1px solid rgba(255,255,255,0.08);background:#1e1f24">
 <div style="height:30px;flex:none;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12px">{B.st("Waiting",12)}<span style="font-weight:600">Show the plan limit instead of “rate limited”</span><span style="color:#8f8d88">Stopped · 4 min · GPT-6.2 Sol</span></div>
-<div style="flex:1;min-height:0;overflow:hidden;padding:12px 18px;display:flex;flex-direction:column;gap:7px;font-size:13px;line-height:19px">
-<div style="color:#6cb8f5;font-size:11px;font-weight:600">You</div><div>Show the plan limit and when it resets instead of “rate limited”.</div>
-<div style="display:flex;gap:8px;color:#a5a39e">{B.st("Done",13)}Read native.ex and found where 429s are classified</div>
-<div style="display:flex;gap:8px;color:#a5a39e">{B.st("Done",13)}Edited retry.ex so a usage limit is not retried <span style="color:#7fbf7a">+12</span> <span style="color:#e5707a">−3</span></div>
-<div style="display:flex;gap:8px;color:#c9c7c2">{B.st("Waiting",13)}Stopped while editing chrome_state.ex · 1 of 3 edits applied</div>
-<div style="color:#b98cf0;font-size:11px;font-weight:600;margin-top:4px">Minga</div><div style="color:#dcdce2">Stopped. So far: retry.ex is ready to review, and chrome_state.ex has 1 of 3 edits. Nothing else was touched.</div>
-<div style="color:#8f8d88;font-size:12px">2 changes to review · <span style="font-family:ui-monospace,monospace;color:#c9c7c2">SPC a r</span></div>
+<div style="flex:1;min-height:0;overflow:hidden;padding:12px 16px"><div style="max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:12px;font-size:13.5px;line-height:21.5px">
+<div style="padding:9px 14px 11px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.10);color:#ecebe8">Show the plan limit and when it resets instead of “rate limited”.</div>
+<div style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:#a5a39e">
+<div style="display:flex;gap:8px">{B.st("Done",12)}Read native.ex and found where 429s are classified</div>
+<div style="display:flex;gap:8px">{B.st("Done",12)}Edited retry.ex so a usage limit is not retried <span style="color:#7fbf7a">+12</span> <span style="color:#e5707a">−3</span></div>
+<div style="display:flex;gap:8px;color:#c9c7c2">{B.st("Waiting",12)}Stopped while editing chrome_state.ex · 1 of 3 edits applied</div>
 </div>
-<div style="flex:none;margin:0 14px 8px;border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:6px 10px;font-size:12px"><span style="color:#8f8d88;font-family:ui-monospace,monospace">*minga-queue*</span> <span style="color:#a5a39e">2 queued, kept</span><div style="color:#c9c7c2;margin-top:2px">1 Then run the session tests and fix what fails.</div></div>
-<div style="flex:none;margin:0 14px 10px;border:1px solid #5b9bd5;border-radius:8px;padding:8px 10px;font-size:13px"><div style="color:#7a7c85">Continue, or tell Minga what to do instead</div><div style="margin-top:6px;font-size:11.5px">{hint("↩","continue")}<span style="width:10px;display:inline-block"></span>{hint("⌥↩","queue")}<span style="width:10px;display:inline-block"></span>{hint("@","context")}</div></div></div>'''
+<div style="color:rgba(236,235,232,0.85)"><b style="color:#ecebe8">Stopped.</b> So far: retry.ex is ready to review, and chrome_state.ex has 1 of 3 edits. Nothing else was touched.</div>
+<div style="align-self:flex-start;padding:4px 8px;border-radius:6px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.10);color:#8f8d88;font-size:11px">2 changes to review · <span style="font-family:ui-monospace,monospace;color:#c9c7c2">SPC a r</span></div>
+</div></div>
+<div style="flex:none;padding:0 16px 8px"><div style="max-width:760px;margin:0 auto;border:1px dashed rgba(255,255,255,0.16);border-radius:12px;padding:6px 14px;font-size:12px"><span style="color:#8f8d88;font-family:ui-monospace,monospace">*minga-queue*</span> <span style="color:#a5a39e">2 queued, kept</span><div style="color:#c9c7c2;margin-top:2px">1 Then run the session tests and fix what fails.</div></div></div>
+<div style="flex:none;padding:0 16px 10px"><div style="max-width:760px;margin:0 auto;border:1px solid #5b9bd5;border-radius:12px;padding:10px 14px 6px;font-size:13px"><div style="color:#7a7c85">Continue, or tell Minga what to do instead</div><div style="margin-top:6px;font-size:11px">{hint("↩","continue")}<span style="width:10px;display:inline-block"></span>{hint("⌥↩","queue")}<span style="width:10px;display:inline-block"></span>{hint("@","context")}</div></div></div></div>'''
 left=f'<div style="width:620px;flex:none;overflow:hidden;padding-top:6px;font-family:ui-monospace,monospace;font-size:13px;color:#c9c7c2">{code(13,minga="unreviewed",start=0)}</div>'
 mac=macwin(f'<div style="flex:1;min-height:0;display:flex">{left}{conv}</div>'+modeline(mode="NORMAL",file=None,minga=f'{B.st("Waiting",13)}<span style="color:#a5a39e">Minga stopped</span><span style="color:#8f8d88">· 2 to review</span>',right=None,pos="12:1"),title="",path="")
 g=G.Grid(TW,TH); tcode(g,17,minga="unreviewed",dim=False,width=58)

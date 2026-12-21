@@ -40,7 +40,7 @@ use pane_label::{LifecycleBanner, PaneLabel};
 use queue::AgentQueueView;
 use subagent_peek::SubagentPeekSurface;
 pub use transcript::ApprovalCardHook;
-use transcript::TranscriptView;
+use transcript::{ReadingColumn, TranscriptView};
 
 /// Surface registry ID for `agent_chat_content` (`MingaEditor.Layout.SurfaceRegistry`).
 pub const SURFACE_ID_AGENT_CHAT_CONTENT: u16 = 4;
@@ -396,8 +396,6 @@ impl AgentChatSurface {
         let question_slot = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .vexpand(false)
-            .margin_start(metrics::spacing::XL as i32)
-            .margin_end(metrics::spacing::XL as i32)
             .margin_bottom(metrics::spacing::XS as i32)
             .visible(false)
             .build();
@@ -412,6 +410,18 @@ impl AgentChatSurface {
         let completion = CompletionPopup::new(sink.clone());
         composer_slot.append(&composer.widget());
 
+        let max_w = metrics::conversation::READING_MAX_WIDTH_PX as i32;
+        let inset = metrics::spacing::XL as i32;
+
+        let lifecycle_column = ReadingColumn::new(max_w, inset);
+        lifecycle_column.set_child(&lifecycle.widget());
+        let queue_column = ReadingColumn::new(max_w, inset);
+        queue_column.set_child(&queue_slot);
+        let question_column = ReadingColumn::new(max_w, inset);
+        question_column.set_child(&question_slot);
+        let composer_column = ReadingColumn::new(max_w, inset);
+        composer_column.set_child(&composer_slot);
+
         // Keep lifecycle, transcript, queue, and question slots inside an Overlay above
         // `composer_slot` so the completion popup floats directly over the bottom edge
         // above the composer without shifting layout.
@@ -421,24 +431,23 @@ impl AgentChatSurface {
             .hexpand(true)
             .vexpand(true)
             .build();
-        upper_box.append(&lifecycle.widget());
+        upper_box.append(&lifecycle_column);
         upper_box.append(&transcript.widget());
-        upper_box.append(&queue_slot);
-        upper_box.append(&question_slot);
+        upper_box.append(&queue_column);
+        upper_box.append(&question_column);
 
         let upper_overlay = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
         upper_overlay.set_child(Some(&upper_box));
 
-        let completion_widget = completion.widget();
-        completion_widget.set_valign(gtk::Align::End);
-        completion_widget.set_halign(gtk::Align::Fill);
-        completion_widget.set_margin_start(metrics::spacing::XL as i32);
-        completion_widget.set_margin_end(metrics::spacing::XL as i32);
-        completion_widget.set_margin_bottom(metrics::spacing::SM as i32);
-        upper_overlay.add_overlay(&completion_widget);
+        let completion_column = ReadingColumn::new(max_w, inset);
+        completion_column.set_child(&completion.widget());
+        completion_column.set_valign(gtk::Align::End);
+        completion_column.set_halign(gtk::Align::Fill);
+        completion_column.set_margin_bottom(metrics::spacing::SM as i32);
+        upper_overlay.add_overlay(&completion_column);
 
         body_box.append(&upper_overlay);
-        body_box.append(&composer_slot);
+        body_box.append(&composer_column);
 
         let frame = AgentChatFrame::new(&pane_label.widget(), &body_box.clone().upcast());
         frame.set_visible(false);
