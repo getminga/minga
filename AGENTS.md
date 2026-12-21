@@ -138,9 +138,9 @@ Examples:
 
 ## Port Protocol
 
-BEAM <-> frontend communication uses length-prefixed binary messages over stdin/stdout of the frontend process. All live frontends (Swift, Rust/GTK4, and Go) speak the same protocol. The Go TUI uses `/dev/tty` for terminal I/O, not stdout.
+BEAM <-> frontend communication uses length-prefixed binary messages over stdin/stdout of the frontend process. Both live frontends (Swift on macOS and Rust/GTK4 on Linux) speak the same protocol.
 
-See `docs/PROTOCOL.md` for the full message specification and `docs/GUI_PROTOCOL.md` for Semantic UI opcodes shared by the native GUI and Go TUI.
+See `docs/PROTOCOL.md` for the full message specification and `docs/GUI_PROTOCOL.md` for Semantic UI opcodes shared by the native GUI frontends.
 
 Ordering-sensitive protocols have bounded TLA+ models under `specs/`; read `docs/agents/protocol-models.md` before you change one, or a file its `sources.txt` lists.
 
@@ -174,7 +174,7 @@ Every built-in binding follows the key grammar, which `test/minga/keymap/grammar
 ## Mouse Support (first-class citizen)
 
 
-Mouse support is not optional or secondary to keyboard input. Minga ships multiple frontends (macOS GUI via Swift/Metal, Linux GUI via Rust/GTK4, TUI via Go/Bubble Tea), and all must handle mouse interactions properly. The bar is **Doom Emacs**: if Doom supports a mouse interaction, Minga should too.
+Mouse support is not optional or secondary to keyboard input. Minga ships two native frontends (macOS via Swift/Metal, Linux via Rust/GTK4), and both must handle mouse interactions properly. The bar is **Doom Emacs**: if Doom supports a mouse interaction, Minga should too.
 
 Mouse events route through `MingaEditor.Input.Router.dispatch_mouse/7` and the `MingaEditor.FocusTree` hit path. When you add a clickable UI element, add mouse interaction in the same change. Read `docs/agents/keymap-mouse.md` for the routing rules and the Doom Emacs baseline.
 
@@ -196,9 +196,9 @@ Shared visible chrome (status bar, tab bar, file tree, picker, popups, agent sur
 
 Do **not** add new shared chrome through `ProtocolGUI.encode_gui_*`, `DisplayList`, or another compatibility layer. The remaining `ProtocolGUI.encode_gui_*` functions exist only as byte-for-byte parity oracles for protocol tests. Picker orchestration remains in `picker_ui.ex`; semantic builders consume its state.
 
-Render and command code selects the semantic path with `Capabilities.semantic_ui?`, never `gui?`. Both live frontends (macOS GUI and Go TUI) advertise `semantic_ui` and take `Chrome.GUI` / `Layout.GUI` / the semantic builders, which are the only render path. `gui?` is reserved for native-window-only concerns that are not render/command dispatch (native-renderer config, GUI defaults, the native-window title, GUI-only key bindings, settings-panel config push). Shared chrome commands live directly in their command module, without frontend-specific dispatch submodules.
+Render and command code selects the semantic path with `Capabilities.semantic_ui?`, never `gui?`. Both live frontends (macOS and Linux GTK) advertise `semantic_ui` and take `Chrome.GUI` / `Layout.GUI` / the semantic builders, which are the only render path. `gui?` is reserved for native-window-only concerns that are not render/command dispatch (native-renderer config, GUI defaults, the native-window title, GUI-only key bindings, settings-panel config push). Shared chrome commands live directly in their command module, without frontend-specific dispatch submodules.
 
-When adding chrome data (diagnostic counts, indent info, selection size, etc.), design the semantic model fields first, extend the wire format in `docs/PROTOCOL.md` / `docs/GUI_PROTOCOL.md`, update the adapter encoder, its tests under `test/minga/frontend/adapter/gui/` and the golden fixtures, then ensure each frontend that should display it decodes and renders the new fields. Cross-frontend coverage must include both macOS SwiftUI and the Charm/Go TUI.
+When adding chrome data (diagnostic counts, indent info, selection size, etc.), design the semantic model fields first, extend the wire format in `docs/PROTOCOL.md` / `docs/GUI_PROTOCOL.md`, update the adapter encoder, its tests under `test/minga/frontend/adapter/gui/` and the golden fixtures, then ensure each frontend that should display it decodes and renders the new fields. Cross-frontend coverage must include macOS SwiftUI; the Rust/GTK4 frontend follows `rust/AGENTS.md`, which freezes protocol changes until its first published version.
 
 ### Development recipes
 
