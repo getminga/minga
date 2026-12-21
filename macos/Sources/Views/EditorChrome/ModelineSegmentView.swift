@@ -28,18 +28,35 @@ public enum ModelineFit {
             return kept.reduce(0) { $0 + measure($1.segment, $1.compact) } + CGFloat(max(0, kept.count - 1)) * gap
         }
 
-        // Show only whole chips before More, which opens the complete modeline document.
+        // Show only whole chips before More, reserving protected chips (mode and needs_you) even when filename precedes needs_you.
         func prefix(width: CGFloat, gap: CGFloat, measure: (Wire.StatusBarSegment, Bool) -> CGFloat) -> Result {
-            var kept: [Fitted] = []
+            let all = left + right
+            var keptIndices: Set<Int> = []
             var used: CGFloat = 0
-            for item in left + right {
-                let size = measure(item.segment, item.compact) + (kept.isEmpty ? 0 : gap)
-                if used + size > width { break }
+            var allProtectedFit = true
+
+            for (index, item) in left.enumerated() where item.segment.kind == "mode" || item.segment.kind == "needs_you" {
+                let size = measure(item.segment, item.compact) + (keptIndices.isEmpty ? 0 : gap)
+                if used + size > width {
+                    allProtectedFit = false
+                    break
+                }
                 used += size
-                kept.append(item)
+                keptIndices.insert(index)
             }
-            let split = min(left.count, kept.count)
-            return Result(left: Array(kept.prefix(split)), right: Array(kept.dropFirst(split)))
+
+            if allProtectedFit {
+                for (index, item) in all.enumerated() where !keptIndices.contains(index) {
+                    let size = measure(item.segment, item.compact) + (keptIndices.isEmpty ? 0 : gap)
+                    if used + size > width { break }
+                    used += size
+                    keptIndices.insert(index)
+                }
+            }
+
+            let keptLeft = left.enumerated().compactMap { keptIndices.contains($0.offset) ? $0.element : nil }
+            let keptRight = right.enumerated().compactMap { keptIndices.contains(left.count + $0.offset) ? $0.element : nil }
+            return Result(left: keptLeft, right: keptRight)
         }
     }
 
@@ -102,9 +119,9 @@ public enum ModelineMetrics {
     /// The step of every other modeline word: other items, the folder, the echo text and controls.
     public static let detailStep: Typography.Step = .body
 
-    /// True for the items set as primary text.
+    /// True for the items set as primary text (only the focused surface name: filename or conversation title).
     public static func isPrimary(_ segment: Wire.StatusBarSegment) -> Bool {
-        segment.kind == "filename" || segment.kind == "needs_you"
+        segment.kind == "filename"
     }
 
     /// The step a segment's words are set in, and whether they are semibold.

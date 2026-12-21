@@ -26,7 +26,8 @@ defmodule Minga.Storyboard.SubagentPeekTest do
              "Minga"
 
     assert model.ui.status_bar.content_kind == :agent
-    refute Enum.any?(Model.modeline_segments(model), &(&1.id == :filename))
+    assert %{icon: nil} = Enum.find(Model.modeline_segments(model), &(&1.id == :filename))
+    assert %{text: "1 working"} = Enum.find(Model.modeline_segments(model), &(&1.id == :minga))
     assert model.ui.subagent_peek.pane.title == "Editorial and Jargon Roaster"
 
     Session.stop(keyboard)

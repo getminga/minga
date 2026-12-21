@@ -99,6 +99,22 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
+  @doc "Opens or focuses the conversation named by the presented modeline without ever closing an open conversation."
+  @spec open_presented_conversation(state(), String.t()) :: state()
+  def open_presented_conversation(state, id) when is_binary(id) do
+    cond do
+      not MingaEditor.Agent.WorkspaceStatus.presented_conversation?(state, id) ->
+        state
+
+      Conversations.focused_id(state) == id ->
+        state
+
+      true ->
+        opened = open_session(state, id)
+        if Conversations.focused_id(opened) == id, do: scope_focus_input(opened), else: opened
+    end
+  end
+
   @doc """
   Opens the split for the exact conversation, attaching to its saved session if necessary.
 

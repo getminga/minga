@@ -384,7 +384,6 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Check.new("the composer has the keyboard and a retained draft", fn model ->
         assert model.ui.agent_chat.prompt == "Also show the reset time in the modeline."
         assert model.ui.agent_queue.summary =~ "1 queued"
-        assert Enum.any?(Model.modeline_segments(model), &String.contains?(&1.text, "1 queued"))
         assert model.ui.agent_chat.input_focused
 
         model
@@ -429,8 +428,19 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         model
       end),
       Check.new(
-        "the modeline says Minga is #{turn}",
-        &assert_state(&1, :modeline, if(turn == :stopped, do: :stopped, else: :working))
+        if(turn == :stopped,
+          do: "the modeline stays quiet when stopped and names the focused conversation",
+          else: "the modeline says Minga is working"
+        ),
+        fn model ->
+          if turn == :stopped do
+            assert %{icon: nil} = Enum.find(Model.modeline_segments(model), &(&1.id == :filename))
+            refute Enum.any?(Model.modeline_segments(model), &(&1.id == :minga))
+            model
+          else
+            assert_state(model, :modeline, :working)
+          end
+        end
       )
     ] ++ stop_checks(turn)
   end

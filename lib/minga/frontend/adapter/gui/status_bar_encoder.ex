@@ -419,6 +419,9 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoder do
   defp encode_modeline_target({:toggle_agent_conversation, id}),
     do: "toggle_agent_conversation:" <> id
 
+  defp encode_modeline_target({:open_agent_conversation, id}),
+    do: "open_agent_conversation:" <> id
+
   defp encode_modeline_target(
          {:task_review_selection, command,
           {window, generation, offer, source, source_generation, version, sequence}}

@@ -97,7 +97,7 @@ impl Segment {
 
     /// True for items set in `emphasis` (13 px) semibold (`ModelineMetrics.isPrimary`).
     pub fn is_primary(&self) -> bool {
-        self.kind == "filename" || self.kind == "needs_you"
+        self.kind == "filename"
     }
 
     /// The typography step and semibold flag for this segment's words (`ModelineMetrics.face`).
@@ -415,25 +415,62 @@ impl<'a> FitResult<'a> {
         sum + f64::from(u32::try_from(count.saturating_sub(1)).unwrap_or(u32::MAX)) * gap
     }
 
-    /// Keeps only whole chips that fit within `width` before `More ›` (`ModelineFit.Result.prefix`).
+    /// Keeps only whole chips that fit within `width` before `More ›` (`ModelineFit.Result.prefix`),
+    /// reserving protected chips (`mode` and `needs_you`) even when a long `filename` precedes `needs_you`.
     pub fn prefix<F>(&self, width: f64, gap: f64, measure: &F) -> FitResult<'a>
     where
         F: Fn(&Segment, bool) -> f64,
     {
-        let mut kept = Vec::new();
+        let total_len = self.left.len() + self.right.len();
+        let mut kept_flags = vec![false; total_len];
+        let mut kept_count = 0usize;
         let mut used = 0.0;
-        for item in self.left.iter().chain(self.right.iter()) {
+        let mut all_protected_fit = true;
+
+        for (idx, item) in self.left.iter().enumerate() {
+            if item.segment.kind != "mode" && item.segment.kind != "needs_you" {
+                continue;
+            }
             let size =
-                measure(item.segment, item.compact) + if kept.is_empty() { 0.0 } else { gap };
+                measure(item.segment, item.compact) + if kept_count == 0 { 0.0 } else { gap };
             if used + size > width {
+                all_protected_fit = false;
                 break;
             }
             used += size;
-            kept.push(item.clone());
+            kept_flags[idx] = true;
+            kept_count += 1;
         }
-        let split = self.left.len().min(kept.len());
-        let right = kept.split_off(split);
-        FitResult { left: kept, right }
+
+        if all_protected_fit {
+            for (idx, item) in self.left.iter().chain(self.right.iter()).enumerate() {
+                if kept_flags[idx] {
+                    continue;
+                }
+                let size =
+                    measure(item.segment, item.compact) + if kept_count == 0 { 0.0 } else { gap };
+                if used + size > width {
+                    break;
+                }
+                used += size;
+                kept_flags[idx] = true;
+                kept_count += 1;
+            }
+        }
+
+        let left = self
+            .left
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| kept_flags[idx].then(|| item.clone()))
+            .collect();
+        let right = self
+            .right
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| kept_flags[self.left.len() + idx].then(|| item.clone()))
+            .collect();
+        FitResult { left, right }
     }
 }
 
@@ -754,7 +791,7 @@ pub fn compute_row_fit<'a>(
     let protected: Vec<&Fitted<'a>> = full
         .left
         .iter()
-        .take_while(|f| f.segment.kind == "mode" || f.segment.kind == "needs_you")
+        .filter(|f| f.segment.kind == "mode" || f.segment.kind == "needs_you")
         .collect();
     let protected_w: f64 = protected
         .iter()
@@ -2363,6 +2400,31 @@ mod tests {
         let fit = compute_row_fit(&snap, &all, 2, 180.0, &FixedMetrics);
         assert_eq!(fit.more_target.as_deref(), Some("inspect_modeline"));
         assert_eq!(fit.segments.kinds(), ["mode"]);
+    }
+
+    #[test]
+    fn narrow_overflow_preserves_needs_you_after_long_filename() {
+        let mut file = seg("filename", "very_long_filename_in_narrow_window.ex");
+        file.icon = "file".to_string();
+        let mut needs_you = seg("needs_you", "1 needs you");
+        needs_you.compact = Some("1".to_string());
+        needs_you.state = Some(SpineState::NeedsYou);
+        let snap = StatusSnapshot {
+            mode: 0,
+            left_segments: vec![seg("mode", "NORMAL"), file, needs_you],
+            right_segments: vec![seg("position", "Ln 1, Col 1")],
+            inspection_key: "SPC h m".to_string(),
+            message: String::new(),
+            message_actions: Vec::new(),
+            macro_register: None,
+            pending_keys: String::new(),
+            review: None,
+        };
+        let mut all = snap.left_segments.clone();
+        all.extend(snap.right_segments.clone());
+        let fit = compute_row_fit(&snap, &all, 3, 220.0, &FixedMetrics);
+        assert_eq!(fit.more_target.as_deref(), Some("inspect_modeline"));
+        assert_eq!(fit.segments.kinds(), ["mode", "needs_you"]);
     }
 
     #[test]

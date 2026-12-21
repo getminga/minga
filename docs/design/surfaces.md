@@ -12,7 +12,7 @@ The title names the focused window, which is what macOS shows in the Window menu
 
 On Linux the frame belongs to the desktop: a GTK header bar with the same wordmark and title on GNOME, KWin's frame on KDE, and no frame on a tiling window manager ([linux.md](linux.md#the-window-frame)).
 
-When the conversation has focus and no file of its own, leave the title bar's centre and the modeline's file slot empty. The wordmark, mode and task status stay.
+When the conversation has focus and no file of its own, leave the title bar's centre empty and name the focused conversation's goal title (or "New agent" before the first prompt) in the modeline's surface slot, so multi-conversation users always know which chat has focus. The wordmark, mode and session-wide agent status stay.
 
 When the Review pane has focus on macOS, the title and modeline describe the selected source change instead of repeating the Review buffer name. The TUI still names the focused Review buffer in its modeline, as shown on the terminal review board.
 
@@ -23,18 +23,21 @@ The modeline is the spine. It is the one place state is always visible.
 **Order, left to right:**
 
 1. Mode pill (NORMAL, INSERT, VISUAL, TERM, ...). One style everywhere: inset and rounded.
-2. Needs-you, only when non-zero, right next to the mode pill, shown once and without a key hint.
-3. File: its name, a dot when unsaved, then its folder in a dimmer colour ("server.ex lib/minga/mcp"). The folder is the project-relative directory; outside the project it is enough of the parent directory to tell files that share a name apart.
-4. Minga's edit, only when the cursor is inside one of Minga's changes: "Minga's edit 1 of 2".
-5. Git branch: "main". The number of changed lines is in its tooltip, not a bare "+11".
-6. Minga: the state glyph and words, in regular weight in the state's colour role. "Minga here 2/3" when Minga is working in this file, "Minga editing retry.ex 2/3" when it is working in another, and the state's word when it is not editing a file ("Minga working", "Minga stopped"). When Minga needs you, this segment shows only the needs-you glyph and "Minga" (with "2/3" if there is a plan), because segment 2 already says it; its tooltip says "Minga is waiting for you".
-   The state, file, plan and tooltip describe the same conversation: the remembered conversation in ordinary source, the task under Review (including its bound source), or the parent conversation in a peek. The tooltip names the task's goal and explains a wait, failure or retry when the task has reported one. The separate needs-you segment counts all tasks requiring attention, including failed starts. `SPC a v` and the Minga segment open that same conversation; a click from a superseded conversation does nothing.
-7. Diagnostics: error and warning marks with counts, the error count in the failure role. While a checker is broken, a persistent problem segment takes this slot instead ("elixir-ls failed", "config: defaults"), so a clean count is never shown when nothing is checking.
+2. File or conversation title: in a file buffer, its name, a dot when unsaved, then its folder in a dimmer colour ("server.ex lib/minga/mcp"). The folder is the project-relative directory; outside the project it is enough of the parent directory to tell files that share a name apart. In a focused conversation window, the conversation's goal title ("Fix retry loop", or "New agent" before the first prompt).
+3. Minga's edit, only when the cursor is inside one of Minga's changes: "Minga's edit 1 of 2".
+4. Git branch: "main". The number of changed lines is in its tooltip, not a bare "+11".
+5. Agents cluster: one unified, session-wide summary across all top-level conversations (excluding child subagents) at uniform 12 pt (`body`), always leading with the count even for 1, with no file locations on agent chips, in fixed urgency order:
+   - Needs-you, only when non-zero, in `body` semibold and the `needs_you` colour role (`"1 needs you"`, `"2 needs you"`, compact `"1"`, `"2"`), never dropped, shown once. Counts all top-level tasks requiring attention, including failed starts.
+   - Working, only when non-zero, in regular weight and the `minga` colour role (`"1 working"`, `"3 working"`, compact `"1"`, `"3"`). Tooltips list up to three working agent goals (plus `"and N more"`).
+   - Failed or waiting, only when non-zero (`"1 failed"` in the failure role; `"1 waiting"` in the waiting role when zero agents are working).
+   - Unreviewed edits, only when nothing is in flight (`0 needs you`, `0 working`, `0 failed`, `0 waiting`) and unreviewed Minga files remain (`"3 to review"` in the `done` role, compact `"3"`). When all agents are settled and no unreviewed edits remain, the Agents cluster disappears completely.
+   - Click rule: clicking an agent chip never closes a focused conversation. From a code buffer with one working agent, clicking `"1 working"` opens or focuses that conversation (`SPC a v`); a click from a superseded conversation does nothing. From inside any conversation, when two or more agents are working, or when clicking `needs you`, `failed`, or `waiting`, clicking opens the Agents drawer (`SPC a l`).
+6. Diagnostics: error and warning marks with counts, the error count in the failure role. While a checker is broken, a persistent problem segment takes this slot instead ("elixir-ls failed", "config: defaults"), so a clean count is never shown when nothing is checking.
    After diagnostics, the optional LSP segment says "LSP starting" during startup and "LSP running" when a server is ready. Neither label reports a diagnostic result. Click the segment or press `SPC c l i` for LSP info. When the last server stops, the segment disappears. Board: `LSP_Modeline`.
-8. Installing, only while extensions install in the background: "Installing 3 extensions" or "Installing 1 extension", the first item of the right cluster ([Extensions](#extensions)).
-9. MCP, only while Minga's MCP server is on: "MCP on · 1 client" or "MCP on · no clients".
-10. Filetype.
-11. Position as `Ln 240, Col 31` when the focused surface has a source caret. Conversation, queue and subagent peek omit source filetype and position; their own composer and transcript already show focus. A board that shows a source position while these surfaces have focus is not a position contract.
+7. Installing, only while extensions install in the background: "Installing 3 extensions" or "Installing 1 extension", the first item of the right cluster ([Extensions](#extensions)).
+8. MCP, only while Minga's MCP server is on: "MCP on · 1 client" or "MCP on · no clients".
+9. Filetype.
+10. Position as `Ln 240, Col 31` when the focused surface has a source caret. Conversation, queue and subagent peek omit source filetype and position; their own composer and transcript already show focus. A board that shows a source position while these surfaces have focus is not a position contract.
 
 **Outside control.** While a tool connected over MCP can run Minga's commands (`:mcp_server` and `:mcp_commands` both on), the left side ends with **MCP control** in the warning role, with the MCP icon, in place of the `MCP on` item wherever the config places `:mcp`. It shows even when the configured segments leave `:mcp` out, it never drops, and its hover says "An outside tool can run commands in Minga · :mcp-stop to stop". It goes away as soon as either option is off. Board: `MCP_Control`.
 
@@ -127,7 +130,7 @@ Every screen can be reached and left by mouse, and every click teaches its key. 
 
 1. **The mode pill is the front door.** Clicking the mode pill opens the top-level which-key; every group, row and breadcrumb in it is clickable, so anything under `SPC` is two or three clicks away. This one pattern covers most leader-only screens.
 2. **The macOS menu bar mirrors the `SPC` groups.** The Minga menu and its siblings list the same groups and actions as which-key, with the key sequence dimmed in each item title (a native menu cannot draw a key sequence as a shortcut). Both come from the same scope tries, so they cannot drift. The terminal and Linux have no menu bar; the mode pill is their path ([linux.md](linux.md#no-menu-bar)).
-3. **Every actionable modeline segment is clickable.** Needs-you opens the agents drawer, the file name opens the switcher, `Minga's edit 1 of 2` jumps to the change, Minga opens the agent view, diagnostics open the list, git opens status. On macOS a hover shows what the segment means and its key ("1 agent needs you · SPC a l"); in the terminal the echo line says it instead when it fits. More opens the same focused inspection as `SPC h m`.
+3. **Every actionable modeline segment is clickable.** Needs-you opens the agents drawer (`SPC a l`), the file name opens the switcher, `Minga's edit 1 of 2` jumps to the change, `1 working` from a code buffer opens or focuses that conversation (`SPC a v`) without closing an open conversation, any agent chip inside a conversation or with two or more working agents opens the agents drawer (`SPC a l`), diagnostics open the list, git opens status. On macOS a hover shows what the segment means and its key ("1 agent needs you · SPC a l"); in the terminal the echo line says it instead when it fits. More opens the same focused inspection as `SPC h m`.
 4. **Right-click opens the act menu,** the same menu as `g.` and `⌃.`, on whatever is under the pointer. There is no separate context menu.
 5. **Prompts show clickable chips.** Confirmations and minibuffer prompts draw their answers as chips (`y Reject`, `n Keep it`, `esc Cancel`, `s` / `d` on quit). Prompts are transient, so showing keys there keeps principle 10.
 6. **Drawer header hints are buttons,** and lists get `‹ ›` arrows for next and previous (quickfix, search matches, command blocks). Clicking outside a transient closes it.

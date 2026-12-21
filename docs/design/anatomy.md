@@ -322,15 +322,16 @@ On macOS, every entry row is a single full-row soft pill button (`26 pt` tall, `
 | Mode pill corner | `Radius.sm` | 4 pt | square, reverse video |
 | Hit area | row pitch | the modeline's full height, 32 pt | the segment's cells |
 
-The modeline height is a frame metric owned by the status bar. Primary text, the file name and needs-you, uses `emphasis` (13 pt) semibold. Every other word uses `body` (12 pt): the other items, the file's folder, the echo text and the More control; the mode pill uses `body` semibold. The bar is set apart from the editor by its surface fill, with no rule above it. The left cluster starts at the leading inset and the right cluster (MCP, filetype, position) is right-aligned at the trailing inset. Truncation follows [surfaces.md](surfaces.md#modeline) and never changes the gaps.
+The modeline height is a frame metric owned by the status bar. Primary text, the surface name (the file name in a code buffer, or the focused conversation's goal title in a conversation window), uses `emphasis` (13 pt) semibold. Every other word uses `body` (12 pt): all agent status chips (`needs you`, `working`, `failed`, `waiting`, `to review`), the file's folder, the echo text and the More control; the mode pill and `needs you` use `body` semibold. The bar is set apart from the editor by its surface fill, with no rule above it. The left cluster starts at the leading inset and the right cluster (MCP, filetype, position) is right-aligned at the trailing inset. Truncation follows [surfaces.md](surfaces.md#modeline) and never changes the gaps.
 
 Every item except the mode pill and the position has an icon before its words, so it can be told apart at a glance: a state's mark for needs-you and Minga, and otherwise the icon the BEAM names (a document for the file, a pencil for Minga's edit, a branch for git, a cross and a triangle for errors and warnings, a plug for MCP, a package box for extensions installing, code brackets for the filetype). Error and warning icons take their role colour; other icons are muted so the words lead. The words say what the item is, without shorthand:
 
 | Item | Reads |
 |---|---|
-| File | `server.ex` then its folder `lib/minga/mcp` in the detail colour, with `●` after the name when unsaved |
+| File or conversation | `server.ex` then its folder `lib/minga/mcp` in the detail colour, with `●` after the name when unsaved; in a focused conversation, the conversation's goal title (or `New agent` before the first prompt) |
 | Minga's edit | `Minga's edit 1 of 2` |
 | Git | the branch, `main`; the count of changed lines is in its tooltip |
+| Agents | session-wide top-level conversation counts at uniform 12 pt: `1 needs you`, `2 working`, `1 failed`, `1 waiting`, or `3 to review` when nothing is in flight and unreviewed files remain; absent when all agents are idle and settled |
 | Diagnostics | the error icon and count, then the warning icon and count |
 | Installing | `Installing 3 extensions` or `Installing 1 extension`, and `Installing 3` when the window narrows; absent while nothing installs |
 | MCP | `MCP on · 1 client`, `MCP on · 2 clients` or `MCP on · no clients`, and `MCP on` when the window narrows; absent while the server is off |

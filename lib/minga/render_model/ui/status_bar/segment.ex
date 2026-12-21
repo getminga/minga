@@ -50,7 +50,12 @@ defmodule Minga.RenderModel.UI.StatusBar.Segment do
           | :results
           | :package
 
-  @type target :: atom() | review_target() | {:toggle_agent_conversation, String.t()} | nil
+  @type target ::
+          atom()
+          | review_target()
+          | {:toggle_agent_conversation, String.t()}
+          | {:open_agent_conversation, String.t()}
+          | nil
 
   @type t :: %__MODULE__{
           id: atom(),

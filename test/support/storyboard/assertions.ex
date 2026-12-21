@@ -21,10 +21,10 @@ defmodule Minga.Test.Storyboard.Assertions do
 
   @modeline_order [
     :mode,
-    :needs_you,
     :file,
     :change,
     :git,
+    :needs_you,
     :minga,
     :diagnostics,
     :filetype,

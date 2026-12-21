@@ -287,10 +287,10 @@ defmodule Minga.Config.Options do
     {:modeline_left_segments, :atom_list,
      [
        :mode,
-       :needs_you,
        :filename,
        :change,
        :git,
+       :needs_you,
        :minga,
        :diagnostics,
        :config,

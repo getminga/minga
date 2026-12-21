@@ -439,6 +439,7 @@ defmodule MingaEditor.StatusBar.Data do
       minga_progress: minga_progress(entry, ui),
       minga_file: minga_path,
       minga_here?: minga_here?,
+      session_agents: session_agents(state),
       change_position: change_position,
       change_target: change_target,
       change_key:
@@ -945,7 +946,7 @@ defmodule MingaEditor.StatusBar.Data do
 
     common =
       state
-      |> build_common_data(nil, "")
+      |> build_common_data(nil, focused_conversation_name(state, queue_focused?))
       |> apply_queue_modeline_name(queue_focused?)
       |> apply_agent_modeline_theme(state)
 
@@ -1148,6 +1149,7 @@ defmodule MingaEditor.StatusBar.Data do
       minga_progress: common.minga_progress,
       minga_file: common.minga_file,
       minga_here?: common.minga_here?,
+      session_agents: common.session_agents,
       change_position: common.change_position,
       change_target: common.change_target,
       change_key: common.change_key,
@@ -1174,6 +1176,18 @@ defmodule MingaEditor.StatusBar.Data do
     do: WorkspaceStatus.needs_you_count(state)
 
   defp needs_you_count(_state, agent_status), do: active_needs_you(agent_status)
+
+  @spec session_agents(EditorState.t() | map()) :: WorkspaceStatus.session_summary() | nil
+  defp session_agents(%EditorState{} = state), do: WorkspaceStatus.session_summary(state)
+  defp session_agents(_state), do: nil
+
+  @spec focused_conversation_name(EditorState.t() | map(), boolean()) :: String.t()
+  defp focused_conversation_name(_state, true), do: ""
+
+  defp focused_conversation_name(%EditorState{} = state, false),
+    do: WorkspaceStatus.focused_title(state) || "New agent"
+
+  defp focused_conversation_name(_state, false), do: "New agent"
 
   # The project's files with unreviewed Minga changes, open or not (ADR-0012, decision 7).
   @spec unreviewed_count(EditorState.t() | map(), String.t() | nil) :: non_neg_integer()

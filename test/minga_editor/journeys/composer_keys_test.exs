@@ -604,8 +604,8 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
       assert Session.get_queued_messages(session) == {[], ["later"]}
       assert prompt(ctx) == "draft"
 
-      wait_until(ctx, fn _state -> modeline(ctx) =~ "Minga stopped" end,
-        message: "expected the modeline to say Minga stopped"
+      wait_until(ctx, fn _state -> not (modeline(ctx) =~ "working") end,
+        message: "expected the modeline to settle quietly once stopped"
       )
     end
   end
@@ -646,8 +646,8 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
           send_keys_sync(ctx, "<Esc><CR>")
 
         :click ->
-          wait_until(ctx, fn _state -> modeline(ctx) =~ "Minga stopped" end,
-            message: "expected the exact stopped turn to be displayed"
+          wait_until(ctx, fn _state -> not (modeline(ctx) =~ "working") end,
+            message: "expected the modeline to settle quietly before continuing"
           )
 
           send_gui_action(ctx, {:agent_continue_turn, {record, "another request"}})
@@ -741,11 +741,11 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
 
       refute minibuffer(ctx) =~ "no longer active"
 
-      wait_until(ctx, fn _state -> modeline(ctx) =~ "Minga stopped" end,
-        message: "expected the modeline of the file in front to say Minga stopped"
+      wait_until(ctx, fn _state -> not (modeline(ctx) =~ "working") end,
+        message: "expected the modeline of the file in front to settle quietly once stopped"
       )
 
-      assert spoken_states(ctx, session) == %{modeline: :stopped, task: :stopped}
+      assert spoken_states(ctx, session) == %{modeline: nil, task: :stopped}
     end
   end
 
@@ -904,7 +904,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     minga = Enum.find(left ++ right, &(&1.id == :minga))
 
     %{
-      modeline: minga.state,
+      modeline: minga && minga.state,
       task: Tasks.Entry.state(task)
     }
   end

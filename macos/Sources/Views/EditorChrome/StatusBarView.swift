@@ -79,7 +79,7 @@ public struct StatusBarView: View {
         let moreWidth = ModelineMetrics.textWidth("More ›") + Spacing.md
         let overflow = full.width(gap: Spacing.md, measure: ModelineMetrics.width) > essentialBudget
             || ModelineMetrics.textWidth(state.pendingKeys, monospaced: true) > width / 3
-        let protected = full.left.prefix { $0.segment.kind == "mode" || $0.segment.kind == "needs_you" }
+        let protected = full.left.filter { $0.segment.kind == "mode" || $0.segment.kind == "needs_you" }
         let protectedWidth = protected.reduce(CGFloat(0)) { $0 + ModelineMetrics.width($1.segment, compact: $1.compact) }
             + CGFloat(max(0, protected.count - 1)) * Spacing.md
         let combined = overflow && noticeMinimumWidth > 0 && essentialBudget - moreWidth < protectedWidth

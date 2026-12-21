@@ -112,7 +112,7 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
 
     # The message is being admitted: Minga reads as working, and the composer keeps the text.
     await_working(ctx)
-    assert modeline(ctx) =~ "Minga working"
+    assert modeline(ctx) =~ "1 working"
     assert prompt(ctx) == "first"
     assert user_messages(session) == []
 
@@ -141,7 +141,7 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
     await_prompt(ctx, "")
     refute minibuffer(ctx) =~ "The Agent turn changed"
     refute minibuffer(ctx) =~ "not sent"
-    assert modeline(ctx) =~ "Minga working"
+    assert modeline(ctx) =~ "1 working"
   end
 
   for {label, stop} <- [
@@ -176,8 +176,8 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
         [session]
       )
 
-      eventually(ctx, "expected the modeline to say Minga stopped", fn _state ->
-        modeline(ctx) =~ "Minga stopped"
+      eventually(ctx, "expected the modeline to clear working after stop", fn _state ->
+        not (modeline(ctx) =~ "working")
       end)
 
       assert user_messages(session) == []
@@ -223,7 +223,7 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
     assert minibuffer(ctx) =~ "Try again"
     assert prompt(ctx) == "first"
     assert user_messages(session) == []
-    refute modeline(ctx) =~ "Minga working"
+    refute modeline(ctx) =~ "working"
   end
 
   # The Session answers the send directly, but its events reach the Editor through Ingest, so the

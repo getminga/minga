@@ -139,7 +139,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       facts = Map.new(Model.modeline_segments(before), &{&1.id, &1})
       assert %{text: "Minga's edit 1 of 2"} = facts.change
 
-      assert %{text: "Minga here 2/3", target: {:toggle_agent_conversation, "limits"}} =
+      assert %{text: "1 working", target: {:open_agent_conversation, "limits"}} =
                facts.minga
 
       compact = Session.resize(session, 80, 24)
@@ -175,32 +175,37 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       refute Map.has_key?(other_facts, :change)
 
       assert %{
-               text: "Minga editing project_search.ex 2/3",
-               target: {:toggle_agent_conversation, "limits"}
+               text: "1 working",
+               target: {:open_agent_conversation, "limits"}
              } = other_facts.minga
 
-      opened = Session.press(other, "SPC a v")
+      opened =
+        Session.click(
+          other,
+          {:gui_action, {:execute_command, "open_agent_conversation:limits"}}
+        )
 
       assert MingaEditor.State.Conversations.focused_id(EditorCase.editor_state(opened.ctx)) ==
                "limits"
 
-      closed =
+      # Inside the conversation, the modeline names the chat and clicking working opens Agents (never closes the chat).
+      chat_facts = Map.new(Model.modeline_segments(Session.model(opened)), &{&1.id, &1})
+      assert %{text: "Update the usage limit"} = chat_facts.filename
+      assert %{text: "1 working", target: :agent_tasks, key: "SPC a l"} = chat_facts.minga
+
+      # Even a stale open_agent_conversation click while already focused never closes the conversation.
+      still_open =
         Session.click(
           opened,
-          {:gui_action, {:execute_command, "toggle_agent_conversation:limits"}}
+          {:gui_action, {:execute_command, "open_agent_conversation:limits"}}
         )
 
-      assert Session.model(closed).focus.surface == :editor
-      assert Session.model(closed).ui.status_bar.data.file.name == "companion.ex"
-
-      reopened =
-        Session.click(
-          closed,
-          {:gui_action, {:execute_command, "toggle_agent_conversation:limits"}}
-        )
-
-      assert MingaEditor.State.Conversations.focused_id(EditorCase.editor_state(reopened.ctx)) ==
+      assert MingaEditor.State.Conversations.focused_id(EditorCase.editor_state(still_open.ctx)) ==
                "limits"
+
+      with_drawer = Session.click(still_open, {:gui_action, {:execute_command, "agent_tasks"}})
+      assert Session.model(with_drawer).ui.tasks_drawer.visible?
+      assert Session.model(with_drawer).ui.tasks_drawer.focused?
     after
       Session.stop(session)
     end
