@@ -24,7 +24,7 @@ Minga-specific agent skills live in `.agents/skills/`, one folder per skill with
 
 - **A live macOS check or a reproduced macOS bug:** drive debug instances with `scripts/minga-drive` (see the `minga-snapshot` skill), not computer use.
 - **A change that moves a storyboard render:** list each changed scenario with its reason under `Render changes` in the pull request description, and commit no baseline; `main`'s CI run records the new renders after the merge ([Renders and baselines](docs/design/storyboard.md#renders-and-baselines)). Visual review is not a per-PR step; it is a look-back against the design boards: `docs/recipes/visual-review.md`
-- **PRs with GUI changes:** attach screenshots of the rendered GUI (from `_build/storyboard/renders/` or `scripts/minga-drive`) to the PR description or a PR comment so reviewers can inspect the visual result directly on GitHub.
+- **PRs with GUI changes:** verify renders locally with `scripts/check_storyboard` or `scripts/minga-drive` and summarize the visible changes under `Render changes` in the PR description. Do not block PR review on attaching screenshots to GitHub (`gh` CLI cannot upload PR image attachments, and visual review happens as a look-back against the design boards).
 
 ## Tech Stack
 
