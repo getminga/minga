@@ -118,8 +118,12 @@ defmodule Minga.LSP.Supervisor do
       {:ok, pid} ->
         # The supervisor waits for Client.terminate/2 and removes the child without restarting it.
         case DynamicSupervisor.terminate_child(supervisor, pid) do
-          :ok -> :ok
-          {:error, :not_found} -> :ok
+          :ok ->
+            :ok
+
+          {:error, :not_found} ->
+            # An abnormal exit may already have created a replacement for this key.
+            stop_client(supervisor, key)
         end
 
       :not_found ->
@@ -147,6 +151,7 @@ defmodule Minga.LSP.Supervisor do
   @impl true
   @spec init(keyword()) :: {:ok, DynamicSupervisor.sup_flags()}
   def init(_opts) do
+    :ok = Metadata.start_idle_journal()
     DynamicSupervisor.init(strategy: :one_for_one)
   end
 

@@ -36,6 +36,21 @@ defmodule Minga.LSP.Client.Metadata do
   @spec child_spec(term()) :: Supervisor.child_spec()
   def child_spec(_opts), do: Registry.child_spec(keys: :unique, name: __MODULE__)
 
+  @doc "Creates the idle-stop journal owned by the client supervisor, so it survives sync coordinator restarts."
+  @spec start_idle_journal() :: :ok
+  def start_idle_journal do
+    table = :ets.new(:lsp_idle_stops, [:set, :public])
+    {:ok, _} = Registry.register(__MODULE__, {:idle_stops, self()}, table)
+    :ok
+  end
+
+  @doc "Returns the journal for the given live client supervisor."
+  @spec idle_journal(pid()) :: :ets.tid()
+  def idle_journal(supervisor) do
+    [{^supervisor, table}] = Registry.lookup(__MODULE__, {:idle_stops, supervisor})
+    table
+  end
+
   @doc "Publishes the calling client's initial lifecycle facts before initialization completes."
   @spec publish_lifecycle(
           atom(),

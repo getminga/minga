@@ -16,6 +16,7 @@ Each board is one self-contained HTML file. Open it in any browser; it needs no 
 | `Fold_Capsule` | A closed fold on macOS and in the terminal: the capsule, the closer, a decoration fold's count, the gutter mark, the open and close motion, and a Tuning table that names the file and symbol owning every value. |
 | `Composer_Image` | Images attached to an agent message: the numbered marker as a macOS capsule and as terminal text, its editing states, refusals, the macOS drag states, and the direction for thumbnails and the preview popover. Planned work, epic #5295. |
 | `MCP_Control` | The modeline while a tool connected over MCP can run commands (`:mcp_commands`), on macOS and in the TUI, at full width and narrow. |
+| `LSP_Modeline` | The modeline as a language server starts, runs and stops, on macOS and in the TUI. |
 | `Output_Drawer` | The same output list with recent Messages, an error with its stack trace, an empty Warnings preset and the filters after one changes, on macOS and in the TUI. |
 | `Chrome_Type` | Acceptance board for the 32 pt modeline (`#5430`) and Messages / Diagnostics drawer chrome (`#5529`, `#5538`). |
 | `Chrome_Chat` | Acceptance board for the agent pane (`#5432`, `#5547`) with comfortable type, icons, turn cards, and composer proportions. |
@@ -36,7 +37,7 @@ Do not edit a generated board by hand. Change its generator in [`design/tools/`]
 sh design/tools/rebuild_boards.sh
 ```
 
-The script regenerates generated boards, themes them, and writes the standalone copies here. The hand-made boards (`V41Review`, `V41Open`, `V41Talk`, `V41Terminal`, `V3Diagnostics`, `V3NeedsYou`, `Fold_Capsule`, `Output_Drawer`, `MCP_Control`, `Composer_Image`, `Chrome_Type`, `Chrome_Chat`, `Chrome_Chat_States`, `Chrome_Chat_Complete`, `Chrome_Skills`) have no generator; edit those files directly.
+The script regenerates generated boards, themes them, and writes the standalone copies here. The hand-made boards (`V41Review`, `V41Open`, `V41Talk`, `V41Terminal`, `V3Diagnostics`, `V3NeedsYou`, `Fold_Capsule`, `Output_Drawer`, `MCP_Control`, `LSP_Modeline`, `Composer_Image`, `Chrome_Type`, `Chrome_Chat`, `Chrome_Chat_States`, `Chrome_Chat_Complete`, `Chrome_Skills`) have no generator; edit those files directly.
 
 When a board changes a rule, change the rule in [`docs/design/`](../../docs/design/README.md) in the same pull request. `python3 design/tools/storyboard/check.py` fails when a scenario names a board that is not in this folder, and when a designed scenario has no board for a frontend it lists.
 

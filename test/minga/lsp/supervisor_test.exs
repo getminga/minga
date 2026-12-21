@@ -327,6 +327,9 @@ defmodule Minga.LSP.SupervisorTest do
     assert_receive {:DOWN, ^monitor, :process, ^client, {:shutdown, :idle}}, 1_500
     assert Client.request_sync(client, "mock/transcript", %{}) == {:error, :client_exited}
 
+    :ok = stop_supervised(Minga.LSP.SyncServer)
+    replacement = start_supervised!(child)
+    assert_receive {:minga_event, :lsp_visibility_requested, %{coordinator: ^replacement}}
     Minga.LSP.SyncServer.set_visible_buffers(visible, sync)
 
     assert_receive {:minga_event, :lsp_document_synced,

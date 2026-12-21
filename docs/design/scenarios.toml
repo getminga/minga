@@ -406,7 +406,7 @@ surfaces = ["editor", "modeline"]
 states = []
 frontends = ["macos", "tui"]
 status = "designed"
-boards = { macos = "V41Edit.dc.html", tui = "Mouse_ModelineChips.dc.html" }
+boards = { macos = "LSP_Modeline.dc.html", tui = "LSP_Modeline.dc.html" }
 home = true
 reached_by = "a language server begins to start, after Start LSP or with automatic startup enabled"
 exits = [
@@ -422,7 +422,7 @@ surfaces = ["editor", "modeline"]
 states = []
 frontends = ["macos", "tui"]
 status = "designed"
-boards = { macos = "V41Edit.dc.html", tui = "Mouse_ModelineChips.dc.html" }
+boards = { macos = "LSP_Modeline.dc.html", tui = "LSP_Modeline.dc.html" }
 home = true
 reached_by = "a language server finishes starting"
 exits = [
@@ -438,11 +438,11 @@ surfaces = ["editor", "modeline", "echo"]
 states = []
 frontends = ["macos", "tui"]
 status = "designed"
-boards = { macos = "V41Edit.dc.html", tui = "Mouse_ModelineChips.dc.html" }
+boards = { macos = "LSP_Modeline.dc.html", tui = "LSP_Modeline.dc.html" }
 home = true
 reached_by = "the last server stopping after SPC c l s or mode pill › Code › LSP › Stop LSP"
 exits = []
-notes = "The modeline no longer shows an LSP segment. The stop command briefly confirms which server it stopped."
+notes = "The modeline no longer shows an LSP segment. The stop command briefly names the server in the echo area."
 
 [[scenario]]
 id = "edit.modeline.extensions_installing"

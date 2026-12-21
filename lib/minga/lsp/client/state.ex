@@ -69,7 +69,7 @@ defmodule Minga.LSP.Client.State do
           started_at: integer() | nil,
           next_id: pos_integer(),
           idle_timeout_ms: non_neg_integer(),
-          idle_owner: pid() | nil,
+          idle_owner: {pid(), :ets.tid()} | nil,
           idle_timer: reference() | nil,
           requests: RequestRegistry.t(),
           pending_document_opens: %{String.t() => pending_document_open()},

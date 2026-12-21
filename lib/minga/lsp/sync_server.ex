@@ -77,8 +77,8 @@ defmodule Minga.LSP.SyncServer do
           pending_changes: %{pid() => pending_change()},
           pending_sequences: %{pid() => ChangeLog.sequence()},
           visible_buffers: MapSet.t(pid()) | nil,
-          idle_monitors: %{pid() => {reference(), client_key()}},
-          idle_stopped: MapSet.t(client_key()),
+          idle_monitors: %{pid() => reference()},
+          idle_journal: :ets.tid(),
           events_registry: Events.registry(),
           table: atom(),
           buffer_registry: atom(),
@@ -345,6 +345,8 @@ defmodule Minga.LSP.SyncServer do
     Events.subscribe(:lsp_document_synced, events_registry)
     Events.subscribe(:option_changed, events_registry)
 
+    lsp_supervisor = Keyword.get(opts, :lsp_supervisor, LSPSupervisor)
+
     state = %{
       debounce_timers: %{},
       client_monitors: %{},
@@ -353,12 +355,12 @@ defmodule Minga.LSP.SyncServer do
       pending_sequences: %{},
       visible_buffers: nil,
       idle_monitors: %{},
-      idle_stopped: MapSet.new(),
+      idle_journal: Metadata.idle_journal(GenServer.whereis(lsp_supervisor)),
       events_registry: events_registry,
       table: table,
       buffer_registry: Keyword.get(opts, :buffer_registry, Minga.Buffer.Registry),
       options_server: Keyword.get(opts, :options_server, Options),
-      lsp_supervisor: Keyword.get(opts, :lsp_supervisor, LSPSupervisor),
+      lsp_supervisor: lsp_supervisor,
       servers_for: Keyword.get(opts, :servers_for, &ServerRegistry.servers_for/1)
     }
 
@@ -374,8 +376,8 @@ defmodule Minga.LSP.SyncServer do
     Enum.reduce(LSPSupervisor.all_clients(state.lsp_supervisor), state, fn client, acc ->
       with %Metadata{open_documents: documents} = metadata <- Metadata.lifecycle(client),
            key when not is_nil(key) <- Metadata.server_key(metadata) do
-        Enum.reduce(documents, acc, fn {_uri, doc}, next ->
-          if is_pid(doc.buffer) and Process.alive?(doc.buffer),
+        Enum.reduce(documents, acc, fn {uri, doc}, next ->
+          if current_binding?(next, doc.buffer, uri),
             do: attach_recovered_document(next, doc.buffer, client, key),
             else: next
         end)
@@ -477,7 +479,7 @@ defmodule Minga.LSP.SyncServer do
   @impl true
   @spec handle_cast(term(), state()) :: {:noreply, state()}
   def handle_cast({:retry_client, key}, state) do
-    state = %{state | idle_stopped: MapSet.delete(state.idle_stopped, key)}
+    :ets.delete(state.idle_journal, key)
     {:noreply, retry_client_with_documents(state, key, recovery_documents(state, key))}
   end
 
@@ -498,10 +500,9 @@ defmodule Minga.LSP.SyncServer do
   end
 
   def handle_cast({:stop_project, root, events_registry, caller}, state) do
-    tracked = for {_pid, {_ref, key}} <- state.idle_monitors, do: key
-
     keys =
-      (running_client_keys(state.lsp_supervisor) ++ tracked ++ MapSet.to_list(state.idle_stopped))
+      (running_client_keys(state.lsp_supervisor) ++
+         :ets.select(state.idle_journal, [{{:"$1", :_}, [], [:"$1"]}]))
       |> Enum.filter(&key_in_project?(&1, root))
       |> Enum.uniq()
 
@@ -596,25 +597,20 @@ defmodule Minga.LSP.SyncServer do
       ),
       do: {:noreply, refresh_idle_clients(state)}
 
-  # A surviving client can finish an open that was queued before SyncServer restarted.
+  # A surviving client can finish an open that was queued before SyncServer restarted. An older event must not reattach a closed or replaced buffer.
   def handle_info(
         {:minga_event, :lsp_document_synced,
-         %DocumentSyncedEvent{context: %{client: client, buffer: buffer}}},
+         %DocumentSyncedEvent{context: %{client: client, buffer: buffer, uri: uri}}},
         state
       ) do
-    clients = clients_for_buffer(buffer, state.table)
-
-    if client in clients do
-      {:noreply, state}
+    with false <- client in clients_for_buffer(buffer, state.table),
+         true <- current_binding?(state, buffer, uri),
+         %Metadata{open_documents: %{^uri => %{buffer: ^buffer}}} = metadata <-
+           Metadata.lifecycle(client),
+         key when not is_nil(key) <- Metadata.server_key(metadata) do
+      {:noreply, attach_recovered_document(state, buffer, client, key)}
     else
-      case lifecycle_key(client) do
-        nil ->
-          {:noreply, state}
-
-        key ->
-          put_clients(buffer, clients ++ [client], state.table)
-          {:noreply, monitor_clients(state, buffer, [{client, key}])}
-      end
+      _stale_or_attached -> {:noreply, state}
     end
   end
 
@@ -626,14 +622,11 @@ defmodule Minga.LSP.SyncServer do
 
   def handle_info({:DOWN, ref, :process, pid, reason}, state) do
     case Map.get(state.idle_monitors, pid) do
-      {^ref, key} ->
+      ^ref ->
         state = %{state | idle_monitors: Map.delete(state.idle_monitors, pid)}
 
         if reason == {:shutdown, :idle} do
-          state = retire_client_attachments(state, pid)
-
-          {:noreply,
-           refresh_idle_clients(%{state | idle_stopped: MapSet.put(state.idle_stopped, key)})}
+          {:noreply, state |> retire_client_attachments(pid) |> refresh_idle_clients()}
         else
           {:noreply, state}
         end
@@ -856,17 +849,20 @@ defmodule Minga.LSP.SyncServer do
           into: MapSet.new(),
           do: key
 
-    {resume, idle_stopped} =
-      MapSet.split_with(state.idle_stopped, &MapSet.member?(visible_keys, &1))
-
     state =
-      Enum.reduce(resume, %{state | idle_stopped: idle_stopped}, fn key, acc ->
-        documents =
-          Enum.filter(recovery_documents(acc, key), fn {buffer, _} ->
-            attachable_after_restart?(buffer)
-          end)
+      Enum.reduce(:ets.tab2list(state.idle_journal), state, fn {key, retired}, acc ->
+        if MapSet.member?(visible_keys, key) and not Process.alive?(retired) do
+          :ets.delete(state.idle_journal, key)
 
-        retry_client_with_documents(acc, key, documents)
+          documents =
+            Enum.filter(recovery_documents(acc, key), fn {buffer, _} ->
+              attachable_after_restart?(buffer)
+            end)
+
+          retry_client_with_documents(acc, key, documents)
+        else
+          acc
+        end
       end)
 
     timeout = Options.get(state.options_server, :lsp_idle_timeout_ms)
@@ -879,14 +875,15 @@ defmodule Minga.LSP.SyncServer do
         key ->
           acc =
             if timeout > 0 and not Map.has_key?(acc.idle_monitors, pid) do
-              %{acc | idle_monitors: Map.put(acc.idle_monitors, pid, {Process.monitor(pid), key})}
+              %{acc | idle_monitors: Map.put(acc.idle_monitors, pid, Process.monitor(pid))}
             else
               acc
             end
 
           Client.set_idle_timeout(
             pid,
-            if(MapSet.member?(visible_keys, key), do: 0, else: timeout)
+            if(MapSet.member?(visible_keys, key), do: 0, else: timeout),
+            state.idle_journal
           )
 
           acc
@@ -926,29 +923,15 @@ defmodule Minga.LSP.SyncServer do
 
   @spec stop_client_keys(state(), [client_key()], Events.registry()) :: {state(), [client_key()]}
   defp stop_client_keys(state, keys, events_registry) do
-    {removed, monitors} =
-      Map.split_with(state.idle_monitors, fn {_pid, {_ref, key}} -> key in keys end)
-
-    Enum.each(removed, fn {_pid, {ref, _key}} -> Process.demonitor(ref, [:flush]) end)
-
     stopped =
       Enum.filter(keys, fn key ->
-        case LSPSupervisor.stop_client(state.lsp_supervisor, key) do
-          :ok ->
-            Events.LspStatusEvent.publish(key, :stopped, events_registry)
-            true
+        result = LSPSupervisor.stop_client(state.lsp_supervisor, key)
 
-          {:error, :not_found} ->
-            Events.LspStatusEvent.publish(key, :stopped, events_registry)
-            false
-        end
+        # The retiring client writes its journal entry before exiting. Clear it after the supervisor confirms the client is gone.
+        :ets.delete(state.idle_journal, key)
+        Events.LspStatusEvent.publish(key, :stopped, events_registry)
+        result == :ok
       end)
-
-    state = %{
-      state
-      | idle_monitors: monitors,
-        idle_stopped: Enum.reduce(keys, state.idle_stopped, &MapSet.delete(&2, &1))
-    }
 
     {state, stopped}
   end
@@ -1136,6 +1119,18 @@ defmodule Minga.LSP.SyncServer do
   catch
     :exit, _ -> []
   end
+
+  @spec current_binding?(state(), pid() | nil, String.t()) :: boolean()
+  defp current_binding?(state, buffer, uri) when is_pid(buffer) do
+    with path when is_binary(path) <- safe_file_path(buffer),
+         ^uri <- path_to_uri(path) do
+      match?([{^buffer, _}], Registry.lookup(state.buffer_registry, Path.expand(path)))
+    else
+      _stale -> false
+    end
+  end
+
+  defp current_binding?(_state, nil, _uri), do: false
 
   @spec attach_recovered_document(state(), pid(), pid(), client_key()) :: state()
   defp attach_recovered_document(state, buffer, client, key) do

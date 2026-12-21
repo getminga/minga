@@ -87,10 +87,10 @@ defmodule Minga.LSP.Client do
   end
 
   @doc "Sets the idle grace interval for this client. Zero keeps it alive while a source pane is visible or idle shutdown is disabled."
-  @spec set_idle_timeout(pid(), non_neg_integer()) :: :ok
-  def set_idle_timeout(client, timeout)
+  @spec set_idle_timeout(pid(), non_neg_integer(), :ets.tid()) :: :ok
+  def set_idle_timeout(client, timeout, journal)
       when is_pid(client) and is_integer(timeout) and timeout >= 0,
-      do: GenServer.cast(client, {:idle_timeout, self(), timeout})
+      do: GenServer.cast(client, {:idle_timeout, {self(), journal}, timeout})
 
   @doc "Returns the request deadline in milliseconds."
   @spec request_timeout() :: pos_integer()
@@ -965,8 +965,13 @@ defmodule Minga.LSP.Client do
     stop_failed_server(state, {:initialize_failed, reason})
   end
 
-  def handle_info({:timeout, timer, :idle_shutdown}, %{idle_timer: timer} = state) do
-    if Process.alive?(state.idle_owner) do
+  def handle_info(
+        {:timeout, timer, :idle_shutdown},
+        %{idle_timer: timer, idle_owner: {owner, journal}} = state
+      ) do
+    if Process.alive?(owner) do
+      key = {state.server_config.name, state.root_path}
+      :ets.insert(journal, {key, self()})
       {:stop, {:shutdown, :idle}, %{state | idle_timer: nil}}
     else
       {:noreply, %{state | idle_timer: nil, idle_owner: nil, idle_timeout_ms: 0}}
