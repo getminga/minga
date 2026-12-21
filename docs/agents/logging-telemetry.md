@@ -132,6 +132,8 @@ A key sent just before a refresh can wait a different number of frames from the 
 
 Both sides must dispatch at or just after the planned instant. The driver records that instant before dispatch, so a key sent a full cycle late can't look on time. An input has unknown timing at the intended phase if it starts early, starts more than 2.5% of a refresh late, or lacks display ticks bracketing the target at the planned phase. `off_phase_actions` lists those inputs per endpoint and run.
 
+The display link can skip a callback. The two surrounding timestamps must still be a whole number of refreshes apart and each must put the scheduled target at the planned phase, all within 2.5% of one refresh. Only the display clock gets this check. Actual dispatch is always compared to the absolute target, and a missing window sample stays missing.
+
 The checker tries those inputs at both zero and unbounded latency when calculating `bounds_ms` and carries those bounds through the paired medians. A null upper bound means unbounded, not a dropped sample. Two clear one-refresh regressions in three pairs still fail even if the third launch missed its target. If the uncertainty could change the decision, the result is inconclusive. This measures observed latency. It cannot infer a missed internal submission deadline that produced no visible delay.
 
 If input or lost focus interrupts a launch, the runner discards that incomplete launch and writes `interrupted.json`. Once the desktop is idle, repeat the same collection command with `--resume`. It checks the display, binaries and all completed receipts before continuing in order. The report lists interruptions. A measured miss isn't an interruption and can't be retried this way.

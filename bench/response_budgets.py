@@ -146,6 +146,21 @@ def observations(action, rows, group, period, captures):
     return result
 
 
+def _on_refresh_grid(ticks, target, phase, period):
+    """A skipped callback is usable only if both ticks and the target agree on the same refresh grid."""
+    right = bisect_right(ticks, target)
+    if right == 0 or right == len(ticks):
+        return False
+    span = (ticks[right] - ticks[right - 1]) * 1000 / period
+    cycles = round(span)
+    if cycles < 1 or abs(span - cycles) > PHASE_TOLERANCE:
+        return False
+    before = (target - ticks[right - 1]) * 1000 / period
+    expected = round(before - phase) + phase
+    return (0 < expected < cycles and abs(before - expected) <= PHASE_TOLERANCE
+            and abs((span - before) - (cycles - expected)) <= PHASE_TOLERANCE)
+
+
 def actions(plan, samples, groups, inputs, period, captures, ticks, targets):
     cells = defaultdict(list)
     steps = Counter()
@@ -172,10 +187,7 @@ def actions(plan, samples, groups, inputs, period, captures, ticks, targets):
 
         # Bracket the scheduled instant, not the dispatch. A whole refresh late must not wrap back to zero.
         target = targets[index]
-        right = bisect_right(ticks, target)
-        aligned = (0 < right < len(ticks)
-                   and abs((target - ticks[right - 1]) * 1000 / period - action["phase"]) <= PHASE_TOLERANCE
-                   and abs((ticks[right] - target) * 1000 / period - (1 - action["phase"])) <= PHASE_TOLERANCE)
+        aligned = _on_refresh_grid(ticks, target, action["phase"], period)
         error = (rows[0]["sent"] - target) * 1000 / period
         for endpoint, obs in endpoints.items():
             cells[f"{key}/{endpoint}"].append(dict(action=index, phase_error_periods=error, target_bracketed=aligned, **obs))

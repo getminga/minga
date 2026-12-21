@@ -80,6 +80,24 @@ class ResponseBudgetTest(unittest.TestCase):
         self.assertEqual(entry["p95"]["verdict"], budgets.REGRESSION)
         self.assertEqual(entry["verdict"], budgets.REGRESSION)
 
+    def test_skipped_grid_ticks_preserve_tail_resolution_but_irregular_ticks_do_not(self):
+        path = "numbered/warm/isolated/editor"
+        for missing in (6, 12):
+            for ticks, expected in (([.976, 1.008], budgets.REGRESSION), ([.992, 1.024], budgets.REGRESSION),
+                                    ([.976, 1.024], budgets.REGRESSION), ([.992, 1.020], budgets.INSUFFICIENT)):
+                with self.subTest(ticks=ticks, missing=missing):
+                    controls, trial = deepcopy(self.controls), deepcopy(self.pairs)
+                    for batch_data in (controls, trial):
+                        for cells in batch_data["runs"].values():
+                            for obs in cells[path][:missing]:
+                                obs["target_bracketed"] = budgets._on_refresh_grid(ticks, 1, .5, PERIOD)
+                    before = budgets.decide(controls, trial)["metrics"][path]
+                    self.assertEqual(before["p95"]["verdict"], budgets.PASS if expected == budgets.REGRESSION else expected)
+                    delay(trial, path, 6)
+                    after = budgets.decide(controls, trial)["metrics"][path]
+                    self.assertEqual(after["p50"]["verdict"], budgets.PASS)
+                    self.assertEqual(after["p95"]["verdict"], expected)
+
     def test_a_sparse_tail_is_not_a_claim_of_parity(self):
         report = budgets.decide(self.controls, self.pairs)
         self.assertEqual(report["verdict"], budgets.PASS)
@@ -369,7 +387,8 @@ class SampleEvidenceTest(unittest.TestCase):
         events = {0: dict(sent=1)}
         rows = list(probe.sample_action(0, action, events, frames, PERIOD, lambda *_: {}))
         group = probe.interaction(action, rows, frames, events, PERIOD)
-        for ticks, target in (([.976, .992, 1.008], .984), ([.976, 1.008], 1), ([.992, 1.024], 1)):
+        for ticks, target in (([.976, .992, 1.008], .984), ([.976, 1.008], .984), ([.992], 1), ([1.008], 1),
+                              ([.978, 1.010], 1), ([.992, 1.025], 1), ([.9917, 1.0243], 1)):
             cells, _ = budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, ticks, {0: target})
             summary = budgets.describe(cells["cold/isolated/editor"])
             self.assertEqual(summary["off_phase_actions"], [0])
