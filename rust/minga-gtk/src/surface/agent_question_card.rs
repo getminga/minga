@@ -1338,15 +1338,17 @@ impl AgentQuestionCard {
             let content = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(metrics::spacing::XS as i32)
-                .valign(gtk::Align::Center)
+                .valign(gtk::Align::Baseline)
                 .build();
             let key = gtk::Label::builder()
                 .label("\u{21a9}")
+                .valign(gtk::Align::Baseline)
                 .single_line_mode(true)
                 .css_classes(["monospace"])
                 .build();
             let label = gtk::Label::builder()
                 .label(submit_text.as_ref())
+                .valign(gtk::Align::Baseline)
                 .single_line_mode(true)
                 .build();
             content.append(&key);

@@ -171,6 +171,67 @@ fn find_descendant<T: IsA<gtk::Widget>>(
     None
 }
 
+fn assert_footer_submit_matches_hints(
+    question: &AgentQuestionCard,
+    context: &str,
+    expect_wrap: bool,
+    require_single_row: bool,
+) {
+    let root = question.widget();
+    let submit_btn: gtk::Button = find_descendant(&root, |b: &gtk::Button| {
+        b.css_classes().iter().any(|c| c == "minga-question-submit")
+    })
+    .expect("Submit button exists");
+    let mut buttons: Vec<gtk::Button> = Vec::new();
+    collect_descendants(&root, &mut buttons);
+    let hint_btns: Vec<gtk::Button> = buttons
+        .into_iter()
+        .filter(|b| b.is_visible() && b.css_classes().iter().any(|c| c == "minga-question-hint"))
+        .collect();
+    assert!(
+        !hint_btns.is_empty(),
+        "{context}: expected visible sibling hint buttons"
+    );
+    let submit_bounds = submit_btn.compute_bounds(&root).expect("submit bounds");
+    let submit_h = submit_bounds.height();
+    assert!(
+        submit_h > 0.0,
+        "{context}: Submit button border-box must be allocated (got {submit_bounds:?})"
+    );
+    let mut min_hint_y = f32::INFINITY;
+    let mut max_hint_y = f32::NEG_INFINITY;
+    for hint_btn in &hint_btns {
+        let hint_bounds = hint_btn.compute_bounds(&root).expect("hint bounds");
+        let hint_h = hint_bounds.height();
+        assert!(
+            (submit_h - hint_h).abs() <= 0.5,
+            "{context}: Submit border-box height ({submit_h}px) must match sibling hint border-box height ({hint_h}px): submit={submit_bounds:?}, hint={hint_bounds:?}"
+        );
+        min_hint_y = min_hint_y.min(hint_bounds.y());
+        max_hint_y = max_hint_y.max(hint_bounds.y());
+    }
+    if expect_wrap {
+        assert!(
+            max_hint_y - min_hint_y >= submit_h,
+            "{context}: expected wrapped footer hints (min_y={min_hint_y}, max_y={max_hint_y}, submit_h={submit_h})"
+        );
+    } else if require_single_row {
+        assert!(
+            max_hint_y - min_hint_y <= 1.0,
+            "{context}: expected all hints on a single row (min_y={min_hint_y}, max_y={max_hint_y}, submit_h={submit_h})"
+        );
+        let submit_center_y = submit_bounds.y() + submit_bounds.height() / 2.0;
+        for hint_btn in &hint_btns {
+            let hint_bounds = hint_btn.compute_bounds(&root).expect("hint bounds");
+            let hint_center_y = hint_bounds.y() + hint_bounds.height() / 2.0;
+            assert!(
+                (submit_center_y - hint_center_y).abs() <= 1.0,
+                "{context}: single-row Submit and hint vertical centers must align: submit={submit_bounds:?}, hint={hint_bounds:?}"
+            );
+        }
+    }
+}
+
 fn diff_approval_card(status: u8) -> ApprovalCard {
     ApprovalCard {
         status,
@@ -905,11 +966,26 @@ fn child() {
     sent.borrow_mut().clear();
 
     let multi_frappe = render_png(&window, root.upcast_ref(), 460, 720);
+    assert_footer_submit_matches_hints(&question, "multi-4step-frappe-460", false, false);
     maybe_save(
         capture_dir.as_deref(),
         "question-multi-4step-frappe.png",
         &multi_frappe,
     );
+
+    window.set_default_size(640, 720);
+    let _ = render_png(&window, root.upcast_ref(), 640, 720);
+    assert_footer_submit_matches_hints(&question, "multi-4step-frappe-640", false, true);
+
+    window.set_default_size(280, 720);
+    let multi_wrapped_frappe = render_png(&window, root.upcast_ref(), 280, 720);
+    assert_footer_submit_matches_hints(&question, "multi-4step-frappe-280", true, false);
+    maybe_save(
+        capture_dir.as_deref(),
+        "question-multi-4step-wrapped-frappe.png",
+        &multi_wrapped_frappe,
+    );
+    window.set_default_size(460, 720);
 
     sheet.set_roles(&latte.roles);
     question.set_question(Some(&twelve_q), Some(&latte.roles));
