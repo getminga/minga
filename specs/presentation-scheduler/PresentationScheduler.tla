@@ -310,6 +310,11 @@ LocalProgress == <>[](visible.local = local)
  *                       | completions, nextDrawable and preSubmit failure.
  *                       | On failure #5862 must re-arm the current request;
  *                       | a superseded attempt can release capacity only.
+ * Defer, Repost         | Proposed EditorNSView.draw: if the interval's
+ *                       | draw was spent, consume the AppKit callback but
+ *                       | arm one window display-link wakeup. At the next
+ *                       | eligible tick disarm it and call renderFrame().
+ *                       | Never repost recursively in the same interval.
  * Retry, Cancelled      | onPresentationCapacityAvailable -> EditorNSView
  *                       | schedulePendingCapacityRedraw. Check task identity
  *                       | BEFORE clearing the slot, including after yield.
@@ -320,9 +325,9 @@ LocalProgress == <>[](visible.local = local)
  *                       | handoff and observed display are distinct. Use
  *                       | its ordered service, not an inferred CA cutoff.
  *
- * One pending pair, not a queue. posted is an AppKit invalidation; task is
- * a deferred main-actor turn and cancelled is a witness for arbitrarily
- * late delivery of any invalidated token. They never own a snapshot.
+ * One pending pair, not a queue. posted is an AppKit invalidation, task a
+ * yielded retry and deferred a one-shot next-interval wakeup. cancelled
+ * witnesses late delivery of any invalidated token. None owns a snapshot.
  * A busy draw waits for a credit. Release queues one task. A new revision
  * may supersede that task before it runs. A retry does not mint a revision.
  * Render/copy may complete in any order across suspension. Already handed
@@ -346,13 +351,13 @@ Defect == "none"
 RedrawInit ==
     /\ Init /\ Mac /\ MarkedOnly
     /\ owner = [view |-> "live", exposure |-> 0, posted |-> FALSE, task |-> FALSE,
-                cancelled |-> FALSE, echo |-> FALSE, age |-> 0]
+                deferred |-> FALSE, cancelled |-> FALSE, echo |-> FALSE, age |-> 0]
 
 Awake == owner.view # "hidden"
 CancelTask == owner.cancelled \/ owner.task
 Arm(key) ==
-    [owner EXCEPT !.posted = Awake, !.task = FALSE, !.cancelled = CancelTask,
-                   !.echo = key /\ Awake /\ ~drew]
+    [owner EXCEPT !.posted = Awake /\ ~owner.deferred, !.task = FALSE, !.cancelled = CancelTask,
+                   !.echo = key /\ Awake /\ ~drew /\ ~owner.deferred]
 
 Commit == Publish /\ owner' = Arm(FALSE)
 EchoCommit == EarlyKey /\ Publish /\ owner' = Arm(TRUE)
@@ -365,7 +370,8 @@ Suspend ==
     /\ inputs' = inputs + 1 /\ local' = local + 1 /\ dirty' = "request"
     /\ native' = IF Defect = "unfencedView" THEN native
                  ELSE [i \in Indices(native) |-> [native[i] EXCEPT !.obsolete = TRUE]]
-    /\ owner' = [Arm(FALSE) EXCEPT !.view = "hidden", !.exposure = local', !.posted = FALSE]
+    /\ owner' = [Arm(FALSE) EXCEPT !.view = "hidden", !.exposure = local', !.posted = FALSE,
+                                   !.deferred = FALSE, !.cancelled = CancelTask \/ owner.deferred]
     /\ UNCHANGED <<committed, marked, layer, offered, visible, modeline, failed, clock>>
 
 Return ==
@@ -386,9 +392,22 @@ Take(early) ==
                                   !.cancelled = CancelTask, !.task = FALSE]
 
 EarlyDraw == owner.echo /\ Take(TRUE)
+
+\* Delivery consumes needsDisplay even if admission fails. An outstanding
+\* retry already owns a wakeup; otherwise retain exactly one until a tick.
+Defer ==
+    /\ owner' = [owner EXCEPT !.posted = FALSE,
+                              !.deferred = ~owner.task /\ Defect # "loseWakeup"]
+    /\ UNCHANGED vars
+
+Repost ==
+    /\ owner.deferred /\ Awake /\ ~drew
+    /\ owner' = [owner EXCEPT !.deferred = FALSE, !.posted = TRUE]
+    /\ UNCHANGED vars
+
 Callback ==
     /\ owner.posted /\ Awake
-    /\ IF Requested THEN Take(FALSE)
+    /\ IF Requested THEN IF drew THEN Defer ELSE Take(FALSE)
        ELSE /\ owner' = [owner EXCEPT !.posted = (Defect = "duplicate")]
             /\ dirty' = IF Defect = "duplicate" THEN "request" ELSE dirty
             /\ UNCHANGED <<source, native, layer, offered, visible, modeline, failed, clock>>
@@ -437,7 +456,7 @@ Display ==
     /\ Present
     /\ owner' = IF visible' = Current THEN [owner EXCEPT !.age = 0] ELSE owner
 
-RedrawService == Callback \/ EarlyDraw \/ Retry \/ Cancelled \/ Complete \/ Display \/ Boundary \/ Return
+RedrawService == Callback \/ EarlyDraw \/ Retry \/ Repost \/ Cancelled \/ Complete \/ Display \/ Boundary \/ Return
 RedrawNext == RedrawService \/ Commit \/ EchoCommit \/ Invalidate \/ Suspend
 RedrawSpec == RedrawInit /\ [][RedrawNext]_allVars /\ WF_allVars(RedrawService)
 
@@ -445,8 +464,9 @@ RedrawCanAdvance == ENABLED RedrawService
 CallbackBound ==
     /\ (owner.task => Awake /\ Requested)
     /\ (owner.echo => EarlyKey /\ Awake /\ ~drew /\ owner.posted /\ Requested)
-    /\ (Awake /\ Requested => owner.posted \/ owner.task)
-    /\ (~Awake => ~owner.task /\ ~owner.posted /\ ~owner.echo)
+    /\ (owner.deferred => Awake /\ Requested /\ ~owner.posted /\ ~owner.task)
+    /\ (Awake /\ Requested => owner.posted \/ owner.task \/ owner.deferred)
+    /\ (~Awake => ~owner.task /\ ~owner.posted /\ ~owner.echo /\ ~owner.deferred)
     /\ (dirty = "retry" => Len(native) = NativeSlots)
 
 RedrawWithinBound == owner.age < RefreshLimit
@@ -468,6 +488,6 @@ NoDuplicateDraw ==
     [][DrawStarted => (offered # Current /\ \A i \in Indices(native) : native[i].pick # Current)]_allVars
 Idle ==
     /\ Awake /\ visible = Current /\ dirty = "clean" /\ native = <<>> /\ layer = <<>>
-    /\ ~owner.posted /\ ~owner.task /\ ~owner.cancelled
+    /\ ~owner.posted /\ ~owner.task /\ ~owner.cancelled /\ ~owner.deferred
 EventuallyIdle == <>[]Idle
 =============================================================================
