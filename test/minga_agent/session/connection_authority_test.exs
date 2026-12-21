@@ -77,8 +77,6 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
 
   test "gateway setup publishes the verified models even when another request would fail",
        context do
-    # The masked input worker preloads the catalog before calling the guarded commit.
-    _providers = LLMDB.providers()
     {session, registry} = start_gateway_session(context)
     target = target(session)
     {:ok, gateway} = ModelGateway.new(:work, base_url: "https://work.example.invalid/v1")
@@ -141,6 +139,45 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
              )
 
     assert {:error, :enoent} = File.read(context.credential_path)
+  end
+
+  test "re-registering the same declaration makes a pending replacement leave the saved gateway intact",
+       context do
+    {session, registry} = start_gateway_session(context)
+    {:ok, gateway} = ModelGateway.new(:work, base_url: "https://work.example.invalid/v1")
+    :ok = ModelGateway.install(registry, [gateway], context.credential_opts)
+
+    kind = {:gateway_token, gateway}
+    target = target(session)
+    {:ok, installed} = Session.begin_connection(session, target, kind, self())
+    :ok = Session.register_connection_worker(session, target, installed, self())
+
+    assert {:ok, %ConnectionSnapshot{target: target}} =
+             Session.commit_gateway_token(
+               session,
+               target,
+               installed,
+               gateway,
+               ["original-model"],
+               Secret.new("synthetic-original-token")
+             )
+
+    installed_file = File.read!(context.credential_path)
+    {:ok, replacement} = Session.begin_connection(session, target, kind, self())
+    :ok = Session.register_connection_worker(session, target, replacement, self())
+    :ok = ModelGateway.install(registry, [gateway], context.credential_opts)
+
+    assert {:error, :stale_gateway} =
+             Session.commit_gateway_token(
+               session,
+               target,
+               replacement,
+               gateway,
+               ["replacement-model"],
+               Secret.new("synthetic-replacement-token")
+             )
+
+    assert File.read!(context.credential_path) == installed_file
   end
 
   test "cancel before commit refuses storage and cancels only the bound worker reference",

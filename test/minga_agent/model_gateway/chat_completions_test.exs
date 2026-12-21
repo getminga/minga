@@ -32,6 +32,22 @@ defmodule MingaAgent.ModelGateway.ChatCompletionsTest do
              {:ok, [@model, " model with spaces "]}
   end
 
+  test "discovery keeps the first 512 usable IDs and measures the limit in UTF-8 bytes" do
+    edge = String.duplicate("é", 127) <> "x"
+    oversized = edge <> "x"
+    ids = [edge | Enum.map(1..511, &"discovered-#{&1}")]
+
+    base_url =
+      gateway(fn conn ->
+        records =
+          Enum.concat([[oversized, "with\ncontrol", "echo-#{@token}", edge], ids, ["past-limit"]])
+
+        Req.Test.json(conn, %{"data" => Enum.map(records, &%{"id" => &1})})
+      end)
+
+    assert ChatCompletions.list_models(base_url, @token) == {:ok, ids}
+  end
+
   test "accepts an empty catalog but rejects malformed JSON and envelopes" do
     base_url =
       gateway(fn conn ->

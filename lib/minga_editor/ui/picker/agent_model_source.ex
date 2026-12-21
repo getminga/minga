@@ -9,6 +9,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
   @behaviour MingaEditor.UI.Picker.Source
 
+  alias Minga.Frontend.Protocol.Encoding
   alias MingaAgent.ModelCandidate
   alias MingaAgent.ModelResolver
   alias MingaAgent.ModelSelection
@@ -722,7 +723,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     %Item{
       id: ModelSelection.id(selection),
       label: route.display_name,
-      description: description,
+      description: contributed_detail(route.model_provider, description),
       annotation: if(candidate.favorite, do: "★ favorite", else: nil),
       status: route_status(status, policy, now),
       group: choice.provider,
@@ -765,6 +766,12 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       active: candidate.current
     }
   end
+
+  @spec contributed_detail(String.t(), String.t()) :: String.t()
+  defp contributed_detail("gateway-" <> _name, description),
+    do: Encoding.utf8_prefix_bytes(description, 512)
+
+  defp contributed_detail(_route_id, description), do: description
 
   # An observed usage limit uses the same chip and reset label as a contributed route's refusing
   # plan window; the row stays selectable.

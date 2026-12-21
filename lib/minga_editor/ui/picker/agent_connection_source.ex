@@ -11,6 +11,7 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
 
   @behaviour MingaEditor.UI.Picker.Source
 
+  alias Minga.Frontend.Protocol.Encoding
   alias MingaAgent.Credentials
   alias MingaAgent.Credentials.Snapshot
   alias MingaAgent.InferenceRoute.Spec, as: InferenceRouteSpec
@@ -146,8 +147,11 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
 
   @spec setup_row(MingaAgent.InferenceRouteRegistry.Entry.t(), map(), ModelGateway.t() | nil) ::
           Item.t()
-  defp setup_row(entry, origin, %ModelGateway{} = gateway),
-    do: with_origin(setup_item(entry), origin, {:connect, {:gateway_token, gateway}})
+  defp setup_row(entry, origin, %ModelGateway{} = gateway) do
+    item = setup_item(entry)
+    item = %{item | description: Encoding.utf8_prefix_bytes(item.description, 512)}
+    with_origin(item, origin, {:connect, {:gateway_token, gateway}})
+  end
 
   defp setup_row(entry, origin, nil) do
     intent = {:check_route, entry.spec.id, InferenceRouteSpec.short_name(entry.spec)}

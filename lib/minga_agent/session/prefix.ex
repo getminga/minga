@@ -63,6 +63,15 @@ defmodule MingaAgent.Session.Prefix do
   def omitting(%__MODULE__{} = prefix, omitted) when is_list(omitted),
     do: %{prefix | omitted: omitted}
 
+  @doc "Returns the opaque gateway installation captured by this prefix, if one is known."
+  @spec gateway_connection_id(t() | :unknown) :: String.t() | nil
+  def gateway_connection_id(%__MODULE__{
+        identity: %{authentication: %{kind: :gateway_token, connection_id: id}}
+      }),
+      do: id
+
+  def gateway_connection_id(_prefix), do: nil
+
   @doc "Lists the parts this prefix can omit, in the order a budget considers them."
   @spec omittable() :: [omittable(), ...]
   def omittable, do: [:instructions, :skills, :append_prompt]

@@ -187,6 +187,13 @@ defmodule MingaAgent.Session do
           then: compaction_then()
         }
 
+  @typep summary_source :: :hook | {:model, PortableHistory.gateway_producer() | nil}
+
+  @typep summary_result ::
+           {:ok, String.t(), Compaction.usage(), summary_source()}
+           | {:cancelled, String.t()}
+           | {:error, term()}
+
   @typedoc "Compacts the stored history on the provider's server (`MingaAgent.Provider.server_compactor/1`)."
   @type server_compact_fn :: ([ReqLLM.Message.t()] ->
                                 {:ok, ReqLLM.Message.t(), non_neg_integer(), map()}
@@ -937,7 +944,11 @@ defmodule MingaAgent.Session do
         secret
       )
       when is_pid(session) and node(session) == node() do
-    GenServer.call(session, {:commit_gateway_token, target, operation_ref, gateway, ids, secret})
+    GenServer.call(
+      session,
+      {:commit_gateway_token, target, operation_ref, gateway, ids, secret},
+      :infinity
+    )
   end
 
   def commit_gateway_token(_session, _target, _operation_ref, _gateway, _ids, _secret),
@@ -5744,9 +5755,7 @@ defmodule MingaAgent.Session do
           [MingaAgent.Hooks.Hook.t()]
         ) :: {:reply, term(), state()}
   defp start_branch_switch(state, target, preparation, instructions, hooks) do
-    summarizer = if preparation, do: compaction_summarizer(state), else: {:ok, nil}
-
-    case summarizer do
+    case branch_summarizer(state, preparation) do
       {:ok, summarize} ->
         {kind, index} = target
 
@@ -5791,20 +5800,21 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec branch_summarizer(state(), BranchSummary.Preparation.t() | nil) ::
+          {:ok, MingaAgent.Providers.Native.summary_admission() | nil} | {:error, String.t()}
+  defp branch_summarizer(_state, nil), do: {:ok, nil}
+  defp branch_summarizer(state, %BranchSummary.Preparation{}), do: compaction_summarizer(state)
+
   # Runs in the task: a PreBranchSwitch hook may cancel the move, or supply the summary the user
   # asked for, before the model is asked for one.
   @spec run_branch_switch(
           [MingaAgent.Hooks.Hook.t()],
           map(),
           BranchSummary.Preparation.t() | nil,
-          Compaction.summarize_fn() | nil,
+          MingaAgent.Providers.Native.summary_admission() | nil,
           String.t() | nil
-        ) ::
-          {:ok, nil}
-          | {:ok, String.t(), Compaction.usage(), boolean()}
-          | {:cancelled, String.t()}
-          | {:error, term()}
-  defp run_branch_switch(hooks, payload, preparation, summarize, instructions) do
+        ) :: {:ok, nil} | summary_result()
+  defp run_branch_switch(hooks, payload, preparation, admit, instructions) do
     case {HookDispatcher.pre_branch_switch(hooks, payload), preparation} do
       {{:error, %HookResult{} = result}, _preparation} ->
         {:cancelled, HookResult.message(result)}
@@ -5815,12 +5825,13 @@ defmodule MingaAgent.Session do
       {{:summary, summary}, _preparation} ->
         if String.trim(summary) == "",
           do: {:error, :empty_summary},
-          else: {:ok, String.trim(summary), %{}, true}
+          else: {:ok, String.trim(summary), %{}, :hook}
 
       {:ok, preparation} ->
-        with {:ok, summary, usage} <-
+        with {:ok, {summarize, producer}} <- admit.(preparation.messages),
+             {:ok, summary, usage} <-
                BranchSummary.summarize(preparation, summarize, instructions),
-             do: {:ok, summary, usage, false}
+             do: {:ok, summary, usage, {:model, producer}}
     end
   end
 
@@ -5873,10 +5884,16 @@ defmodule MingaAgent.Session do
           {:ok, {String.t(), ReqLLM.Message.t()} | nil} | {:error, String.t()}
   defp branch_summary_outcome({:ok, nil}, _preparation), do: {:ok, nil}
 
-  defp branch_summary_outcome({:ok, summary, usage, from_hook}, preparation),
-    do:
-      {:ok,
-       {summary, BranchSummary.message(summary, preparation, usage: usage, from_hook: from_hook)}}
+  defp branch_summary_outcome({:ok, summary, usage, source}, preparation) do
+    message =
+      BranchSummary.message(summary, preparation,
+        usage: usage,
+        from_hook: source == :hook,
+        gateway_producer: summary_gateway_producer(source)
+      )
+
+    {:ok, {summary, message}}
+  end
 
   defp branch_summary_outcome({:cancelled, message}, _preparation),
     do: {:error, "The move to another branch was cancelled: #{message}"}
@@ -5886,6 +5903,10 @@ defmodule MingaAgent.Session do
 
   defp branch_summary_outcome(other, _preparation),
     do: {:error, "Branch summary failed: #{branch_error_text(other)}"}
+
+  @spec summary_gateway_producer(summary_source()) :: PortableHistory.gateway_producer() | nil
+  defp summary_gateway_producer(:hook), do: nil
+  defp summary_gateway_producer({:model, producer}), do: producer
 
   @spec branch_error_text(term()) :: String.t()
   defp branch_error_text(reason) when is_binary(reason), do: reason
@@ -11771,35 +11792,25 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec validate_connection_method(state(), term()) ::
-          :ok | {:error, :unsupported_method | :stale_gateway}
-  defp validate_connection_method(_state, {:api_key, provider}) when is_binary(provider) do
+  @spec admit_connection_method(state(), term()) ::
+          {:ok, reference() | nil} | {:error, :unsupported_method | :stale_gateway}
+  defp admit_connection_method(_state, {:api_key, provider}) when is_binary(provider) do
     case Credentials.env_var_for(provider) do
-      env_var when is_binary(env_var) -> :ok
+      env_var when is_binary(env_var) -> {:ok, nil}
       nil -> {:error, :unsupported_method}
     end
   end
 
-  defp validate_connection_method(state, {:gateway_token, %ModelGateway{} = gateway}),
-    do: validate_connection_gateway(state, gateway)
-
-  defp validate_connection_method(_state, method) when method in [:oauth_browser, :oauth_manual],
-    do: :ok
-
-  defp validate_connection_method(_state, _method), do: {:error, :unsupported_method}
-
-  @spec validate_connection_gateway(state(), ModelGateway.t()) ::
-          :ok | {:error, :unsupported_method | :stale_gateway}
-  defp validate_connection_gateway(
+  defp admit_connection_method(
          %{provider: %{module: MingaAgent.Providers.Native}} = state,
-         gateway
-       ) do
-    if ModelGateway.current?(gateway, route_registry(state)),
-      do: :ok,
-      else: {:error, :stale_gateway}
-  end
+         {:gateway_token, %ModelGateway{} = gateway}
+       ),
+       do: ModelGateway.registration(gateway, route_registry(state))
 
-  defp validate_connection_gateway(_state, _gateway), do: {:error, :unsupported_method}
+  defp admit_connection_method(_state, method) when method in [:oauth_browser, :oauth_manual],
+    do: {:ok, nil}
+
+  defp admit_connection_method(_state, _method), do: {:error, :unsupported_method}
 
   @spec begin_connection_workflow(
           state(),
@@ -11813,7 +11824,7 @@ defmodule MingaAgent.Session do
     with :ok <- validate_connection_target(state, target),
          :ok <- validate_connection_owner(state, owner),
          :ok <- validate_connection_notice(state, owner, notify),
-         :ok <- validate_connection_method(state, method) do
+         {:ok, registration} <- admit_connection_method(state, method) do
       retire_connection_dependencies(state.connection, :cancel)
 
       retired =
@@ -11825,7 +11836,7 @@ defmodule MingaAgent.Session do
       owner_ref = Process.monitor(owner)
 
       {:ok, connection, ref} =
-        Connection.begin(retired, target, method, {owner, owner_ref}, notify)
+        Connection.begin(retired, target, method, {owner, owner_ref}, notify, registration)
 
       state = publish_connection(%{state | connection: connection})
       notify_connection_input(notify, target, ref, method)
@@ -11922,12 +11933,16 @@ defmodule MingaAgent.Session do
   defp validate_local_connection_worker(worker) when node(worker) == node(), do: :ok
   defp validate_local_connection_worker(_worker), do: {:error, :not_connection_actor}
 
-  @spec validate_pending_connection_gateway(state()) ::
-          :ok | {:error, :unsupported_method | :stale_gateway}
+  @spec validate_pending_connection_gateway(state()) :: :ok | {:error, :stale_gateway}
   defp validate_pending_connection_gateway(state) do
     case Connection.pending(state.connection) do
       {_ref, _target, {:gateway_token, gateway}, _owner, _worker} ->
-        validate_connection_gateway(state, gateway)
+        registration = Connection.gateway_registration(state.connection)
+
+        case ModelGateway.registration(gateway, route_registry(state)) do
+          {:ok, ^registration} -> :ok
+          _changed -> {:error, :stale_gateway}
+        end
 
       _other ->
         :ok
@@ -11995,13 +12010,16 @@ defmodule MingaAgent.Session do
 
     with :ok <- Connection.authorize(state.connection, target, ref, connection_target(state)),
          :ok <- authorize_connection_actor(state, caller, :writer),
-         :ok <- Connection.match_method(state.connection, method),
-         :ok <- validate_connection_gateway(state, gateway) do
-      opts = connection_credential_opts(state)
-
+         :ok <- Connection.match_method(state.connection, method) do
       result =
-        with :ok <- Secret.write_gateway(secret, gateway, ids, opts),
-             do: ModelGateway.publish_connected(gateway, route_registry(state), opts)
+        Secret.install_gateway(
+          secret,
+          gateway,
+          ids,
+          connection_credential_opts(state),
+          route_registry(state),
+          Connection.gateway_registration(state.connection)
+        )
 
       commit_connection_writer(state, ref, caller, method, result)
     else
@@ -13209,7 +13227,7 @@ defmodule MingaAgent.Session do
          model_selection: %ModelSelection{} = selection
        }) do
     Minga.Config.Writer.persist_options(writer, options, %{
-      agent_model: ModelSelection.id(selection)
+      agent_model: ModelResolver.default_reference(selection)
     })
   end
 
@@ -13221,7 +13239,7 @@ defmodule MingaAgent.Session do
          model_selection: %ModelSelection{} = selection
        }) do
     Minga.Config.Writer.persist_options(writer, options, %{
-      agent_model: ModelSelection.id(selection),
+      agent_model: ModelResolver.default_reference(selection),
       agent_thinking_level: selection.policy.reasoning.effort,
       agent_thinking_level_model_overrides: remembered_levels(options, selection)
     })
@@ -13950,7 +13968,7 @@ defmodule MingaAgent.Session do
 
     if effect_persistence_failed?(state),
       do: state,
-      else: %{state | continuation: Continuation.interrupt_request(state.continuation)}
+      else: %{state | continuation: interrupted_continuation(state)}
   end
 
   @spec persist_provider_dispatch_failure(state(), term()) ::
@@ -14718,7 +14736,8 @@ defmodule MingaAgent.Session do
   @spec commit_model_selection(state(), state(), ModelSelection.t(), route_admission()) ::
           {:ok, state()} | {:error, term()}
   defp commit_model_selection(state, previous, selection, admission) do
-    operation = {:model, selection, ModelSwitch.transition(previous.model_selection, selection)}
+    transition = ModelSwitch.transition(previous.model_selection, selection)
+    operation = {:model, selection, transition, saved_model_selection(previous)}
 
     with {:ok, committed, :ok} <- refresh_continuation_prefix(state, operation, :wait, admission) do
       {:ok,
@@ -15091,10 +15110,14 @@ defmodule MingaAgent.Session do
     if effect_persistence_failed?(state), do: state, else: clear_interrupted_request(state)
   end
 
+  @spec interrupted_continuation(state()) :: Continuation.t()
+  defp interrupted_continuation(state),
+    do: Continuation.interrupt_request(state.continuation, saved_model_selection(state))
+
   @spec clear_interrupted_request(state()) :: state()
   defp clear_interrupted_request(state) do
     previous_continuation = state.continuation
-    continuation = Continuation.interrupt_request(previous_continuation)
+    continuation = interrupted_continuation(state)
     state = %{state | continuation: continuation}
 
     if continuation == previous_continuation do
@@ -15590,9 +15613,15 @@ defmodule MingaAgent.Session do
       PrefixStore.resolve(state.continuation.prefixes, state.continuation.prefixes.selected)
 
     preview_operation =
+      case operation do
+        {:model, selection, transition, _previous} -> {:model, selection, transition}
+        other -> other
+      end
+
+    preview_operation =
       case selected do
-        %Prefix{skills: skills} -> {:selected, operation, skills}
-        :unknown -> operation
+        %Prefix{skills: skills} -> {:selected, preview_operation, skills}
+        :unknown -> preview_operation
       end
 
     preview_operation =
@@ -15640,7 +15669,7 @@ defmodule MingaAgent.Session do
     do: {:error, :provider_prefix_transition_unavailable}
 
   @spec question_schema_enabled?(state(), Prefix.t() | :unknown, term()) :: boolean()
-  defp question_schema_enabled?(state, _selected, {:model, _selection, :handoff}),
+  defp question_schema_enabled?(state, _selected, {:model, _selection, :handoff, _previous}),
     do: SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle)
 
   defp question_schema_enabled?(
@@ -15784,10 +15813,19 @@ defmodule MingaAgent.Session do
 
   @spec transition_model_prefix(Continuation.t(), term(), Prefix.t()) ::
           {:ok, :applied | :unchanged, Continuation.t()} | {:error, term()}
-  defp transition_model_prefix(continuation, {:model, _selection, :handoff}, prefix) do
-    case Continuation.change_prefix(continuation, prefix) do
-      {:ok, :unchanged, _continuation} = unchanged -> unchanged
-      _handoff_required -> handoff_model_prefix(continuation, prefix)
+  defp transition_model_prefix(
+         continuation,
+         {:model, selection, transition, previous},
+         prefix
+       ) do
+    with :ok <- Continuation.validate_model_replay(continuation, previous, selection, prefix) do
+      case Continuation.change_prefix(continuation, prefix) do
+        {:error, {:portable_context_transition_required, _}} when transition == :handoff ->
+          handoff_model_prefix(continuation, prefix)
+
+        result ->
+          result
+      end
     end
   end
 
@@ -15807,7 +15845,11 @@ defmodule MingaAgent.Session do
   end
 
   @spec prefix_transition_candidate(state(), term(), Continuation.t()) :: state()
-  defp prefix_transition_candidate(state, {:model, selection, _changed?}, continuation) do
+  defp prefix_transition_candidate(
+         state,
+         {:model, selection, _transition, _previous},
+         continuation
+       ) do
     candidate = install_model_selection(state, selection)
     %{candidate | continuation: continuation}
   end
@@ -17466,7 +17508,7 @@ defmodule MingaAgent.Session do
   defp prepare_loaded_checkpoint_reconciliation(
          %{continuation: %Continuation{tool_checkpoint: nil}} = state
        ) do
-    interrupted = Continuation.interrupt_request(state.continuation)
+    interrupted = interrupted_continuation(state)
 
     candidate =
       state
@@ -18272,7 +18314,7 @@ defmodule MingaAgent.Session do
     messages = PortableHistory.view(state.continuation.messages, nil)
 
     with {:ok, preparation} <- prepare_compaction(messages, compaction_settings(state)),
-         {:ok, summarize} <- compaction_summarizer(state) do
+         {:ok, admit} <- compaction_summarizer(state) do
       server = server_compaction(state, focus)
       hooks = if state.hooks_enabled?, do: AgentConfig.agent_hooks(), else: []
 
@@ -18291,7 +18333,7 @@ defmodule MingaAgent.Session do
 
       task =
         Task.Supervisor.async_nolink(state.hook_task_supervisor, fn ->
-          run_compaction(hooks, payload, preparation, summarize, focus, server)
+          run_compaction(hooks, payload, preparation, admit, focus, server, messages)
         end)
 
       run = %{
@@ -18332,13 +18374,19 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec compaction_summarizer(state()) :: {:ok, Compaction.summarize_fn()} | {:error, String.t()}
-  defp compaction_summarizer(%{provider: provider}) do
+  @spec compaction_summarizer(state()) ::
+          {:ok, MingaAgent.Providers.Native.summary_admission()} | {:error, String.t()}
+  defp compaction_summarizer(%{provider: provider} = state) do
     pid = ProviderLifecycle.pid(provider)
 
     cond do
       is_nil(pid) ->
         {:error, "No active provider"}
+
+      provider.module == MingaAgent.Providers.Native ->
+        prefixes = state.continuation.prefixes
+        prefix = PrefixStore.resolve(prefixes, prefixes.selected)
+        native_summarizer(pid, prefix)
 
       function_exported?(provider.module, :compaction_summarizer, 1) ->
         provider_summarizer(provider.module, pid)
@@ -18348,12 +18396,26 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec native_summarizer(pid(), Prefix.t() | :unknown) ::
+          {:ok, MingaAgent.Providers.Native.summary_admission()} | {:error, String.t()}
+  defp native_summarizer(pid, prefix) do
+    case MingaAgent.Providers.Native.compaction_summarizer(pid, prefix) do
+      {:ok, _summarizer} = success -> success
+      {:error, reason} -> {:error, compaction_failure_text(reason)}
+    end
+  catch
+    :exit, _reason -> {:error, "No active provider"}
+  end
+
   @spec provider_summarizer(module(), pid()) ::
-          {:ok, Compaction.summarize_fn()} | {:error, String.t()}
+          {:ok, MingaAgent.Providers.Native.summary_admission()} | {:error, String.t()}
   defp provider_summarizer(module, pid) do
     case module.compaction_summarizer(pid) do
-      {:ok, summarize} when is_function(summarize, 2) -> {:ok, summarize}
-      {:error, reason} -> {:error, compaction_failure_text(reason)}
+      {:ok, summarize} when is_function(summarize, 2) ->
+        {:ok, fn _source -> {:ok, {summarize, nil}} end}
+
+      {:error, reason} ->
+        {:error, compaction_failure_text(reason)}
     end
   catch
     :exit, _reason -> {:error, "No active provider"}
@@ -18391,15 +18453,14 @@ defmodule MingaAgent.Session do
           [MingaAgent.Hooks.Hook.t()],
           map(),
           Compaction.Preparation.t(),
-          Compaction.summarize_fn(),
+          MingaAgent.Providers.Native.summary_admission(),
           String.t() | nil,
-          {server_compact_fn(), [ReqLLM.Message.t()]} | nil
+          {server_compact_fn(), [ReqLLM.Message.t()]} | nil,
+          [ReqLLM.Message.t()]
         ) ::
-          {:ok, String.t(), Compaction.usage(), boolean()}
+          summary_result()
           | {:server, ReqLLM.Message.t(), non_neg_integer(), Compaction.usage()}
-          | {:cancelled, String.t()}
-          | {:error, term()}
-  defp run_compaction(hooks, payload, preparation, summarize, focus, server) do
+  defp run_compaction(hooks, payload, preparation, admit, focus, server, source) do
     case HookDispatcher.pre_compact(hooks, payload) do
       {:error, %HookResult{} = result} ->
         {:cancelled, HookResult.message(result)}
@@ -18407,12 +18468,13 @@ defmodule MingaAgent.Session do
       {:summary, summary} ->
         if String.trim(summary) == "",
           do: {:error, :empty_summary},
-          else: {:ok, String.trim(summary), %{}, true}
+          else: {:ok, String.trim(summary), %{}, :hook}
 
       :ok ->
         with :fallback <- run_server_compaction(server),
+             {:ok, {summarize, producer}} <- admit.(source),
              {:ok, summary, usage} <- Compaction.summarize(preparation, summarize, focus),
-             do: {:ok, summary, usage, false}
+             do: {:ok, summary, usage, {:model, producer}}
     end
   end
 
@@ -18496,9 +18558,9 @@ defmodule MingaAgent.Session do
     install_compacted(state, run, messages, {:server, message})
   end
 
-  defp install_compaction(state, run, {:ok, summary, usage, from_hook}) do
-    messages = Compaction.install(run.preparation, summary, usage, from_hook: from_hook)
-    install_compacted(state, run, messages, {:ok, summary})
+  defp install_compaction(state, run, {:ok, summary, usage, source}) do
+    messages = Compaction.install(run.preparation, summary, usage, from_hook: source == :hook)
+    install_compacted(state, run, messages, {:ok, summary}, summary_gateway_producer(source))
   end
 
   defp install_compaction(state, _run, {:cancelled, message}),
@@ -18516,9 +18578,14 @@ defmodule MingaAgent.Session do
 
   # The compacted history is installed only over the exact history it summarized, and saved
   # before anyone hears success.
-  @spec install_compacted(state(), compaction_run(), [ReqLLM.Message.t()], compaction_outcome()) ::
-          {state(), compaction_outcome()}
-  defp install_compacted(state, run, messages, outcome) do
+  @spec install_compacted(
+          state(),
+          compaction_run(),
+          [ReqLLM.Message.t()],
+          compaction_outcome(),
+          PortableHistory.gateway_producer() | nil
+        ) :: {state(), compaction_outcome()}
+  defp install_compacted(state, run, messages, outcome, producer \\ nil) do
     continuation = state.continuation
 
     if continuation.revision != run.base_revision or not is_nil(compaction_blocker(state)) do
@@ -18526,7 +18593,7 @@ defmodule MingaAgent.Session do
        {:error,
         "The conversation changed while it was being compacted, so the summary was set aside."}}
     else
-      with {:ok, compacted} <- Continuation.replace_messages(continuation, messages),
+      with {:ok, compacted} <- Continuation.replace_messages(continuation, messages, producer),
            {persisted, :ok} <-
              persist_completed_boundary(%{
                state

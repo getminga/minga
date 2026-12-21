@@ -36,7 +36,9 @@ defmodule MingaAgent.InferenceRoute do
   @callback discover(config :: keyword(), credential :: route_credential()) ::
               {availability(), [Model.t()] | :keep_models}
 
-  @optional_callbacks availability: 2, discover: 2
+  @callback saved_catalog(config :: keyword()) :: {availability(), [Model.t()]}
+
+  @optional_callbacks availability: 2, discover: 2, saved_catalog: 1
 
   @callback stream(Request.t()) :: {:ok, Response.t()} | {:error, term()}
 

@@ -101,10 +101,7 @@ defmodule Minga.Config.LoaderTest do
       assert {:ok, entry} = MingaAgent.InferenceRouteRegistry.lookup(registry, "gateway-work")
       assert entry.spec.display_name == "work"
       assert entry.spec.setup_action.label == "Connect work"
-
-      assert entry.status.availability ==
-               {:unavailable, :not_connected,
-                "Connect work to https://gateway.example/v1 in /model."}
+      assert entry.config[:model_gateway].base_url == "https://gateway.example/v1"
 
       path = Loader.config_path(loader)
 

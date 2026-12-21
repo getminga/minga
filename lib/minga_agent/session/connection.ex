@@ -23,8 +23,8 @@ defmodule MingaAgent.Session.Connection do
   @type admission :: {dependency(), notification()}
   @type operation ::
           :none
-          | {:pending, reference(), ConnectionTarget.t(), method(), admission(),
-             dependency() | nil}
+          | {:pending, reference(), ConnectionTarget.t(), method(),
+             {dependency(), notification(), reference() | nil}, dependency() | nil}
           | {:cancelled, reference(), ConnectionTarget.t()}
           | {:committed, reference(), ConnectionTarget.t()}
           | {:failed, reference(), ConnectionTarget.t()}
@@ -89,26 +89,41 @@ defmodule MingaAgent.Session.Connection do
   def selection_changed(%__MODULE__{} = connection), do: invalidate_epoch(connection)
 
   @doc "Admits a new operation when no pending operation holds unretired dependencies."
-  @spec begin(t(), ConnectionTarget.t(), method(), dependency(), notification()) ::
+  @spec begin(
+          t(),
+          ConnectionTarget.t(),
+          method(),
+          dependency(),
+          notification(),
+          reference() | nil
+        ) ::
           {:ok, t(), reference()} | {:error, :operation_pending | :stale_target}
-  def begin(connection, target, method, owner, notify \\ nil)
+  def begin(connection, target, method, owner, notify \\ nil, gateway_registration \\ nil)
 
-  def begin(%__MODULE__{operation: {:pending, _, _, _, _, _}}, _target, _method, _owner, _notify),
-    do: {:error, :operation_pending}
+  def begin(
+        %__MODULE__{operation: {:pending, _, _, _, _, _}},
+        _target,
+        _method,
+        _owner,
+        _notify,
+        _registration
+      ),
+      do: {:error, :operation_pending}
 
   def begin(
         %__MODULE__{epoch: epoch} = connection,
         %ConnectionTarget{epoch: target_epoch} = target,
         method,
         owner,
-        notify
+        notify,
+        gateway_registration
       ) do
     if target_epoch == epoch do
       ref = make_ref()
 
       next = %{
         connection
-        | operation: {:pending, ref, target, method, {owner, notify}, nil},
+        | operation: {:pending, ref, target, method, {owner, notify, gateway_registration}, nil},
           issued_refs: MapSet.put(connection.issued_refs, ref)
       }
 
@@ -288,7 +303,7 @@ defmodule MingaAgent.Session.Connection do
   @doc "Matches dependency death by both monitor and PID."
   @spec dependency_down(t(), dependency()) :: {:cancelled, t()} | :unrelated
   def dependency_down(
-        %__MODULE__{operation: {:pending, _, _, _, {owner, _}, worker}} = c,
+        %__MODULE__{operation: {:pending, _, _, _, {owner, _, _}, worker}} = c,
         dependency
       )
       when dependency == owner or dependency == worker, do: cancel(c)
@@ -298,10 +313,19 @@ defmodule MingaAgent.Session.Connection do
   @doc "Returns the captured operation identity and exact dependencies for cleanup."
   @spec pending(t()) ::
           {reference(), ConnectionTarget.t(), method(), admission(), dependency() | nil} | nil
-  def pending(%__MODULE__{operation: {:pending, ref, target, method, owner, worker}}),
-    do: {ref, target, method, owner, worker}
+  def pending(%__MODULE__{
+        operation: {:pending, ref, target, method, {owner, notice, _}, worker}
+      }),
+      do: {ref, target, method, {owner, notice}, worker}
 
   def pending(%__MODULE__{}), do: nil
+
+  @doc "Returns the registration admitted for the pending gateway setup."
+  @spec gateway_registration(t()) :: reference() | nil
+  def gateway_registration(%__MODULE__{operation: {:pending, _, _, _, {_, _, registration}, _}}),
+    do: registration
+
+  def gateway_registration(%__MODULE__{}), do: nil
 
   @doc "Projects exact setup identity without worker, owner or acquisition material."
   @spec activity(t()) :: ConnectionSnapshot.operation()

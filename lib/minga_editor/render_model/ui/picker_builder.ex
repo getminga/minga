@@ -11,6 +11,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
   alias MingaEditor.State.Picker.ActivationOffer
   alias MingaEditor.State.Picker.Extension, as: ExtensionPicker
   alias MingaEditor.UI.Picker
+  alias MingaEditor.UI.Picker.{AgentConnectionSource, AgentModelSource}
   alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.FilePreview
   alias MingaEditor.UI.Picker.FileSource
@@ -18,6 +19,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
   alias MingaEditor.UI.Picker.SwitcherSource
 
   @preview_max_lines 50
+  @max_count 65_535
 
   @spec build(Context.t()) :: PickerModel.t()
   def build(ctx) do
@@ -73,10 +75,12 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
         item_model(item, activation_id)
       end)
 
+    {title, total_count} = list_heading(source, picker)
+
     %PickerModel{
       visible?: true,
       presentation: presentation,
-      title: picker.title,
+      title: title,
       query: picker.query,
       query_generation: query_generation,
       acknowledged_query_edit_seq: acknowledged_query_edit_seq,
@@ -84,7 +88,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
       # Next-step rows are not matches, so a picker offering them counts none.
       filtered_count:
         if(Picker.offering_next_steps?(picker), do: 0, else: length(picker.filtered)),
-      total_count: length(picker.items),
+      total_count: total_count,
       activation_generation: activation_offer.generation,
       list_revision: activation_offer.list_revision,
       selected_item_id: selected_item_id,
@@ -99,6 +103,19 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
       list_keys?: Picker.list_keys?(picker),
       hints: hints(picker, presentation, bindings)
     }
+  end
+
+  @spec list_heading(module() | nil, Picker.t()) :: {String.t(), non_neg_integer()}
+  defp list_heading(source, picker) do
+    total = length(picker.items)
+
+    if source in [AgentModelSource, AgentConnectionSource] and total > @max_count do
+      # A zero total hides the popup counter. Keep the exact count in the heading
+      # rather than dropping candidates from fuzzy search to fit the u16 header.
+      {"#{picker.title} (#{total} entries)", 0}
+    else
+      {picker.title, total}
+    end
   end
 
   @spec empty_model(Empty.t() | nil) :: EmptyList.t() | nil

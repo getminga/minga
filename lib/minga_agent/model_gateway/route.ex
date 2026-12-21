@@ -8,7 +8,7 @@ defmodule MingaAgent.ModelGateway.Route do
   alias MingaAgent.InferenceRoute
   alias MingaAgent.InferenceRoute.{Model, Request, Response}
   alias MingaAgent.ModelGateway
-  alias MingaAgent.ModelGateway.ChatCompletions
+  alias MingaAgent.ModelGateway.{Catalog, ChatCompletions}
 
   # A just-verified credential does not need another GET before users can pick its models.
   @fresh_seconds 30
@@ -16,40 +16,26 @@ defmodule MingaAgent.ModelGateway.Route do
   @impl true
   @spec models(keyword()) :: [Model.t()]
   def models(config) do
+    {_availability, models} = saved_catalog(config)
+    models
+  end
+
+  @impl true
+  @spec saved_catalog(keyword()) :: {InferenceRoute.availability(), [Model.t()]}
+  def saved_catalog(config) do
     gateway = Keyword.fetch!(config, :model_gateway)
     opts = Keyword.fetch!(config, :credential_opts)
 
-    case Credentials.route_credential(ModelGateway.route_id(gateway), opts) do
-      {:ok, credential} ->
-        {models, _status} = saved_catalog(gateway, credential, opts)
-        models
-
-      {:error, _reason} ->
-        []
-    end
-  end
-
-  @doc "Builds the model rows from the catalog verified for the exact credential."
-  @spec saved_catalog(ModelGateway.t(), InferenceRoute.route_credential(), keyword()) ::
-          {[Model.t()], InferenceRoute.availability()}
-  def saved_catalog(gateway, credential, opts) do
-    case ModelGateway.bound_token(gateway, credential) do
-      {:ok, token} ->
-        {ids, _checked_at} = Credentials.gateway_catalog(gateway, credential, opts)
-        {catalog(gateway, ids, token), {:ready, gateway.base_url}}
-
+    with {:ok, credential} <- Credentials.route_credential(ModelGateway.route_id(gateway), opts),
+         {:ok, token} <- ModelGateway.bound_token(gateway, credential) do
+      {ids, _checked_at} = Credentials.gateway_catalog(gateway, credential, opts)
+      {{:ready, gateway.base_url}, catalog_models(gateway, ids, token)}
+    else
       {:error, :not_connected} ->
-        {[], unavailable(gateway, :not_connected)}
-    end
-  end
+        {unavailable(gateway, :not_connected), []}
 
-  @doc "Describes the saved binding without making a request or exposing the token."
-  @spec binding_status(ModelGateway.t(), InferenceRoute.route_credential()) ::
-          InferenceRoute.availability()
-  def binding_status(gateway, credential) do
-    case ModelGateway.bound_token(gateway, credential) do
-      {:ok, _token} -> {:ready, gateway.base_url}
-      {:error, :not_connected} -> unavailable(gateway, :not_connected)
+      {:error, {:route_unavailable, remedy}} ->
+        {{:unavailable, :invalid_route_credential, remedy}, []}
     end
   end
 
@@ -59,28 +45,34 @@ defmodule MingaAgent.ModelGateway.Route do
   def discover(config, credential) do
     gateway = Keyword.fetch!(config, :model_gateway)
 
-    with {:ok, token} <- ModelGateway.bound_token(gateway, credential),
-         {:ok, ids} <-
-           discover_catalog(gateway, credential, token, Keyword.fetch!(config, :credential_opts)) do
-      {{:ready, gateway.base_url}, catalog(gateway, ids, token)}
-    else
-      {:error, :not_connected} -> {unavailable(gateway, :not_connected), []}
-      {:error, reason} -> {unavailable(gateway, reason), :keep_models}
+    case ModelGateway.bound_token(gateway, credential) do
+      {:ok, token} ->
+        opts = Keyword.fetch!(config, :credential_opts)
+        {status, ids} = discover_catalog(gateway, credential, token, opts)
+        {status, catalog_models(gateway, ids, token)}
+
+      {:error, :not_connected} ->
+        {unavailable(gateway, :not_connected), []}
     end
   end
 
   @spec discover_catalog(ModelGateway.t(), InferenceRoute.Credential.t(), String.t(), keyword()) ::
-          {:ok, [String.t()]} | {:error, ModelGateway.catalog_error()}
+          {InferenceRoute.availability(), [String.t()]}
   defp discover_catalog(gateway, credential, token, opts) do
-    {ids, checked_at} = Credentials.gateway_catalog(gateway, credential, opts)
+    {saved_ids, checked_at} = Credentials.gateway_catalog(gateway, credential, opts)
     age = System.system_time(:second) - checked_at
+    ready = {:ready, gateway.base_url}
 
     if age in 0..@fresh_seconds do
-      {:ok, ids}
+      {ready, saved_ids}
     else
-      with {:ok, ids} <- ModelGateway.fetch_catalog(gateway, token) do
-        Credentials.remember_gateway_catalog(gateway, credential, ids, opts)
-        {:ok, ids}
+      case ModelGateway.fetch_catalog(gateway, token) do
+        {:ok, ids} ->
+          Credentials.remember_gateway_catalog(gateway, credential, ids, opts)
+          {ready, ids}
+
+        {:error, reason} ->
+          {unavailable(gateway, reason), saved_ids}
       end
     end
   end
@@ -117,22 +109,33 @@ defmodule MingaAgent.ModelGateway.Route do
   @doc "Builds explicit per-model declarations for a gateway."
   @spec manual_models(term()) :: {:ok, %{String.t() => Model.t()}} | {:error, String.t()}
   def manual_models(models) when is_list(models) do
-    Enum.reduce_while(models, {:ok, %{}}, fn entry, {:ok, acc} ->
-      case manual_model(entry, acc) do
-        {:ok, model} -> {:cont, {:ok, Map.put(acc, model.id, model)}}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
+    limit = Catalog.max_ids()
+
+    if Enum.count_until(models, limit + 1) > limit do
+      {:error, ":models may contain at most #{limit} declarations per gateway"}
+    else
+      Enum.reduce_while(models, {:ok, %{}}, &add_manual_model/2)
+    end
   end
 
   def manual_models(_models),
     do: {:error, ":models must be a list of {model_id, options} entries"}
 
+  @spec add_manual_model(term(), {:ok, %{String.t() => Model.t()}}) ::
+          {:cont, {:ok, %{String.t() => Model.t()}}} | {:halt, {:error, String.t()}}
+  defp add_manual_model(entry, {:ok, acc}) do
+    case manual_model(entry, acc) do
+      {:ok, model} -> {:cont, {:ok, Map.put(acc, model.id, model)}}
+      {:error, _reason} = error -> {:halt, error}
+    end
+  end
+
   @spec manual_model(term(), map()) :: {:ok, Model.t()} | {:error, String.t()}
   defp manual_model({id, opts}, models) when is_binary(id) and is_list(opts) do
     cond do
-      not ModelGateway.valid_model_id?(id) or not Keyword.keyword?(opts) ->
-        {:error, "each gateway model needs a non-empty model ID and a keyword list of options"}
+      not Catalog.valid_id?(id) or not Keyword.keyword?(opts) ->
+        {:error,
+         "each gateway model needs a nonblank model ID of at most #{Catalog.max_id_bytes()} UTF-8 bytes without control characters and a keyword list of options"}
 
       Map.has_key?(models, id) ->
         {:error, "each gateway model ID can be configured only once"}
@@ -152,31 +155,28 @@ defmodule MingaAgent.ModelGateway.Route do
   defp manual_model(_entry, _models),
     do: {:error, "each gateway model must be a {model_id, options} entry"}
 
-  @spec catalog(ModelGateway.t(), [String.t()], String.t()) :: [Model.t()]
-  defp catalog(gateway, ids, token) do
+  @doc "Builds rows directly from the IDs verified for the exact connection."
+  @spec verified_catalog(ModelGateway.t(), [String.t()], String.t()) :: [Model.t()]
+  def verified_catalog(gateway, ids, token),
+    do: catalog_models(gateway, Catalog.ids(ids, token), token)
+
+  @spec catalog_models(ModelGateway.t(), [String.t()], String.t()) :: [Model.t()]
+  defp catalog_models(gateway, ids, token) do
+    manual = Map.reject(gateway.models, fn {id, _model} -> String.contains?(id, token) end)
+
     ids
-    |> Enum.reduce(gateway.models, fn id, models ->
+    |> Enum.reduce(manual, fn id, models ->
       Map.put_new_lazy(models, id, fn -> discovered_model(id) end)
     end)
     |> Map.values()
-    |> Enum.reject(&String.contains?(&1.id, token))
     |> Enum.sort_by(& &1.id)
   end
 
   @spec discovered_model(String.t()) :: Model.t()
   defp discovered_model(id) do
-    # /models advertises only an ID. An exact OpenAI ID can use the bundled catalog's policy;
-    # an alias or unknown ID stays text-only, with a local budget rather than a claimed limit.
-    case LLMDB.model(:openai, id) do
-      {:ok, %LLMDB.Model{id: ^id, limits: %{context: context, output: output}} = entry}
-      when is_integer(context) and is_integer(output) and output > 0 and context > output ->
-        {:ok, model} = model(id, context, output, entry.capabilities[:tools][:enabled] == true)
-        model
-
-      _unknown ->
-        {:ok, model} = model(id, 32_768, 4_096, false)
-        model
-    end
+    # /models supplies an ID, not evidence of tools or context limits.
+    {:ok, model} = model(id, 32_768, 4_096, false)
+    model
   end
 
   @spec model(String.t(), term(), term(), term()) :: {:ok, Model.t()} | {:error, Model.error()}

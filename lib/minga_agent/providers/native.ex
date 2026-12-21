@@ -226,15 +226,32 @@ defmodule MingaAgent.Providers.Native do
     GenServer.call(pid, :get_available_models, 10_000)
   end
 
-  @doc """
-  Returns the function that runs one compaction summary request on this route.
+  @typedoc "Admits source history and yields a summarizer with its host-only gateway producer, if any."
+  @type summary_admission :: ([ReqLLM.Message.t()] ->
+                                {:ok,
+                                 {Compaction.summarize_fn(),
+                                  PortableHistory.gateway_producer() | nil}}
+                                | {:error, String.t()})
 
-  The function binds the route's credentials when it runs and sends every hosted summary request through the same `on_finch_request` admission as a turn, so Session can run it in its own worker.
-  """
+  @doc "Returns a summary function for routes that do not require gateway replay evidence."
   @spec compaction_summarizer(GenServer.server()) ::
-          {:ok, MingaAgent.Compaction.summarize_fn()} | {:error, term()}
+          {:ok, Compaction.summarize_fn()} | {:error, term()}
   @impl MingaAgent.Provider
-  def compaction_summarizer(pid), do: GenServer.call(pid, :compaction_summarizer)
+  def compaction_summarizer(pid) do
+    with {:ok, admit} <- compaction_summarizer(pid, :unknown),
+         {:ok, {summarize, _producer}} <- admit.([]),
+         do: {:ok, summarize}
+  end
+
+  @doc """
+  Captures summary admission, transport and producer from the same Native selection and binding.
+
+  The admission checks the historical prefix and source history in the caller's worker. Each admitted request rebinds live credentials against the captured binding before sending.
+  """
+  @spec compaction_summarizer(GenServer.server(), Prefix.t() | :unknown) ::
+          {:ok, summary_admission()} | {:error, term()}
+  def compaction_summarizer(pid, prefix),
+    do: GenServer.call(pid, {:compaction_summarizer, prefix})
 
   @doc """
   Returns the function that compacts the conversation on the provider's server, on routes that support it (`MingaAgent.Providers.Native.ServerCompaction`).
@@ -704,9 +721,12 @@ defmodule MingaAgent.Providers.Native do
   @spec validate_request_capabilities(state(), Request.t()) :: :ok | {:error, term()}
   defp validate_request_capabilities(
          state,
-         %Request{epoch_id: id, prefix: %Prefix{epoch_id: id, schemas: schemas}} = request
+         %Request{epoch_id: id, prefix: %Prefix{epoch_id: id, schemas: schemas} = prefix} =
+           request
        ) do
-    with :ok <- validate_tool_capability(state.selection, schemas),
+    with :ok <-
+           PortableHistory.validate_gateway_replay(request.messages, state.selection, prefix),
+         :ok <- validate_tool_capability(state.selection, schemas),
          :ok <- validate_image_capability(state.selection, new_input(request.messages)) do
       validate_video_capability(state.selection, request.messages)
     end
@@ -915,7 +935,9 @@ defmodule MingaAgent.Providers.Native do
         %{prefix_preview: %{token: token, owner: owner} = preview} = state
       ) do
     result =
-      with :ok <- validate_tool_capability(preview.selection, preview.prefix.schemas),
+      with :ok <-
+             PortableHistory.validate_gateway_replay(messages, preview.selection, preview.prefix),
+           :ok <- validate_tool_capability(preview.selection, preview.prefix.schemas),
            :ok <- validate_video_capability(preview.selection, messages),
            :ok <- validate_file_capability(preview.selection, messages) do
         validate_retained_history(preview.prefix, preview.selection, messages)
@@ -1124,14 +1146,14 @@ defmodule MingaAgent.Providers.Native do
 
   # A route that declares `compaction: :unsupported` (Apple, or a contributed route that opts out) is never summarized.
   def handle_call(
-        :compaction_summarizer,
+        {:compaction_summarizer, _prefix},
         _from,
         %{selection: %ModelSelection{policy: %{compaction: :unsupported}}} = state
       ),
       do: {:reply, {:error, "This model route does not support compaction."}, state}
 
-  def handle_call(:compaction_summarizer, _from, state),
-    do: {:reply, {:ok, summary_client(state)}, state}
+  def handle_call({:compaction_summarizer, prefix}, _from, state),
+    do: {:reply, {:ok, summary_admission(state, prefix)}, state}
 
   def handle_call(:server_compactor, _from, %{selection: %ModelSelection{} = selection} = state) do
     if ServerCompaction.supported?(selection),
@@ -3557,16 +3579,49 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec summary_client(state()) :: Compaction.summarize_fn()
-  defp summary_client(state) do
-    ReqLLMAdapter.summary_client(
-      state.llm_client,
-      state.selection,
-      state.config,
-      request_authentication(state),
-      summary_request_opts(state)
-    )
+  @spec summary_admission(state(), Prefix.t() | :unknown) :: summary_admission()
+  defp summary_admission(state, prefix) do
+    selection = state.selection
+    producer = summary_gateway_producer(state)
+
+    client =
+      ReqLLMAdapter.summary_client(
+        state.llm_client,
+        selection,
+        state.config,
+        request_authentication(state),
+        summary_request_opts(state)
+      )
+
+    fn source ->
+      with :ok <- validate_summary_replay(source, selection, prefix, producer),
+           do: {:ok, {client, producer}}
+    end
   end
+
+  @spec summary_gateway_producer(state()) :: PortableHistory.gateway_producer() | nil
+  defp summary_gateway_producer(%{
+         selection: %ModelSelection{route: %{origin: {:contributed, route_id, _model}}},
+         authentication: %Credentials.Binding{
+           identity: %{kind: :gateway_token, connection_id: connection}
+         }
+       })
+       when is_binary(connection),
+       do: {route_id, connection}
+
+  defp summary_gateway_producer(_state), do: nil
+
+  @spec validate_summary_replay(
+          [ReqLLM.Message.t()],
+          ModelSelection.t(),
+          Prefix.t() | :unknown,
+          PortableHistory.gateway_producer() | nil
+        ) :: :ok | {:error, String.t()}
+  defp validate_summary_replay(source, selection, prefix, {_route, connection}),
+    do: PortableHistory.validate_gateway_replay(source, selection, prefix, connection)
+
+  defp validate_summary_replay(_source, selection, _prefix, nil),
+    do: PortableHistory.validate_gateway_replay([], selection, :unknown)
 
   # The stored history is converted for this route, as a turn converts it, and the route's
   # tools are advertised so the request shares the turn's prefix.
@@ -3597,7 +3652,7 @@ defmodule MingaAgent.Providers.Native do
         |> Enum.map(&ReqLLMAdapter.request_message/1)
 
       with {:ok, message, tokens, usage} <- compact.(messages) do
-        {:ok, PortableHistory.stamp(message, selection), tokens, usage}
+        {:ok, PortableHistory.stamp(message, selection, state.prefix_candidate), tokens, usage}
       end
     end
   end
@@ -4228,8 +4283,11 @@ defmodule MingaAgent.Providers.Native do
   # The stored response records its context total and the model that produced it, so a later
   # request on another model converts it (`PortableHistory.for_model/2`).
   @spec recorded_response(loop_ctx(), ReqLLM.Message.t(), map() | nil) :: ReqLLM.Message.t()
-  defp recorded_response(lctx, message, usage),
-    do: lctx |> with_context_usage(message, usage) |> PortableHistory.stamp(lctx.selection)
+  defp recorded_response(lctx, message, usage) do
+    lctx
+    |> with_context_usage(message, usage)
+    |> PortableHistory.stamp(lctx.selection, lctx.request.prefix)
+  end
 
   # The response carries the provider's context total (pi's `calculateContextTokens`: input with
   # cache reads and writes, plus output), so Session can estimate the context from it. A route whose

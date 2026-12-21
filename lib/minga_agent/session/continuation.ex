@@ -9,7 +9,9 @@ defmodule MingaAgent.Session.Continuation do
 
   alias MingaAgent.Event
   alias MingaAgent.Message, as: DisplayMessage
+  alias MingaAgent.ModelSelection
   alias MingaAgent.ModelSelection.Policy.RequestCapacity
+  alias MingaAgent.ModelSelection.Stored
   alias MingaAgent.Session.Dispatch
   alias MingaAgent.Session.JobNotice
   alias MingaAgent.Session.Outcome
@@ -360,6 +362,59 @@ defmodule MingaAgent.Session.Continuation do
   defp transition_reason(_epoch_id, _candidate), do: :native_identity_changed
 
   @doc """
+  Checks gateway replay using the active history's captured installation as source evidence.
+  """
+  @spec validate_model_replay(
+          t(),
+          ModelSelection.t() | Stored.t() | nil,
+          ModelSelection.t(),
+          Prefix.t()
+        ) :: :ok | {:error, String.t()}
+  def validate_model_replay(%__MODULE__{messages: []}, _previous, _selection, %Prefix{}),
+    do: :ok
+
+  def validate_model_replay(
+        %__MODULE__{messages: [%Message{role: :system}], boundaries: []},
+        _previous,
+        _selection,
+        %Prefix{}
+      ),
+      do: :ok
+
+  def validate_model_replay(
+        %__MODULE__{} = continuation,
+        previous,
+        %ModelSelection{route: %{origin: {:contributed, route_id, _}}} = selection,
+        %Prefix{identity: %{selection_id: candidate_id}} = prefix
+      ) do
+    captured =
+      captured_gateway_connection(continuation.prefixes, previous, route_id, candidate_id)
+
+    PortableHistory.validate_gateway_replay(continuation.messages, selection, prefix, captured)
+  end
+
+  def validate_model_replay(%__MODULE__{}, _previous, %ModelSelection{}, %Prefix{}), do: :ok
+
+  @spec captured_gateway_connection(
+          PrefixStore.t(),
+          ModelSelection.t() | Stored.t() | nil,
+          String.t(),
+          String.t()
+        ) :: String.t() | nil
+  defp captured_gateway_connection(prefixes, previous, route_id, candidate_id) do
+    case PrefixStore.resolve(prefixes, prefixes.selected) do
+      %Prefix{identity: %{selection_id: id, authentication: %{kind: :gateway_token}}} = captured ->
+        if id == candidate_id or
+             (match?(%{route: %{origin: {:contributed, ^route_id, _}}}, previous) and
+                ModelSelection.id(previous) == id),
+           do: Prefix.gateway_connection_id(captured)
+
+      _other ->
+        nil
+    end
+  end
+
+  @doc """
   Hands completed history to a new model's prefix.
 
   Only the instructions change. The messages stay exactly as stored, because each request converts them for the model that receives it (`MingaAgent.Session.PortableHistory.for_model/2`).
@@ -599,19 +654,24 @@ defmodule MingaAgent.Session.Continuation do
   def next_boundary_floor(%__MODULE__{} = continuation),
     do: max(continuation.next_boundary_id, max_recorded_boundary_id(continuation) + 1)
 
-  @doc "Preserves the exact active request as the basis for a later continuation."
-  @spec interrupt_request(t()) :: t()
+  @doc "Preserves the active request and its gateway installation as the basis for a later continuation."
+  @spec interrupt_request(t(), ModelSelection.t() | Stored.t() | nil) :: t()
+  def interrupt_request(continuation, selection \\ nil)
+
   def interrupt_request(
         %__MODULE__{
           active_request: %Request{
             messages: messages,
             turn_id: turn_id,
-            conversation_revision: conv_rev
+            conversation_revision: conv_rev,
+            prefix: prefix
           },
           revision: conv_rev
-        } = continuation
+        } = continuation,
+        selection
       ) do
     revision = continuation.revision + 1
+    messages = PortableHistory.stamp_gateway_input(messages, selection, prefix)
 
     boundary = %{
       transcript_id: turn_id,
@@ -645,10 +705,10 @@ defmodule MingaAgent.Session.Continuation do
     }
   end
 
-  def interrupt_request(%__MODULE__{active_request: %Request{}} = continuation),
+  def interrupt_request(%__MODULE__{active_request: %Request{}} = continuation, _selection),
     do: %{continuation | dispatch: nil}
 
-  def interrupt_request(%__MODULE__{} = continuation), do: continuation
+  def interrupt_request(%__MODULE__{} = continuation, _selection), do: continuation
 
   @doc "Returns whether a Native tool start belongs to an admitted dispatch or its resulting tool checkpoint."
   @spec tool_start_admitted?(t(), Event.ToolStart.t()) :: boolean()
@@ -887,8 +947,8 @@ defmodule MingaAgent.Session.Continuation do
     end
   end
 
-  @doc "Installs provider-produced compacted messages as a new Session-owned boundary."
-  @spec replace_messages(t(), [Message.t()]) ::
+  @doc "Installs compacted messages and their gateway evidence as a new Session-owned boundary."
+  @spec replace_messages(t(), [Message.t()], PortableHistory.gateway_producer() | nil) ::
           {:ok, t()}
           | {:error,
              :request_active
@@ -896,21 +956,30 @@ defmodule MingaAgent.Session.Continuation do
              | :stale_dispatch
              | :invalid_attachment
              | :invalid_message}
-  def replace_messages(%__MODULE__{tool_checkpoint: %{}} = continuation, _messages) do
+  def replace_messages(continuation, messages, producer \\ nil)
+
+  def replace_messages(%__MODULE__{tool_checkpoint: %{}} = continuation, _messages, _producer) do
     if running_checkpoint?(continuation),
       do: {:error, :request_active},
       else: {:error, :effect_reconciliation_required}
   end
 
-  def replace_messages(%__MODULE__{active_request: %Request{}}, _messages),
+  def replace_messages(%__MODULE__{active_request: %Request{}}, _messages, _producer),
     do: {:error, :request_active}
 
-  def replace_messages(%__MODULE__{dispatch: {_owner, %Dispatch{}}}, _messages),
+  def replace_messages(%__MODULE__{dispatch: {_owner, %Dispatch{}}}, _messages, _producer),
     do: {:error, :stale_dispatch}
 
-  def replace_messages(%__MODULE__{} = continuation, messages) when is_list(messages) do
+  def replace_messages(%__MODULE__{} = continuation, messages, producer) when is_list(messages) do
     with :ok <- validate_messages(messages) do
       revision = continuation.revision + 1
+
+      messages =
+        PortableHistory.retain_compacted_gateway_origins(
+          continuation.messages,
+          messages,
+          producer
+        )
 
       boundaries =
         case {messages, Enum.reverse(continuation.boundaries)} do

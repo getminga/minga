@@ -1,10 +1,11 @@
 defmodule MingaAgent.ModelGateway do
   @moduledoc "A user-configured HTTPS model gateway, independent of the built-in request providers."
 
-  alias MingaAgent.Credentials
   alias MingaAgent.InferenceRoute.Credential
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.ModelGateway.{ChatCompletions, Route}
+
+  @route_prefix "gateway-"
 
   @enforce_keys [:name, :base_url, :models]
   defstruct @enforce_keys
@@ -30,19 +31,19 @@ defmodule MingaAgent.ModelGateway do
 
   @doc "An internal route ID, reserved so an extension cannot inherit this gateway's credential."
   @spec route_id(t()) :: String.t()
-  def route_id(%__MODULE__{name: name}), do: "gateway-" <> name
+  def route_id(%__MODULE__{name: name}), do: @route_prefix <> name
 
-  @doc "Checks that a picker action still names the registered declaration."
-  @spec current?(t(), GenServer.server()) :: boolean()
-  def current?(%__MODULE__{} = gateway, registry),
-    do: match?({:ok, _entry}, registered(gateway, registry))
+  @doc "Returns the configured name encoded in a reserved gateway route ID."
+  @spec name_from_route_id(String.t()) :: {:ok, String.t()} | :error
+  def name_from_route_id(@route_prefix <> name), do: {:ok, name}
+  def name_from_route_id(_route_id), do: :error
 
-  @spec registered(t(), GenServer.server()) ::
-          {:ok, InferenceRouteRegistry.Entry.t()} | {:error, :stale_gateway}
-  defp registered(gateway, registry) do
+  @doc "Returns the generation of the declaration offered by the picker."
+  @spec registration(t(), GenServer.server()) :: {:ok, reference()} | {:error, :stale_gateway}
+  def registration(%__MODULE__{} = gateway, registry) do
     with {:ok, entry} <- InferenceRouteRegistry.lookup(registry, route_id(gateway)),
          {:ok, ^gateway} <- Keyword.fetch(entry.config, :model_gateway) do
-      {:ok, entry}
+      {:ok, entry.registration}
     else
       _changed -> {:error, :stale_gateway}
     end
@@ -50,20 +51,12 @@ defmodule MingaAgent.ModelGateway do
     :exit, _reason -> {:error, :stale_gateway}
   end
 
-  @doc "Installs the configured gateways with their last authenticated catalog, without network I/O."
+  @doc "Registers gateway declarations without reading credentials or model catalogs."
   @spec install(GenServer.server(), [t()], keyword()) :: :ok
   def install(registry, gateways, credential_opts) do
     :ok = InferenceRouteRegistry.unregister_source(registry, {:bundle, :model_gateways})
 
     Enum.each(gateways, fn gateway ->
-      config = [model_gateway: gateway, credential_opts: credential_opts]
-
-      credential =
-        case Credentials.route_credential(route_id(gateway), credential_opts) do
-          {:ok, credential} -> credential
-          {:error, _reason} -> nil
-        end
-
       {:ok, _reporter} =
         InferenceRouteRegistry.register(
           registry,
@@ -77,32 +70,15 @@ defmodule MingaAgent.ModelGateway do
               description: "Paste the token into masked input."
             }
           ],
-          config: config,
-          initial_availability: Route.binding_status(gateway, credential)
+          config: [model_gateway: gateway, credential_opts: credential_opts]
         )
     end)
-  end
-
-  @doc "Publishes the catalog already verified by the masked connection flow, without a second GET."
-  @spec publish_connected(t(), GenServer.server(), keyword()) :: :ok | {:error, :stale_gateway}
-  def publish_connected(%__MODULE__{} = gateway, registry, credential_opts) do
-    with {:ok, entry} <- registered(gateway, registry),
-         {:ok, credential} <- Credentials.route_credential(route_id(gateway), credential_opts),
-         {models, {:ready, _} = status} <-
-           Route.saved_catalog(gateway, credential, credential_opts),
-         :ok <- InferenceRouteRegistry.publish_catalog(registry, entry, models, status) do
-      :ok
-    else
-      _changed -> {:error, :stale_gateway}
-    end
-  catch
-    :exit, _reason -> {:error, :stale_gateway}
   end
 
   @doc "Rejects a gateway credential that does not belong to the selected endpoint."
   @spec pin_credential(String.t(), String.t() | nil, Credential.t()) ::
           :ok | {:error, {:route_unavailable, String.t()}}
-  def pin_credential("gateway-" <> _name, endpoint, %Credential{} = credential) do
+  def pin_credential(@route_prefix <> _name, endpoint, %Credential{} = credential) do
     case token_at_endpoint(endpoint, credential) do
       {:ok, _token} -> :ok
       {:error, :not_connected} -> unbound_credential()
@@ -113,7 +89,7 @@ defmodule MingaAgent.ModelGateway do
 
   @doc "Returns the opaque revision of an installed gateway credential, never a token."
   @spec connection_revision(String.t(), Credential.t()) :: String.t() | nil
-  def connection_revision("gateway-" <> _name, %Credential{env: env}),
+  def connection_revision(@route_prefix <> _name, %Credential{env: env}),
     do: Map.get(env, "MINGA_GATEWAY_CONNECTION")
 
   def connection_revision(_route_id, %Credential{}), do: nil
@@ -130,8 +106,7 @@ defmodule MingaAgent.ModelGateway do
   def fetch_catalog(%__MODULE__{base_url: url}, token) do
     case ChatCompletions.list_models(url, token) do
       {:ok, ids} ->
-        ids = for id <- ids, valid_model_id?(id), not String.contains?(id, token), do: id
-        {:ok, Enum.sort(ids)}
+        {:ok, ids}
 
       {:error, reason} when reason in [:unauthorized, :invalid_catalog] ->
         {:error, reason}
@@ -166,13 +141,6 @@ defmodule MingaAgent.ModelGateway do
     do: Regex.match?(~r/\A[A-Za-z0-9._~+\/-]+=*\z/, token)
 
   def valid_token?(_token), do: false
-
-  @doc "Checks that a gateway model ID can be shown and sent unchanged."
-  @spec valid_model_id?(term()) :: boolean()
-  def valid_model_id?(id) when is_binary(id),
-    do: String.valid?(id) and String.trim(id) != "" and not Regex.match?(~r/[[:cntrl:]]/u, id)
-
-  def valid_model_id?(_id), do: false
 
   @spec validate_name(String.t()) :: :ok | {:error, String.t()}
   defp validate_name(name) do

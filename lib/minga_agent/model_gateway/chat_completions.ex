@@ -2,7 +2,7 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
   @moduledoc "HTTP transport for a configured gateway's models and Chat Completions endpoints."
 
   alias MingaAgent.InferenceRoute.{Event, Message, Request, Response, ToolCall, ToolDeclaration}
-  alias MingaAgent.ModelGateway.ChatCompletionEvents
+  alias MingaAgent.ModelGateway.{Catalog, ChatCompletionEvents}
 
   @catalog_timeout 4_000
   @catalog_limit 2 * 1024 * 1024
@@ -20,7 +20,7 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
   @typep http_acc :: {Req.Request.t(), Req.Response.t()}
   @typep reader_state :: {reference(), :open | :done}
 
-  @doc "Fetches unique nonblank model IDs in the order the gateway publishes them."
+  @doc "Fetches supported, unique model IDs in the order the gateway publishes them."
   @spec list_models(String.t(), String.t()) :: catalog_result()
   def list_models(base_url, token) do
     {_worker, _reply, result} =
@@ -41,7 +41,7 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
         {:error, status_error(status)}
 
       {:ok, %Req.Response{body: {_, chunks}}} ->
-        chunks |> Enum.reverse() |> IO.iodata_to_binary() |> catalog()
+        chunks |> Enum.reverse() |> IO.iodata_to_binary() |> catalog(token)
 
       {:ok, %Req.Response{}} ->
         {:error, :invalid_catalog}
@@ -102,17 +102,20 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
     ]
   end
 
-  @spec catalog(binary()) :: {:ok, [String.t()]} | {:error, :invalid_catalog}
-  defp catalog(body) do
+  @spec catalog(binary(), String.t()) :: catalog_result()
+  defp catalog(body, token) do
     case JSON.decode(body) do
       {:ok, %{"data" => models}} when is_list(models) ->
-        ids = for %{"id" => id} <- models, is_binary(id), String.trim(id) != "", do: id
-        {:ok, Enum.uniq(ids)}
+        {:ok, Catalog.ids(models, token, &entry_id/1)}
 
       _invalid ->
         {:error, :invalid_catalog}
     end
   end
+
+  @spec entry_id(term()) :: term()
+  defp entry_id(%{"id" => id}), do: id
+  defp entry_id(_entry), do: nil
 
   @spec status_error(non_neg_integer()) :: :unauthorized | :unavailable
   defp status_error(status) when status in [401, 403], do: :unauthorized

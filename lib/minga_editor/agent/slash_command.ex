@@ -653,7 +653,10 @@ defmodule MingaEditor.Agent.SlashCommand do
   end
 
   @spec model_context(integer() | nil) :: String.t()
-  defp model_context(ctx) when is_integer(ctx) and ctx >= 1000, do: "#{div(ctx, 1000)}k context"
+  defp model_context(ctx) when is_integer(ctx) and ctx >= 1000 do
+    Minga.Frontend.Protocol.Encoding.utf8_prefix_bytes("#{div(ctx, 1000)}k context", 512)
+  end
+
   defp model_context(_ctx), do: ""
 
   @spec substring_matches(String.t(), String.t()) :: [non_neg_integer()]

@@ -29,7 +29,10 @@ defmodule MingaAgent.InferenceRoute do
   @callback discover(config :: keyword(), credential :: route_credential()) ::
               {availability(), [Model.t()] | :keep_models}
 
-  @optional_callbacks availability: 2, discover: 2
+  @doc "Supplies the first catalog locally, without a network probe; registration defers this read."
+  @callback saved_catalog(config :: keyword()) :: {availability(), [Model.t()]}
+
+  @optional_callbacks availability: 2, discover: 2, saved_catalog: 1
 
   @doc "Starts one streaming model request."
   @callback stream(Request.t()) :: {:ok, Response.t()} | {:error, term()}

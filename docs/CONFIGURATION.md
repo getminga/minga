@@ -287,9 +287,9 @@ Use the gateway's HTTPS API base URL, not the URL of its web site or the full co
 2. Choose **Connect work**. If you already have models, look under **Connect another provider…**. Paste the bearer token into the masked prompt. Minga stores it separately in `~/.config/minga/credentials.json` and reuses it across restarts.
 3. Reopen `/model` and select a model under **work**. If another gateway lists the same model ID, each gateway has its own row. Minga remembers the exact choice for new conversations and sends prompts only to that gateway.
 
-If you change the base URL, connect again. Minga does not reuse the old token at the new URL. If your token is rejected, use the same connection action to replace it. After replacing a token, start a new conversation; Minga does not send an old conversation under a different credential. A failed connection does not send your draft anywhere.
+If you change the base URL, connect again. Minga does not reuse the old token at the new URL. If your token is rejected, use the same connection action to replace it. After replacing a token, start a new conversation; Minga keeps the old conversation but will not send its retained context under the replacement credential. A failed connection attempt leaves the previously saved token untouched and does not send your draft anywhere.
 
-You normally do not need to list models. The gateway's model list provides IDs, not evidence about capabilities or context limits. Minga uses bundled limits and tool capability data for exact matches to known OpenAI model IDs. For an unknown ID it uses a conservative local budget and does not enable tools. If the gateway omits a model, offers it under an alias, or exposes different limits or tool support, declare just that entry alongside discovery:
+You normally do not need to list models. A gateway's model list provides IDs, not evidence about capabilities or context limits. For discovered models, Minga budgets 32,768 tokens of context and at most 4,096 output tokens locally, and leaves tools off. These are Minga's limits, not a claim about what the gateway supports, even when an ID matches a familiar OpenAI model. If the gateway omits a model or you know its limits and tool support, declare just that entry alongside discovery:
 
 ```elixir
 model_gateway :work,
@@ -299,7 +299,7 @@ model_gateway :work,
   ]
 ```
 
-Use limits documented by your gateway and set `tools: true` only if the model accepts Chat Completions function calls. Other discovered models stay in the list. Gateway requests support text and function tools, so Minga's normal tool approval settings still apply.
+Use limits documented by your gateway and set `tools: true` only if the model accepts Chat Completions function calls. Minga's normal tool approvals still apply. Minga keeps the first 512 distinct usable IDs a gateway advertises, and you can declare up to 512 entries of your own. IDs must be at most 255 UTF-8 bytes. An explicit entry overrides discovery for the same ID; other discovered models stay searchable.
 
 ### Route credentials
 

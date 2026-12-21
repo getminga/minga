@@ -24,6 +24,7 @@ defmodule MingaAgent.Credentials do
 
   alias MingaAgent.Credentials.Snapshot
   alias MingaAgent.ModelGateway
+  alias MingaAgent.ModelGateway.Catalog, as: GatewayCatalog
   alias MingaAgent.ModelSelection
   alias MingaAgent.ModelSelection.Credential.{ApiKey, OAuth, RouteOwned}
   alias MingaAgent.Credentials.Binding
@@ -49,6 +50,8 @@ defmodule MingaAgent.Credentials do
   @type provider_status :: ProviderStatus.t()
 
   @credentials_filename "credentials.json"
+  # Allow previously saved two-MiB HTTP catalogs plus the cache envelope.
+  @gateway_catalog_file_limit 2 * 1024 * 1024 + 4_096
 
   # Maps provider names to their environment variable.
   @env_vars %{
@@ -321,33 +324,56 @@ defmodule MingaAgent.Credentials do
   @doc "Reads the latest catalog for the exact connected credential, including its verification time."
   @spec gateway_catalog(ModelGateway.t(), RouteCredential.t(), keyword()) ::
           {[String.t()], integer()}
-  def gateway_catalog(gateway, %RouteCredential{env: env}, opts) do
-    connection = Map.get(env, "MINGA_GATEWAY_CONNECTION")
-
-    case read_credentials_file(gateway_catalog_path(gateway, opts)) do
+  def gateway_catalog(
+        gateway,
+        %RouteCredential{
+          env: %{"MINGA_GATEWAY_CONNECTION" => connection, "MINGA_GATEWAY_TOKEN" => token} = env
+        },
+        opts
+      )
+      when is_binary(connection) and is_binary(token) do
+    case read_gateway_catalog_file(gateway_catalog_path(gateway, opts)) do
       {:ok, %{"connection" => ^connection, "ids" => ids, "checked_at" => checked_at}}
-      when is_binary(connection) and is_list(ids) and is_integer(checked_at) ->
-        {Enum.filter(ids, &ModelGateway.valid_model_id?/1), checked_at}
+      when is_list(ids) and is_integer(checked_at) ->
+        {GatewayCatalog.ids(ids, token), checked_at}
 
       _absent_or_replaced ->
-        initial_gateway_catalog(env)
+        initial_gateway_catalog(env, token)
     end
   end
 
-  @spec initial_gateway_catalog(map()) :: {[String.t()], integer()}
-  defp initial_gateway_catalog(%{
-         "MINGA_GATEWAY_MODELS" => models,
-         "MINGA_GATEWAY_CHECKED_AT" => checked_at
-       }) do
+  def gateway_catalog(_gateway, %RouteCredential{}, _opts), do: {[], 0}
+
+  @spec read_gateway_catalog_file(String.t()) :: {:ok, map()} | {:error, term()}
+  defp read_gateway_catalog_file(path) do
+    case File.open(path, [:read, :binary, :raw], &:file.read(&1, @gateway_catalog_file_limit + 1)) do
+      {:ok, {:ok, body}} when byte_size(body) <= @gateway_catalog_file_limit ->
+        decode_credentials_file(body)
+
+      {:error, reason} ->
+        {:error, reason}
+
+      _invalid ->
+        {:error, :invalid_catalog}
+    end
+  end
+
+  @spec initial_gateway_catalog(map(), String.t()) :: {[String.t()], integer()}
+  defp initial_gateway_catalog(
+         %{"MINGA_GATEWAY_MODELS" => models, "MINGA_GATEWAY_CHECKED_AT" => checked_at},
+         token
+       )
+       when is_binary(models) and byte_size(models) <= @gateway_catalog_file_limit and
+              is_binary(checked_at) do
     with {:ok, ids} when is_list(ids) <- JSON.decode(models),
          {second, ""} <- Integer.parse(checked_at) do
-      {Enum.filter(ids, &ModelGateway.valid_model_id?/1), second}
+      {GatewayCatalog.ids(ids, token), second}
     else
       _invalid -> {[], 0}
     end
   end
 
-  defp initial_gateway_catalog(_env), do: {[], 0}
+  defp initial_gateway_catalog(_env, _token), do: {[], 0}
 
   @doc "Caches a refreshed catalog without changing the file whose credential revision was checked."
   @spec remember_gateway_catalog(ModelGateway.t(), RouteCredential.t(), [String.t()], keyword()) ::

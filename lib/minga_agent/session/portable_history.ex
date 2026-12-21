@@ -10,13 +10,17 @@ defmodule MingaAgent.Session.PortableHistory do
   """
 
   alias MingaAgent.Compaction
+  alias MingaAgent.ModelGateway
   alias MingaAgent.ModelSelection
+  alias MingaAgent.Session.Prefix
   alias ReqLLM.Context
   alias ReqLLM.Message
   alias ReqLLM.Message.ContentPart
   alias ReqLLM.ToolCall
 
   @origin_key "minga_origin"
+  @gateway_connection_key "minga_gateway_connection"
+  @compacted_gateway_origins_key "minga_compacted_gateway_origins"
   @missing_result "No result provided"
   @user_image_placeholder "(image omitted: model does not support images)"
   @tool_image_placeholder "(tool image omitted: model does not support images)"
@@ -24,6 +28,12 @@ defmodule MingaAgent.Session.PortableHistory do
 
   @typedoc "The model that produced an assistant response: request provider, wire protocol and route."
   @type origin :: %{String.t() => String.t()}
+
+  @typedoc "Host-only evidence of the gateway route and exact installation that made a summary."
+  @type gateway_producer :: {route_id :: String.t(), connection_id :: String.t()}
+
+  @typep gateway_connection :: String.t() | nil
+  @typep gateway_origins :: %{String.t() => [gateway_connection()]}
 
   @doc "The origin recorded on responses from `selection`, compared by `for_model/2`."
   @spec origin(ModelSelection.t()) :: origin()
@@ -35,17 +45,218 @@ defmodule MingaAgent.Session.PortableHistory do
     }
   end
 
-  @doc "Records on an assistant response the model that produced it."
-  @spec stamp(Message.t(), ModelSelection.t()) :: Message.t()
-  def stamp(%Message{role: :assistant, metadata: metadata} = message, selection),
-    do: %{message | metadata: Map.put(metadata || %{}, @origin_key, origin(selection))}
+  @doc "Records the producing model and, for a named gateway, its exact credential installation."
+  @spec stamp(Message.t(), ModelSelection.t(), Prefix.t() | :unknown) :: Message.t()
+  def stamp(message, selection, prefix \\ :unknown)
 
-  def stamp(%Message{} = message, _selection), do: message
+  def stamp(%Message{role: :assistant, metadata: metadata} = message, selection, prefix) do
+    metadata = Map.put(metadata || %{}, @origin_key, origin(selection))
+
+    metadata =
+      case Prefix.gateway_connection_id(prefix) do
+        nil -> Map.delete(metadata, @gateway_connection_key)
+        id -> Map.put(metadata, @gateway_connection_key, id)
+      end
+
+    %{message | metadata: metadata}
+  end
+
+  def stamp(%Message{} = message, _selection, _prefix), do: message
 
   @doc "The origin recorded on an assistant response, or `nil` for one saved before responses were stamped."
   @spec origin_of(Message.t()) :: origin() | nil
   def origin_of(%Message{metadata: %{@origin_key => origin}}), do: origin
   def origin_of(%Message{}), do: nil
+
+  @doc "Validates retained gateway provenance against the selected request prefix."
+  @spec validate_gateway_replay([Message.t()], ModelSelection.t() | nil, Prefix.t() | :unknown) ::
+          :ok | {:error, String.t()}
+  def validate_gateway_replay(messages, selection, prefix),
+    do: validate_gateway_replay(messages, selection, prefix, Prefix.gateway_connection_id(prefix))
+
+  @doc "Validates gateway handoff using the source installation, if the active history proves it."
+  @spec validate_gateway_replay(
+          [Message.t()],
+          ModelSelection.t() | nil,
+          Prefix.t() | :unknown,
+          gateway_connection()
+        ) :: :ok | {:error, String.t()}
+  def validate_gateway_replay(
+        messages,
+        %ModelSelection{route: %{origin: {:contributed, route_id, _model}}},
+        prefix,
+        captured_connection
+      ) do
+    case ModelGateway.name_from_route_id(route_id) do
+      {:ok, name} ->
+        connection_id = Prefix.gateway_connection_id(prefix)
+
+        if is_nil(connection_id) or
+             (captured_connection != nil and captured_connection != connection_id) or
+             conflicting_gateway_origin?(messages, route_id, connection_id, captured_connection) do
+          {:error,
+           "The saved conversation cannot use this installation of gateway #{name}. Use /new to start a fresh conversation; the saved conversation is preserved."}
+        else
+          :ok
+        end
+
+      :error ->
+        :ok
+    end
+  end
+
+  def validate_gateway_replay(_messages, _selection, _prefix, _captured_connection), do: :ok
+
+  @spec conflicting_gateway_origin?([Message.t()], String.t(), String.t(), gateway_connection()) ::
+          boolean()
+  defp conflicting_gateway_origin?(messages, route_id, connection_id, captured_connection) do
+    Enum.any?(messages, fn
+      %Message{role: :user, metadata: %{@compacted_gateway_origins_key => origins}} ->
+        origins
+        |> Map.get(route_id, [])
+        |> Enum.any?(&(&1 != connection_id))
+
+      # An unstamped response may still share the active captured epoch. A summary is
+      # portable across epochs and branches, so unknown provenance on it cannot be inferred.
+      message ->
+        case gateway_response_origin(message) do
+          {^route_id, recorded} -> (recorded || captured_connection) != connection_id
+          _other -> false
+        end
+    end)
+  end
+
+  @doc "Carries gateway source and producer evidence forward when a portable summary replaces context."
+  @spec retain_compacted_gateway_origins([Message.t()], [Message.t()], gateway_producer() | nil) ::
+          [Message.t()]
+  def retain_compacted_gateway_origins(previous, messages, producer \\ nil) do
+    {system, rest} = Enum.split_while(messages, &(&1.role == :system))
+
+    # A newly installed summary's suffix is exactly what this compaction kept. A provider
+    # compaction appends to the existing history, including any earlier portable summary.
+    with [%Message{role: :user} = summary | kept] <- rest,
+         count = length(kept),
+         %{"kept_messages" => ^count} <- Compaction.entry(summary) do
+      summarized = previous |> view(nil) |> Enum.drop(-count)
+
+      case stamp_summary_gateway_origins(summary, summarized, producer) do
+        ^summary -> messages
+        stamped -> Enum.concat(system, [stamped | kept])
+      end
+    else
+      _unchanged -> messages
+    end
+  end
+
+  @doc "Copies only the gateway facts of the messages represented by a portable summary."
+  @spec stamp_summary_gateway_origins(Message.t(), [Message.t()]) :: Message.t()
+  def stamp_summary_gateway_origins(%Message{role: :user} = summary, summarized),
+    do: stamp_summary_gateway_origins(summary, summarized, nil)
+
+  @doc "Records the gateway facts of the source messages and optional model producer."
+  @spec stamp_summary_gateway_origins(Message.t(), [Message.t()], gateway_producer() | nil) ::
+          Message.t()
+  def stamp_summary_gateway_origins(%Message{role: :user} = summary, summarized, producer) do
+    origins =
+      case producer do
+        {route_id, connection} -> %{route_id => [connection]}
+        nil -> %{}
+      end
+
+    origins = Enum.reduce(summarized, origins, &collect_gateway_origins/2)
+
+    if map_size(origins) == 0 do
+      summary
+    else
+      %{summary | metadata: Map.put(summary.metadata, @compacted_gateway_origins_key, origins)}
+    end
+  end
+
+  @doc "Records the original gateway on the input retained when a request is interrupted before a reply."
+  @spec stamp_gateway_input(
+          [Message.t()],
+          ModelSelection.t() | ModelSelection.Stored.t() | nil,
+          Prefix.t() | :unknown
+        ) ::
+          [Message.t()]
+  def stamp_gateway_input(
+        messages,
+        %{route: %{origin: {:contributed, route_id, _model}}} = selection,
+        %Prefix{identity: %{selection_id: selected}} = prefix
+      ) do
+    with {:ok, _name} <- ModelGateway.name_from_route_id(route_id),
+         ^selected <- ModelSelection.id(selection),
+         connection when is_binary(connection) <- Prefix.gateway_connection_id(prefix) do
+      List.update_at(messages, -1, fn
+        %Message{role: :user} = input -> stamp_gateway_origin(input, route_id, connection)
+        message -> message
+      end)
+    else
+      _other -> messages
+    end
+  end
+
+  def stamp_gateway_input(messages, _selection, _prefix), do: messages
+
+  @spec stamp_gateway_origin(Message.t(), String.t(), String.t()) :: Message.t()
+  defp stamp_gateway_origin(%Message{metadata: metadata} = message, route_id, connection) do
+    metadata = metadata || %{}
+    origins = Map.get(metadata, @compacted_gateway_origins_key, %{})
+    origins = remember_gateway_connection(origins, route_id, connection)
+    %{message | metadata: Map.put(metadata, @compacted_gateway_origins_key, origins)}
+  end
+
+  @doc "Removes installation evidence from a transient provider request, not from stored history."
+  @spec without_gateway_provenance(Message.t()) :: Message.t()
+  def without_gateway_provenance(%Message{metadata: metadata} = message)
+      when is_map_key(metadata, @gateway_connection_key) or
+             is_map_key(metadata, @compacted_gateway_origins_key) do
+    metadata = Map.drop(metadata, [@gateway_connection_key, @compacted_gateway_origins_key])
+    %{message | metadata: metadata}
+  end
+
+  def without_gateway_provenance(%Message{} = message), do: message
+
+  @spec collect_gateway_origins(Message.t(), gateway_origins()) :: gateway_origins()
+  defp collect_gateway_origins(
+         %Message{role: :user, metadata: %{@compacted_gateway_origins_key => origins}},
+         accumulated
+       ) do
+    Enum.reduce(origins, accumulated, fn {route_id, connections}, accumulated ->
+      Enum.reduce(connections, accumulated, &remember_gateway_connection(&2, route_id, &1))
+    end)
+  end
+
+  defp collect_gateway_origins(message, accumulated) do
+    case gateway_response_origin(message) do
+      {route_id, connection} -> remember_gateway_connection(accumulated, route_id, connection)
+      nil -> accumulated
+    end
+  end
+
+  @spec remember_gateway_connection(gateway_origins(), String.t(), gateway_connection()) ::
+          gateway_origins()
+  defp remember_gateway_connection(origins, route_id, connection) do
+    Map.update(origins, route_id, [connection], fn previous ->
+      if connection in previous, do: previous, else: [connection | previous]
+    end)
+  end
+
+  @spec gateway_response_origin(Message.t()) :: {String.t(), gateway_connection()} | nil
+  defp gateway_response_origin(%Message{
+         role: :assistant,
+         metadata: %{@origin_key => %{"provider" => "contributed", "model" => model}} = metadata
+       })
+       when is_binary(model) do
+    with [route_id, _model_id] <- :binary.split(model, "/"),
+         {:ok, _name} <- ModelGateway.name_from_route_id(route_id) do
+      {route_id, Map.get(metadata, @gateway_connection_key)}
+    else
+      _other -> nil
+    end
+  end
+
+  defp gateway_response_origin(%Message{}), do: nil
 
   @doc """
   Converts stored history for one request to `target`, as pi's `transformMessages` does.
