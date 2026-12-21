@@ -77,6 +77,22 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       assert Bitwise.band(flags, 0x10) != 0
     end
 
+    test "bold inline code strips backticks and sets both bold and code flags" do
+      text = "Press **`SPC a S h`** to inspect history"
+      result = MarkdownHighlight.stylize(text, @theme_syntax)
+
+      assert [line] = result
+
+      assert [
+               {"Press ", 0xBBC2CF, 0, 0},
+               {"SPC a S h", 0x98BE65, 0x21242B, flags},
+               {" to inspect history", 0xBBC2CF, 0, 0}
+             ] = line
+
+      assert Bitwise.band(flags, 0x01) != 0
+      assert Bitwise.band(flags, 0x10) != 0
+    end
+
     test "link text strips markdown and carries url metadata" do
       text = "Read [the docs](https://example.com/docs)"
       result = MarkdownHighlight.stylize(text, @theme_syntax)

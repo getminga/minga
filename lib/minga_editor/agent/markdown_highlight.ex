@@ -299,6 +299,9 @@ defmodule MingaEditor.Agent.MarkdownHighlight do
 
   defp md_style_to_colors(:code, theme), do: {code_fg(theme), code_bg(theme), @flag_code}
 
+  defp md_style_to_colors(:bold_code, theme),
+    do: {code_fg(theme), code_bg(theme), @flag_bold + @flag_code}
+
   defp md_style_to_colors({:link, _url}, theme),
     do: {link_fg(theme), 0, @flag_underline + @flag_link}
 

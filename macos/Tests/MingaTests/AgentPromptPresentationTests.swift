@@ -944,9 +944,9 @@ struct AgentPromptPresentationTests {
             return true
         }
         try #require(drawn)
-        // The capsule starts Spacing.md from the top; mid-way through its top writing-zone padding is clear of both border and text aperture.
+        // The capsule starts Spacing.xs from the top; mid-way through its top writing-zone padding is clear of both border and text aperture.
         let x = width / 2
-        let y = Int(Spacing.md) + Int(ConversationMetrics.composerTextPaddingV) / 2
+        let y = Int(Spacing.xs) + Int(ConversationMetrics.composerTextPaddingTop) / 2
         let offset = (y * width + x) * 4
         let sample = (r: Double(pixels[offset]) / 255, g: Double(pixels[offset + 1]) / 255, b: Double(pixels[offset + 2]) / 255)
         #expect(abs(sample.r - editorBg.r) < 0.02 && abs(sample.g - editorBg.g) < 0.02 && abs(sample.b - editorBg.b) < 0.02,

@@ -33,6 +33,7 @@ defmodule MingaAgent.Markdown do
           | :italic
           | :bold_italic
           | :code
+          | :bold_code
           | {:link, String.t()}
           | :code_block
           | {:code_content, String.t()}
@@ -658,7 +659,7 @@ defmodule MingaAgent.Markdown do
   defp do_parse_inline("**" <> rest, acc, dead) do
     case String.split(rest, "**", parts: 2) do
       [bold_text, remaining] ->
-        do_parse_inline(remaining, [{bold_text, :bold} | acc], dead)
+        do_parse_inline(remaining, parse_bold_inline(bold_text, acc), dead)
 
       [_no_close] ->
         do_parse_inline(rest, [{"**", :plain} | acc], dead)
@@ -694,6 +695,30 @@ defmodule MingaAgent.Markdown do
         # Single special char that didn't match a pattern
         {char, rest} = String.split_at(text, 1)
         do_parse_inline(rest, [{char, :plain} | acc], dead)
+    end
+  end
+
+  # Parses embedded inline code spans inside a **...** bold span.
+  @spec parse_bold_inline(String.t(), [segment()]) :: [segment()]
+  defp parse_bold_inline("", acc), do: acc
+
+  defp parse_bold_inline("`" <> rest, acc) do
+    case String.split(rest, "`", parts: 2) do
+      [code, remaining] ->
+        parse_bold_inline(remaining, [{code, :bold_code} | acc])
+
+      [_no_close] ->
+        parse_bold_inline(rest, [{"`", :bold} | acc])
+    end
+  end
+
+  defp parse_bold_inline(text, acc) do
+    case String.split(text, "`", parts: 2) do
+      [plain, remaining] ->
+        parse_bold_inline("`" <> remaining, [{plain, :bold} | acc])
+
+      [plain] ->
+        [{plain, :bold} | acc]
     end
   end
 

@@ -694,7 +694,7 @@ struct SharedState {
     hover_timer: Option<gtk::glib::SourceId>,
 }
 
-/// The native GTK4 agent composer capsule, separated footer toolbar, model pill + hover card, and action controls.
+/// The native GTK4 agent composer capsule, unified divider-free control bar, model pill + hover card, and action controls.
 pub struct AgentComposer {
     root: gtk::Box,
     capsule: gtk::Box,
@@ -731,7 +731,7 @@ impl AgentComposer {
 
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(metrics::spacing::SM as i32)
+            .spacing(metrics::spacing::XS as i32)
             .hexpand(true)
             .visible(false)
             .css_classes(["minga-composer"])
@@ -770,12 +770,6 @@ impl AgentComposer {
             .build();
         prompt_overlay.set_child(Some(&editor_view));
         prompt_overlay.add_overlay(&placeholder_label);
-
-        let divider = gtk::Box::builder()
-            .height_request(1)
-            .hexpand(true)
-            .css_classes(["minga-composer-divider"])
-            .build();
 
         let controls_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -917,7 +911,6 @@ impl AgentComposer {
         controls_row.append(&stop_btn);
 
         capsule.append(&prompt_overlay);
-        capsule.append(&divider);
         capsule.append(&controls_row);
 
         // Below capsule: pending model change, question queue note, focused composer hints

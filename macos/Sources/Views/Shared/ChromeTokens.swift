@@ -195,16 +195,20 @@ public enum ConversationMetrics {
     public static let pillPaddingH: CGFloat = Spacing.lg - Spacing.pixel
     /// 7pt: gap between icon, label, and key inside pill controls.
     public static let pillContentGap: CGFloat = Spacing.md - Spacing.pixel
-    /// 24pt: height of composer controls (attachments button, model pill, and overflow menu).
-    public static let composerControlHeight: CGFloat = 24
-    /// 10pt: horizontal padding inside the composer model pill.
-    public static let composerPillPaddingH: CGFloat = Spacing.md + Spacing.hairline
-    /// 26pt: diameter of circular Send, Continue, and Stop composer buttons.
-    public static let sendButtonSize: CGFloat = 26
+    /// 22pt: height of composer controls (attachments button, model pill, and overflow menu).
+    public static let composerControlHeight: CGFloat = 22
+    /// 8pt: horizontal padding inside the composer model selector hover pill.
+    public static let composerPillPaddingH: CGFloat = Spacing.md
+    /// 24pt: diameter of circular Send, Continue, and Stop composer buttons.
+    public static let sendButtonSize: CGFloat = 24
     /// 24pt: fallback single-row text height in the composer when geometry is unavailable.
     public static let composerFallbackRowHeight: CGFloat = 24
-    /// 14pt: vertical top and bottom padding around the composer text writing zone.
-    public static let composerTextPaddingV: CGFloat = Spacing.lg + Spacing.hairline
+    /// 10pt: top padding above the composer text writing zone.
+    public static let composerTextPaddingTop: CGFloat = Spacing.md + Spacing.hairline
+    /// 4pt: bottom padding below the composer text writing zone before the control row.
+    public static let composerTextPaddingBottom: CGFloat = Spacing.xs
+    /// 5pt: vertical padding around the composer control row.
+    public static let composerControlsPaddingV: CGFloat = Spacing.xs + Spacing.pixel
     /// 14pt: horizontal padding around the composer text writing zone.
     public static let composerTextPaddingH: CGFloat = Spacing.lg + Spacing.hairline
     /// 12pt: state mark box in the pane label.
