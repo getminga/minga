@@ -323,6 +323,7 @@ struct NativeRenderResourcesTests {
         memset(bytes, 0x7f, 64 * 16 * 4)
         #expect(atlas.commitUpload(reservation: reservation, pointer: bytes,
                                   pixelWidth: 64, bytesPerRow: 256) != nil)
+        atlas.finishFrame()
         let slotZeroTexture = try #require(atlas.texture.map(ObjectIdentifier.init))
 
         var completed = atlas
@@ -333,6 +334,7 @@ struct NativeRenderResourcesTests {
             guard case .reserved(let cold)? = candidate.lookupOrReserve(key: key, contentHash: 1) else { return }
             #expect(candidate.commitUpload(reservation: cold, pointer: bytes,
                                            pixelWidth: 64, bytesPerRow: 256) != nil)
+            candidate.finishFrame()
             completed = candidate
         }
         #expect(textureAllocations == 3)
@@ -365,6 +367,7 @@ struct NativeRenderResourcesTests {
             guard case .reserved(let reservation)? = candidate.lookupOrReserve(key: key, contentHash: 1) else { return }
             #expect(candidate.commitUpload(reservation: reservation, pointer: bytes,
                                            pixelWidth: 64, bytesPerRow: 256) != nil)
+            candidate.finishFrame()
             completed = candidate
         }
 
@@ -383,7 +386,7 @@ struct NativeRenderResourcesTests {
     @Test("a full atlas evicts its least recently used row and reuses that slot for the upload")
     @MainActor func fullAtlasEvictsLeastRecentlyUsedRow() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
-        let atlas = LineTextureAtlas(device: device, slotHeight: 16, policy: policy)
+        var atlas = LineTextureAtlas(device: device, slotHeight: 16, policy: policy)
         guard case .success = atlas.ensureCapacity(maxSlots: 2, width: 64) else { return }
         let bytes = UnsafeMutableRawPointer.allocate(byteCount: 64 * 16 * 4, alignment: 16)
         defer { bytes.deallocate() }
@@ -393,7 +396,7 @@ struct NativeRenderResourcesTests {
         let third = AtlasKey.bufferRow(windowId: 1, rowId: 3)
 
         func upload(_ key: AtlasKey) -> Reservation? {
-            guard case .reserved(let reservation)? = atlas.lookupOrReserve(key: key, contentHash: Int(key.row)) else {
+            guard case .reserved(let reservation)? = atlas.lookupOrReserve(key: key, contentHash: 1) else {
                 return nil
             }
             #expect(atlas.commitUpload(reservation: reservation, pointer: bytes,
@@ -402,16 +405,27 @@ struct NativeRenderResourcesTests {
         }
 
         atlas.beginFrame()
-        let firstSlot = try #require(upload(first)).slotIndex
-        atlas.beginFrame()
         let secondSlot = try #require(upload(second)).slotIndex
+        let firstSlot = try #require(upload(first)).slotIndex
+        atlas.finishFrame()
+
+        // The generation sees only hits this frame. The next draw must still
+        // evict the older row, not the first slot in the texture.
+        atlas = atlas.makeCandidate(texturePoolSlot: 0)
+        atlas.beginFrame()
+        guard case .hit? = atlas.lookupOrReserve(key: second, contentHash: 1) else {
+            Issue.record("the row was not retained across draws")
+            return
+        }
+        atlas.finishFrame()
+        atlas = atlas.makeCandidate(texturePoolSlot: 0)
         atlas.beginFrame()
         let evicting = try #require(upload(third))
 
         #expect(evicting.reason == .evicted(oldKey: first))
         #expect(evicting.slotIndex == firstSlot)
         atlas.beginFrame()
-        guard case .hit(let entry)? = atlas.lookupOrReserve(key: second, contentHash: 2) else {
+        guard case .hit(let entry)? = atlas.lookupOrReserve(key: second, contentHash: 1) else {
             Issue.record("the more recently used row was evicted")
             return
         }

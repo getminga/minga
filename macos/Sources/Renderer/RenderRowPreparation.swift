@@ -24,6 +24,8 @@ package struct RenderPreparationResult: Sendable {
     /// The selected rows whole, in visible order; `commands` holds one command per row, in the same order.
     package let rows: [RenderRow]
     package let commands: [PreparedRowCommand]
+    /// Objects retained by the same horizontally clipped commands the renderer draws.
+    package let inlineObjectCount: Int
     /// Visible rank of the committed origin; local scrolling changes the selected ranks, not this origin.
     package let originRank: Int
     /// Signed distance from the selected ranks' start to the committed origin, negative when the selection starts below it.
@@ -129,6 +131,7 @@ package enum RenderRowPreparation {
         var headerReads = 0
         var rows: [RenderRow] = []
         var commands: [PreparedRowCommand] = []
+        var inlineObjectCount = 0
         rows.reserveCapacity(shown.count)
         commands.reserveCapacity(shown.count)
 
@@ -142,6 +145,7 @@ package enum RenderRowPreparation {
             kept.append(entry)
             let index = rows.count
             rows.append(entry.row)
+            inlineObjectCount += entry.slice.inlineObjects.count
             commands.append(PreparedRowCommand(
                 rowIndex: UInt32(storeIndex),
                 composedUTF16Start: entry.startUTF16,
@@ -205,6 +209,7 @@ package enum RenderRowPreparation {
             visibleRanks: shown,
             rows: rows,
             commands: commands,
+            inlineObjectCount: inlineObjectCount,
             originRank: origin,
             overscanBeforeRows: origin - first,
             decorationsVisited: decorationCount(window: window)

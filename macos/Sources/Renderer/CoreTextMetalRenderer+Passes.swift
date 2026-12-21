@@ -608,10 +608,9 @@ extension CoreTextMetalRenderer {
                         let rowBottom = motion?.clipBottomPx(row: row, originPx: scrollableWindowRowOffset, pitchPx: rowPitchPx, paneBottom: contentBottomPx) ?? contentBottomPx
                         if !continues, end >= contentColOffset, x < contentRightPx, y < rowBottom, y + Float(wcr.linePixelHeight) > contentTopPx {
                             let fg = wcr.defaultFgRGB
-                            let key = AtlasKey(namespace: .cursorDiagnostic, windowId: content.windowId, row: 0, subIndex: 0)
-                            if let entry = wcr.renderSimpleText(
-                                message, fg: fg, italic: true, key: key,
-                                contentHash: gutterContentHash(text: message, fg: fg), atlas: atlas, metrics: &frameMetrics
+                            if let entry = wcr.renderGutterText(
+                                message, fg: fg, face: .italic, windowId: content.windowId,
+                                atlas: atlas, metrics: &frameMetrics
                             ) {
                                 let (uvOrigin, uvSize) = atlas.uvForSlot(entry.slotIndex, pixelWidth: entry.pixelWidth)
                                 let width = min(Float(entry.pixelWidth), contentRightPx - x)

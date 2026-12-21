@@ -1,0 +1,387 @@
+"""Measure isolated one-row gestures with the #5854 controls and latency rules.
+
+Prepare both clean trees with bench/response_pairs.py --prepare. From the
+instrumented base run this script with --out tmp/control, record its printed
+pin and verdict, then --out tmp/trial --head PATH --controls tmp/control --pin PIN.
+Use --sample 40 or --sample 100 with --out for a single fit/probe check only.
+For the separate continuous-observer experiment use --continuous throughout:
+an independent modeline beacon and 2x aperture, unchanged actions and budgets.
+After physical interference, repeat with --resume; completed windows stay pinned.
+"""
+
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+from statistics import median
+import subprocess
+import sys
+import time
+
+import numpy as np
+
+import response_budgets as budgets
+from response_budgets import require
+import response_pairs as pairs
+import visible_response as replay
+import visible_response_report as probe
+
+# The GUI promotes the unchanged 1.0 default to 1.2. Request the same 1.00
+# wire pitch explicitly (spacing is encoded in hundredths) at both heights.
+CONFIG = replay.CONFIG.replace(":font_size, 14", ":font_size, 7\nset :line_spacing, 1.001").replace(":wrap, true", ":wrap, false")
+ROWS = (40, 100)
+
+
+def plan():
+    for run in range(4):
+        count = 17 if run else 1
+        for step in (1, -1):
+            for _ in range(count):
+                # Keep consecutive gestures close enough that the window stream
+                # does not throttle after settling. The three-sample stable-tail
+                # gate still applies in full to every individual gesture.
+                yield dict(action="scroll", case="scroll", run=run, lines=step, intervalMs=16, pause=140)
+
+
+def capture(folder, rows, continuous):
+    replay.DRIVE["install_exit_signals"]()
+    replay.capture(folder, source=True, actions=list(plan()), config_text=CONFIG,
+                   gtk_env=dict(MINGA_GUI_RENDERER=str(replay.APP), MINGA_GUTTER_ROWS=str(rows),
+                                MINGA_GUTTER_CONTINUOUS=str(int(continuous))))
+
+
+def native_position(reference, sample, digits):
+    """Require *every* pixel in both bands at one shared backing-pixel phase.
+
+    At a nearest-filter tie, either neighbor can win per texel, even
+    within a glyph. Compare the same observed pixel to both references.
+    Pure phase mismatches cannot masquerade as mixed: the first exact
+    single offset wins over that band's adjacent pairs.
+    """
+    difference = np.abs(reference - sample)
+    nearest = np.minimum(difference[:, :-1], difference[:, 1:])
+    match = None
+    for band in (slice(None, digits), slice(digits, None)):
+        scores = np.concatenate([diff[..., band].mean(axis=(2, 3)) for diff in (difference, nearest)], axis=1)
+        rank, phase = np.unravel_index(scores.argmin(), scores.shape)
+        if scores[rank, phase] != 0 or np.partition(scores.min(axis=1), 1)[1] <= .5:
+            return None
+        if match and match != (rank, phase):
+            return None
+        match = rank, phase
+    return match
+
+
+def ranks(images, captures, window, start, density=1):
+    """Compare the gutter and row labels together at one shared vertical offset.
+
+    The first window contains every strip needed for ranks 0..17. Stay clear of
+    cursor emphasis, the scrollbar and the bottom edge, even at 40 rows.
+    """
+    x, y = (round(v * density) for v in window["origin"])
+    cw, pitch = (v * density for v in window["cell"])
+    require(int(pitch) == pitch, "Need an integral row pitch")
+    pitch = int(pitch)
+    first = next(c for c in reversed(captures) if c["time"] < start and not c["missing"])
+    columns = np.r_[6*density:x - 14*density, x + round(4 * cw):x + round(9 * cw)]
+
+    def panel(c):
+        return images[c["image"], :, :, 1][:, columns]
+
+    base = panel(first).astype(np.int16 if density == 2 else np.float32)
+    lines = y + np.arange(4 * pitch, 17 * pitch)
+    rows = lines + np.arange(18)[:, None] * pitch
+    reference = base[rows]
+    # On a 2x display a settle draw can move one backing pixel, half of a
+    # capture pixel. Compare those samples on the intervening quarter-point
+    # grid, interpolating each side equally, rather than loosening the cutoff.
+    reach = 2 * density
+    offsets = np.arange(-reach, reach + 1)[:, None]
+    if density == 2:
+        native = base[rows[:, None] - offsets]
+    else:
+        quarter = .75 * reference + .25 * base[rows + 1]
+        phases = lines + offsets
+    digits = x - 20 * density
+    require(digits > 0 and np.ptp(reference[:, :, :digits]) > 20, "Blank number column")
+    previous = None
+    for c in captures:
+        if c["missing"]:
+            previous = None
+            yield c
+            continue
+        if not c["idle"]:
+            strip = panel(c)
+            aperture = strip[lines[0] - reach:lines[-1] + reach + 1]
+            same = previous is not None and np.array_equal(previous[reach:-reach], aperture[reach:-reach])
+            if same and np.array_equal(previous, aperture):
+                yield dict(c, top=top, at_rest=at_rest, mixed=mixed, same_as_previous=True)
+                continue
+            previous = aperture
+            if density == 2:
+                match = native_position(native, strip[lines], digits)
+            else:
+                sample = strip[phases].astype(base.dtype)
+                whole = np.abs(reference[:, None] - sample)
+                half = np.abs(quarter[:, None] - (.75 * sample[1:] + .25 * sample[:-1]))
+                match = None
+                for band in (slice(None, digits), slice(digits, None)):
+                    scores = np.concatenate([diff[..., band].mean(axis=(2, 3)) for diff in (whole, half)], axis=1)
+                    rank, phase = np.unravel_index(scores.argmin(), scores.shape)
+                    best = scores[rank, phase]
+                    other = np.partition(scores.min(axis=1), 1)[1]
+                    if best >= 5 or other <= best + .5 or (match and match != (rank, phase)):
+                        match = None
+                        break
+                    match = rank, phase
+            top = int(match[0]) if match else None
+            at_rest = bool(match and match[1] == reach)
+            mixed = bool(density == 2 and match and match[1] >= len(offsets))
+        else:
+            same = True
+        yield dict(c, top=top, at_rest=at_rest, mixed=mixed, same_as_previous=same)
+
+
+def render_work(draws, records):
+    """Count every draw in each gesture interval, not just the best presentation."""
+    by_attempt = {draw["attempt"]: draw for draw in draws}
+    for phase in ("cold", "warm"):
+        gestures = [r for r in records if r["phase"] == phase]
+        frames = [by_attempt[i] for r in gestures for i in r["draws"]]
+        atlas = [d["atlas"] for d in frames if d["atlas"]]
+        totals = {k: sum(a[k] for a in atlas) for k in ("text", "rows", "uploads", "bytes", "evictions")}
+        yield phase, dict(gestures=len(gestures), draws=len(frames), submitted=len(atlas), **totals,
+                          occupied=probe.stats(a["occupied"] for a in atlas),
+                          capacity=probe.stats(a["capacity"] for a in atlas),
+                          prep_ms=probe.stats(d.get("cpu_prep_ms") for d in frames),
+                          metal_ms=probe.stats(r["metal_ms"] for r in gestures))
+
+
+def reduce_window(folder, rows, settings):
+    window = json.loads((folder / "window.json").read_text())
+    require(window["rows"] == rows and window["totalLines"] == window["visualRows"] == 10_000 and window["foreground"],
+            f"Wrong foreground fixture: {window}")
+    font = [window["font"], window["fontSize"], window["cell"], window["scale"]]
+    require(settings.setdefault("font", font) == font, "Different font, pitch or scale")
+    require(max(map(abs, window.pop("hostMinusCASeconds"))) < .001 and settings.setdefault(str(rows), window) == window,
+            "Different clock, window, power or display")
+    actions = json.loads((folder / "plan.json").read_text())
+    require(actions == list(plan()), "Different scroll plan")
+    events = list(probe.frame_events(folder))
+    ticks = [e["timestamp"] for e in events if e["kind"] == "refresh"]
+    period = median((b - a) * 1000 for a, b in zip(ticks, ticks[1:]))
+    require(len(ticks) >= 100 and period > 0, "Missing display ticks")
+    inputs, commits, draws = probe.stages(events, [])
+    for kind in ("input", "dispatched"):
+        require([(e["action"], e["step"]) for e in events if e["kind"] == kind] ==
+                [(i, j) for i in range(len(actions)) for j in range(3)], "Incomplete wheel dispatch")
+    atlas = {e["attempt"]: e for e in events if e["kind"] == "atlas"}
+    require(len(atlas) == sum(e["kind"] == "atlas" for e in events), "Repeated renderer counters")
+    for draw in draws:
+        draw["atlas"] = atlas.get(draw["attempt"])
+        require(not draw.get("render_submit") or draw["atlas"], "Missing renderer counters")
+    probe.write_lines(folder / "draws.jsonl", draws)
+    continuous = settings.get("continuous", False)
+    density = 2 if continuous else 1
+    extent = dict(width=320, height=window["height"] * 2) if continuous else window
+    images, captures = probe.read_pixels(folder, extent, events)
+    timeline = list(ranks(images, captures, window, inputs[0, 0]["sent"], density))
+    require(len(timeline) == len(captures), "Truncated pixel timeline")
+    cells = {f"{rows}/{phase}/scroll/editor": [] for phase in ("cold", "warm")}
+    records = []
+    top = 0
+    for i, action in enumerate(actions):
+        phase = "warm" if action["run"] else "cold"
+        top += action["lines"]
+        start = inputs[i, 1]["sent"]
+        end = inputs[i + 1, 0]["sent"] if i + 1 < len(actions) else float("inf")
+        before = next((c for c in reversed(timeline) if c["time"] <= start), None)
+        frames = [c for c in timeline if start < c["time"] < end]
+        # A nearest-filter tie may explain an intermediate settle frame,
+        # never first response or the final settled grid.
+        ties = [c["id"] for c in frames if c.get("mixed")]
+        visible = probe.observe(start, before, frames,
+                                lambda c: None if c["top"] is None else c["top"] == top, period)
+        if visible.get("sample") in ties or (before and before.get("mixed")):
+            visible["status"] = "unresolved first phase"
+        # A moving image can be the first correct row. It cannot also serve as
+        # a stable final position if the gesture never reached the exact grid.
+        if visible["status"] == "matched" and not frames[-1].get("at_rest"):
+            visible["status"] = "unsettled"
+        target = dict(top=top)
+        record = dict(sent=start, requested=target, visible=visible, mixed_samples=ties,
+                      last_observation=frames[-1] if frames else None)
+        group = dict(status=visible["status"], first_sample=visible.get("sample"), first_ms=visible.get("upper_ms"))
+        result = budgets.observations(action, [record], group, period, captures)["editor"]
+        cells[f"{rows}/{phase}/scroll/editor"].append(dict(action=i, **result))
+        linked = probe.link_stages(inputs[i, 1], target, commits, draws, end, window["cell"][1])
+        work = [d for d in draws if start <= d["t"] < end]
+        records.append(dict(action=i, phase=phase, **record, **result, metal_ms=linked.get("input_to_drawable_ms"),
+                            draws=[d["attempt"] for d in work]))
+    probe.write_lines(folder / "samples.jsonl", records)
+    # Keep only a small strip of this generated fixture for visual inspection.
+    # The uncompressed full-window stream is removed after reduction.
+    crop = [c for c in timeline if not c["missing"] and c["time"] < inputs[0, 0]["sent"]][-1]
+    y = round(window["origin"][1] * density)
+    selected = [crop] + [r["last_observation"] for r in records[:2]]
+    if all(c and not c["missing"] for c in selected):
+        np.save(folder / "strips.npy", images[[c["image"] for c in selected], y:y + 150*density, :160*density])
+    ledger = dict(**budgets.work(events), **dict(render_work(draws, records)),
+                  missing_captures=sum(c["missing"] for c in captures),
+                  no_presented_time=sum(not d.get("displayed") for d in draws), refresh_ms=period)
+    if continuous:
+        # The clock is outside both label bands. It proves the listener is
+        # active, never that an editor gesture matched or was presented.
+        beacon = images[:, -20, 256, 1]
+        require(window["scale"] == 2 and np.ptp(beacon) > 128, "No compositor beacon")
+        gaps = np.diff([c["time"] for c in captures]) * 1000
+        ledger["listener"] = dict(samples=len(captures), changes=int(np.count_nonzero(np.diff(beacon))),
+                                  max_gap_ms=float(gaps.max()), gaps=int((gaps >= period * budgets.MAX_INTERVAL_PERIODS).sum()))
+    return cells, ledger, events[0]["t"], events[-1]["t"]
+
+
+def receipt(folder):
+    return pairs.fingerprint(folder / file for file in
+                             ("plan.json", "window.json", "events.json", "draws.jsonl", "samples.jsonl"))
+
+
+def desktop_guard():
+    idle = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics").CGEventSourceSecondsSinceLastEventType
+    idle.restype = ctypes.c_double
+    time.sleep(1)
+    start = time.monotonic()
+
+    def check():
+        if min(idle(1, event) for event in pairs.HID_INPUTS) < time.monotonic() - start + .5:
+            raise InterruptedError("Physical input during replay")
+    check()
+    return check
+
+
+def collect(root, folder, rows, check, continuous=False):
+    check()
+    command = [sys.executable, "bench/gutter_response.py", "--out", str(folder), "--capture", str(rows)]
+    if continuous:
+        command.append("--continuous")
+    with subprocess.Popen(command, cwd=root) as p:
+        try:
+            while True:
+                check()
+                try:
+                    status = p.wait(timeout=.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+            check()
+            require(status == 0, f"Interrupted or incomplete capture in {folder}")
+        finally:
+            if p.poll() is None:
+                p.terminate()
+                p.wait()
+
+
+def run(out, head=None, controls=None, pin=None, resume=False, continuous=False):
+    base = replay.ROOT
+    def ruler(root):
+        return (pairs.ruler(root), pairs.fingerprint([root / "bench/gutter_response.py"]))
+    builds = {}
+    for side, root in (("base", base), ("head", head or base)):
+        require(ruler(root) == ruler(base), "Mismatched ruler")
+        build = replay.verified_build(root / replay.APP.relative_to(base), root / replay.RECEIPT.relative_to(base))
+        pairs.verify(root, build)
+        builds[side] = build
+    settings = dict(continuous=continuous, displays=pairs.displays(), config=CONFIG, ruler=list(ruler(base)), system=platform.platform(),
+                    fixture=hashlib.sha256(replay.fixture(True).encode()).hexdigest())
+    order = [f"{name}/{rows}" for name in pairs.schedule(pairs.MIN_PAIRS) for rows in ROWS]
+    data = dict(settings=settings, builds=builds, control_pin=pin,
+                receipts={}, interruptions=[], runs={}, work={}, periods=[], last_end=0)
+    if head:
+        require(pairs.fingerprint([controls / "pairs.json"]) == pin, "Mismatched control pin")
+        baseline = json.loads((controls / "pairs.json").read_text())
+        require(baseline["builds"]["head"] == baseline["builds"]["base"] == builds["base"] and
+                list(baseline["receipts"]) == order, "Different or incomplete controls")
+        require(baseline["settings"]["continuous"] == continuous, "Different window observer")
+        if continuous:
+            qualification = budgets.decide(baseline)
+            require(not qualification["work_issues"] and qualification["surfaces"]["scrolling"] == budgets.PASS,
+                    "Continuous controls did not qualify")
+        for name, digest in baseline["receipts"].items():
+            require(digest == receipt(controls / name), "Changed control receipt")
+    checkpoint = out / "interrupted.json"
+    if resume:
+        data = json.loads(checkpoint.read_text())
+        require(data["builds"] == builds and data["control_pin"] == pin and
+                all(data["settings"][k] == v for k, v in settings.items()), "Changed replay conditions")
+        done = data["receipts"]
+        require(list(done) == order[:len(done)] and not (out / "pairs.json").exists()
+                and data["interruptions"][-1]["before"] == order[len(done)], "Invalid interruption point")
+        for name, digest in done.items():
+            require(receipt(out / name) == digest, f"Changed completed window: {name}")
+    else:
+        out.mkdir(mode=0o700, parents=True)
+    check = desktop_guard()
+    for path in order[len(data["receipts"]):]:
+        print(path, flush=True)
+        name, height = path.split("/")
+        side = name.split("-")[0]
+        root = head if side == "head" and head else base
+        folder = out / path
+        folder.parent.mkdir(exist_ok=True)
+        pairs.verify(root, builds[side])
+        require(pairs.displays() == settings["displays"], "Display changed")
+        try:
+            collect(root, folder, int(height), check, continuous)
+        except InterruptedError as error:
+            data["interruptions"].append(dict(before=path, reason=str(error)))
+            if folder.exists():
+                (folder / "window.bgra").unlink(missing_ok=True)
+                folder.rename(out / f"interrupted-{len(data['interruptions'])}")
+            checkpoint.write_text(json.dumps(data, indent=2))
+            raise
+        pairs.verify(root, builds[side])
+        cells, counters, start, end = reduce_window(folder, int(height), data["settings"])
+        require(start > data["last_end"] and end > start, "Reused or out-of-order capture")
+        data["last_end"] = end
+        data["runs"].setdefault(name, {}).update(cells)
+        data["work"].setdefault(name, {})[height] = counters
+        data["periods"].append(counters["refresh_ms"])
+        data["receipts"][path] = receipt(folder)
+        (folder / "window.bgra").unlink()
+    require(pairs.displays() == settings["displays"], "Display changed")
+    (out / "pairs.json").write_text(json.dumps(data, indent=2))
+    report = budgets.decide(baseline, data) if head else budgets.decide(data)
+    # This focused plan has no measurements for the other four surfaces.
+    report["surfaces"] = {"scrolling": report["surfaces"]["scrolling"]}
+    report["verdict"] = budgets.verdict([*report["surfaces"].values(), *(i["verdict"] for i in report["work_issues"])])
+    report["pin"] = pin or pairs.fingerprint([out / "pairs.json"])
+    (out / "verdict.json").write_text(json.dumps(report, indent=2))
+    print(report["pin"], report["verdict"])
+    return budgets.EXIT[report["verdict"]]
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sample", type=int, choices=ROWS)
+    parser.add_argument("--continuous", action="store_true")
+    parser.add_argument("--capture", type=int, choices=ROWS, help=argparse.SUPPRESS)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--head", type=Path)
+    parser.add_argument("--controls", type=Path)
+    parser.add_argument("--pin")
+    parser.add_argument("--resume", action="store_true")
+    args = parser.parse_args()
+    if args.capture:
+        capture(args.out.resolve(), args.capture, args.continuous)
+    elif args.sample:
+        folder = args.out.resolve()
+        collect(replay.ROOT, folder, args.sample, desktop_guard(), args.continuous)
+        cells, counters, *_ = reduce_window(folder, args.sample, dict(continuous=args.continuous))
+        print(counters, {key: budgets.describe(items) for key, items in cells.items()})
+        (folder / "window.bgra").unlink()
+    else:
+        require(bool(args.head) == bool(args.controls) == bool(args.pin), "Provide --head, --controls and --pin together")
+        sys.exit(run(args.out.resolve(), args.head.resolve() if args.head else None, args.controls, args.pin, args.resume, args.continuous))

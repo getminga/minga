@@ -1375,6 +1375,202 @@ struct TemporalOffscreenMetalTests {
         #expect(image.pixel(x: paneRight + 2, y: height / 2).rgbDistanceSquared(to: red) > 0.02)
     }
 
+    @Test("more visible inline labels than spare slots present alongside the gutter")
+    @MainActor
+    func saturatedInlineObjects() async throws {
+        guard let (device, queue) = requireDevice() else { return }
+        let font = FontManager(name: "Menlo", size: 13, scale: 1)
+        let cols: UInt16 = 64, visible: UInt16 = 12
+        let perRow = 4
+        let rows = (0..<80).map { index -> GUIVisualRow in
+            var text = ""
+            var objects: [GUIInlineObject] = []
+            for col in 0..<perRow {
+                let id = UInt32(index * perRow + col + 1)
+                let label = "X [Image \(id)]"
+                let start = UInt16(text.count)
+                text += label
+                objects.append(GUIInlineObject(startCol: start, endCol: UInt16(text.count), kind: .image,
+                                               objectId: id, label: label))
+                text += " "
+            }
+            let span = GUIHighlightSpan(startCol: 0, endCol: UInt16(text.count), fg: Self.colorA, bg: Self.neutral,
+                                        attrs: 0, fontWeight: 0, fontId: 0)
+            return GUIVisualRow(kind: .normal, rowId: UInt64(index + 1), bufLine: UInt32(index),
+                                contentHash: UInt32(index + 1), text: text, spans: [span], inlineObjects: objects)
+        }
+        let content = try windowWithGutter(windowId: 1, rows: rows)
+        var metadata = EditorSnapshotMetadata()
+        metadata.textPresentations[1] = 1
+        var fs = FrameState(cols: cols, rows: visible)
+        fs.totalLineCount = UInt32(rows.count)
+        fs.defaultBg = Self.neutral
+        let snapshot = rendererSnapshot(frameState: fs, windowContents: [1: content],
+            windowGutters: [1: gutter(windowId: 1, cols: cols, rows: visible)], metadata: metadata)
+        let waiter = PresentationWaiter()
+        var factories = nativeTestFactories()
+        factories.reportFailure = { waiter.fail($0) }
+        let renderer = try #require(makeRenderer(factories: factories, fontManager: font))
+        let width = Int(ceil(CGFloat(cols) * font.cellWidth))
+        let height = Int(visible) * font.cellHeight
+        let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height))
+        let drawable = ReadbackDrawable(texture: texture)
+        let outcome = await waiter.awaitOutcome {
+            renderer.render(snapshot: snapshot, fontManager: font, cursorBlinkVisible: false,
+                drawableProvider: { drawable }, viewportSize: CGSize(width: width, height: height), contentScale: 1,
+                presentationWindowId: 1, presentationInputSeq: 1, onPresented: { waiter.succeed($0) })
+        }
+        guard case .presented = outcome else {
+            Issue.record("Visible image capsules exhausted the atlas: \(outcome)")
+            return
+        }
+        let atlas = try #require(renderer.atlas)
+        // Each visible row, its number, its four labels, and a shared photo.
+        #expect(atlas.allocator.occupiedCount == Int(visible) * (perRow + 2) + 1)
+        #expect(atlas.slotCount < rows.count * perRow)
+        let image = try #require(await OffscreenReadback.read(texture: texture, queue: queue))
+        #expect(image.matching(x0: width / 2, y0: height - font.cellHeight, x1: width, y1: height,
+                               reference: Self.expectedColor(Self.colorA), thresholdSquared: 0.05) > 0)
+    }
+
+    @Test("resident gutter scrolls by a row, reverses and jumps a page", arguments: [UInt16(40), 100])
+    @MainActor
+    func residentGutterScroll(visible: UInt16) async throws {
+        guard let (device, queue) = requireDevice() else { return }
+        let font = FontManager(name: "Menlo", size: 13, scale: 1)
+        let cols: UInt16 = 64
+        let total: UInt32 = 10_000
+        let rect = GUICellRect(row: 0, col: 0, width: cols, height: visible)
+        let geometry = GUIPaneGeometry(windowId: 1, totalRect: rect, contentRect: rect,
+            textRect: .init(row: 0, col: 8, width: cols - 8, height: visible),
+            gutterRect: .init(row: 0, col: 0, width: 8, height: visible), clipRect: rect,
+            viewport: .init(top: 100, left: 0, rows: visible, cols: cols - 8, totalLines: total,
+                            visualRowOffset: 0, totalVisualRows: total),
+            gutterMetrics: .init(lineNumberWidth: 5, signColWidth: 3), hitRegions: [])
+        let rows = (0..<total).map { line in
+            GUIVisualRow(kind: .normal, rowId: UInt64(line + 1), bufLine: line,
+                         contentHash: line + 1, text: "resident \(line)", spans: [])
+        }
+        let content = GUIWindowContent(windowId: 1, fullRefresh: true, contentEpoch: 1,
+            cursorVisible: false, cursorRow: 0, cursorCol: 0, cursorShape: .block, rowStoreMode: .resident,
+            rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            paneGeometry: geometry, scrollPresentation: .init(windowId: 1, resetRequired: false, anchorTop: 100,
+                anchorLeft: 0, anchorVisualRowOffset: 0, visibleStartLine: 100, visibleEndLine: 100 + UInt32(visible),
+                overscanStartLine: 0, overscanEndLine: total, contentEpoch: 1, layoutGeneration: 1))
+        let signs: [Wire.GutterEntry] = [
+            .init(bufLine: 105, displayType: .normal, signType: .gitRemoved),
+            .init(bufLine: 106, displayType: .normal, signType: .annotation, signFg: 0xFFAA00, signText: "X")
+        ]
+        func gutter(_ style: Wire.LineNumberStyle, cursor: UInt32, signs: [Wire.GutterEntry]) throws -> Wire.WindowGutter {
+            Wire.WindowGutter(windowId: 1, contentRow: 0, contentCol: 0, contentHeight: visible,
+                isActive: true, contentWidth: cols, cursorLine: cursor, lineNumberStyle: style,
+                lineNumberWidth: 5, signColWidth: 3,
+                entries: try #require(Wire.GutterEntries.resident(contentEpoch: 1, lineCount: total, overrides: signs)))
+        }
+        var fs = FrameState(cols: cols, rows: visible)
+        fs.totalLineCount = total
+        fs.defaultBg = Self.neutral
+        fs.gutterColors.fgRGB = 0xBBBBBB
+        fs.gutterColors.currentFgRGB = 0x33FF99
+        let frames = CoreEditorFrames(frameState: fs)
+        let initial = try gutter(.absolute, cursor: 0, signs: signs)
+        var snapshot = try #require(frames.keyframe([.guiWindowContent(data: content), .guiGutter(data: initial)]))
+        let waiter = PresentationWaiter()
+        var factories = nativeTestFactories()
+        factories.reportFailure = { waiter.fail($0) }
+        var metrics = FrameMetrics()
+        factories.observeFrameMetrics = { metrics = $0 }
+        let renderer = try #require(makeRenderer(factories: factories, fontManager: font))
+        let width = Int(ceil(CGFloat(cols) * font.cellWidth))
+        let height = Int(visible) * Int(font.cellHeight)
+        let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height))
+        let drawable = ReadbackDrawable(texture: texture)
+        func draw(_ offset: Int, using target: CoreTextMetalRenderer) async throws -> ReadbackImage {
+            let outcome = await waiter.awaitOutcome {
+                target.render(snapshot: snapshot, fontManager: font, cursorBlinkVisible: false,
+                    drawableProvider: { drawable }, viewportSize: CGSize(width: width, height: height), contentScale: 1,
+                    scrollOffset: SIMD2<Float>(0, Float(offset) * Float(font.cellHeight)),
+                    presentationWindowId: 1, presentationInputSeq: 1, onPresented: { waiter.succeed($0) })
+            }
+            let presented = if case .presented = outcome { true } else { false }
+            try #require(presented, "Gutter frame rejected: \(outcome)")
+            return try #require(await OffscreenReadback.read(texture: texture, queue: queue))
+        }
+        let page = Int(visible)
+        let generations = LineTextureAtlas.textureGenerationCount
+        let offsets = Array(repeating: 0, count: generations) + [0, 1, 0, page, 2 * page, 3 * page, 0]
+        var capacity: Int?
+        var evictions = 0
+        let cold = try #require(makeRenderer(factories: factories, fontManager: font))
+        let report = ProcessInfo.processInfo.environment["MINGA_GUTTER_METRICS"] != nil
+        for (index, offset) in offsets.enumerated() {
+            let image = try await draw(offset, using: renderer)
+            let atlas = try #require(renderer.atlas)
+            capacity = capacity ?? atlas.slotCount
+            if report {
+                print("GUTTER rows=\(visible) offset=\(offset) occupied=\(atlas.allocator.occupiedCount)/\(atlas.slotCount) \(metrics)")
+            }
+            #expect(atlas.slotCount == capacity)
+            evictions += metrics.atlasEvictions
+            if index < generations {
+                #expect(metrics.otherTexturesRasterized == page + 2)
+            } else if index == generations + 1 {
+                // The two signs moved with their rows. Just one number and
+                // one source row entered this physical atlas generation.
+                #expect(metrics.otherTexturesRasterized == 1)
+                #expect(metrics.otherTexturesReused == page + 1)
+                #expect(metrics.textureUploads == 2)
+            } else if index == generations || index == generations + 2 {
+                #expect(metrics.textureUploads == 0)
+            }
+            cold.setupRenderers(fontManager: font)
+            let reference = try await draw(offset, using: cold)
+            #expect(image.bytes == reference.bytes, "Moved gutter differs from cold rendering at \(offset)")
+        }
+        #expect(evictions > 0)
+
+        // A refused page draw has already filled a private generation. It
+        // cannot promote, or leave old keys pointing at its new pixels.
+        let goodGeneration = renderer.lastCompletedPresentationGeneration
+        let failure = await waiter.awaitOutcome {
+            renderer.render(snapshot: snapshot, fontManager: font, cursorBlinkVisible: false,
+                drawableProvider: { nil }, viewportSize: CGSize(width: width, height: height), contentScale: 1,
+                scrollOffset: SIMD2<Float>(0, Float(4 * page) * Float(font.cellHeight)),
+                presentationWindowId: 1, presentationInputSeq: 1, onPresented: { waiter.succeed($0) })
+        }
+        guard case .failed(let rejected) = failure else {
+            Issue.record("nil drawable unexpectedly presented")
+            return
+        }
+        #expect(rejected.phase == .drawable)
+        #expect(renderer.lastCompletedPresentationGeneration == goodGeneration)
+        let original = try await draw(0, using: cold)
+        for _ in 0..<generations {
+            let recovered = try await draw(0, using: renderer)
+            #expect(recovered.bytes == original.bytes)
+        }
+
+        let changed = [signs[0], Wire.GutterEntry(bufLine: 107, displayType: .normal, signType: .annotation,
+                                                  signFg: 0x00AAFF, signText: "X")]
+        for (index, style) in [Wire.LineNumberStyle.absolute, .relative, .hybrid].enumerated() {
+            let updated = try gutter(style, cursor: 105 + UInt32(index), signs: changed)
+            snapshot = try #require(frames.delta([.guiGutter(data: updated)]))
+            let image = try await draw(0, using: renderer)
+            if report {
+                print("GUTTER rows=\(visible) style=\(style) \(metrics)")
+            }
+            if style == .absolute {
+                // Only the emphasized number and the recolored icon changed.
+                #expect(metrics.otherTexturesRasterized == 2)
+                #expect(metrics.textureUploads == 2)
+            }
+            cold.setupRenderers(fontManager: font)
+            let reference = try await draw(0, using: cold)
+            #expect(image.bytes == reference.bytes, "Stale cursor, number or sign after switching to \(style)")
+            #expect(image.bytes != original.bytes)
+        }
+    }
+
     @Test("resident scrolling fills text and line numbers before the echo", arguments: [22, -22])
     @MainActor
     func residentScrollFillsViewport(offsetRows: Int) async throws {

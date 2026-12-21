@@ -218,7 +218,7 @@ package final class WindowContentRenderer {
         atlas: LineTextureAtlas, metrics: inout FrameMetrics
     ) -> AtlasEntry? {
         guard width > 0, linePixelHeight > 0 else { return nil }
-        let key = AtlasKey(namespace: .inlineObjectIcon, windowId: windowId, row: icon.rawValue, subIndex: 0)
+        let key = AtlasKey.inlineObjectIcon(windowId: windowId, icon: icon.rawValue)
         var hash = Hasher()
         hash.combine(ink)
         hash.combine(backdrop)
@@ -284,7 +284,7 @@ package final class WindowContentRenderer {
         hash.combine(fg)
         return renderSimpleText(
             text, fg: fg,
-            key: AtlasKey(namespace: .inlineObjectLabel, windowId: windowId, row: UInt64(objectId), subIndex: onCursor ? 1 : 0),
+            key: .inlineObjectLabel(windowId: windowId, objectId: objectId, onCursor: onCursor),
             contentHash: hash.finalize(), atlas: atlas, metrics: &metrics
         )
     }
@@ -343,25 +343,20 @@ package final class WindowContentRenderer {
 
     // MARK: - Simple Text Rendering
 
-    /// Renders a plain text string with a single color into the atlas.
-    ///
-    /// Used for gutter line numbers and diagnostic signs
-    /// that don't need the full span-based rendering pipeline. Bypasses
-    /// StyledRun entirely: creates NSAttributedString directly from the
-    /// text + color, rasterizes via CTLine, and uploads to the atlas.
-    ///
-    /// - Parameters:
-    ///   - text: The string to render.
-    ///   - fg: Foreground color as 24-bit RGB.
-    ///   - bold: Whether to use the bold font variant.
-    ///   - italic: Whether to use the italic font variant.
-    ///   - key: Atlas cache key (must be unique within the atlas namespace).
-    ///   - contentHash: Content hash for cache invalidation.
-    ///   - atlas: The texture atlas to upload into.
-    /// - Returns: An atlas entry, or nil if the text is empty.
-    func renderSimpleText(_ text: String, fg: UInt32, bold: Bool = false, italic: Bool = false,
-                          key: AtlasKey, contentHash: Int,
-                          atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
+    /// Placement is a per-frame decision. The key describes the exact bitmap,
+    /// so this entry has no independently changing content revision.
+    package func renderGutterText(
+        _ text: String, fg: UInt32, face: GutterRaster.Face = .regular, windowId: UInt16,
+        atlas: LineTextureAtlas, metrics: inout FrameMetrics
+    ) -> AtlasEntry? {
+        let raster = GutterRaster(text: text, fg: fg, face: face, maxPixelWidth: maxLinePixelWidth)
+        return renderSimpleText(text, fg: fg, face: face, key: .gutterText(windowId: windowId, raster: raster),
+                                contentHash: 0, atlas: atlas, metrics: &metrics)
+    }
+
+    private func renderSimpleText(_ text: String, fg: UInt32, face: GutterRaster.Face = .regular,
+                                  key: AtlasKey, contentHash: Int,
+                                  atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
         guard !text.isEmpty else { return nil }
         guard let lookup = atlas.lookupOrReserve(key: key, contentHash: contentHash) else { return nil }
 
@@ -370,16 +365,20 @@ package final class WindowContentRenderer {
             metrics.otherTexturesReused += 1
             return entry
         case .reserved(let reservation):
-            return rasterizeSimpleTextToAtlas(text, fg: fg, bold: bold, italic: italic, reservation: reservation, atlas: atlas, metrics: &metrics)
+            return rasterizeSimpleTextToAtlas(text, fg: fg, style: face, reservation: reservation, atlas: atlas, metrics: &metrics)
         }
     }
 
-    private func rasterizeSimpleTextToAtlas(_ text: String, fg: UInt32, bold: Bool, italic: Bool,
+    private func rasterizeSimpleTextToAtlas(_ text: String, fg: UInt32, style: GutterRaster.Face,
                                             reservation: Reservation, atlas: LineTextureAtlas,
                                             metrics: inout FrameMetrics) -> AtlasEntry? {
         let fgColor = nsColor(from: fg)
         let face = fontManager.primary
-        let font = (italic ? face.ctFontItalic : bold ? face.ctFontBold : nil) ?? face.ctFont
+        let font = switch style {
+        case .regular: face.ctFont
+        case .bold: face.ctFontBold ?? face.ctFont
+        case .italic: face.ctFontItalic ?? face.ctFont
+        }
         let ligatures = fontManager.primary.ligaturesEnabled ? 2 : 0
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
@@ -435,7 +434,7 @@ package final class WindowContentRenderer {
         case .shared: 5
         }
         // Both palettes can appear in one draw batch, so their entries cannot share a slot.
-        let key = AtlasKey(namespace: .gutterTwist, windowId: windowId, row: markIndex, subIndex: shared ? 1 : 0)
+        let key = AtlasKey.gutterTwist(windowId: windowId, variant: markIndex, shared: shared)
         var hash = Hasher()
         hash.combine(strand)
         hash.combine(shade)

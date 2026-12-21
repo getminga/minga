@@ -635,6 +635,7 @@ package final class CoreTextMetalRenderer {
         candidateWindowRenderer.updateViewportWidth(cols: frameState.cols)
         if let tc = themeColors { candidateWindowRenderer.defaultFgRGB = tc.editorFgRGB }
         candidateAtlas.beginFrame()
+        defer { candidateAtlas.finishFrame() }
         let presentedWindowIDs = Set(surfaces.map(\.windowId))
         var candidateFullRefreshIdentities = atlasFullRefreshIdentities.filter {
             presentedWindowIDs.contains($0.key)
@@ -1332,6 +1333,16 @@ package final class CoreTextMetalRenderer {
             frameMetrics.textureUploadBytes = atlas.frameTextureUploadBytes
         }
         factories.observeFrameMetrics(frameMetrics)
+        #if MINGA_VISIBLE_RESPONSE
+        if VisibleTrace.gutterRows != nil {
+            VisibleTrace.record(.atlas(
+                attempt: generation, poolSlot: nativeFrameSlot, occupied: candidateAtlas.allocator.occupiedCount,
+                capacity: candidateAtlas.slotCount, text: frameMetrics.otherTexturesRasterized,
+                rows: frameMetrics.bufferRowsRasterized, uploads: frameMetrics.textureUploads,
+                bytes: frameMetrics.textureUploadBytes, evictions: frameMetrics.atlasEvictions
+            ))
+        }
+        #endif
 
         if let failure = windowContentRenderer?.nativePresentationFailure ?? candidateAtlas.nativePresentationFailure {
             encoder.endEncoding()

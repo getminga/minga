@@ -252,6 +252,13 @@ package final class LineTextureAtlas {
         frameTextureUploadBytes = 0
         nativePresentationFailure = nil
         allocator.beginFrame()
+    }
+
+    /// Save all touches, including hits after the last upload. The frame owns
+    /// this physical slot exclusively during preparation, even if submission
+    /// subsequently fails. Snapshotting after each upload would also force the
+    /// allocator's dictionary and slots to copy on every following miss.
+    package func finishFrame() {
         persistTextureGeneration()
     }
 
@@ -316,7 +323,6 @@ package final class LineTextureAtlas {
         frameTextureUploads += 1
         frameTextureUploadBytes += uploadBytes
         allocator.markUploaded(slotIndex: reservation.slotIndex, contentHash: reservation.contentHash, pixelWidth: pixelWidth)
-        persistTextureGeneration()
 
         return AtlasEntry(slotIndex: reservation.slotIndex, pixelWidth: pixelWidth, pixelHeight: slotHeight)
     }
