@@ -25,6 +25,12 @@ defmodule MingaAgent.Provider do
   Turn-scoped events are delivered to the subscriber (typically `Agent.Session`)
   as `{:agent_provider_event, request_id, event}`. Session rejects events whose
   request identity is no longer active.
+
+  ## Interactive questions
+
+  During an active turn (after emitting `%MingaAgent.Event.AgentStart{}`), a provider can emit `%MingaAgent.Event.QuestionRequest{tool_call_id: id, question: question, reply_to: self()}` to display Minga's native question card. `question` accepts either a validated `MingaAgent.Question.t()` or a raw map matching `MingaAgent.Question.from_arguments/1`.
+
+  When the user submits or cancels, Session sends `{:question_response, tool_call_id, outcome}` to `reply_to`, where `outcome` is `{:answered, answer}`, `:cancelled`, or `:declined`. If the request cannot be presented (for example `:no_question_driver`, `{:invalid_question, reason}`, `:turn_not_active`, `:interaction_pending`, or `:stale_request`), or if the active turn is interrupted (`:question_interrupted`), Session sends `{:question_error, tool_call_id, reason}` to `reply_to`.
   """
 
   alias MingaAgent.Event

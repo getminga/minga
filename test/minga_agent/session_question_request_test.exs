@@ -1,0 +1,252 @@
+defmodule MingaAgent.SessionQuestionRequestTest do
+  use Minga.Test.SessionCase, async: true
+
+  alias MingaAgent.Event
+  alias MingaAgent.Question
+  alias MingaAgent.Session
+  alias Minga.Test.ProviderRequest
+
+  defmodule QuestionRequestProvider do
+    @behaviour MingaAgent.Provider
+
+    use GenServer
+
+    @impl MingaAgent.Provider
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+    @impl MingaAgent.Provider
+    def send_prompt(pid, request) do
+      GenServer.call(pid, {:send_prompt, request})
+    end
+
+    @impl MingaAgent.Provider
+    def abort(pid, request_id), do: GenServer.call(pid, {:abort, request_id})
+
+    @impl MingaAgent.Provider
+    def new_session(_pid), do: :ok
+
+    @impl MingaAgent.Provider
+    def get_state(_pid), do: {:ok, %{model: nil, is_streaming: false, token_usage: nil}}
+
+    @impl GenServer
+    def init(opts) do
+      {:ok,
+       %{
+         subscriber: Keyword.fetch!(opts, :subscriber),
+         test_pid: Keyword.fetch!(opts, :test_pid),
+         emit_agent_start?: Keyword.get(opts, :emit_agent_start?, true),
+         last_request: nil
+       }}
+    end
+
+    @impl GenServer
+    def handle_call({:send_prompt, request}, _from, state) do
+      send(state.test_pid, {:provider_started, self(), request})
+
+      if state.emit_agent_start?,
+        do: ProviderRequest.emit(state.subscriber, request, %Event.AgentStart{})
+
+      {:reply, :ok, %{state | last_request: request}}
+    end
+
+    def handle_call({:abort, request_id}, _from, state) do
+      send(state.test_pid, {:provider_aborted, request_id})
+      {:reply, :ok, state}
+    end
+
+    @impl GenServer
+    def handle_info({:emit_event, request_id, event}, state) do
+      send(state.subscriber, {:agent_provider_event, request_id, event})
+      {:noreply, state}
+    end
+  end
+
+  @structured_args %{
+    "questions" => [
+      %{
+        "header" => "Mode",
+        "prompt" => "Which mode should we use?",
+        "options" => [
+          %{"label" => "Fast", "recommended" => true},
+          %{"label" => "Thorough"}
+        ]
+      },
+      %{
+        "header" => "Extras",
+        "prompt" => "Include extras?",
+        "multi_select" => true,
+        "options" => [
+          %{"label" => "Docs"},
+          %{"label" => "Tests"}
+        ]
+      }
+    ]
+  }
+
+  @legacy_args %{
+    "prompt" => "What should we name it?",
+    "choices" => ["Alpha", "Beta"]
+  }
+
+  defp start_provider_session(subscribe_opts \\ [questions?: true], provider_opts \\ []) do
+    session =
+      start_test_session(
+        provider: QuestionRequestProvider,
+        provider_opts: Keyword.merge([test_pid: self()], provider_opts),
+        persist?: false
+      )
+
+    :ok = Session.subscribe(session, self(), subscribe_opts)
+    assert :ok = Session.send_prompt(session, "Need clarification")
+    assert_receive {:provider_started, provider, request}
+
+    if Keyword.get(provider_opts, :emit_agent_start?, true),
+      do: assert_receive({:agent_event, ^session, {:status_changed, _status}})
+
+    {session, provider, request}
+  end
+
+  defp emit_question(provider, request_id, tool_call_id, question, reply_to \\ nil) do
+    event = %Event.QuestionRequest{
+      tool_call_id: tool_call_id,
+      question: question,
+      reply_to: reply_to || self()
+    }
+
+    send(provider, {:emit_event, request_id, event})
+  end
+
+  test "structured multi-step question emits card, answers provider, and clears pending question" do
+    {session, provider, request} = start_provider_session()
+    emit_question(provider, request.request_id, "q-struct", @structured_args)
+
+    assert_receive {:agent_event, ^session, {:question_requested, target, %Question{} = q}}
+    assert target.tool_call_id == "q-struct"
+    assert target.request_id == request.request_id
+    assert {^target, ^q} = Session.pending_question(session)
+
+    response = {:answers, [%{choices: [0], text: ""}, %{choices: [0, 1], text: "Bench"}]}
+    assert :ok = Session.respond_to_question_as(session, self(), target, response)
+
+    assert_receive {:question_response, "q-struct",
+                    {:answered,
+                     [
+                       %{header: "Mode", status: :answered, choices: ["Fast"], text: ""},
+                       %{
+                         header: "Extras",
+                         status: :answered,
+                         choices: ["Docs", "Tests"],
+                         text: "Bench"
+                       }
+                     ]}}
+
+    assert Session.pending_question(session) == nil
+  end
+
+  test "legacy prompt and free-text answer return scalar text" do
+    {session, provider, request} = start_provider_session()
+    emit_question(provider, request.request_id, "q-legacy", @legacy_args)
+
+    assert_receive {:agent_event, ^session, {:question_requested, target, %Question{}}}
+    assert :ok = Session.respond_to_question_as(session, self(), target, {:text, "Gamma"})
+    assert_receive {:question_response, "q-legacy", {:answered, "Gamma"}}
+    assert Session.pending_question(session) == nil
+  end
+
+  test "cancelling delivers :declined for structured questions and :cancelled for legacy" do
+    {session, provider, request} = start_provider_session()
+
+    emit_question(provider, request.request_id, "q-decl", @structured_args)
+    assert_receive {:agent_event, ^session, {:question_requested, target1, _q}}
+    assert :ok = Session.respond_to_question_as(session, self(), target1, :cancel)
+    assert_receive {:question_response, "q-decl", :declined}
+
+    emit_question(provider, request.request_id, "q-canc", @legacy_args)
+    assert_receive {:agent_event, ^session, {:question_requested, target2, _q}}
+    assert :ok = Session.respond_to_question_as(session, self(), target2, :cancel)
+    assert_receive {:question_response, "q-canc", :cancelled}
+  end
+
+  test "aborting the active turn clears the pending question and notifies the provider" do
+    {session, provider, request} = start_provider_session()
+    emit_question(provider, request.request_id, "q-abort", @structured_args)
+
+    assert_receive {:agent_event, ^session, {:question_requested, target, _q}}
+    assert :ok = Session.abort(session)
+
+    assert_receive {:question_error, "q-abort", :question_interrupted}
+    assert_receive {:agent_event, ^session, {:question_interrupted, ^target}}
+    assert Session.pending_question(session) == nil
+  end
+
+  test "killing the reply_to process clears the pending question" do
+    {session, provider, request} = start_provider_session()
+
+    waiter =
+      spawn(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    emit_question(provider, request.request_id, "q-down", @structured_args, waiter)
+    assert_receive {:agent_event, ^session, {:question_requested, target, _q}}
+
+    Process.exit(waiter, :kill)
+    assert_receive {:agent_event, ^session, {:question_interrupted, ^target}}
+    assert Session.pending_question(session) == nil
+  end
+
+  test "missing question driver immediately returns :no_question_driver" do
+    {session, provider, request} = start_provider_session(questions?: false)
+    emit_question(provider, request.request_id, "q-nodriver", @structured_args)
+
+    assert_receive {:question_error, "q-nodriver", :no_question_driver}
+    assert Session.pending_question(session) == nil
+  end
+
+  test "invalid question map immediately returns {:invalid_question, reason}" do
+    {session, provider, request} = start_provider_session()
+    emit_question(provider, request.request_id, "q-bad", %{"bogus" => true})
+
+    assert_receive {:question_error, "q-bad", {:invalid_question, reason}}
+    assert is_binary(reason)
+    assert Session.pending_question(session) == nil
+  end
+
+  test "stale request_id immediately returns :stale_request" do
+    {session, provider, _request} = start_provider_session()
+    emit_question(provider, "stale-request-id", "q-stale", @structured_args)
+
+    assert_receive {:question_error, "q-stale", :stale_request}
+    assert Session.pending_question(session) == nil
+  end
+
+  test "question emitted before AgentStart is rejected without wedging the turn" do
+    {session, provider, request} =
+      start_provider_session([questions?: true], emit_agent_start?: false)
+
+    emit_question(provider, request.request_id, "q-early", @structured_args)
+
+    assert_receive {:question_error, "q-early", :turn_not_active}
+    assert Session.pending_question(session) == nil
+
+    send(provider, {:emit_event, request.request_id, %Event.AgentStart{}})
+    emit_question(provider, request.request_id, "q-after", @structured_args)
+    assert_receive {:agent_event, ^session, {:question_requested, target, _q}}
+    assert target.tool_call_id == "q-after"
+  end
+
+  test "concurrent question request returns :interaction_pending and invalid tool_call_id is rejected" do
+    {session, provider, request} = start_provider_session()
+    emit_question(provider, request.request_id, "", @structured_args)
+    assert_receive {:question_error, "", {:invalid_question, _}}
+
+    emit_question(provider, request.request_id, "q-first", @structured_args)
+    assert_receive {:agent_event, ^session, {:question_requested, _target, _q}}
+
+    emit_question(provider, request.request_id, "q-second", @structured_args)
+    assert_receive {:question_error, "q-second", :interaction_pending}
+    assert {_target, _q} = Session.pending_question(session)
+  end
+end

@@ -21,6 +21,7 @@ defmodule MingaAgent.Event do
           | tool_waiting_for_save()
           | tool_end()
           | tool_approval()
+          | question_request()
           | tool_file_changed()
           | system_message()
           | context_usage()
@@ -73,6 +74,11 @@ defmodule MingaAgent.Event do
           tool_call_id: String.t(),
           name: String.t(),
           args: map(),
+          reply_to: pid()
+        }
+  @type question_request :: %__MODULE__.QuestionRequest{
+          tool_call_id: String.t(),
+          question: map() | struct(),
           reply_to: pid()
         }
   @type tool_file_changed :: %__MODULE__.ToolFileChanged{
@@ -234,6 +240,18 @@ defmodule MingaAgent.Event do
             reply_to: pid(),
             working_directory: String.t() | nil,
             preview: term()
+          }
+  end
+
+  defmodule QuestionRequest do
+    @moduledoc false
+    @enforce_keys [:tool_call_id, :question, :reply_to]
+    defstruct [:tool_call_id, :question, :reply_to]
+
+    @type t :: %__MODULE__{
+            tool_call_id: String.t(),
+            question: map() | struct(),
+            reply_to: pid()
           }
   end
 

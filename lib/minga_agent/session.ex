@@ -4867,11 +4867,11 @@ defmodule MingaAgent.Session do
         ) ::
           {:reply, :ok | {:error, :question_not_found}, state()}
   defp deliver_question_answer(state, pending, outcome, execution) do
-    {worker, _} = pending.reply_to
+    worker = pending_question_pid(pending.reply_to)
 
     if Process.alive?(worker) do
       Process.demonitor(pending.monitor, [:flush])
-      GenServer.reply(pending.reply_to, {:ok, outcome})
+      reply_pending_question(pending.reply_to, {:ok, outcome})
 
       state =
         broadcast(
@@ -4885,6 +4885,23 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec pending_question_pid(PendingQuestion.reply_target()) :: pid()
+  defp pending_question_pid({worker, _ref}) when is_pid(worker), do: worker
+  defp pending_question_pid({:provider, pid, _tool_call_id}) when is_pid(pid), do: pid
+
+  @spec reply_pending_question(
+          PendingQuestion.reply_target(),
+          {:ok, Question.outcome()} | {:error, term()}
+        ) :: term()
+  defp reply_pending_question({worker, _ref} = from, result) when is_pid(worker),
+    do: GenServer.reply(from, result)
+
+  defp reply_pending_question({:provider, pid, tool_call_id}, {:ok, outcome}) when is_pid(pid),
+    do: send(pid, {:question_response, tool_call_id, outcome})
+
+  defp reply_pending_question({:provider, pid, tool_call_id}, {:error, reason}) when is_pid(pid),
+    do: send(pid, {:question_error, tool_call_id, reason})
+
   @spec question_resolution(Question.outcome()) :: :question_answered | :question_cancelled
   defp question_resolution({:answered, _answer}), do: :question_answered
   defp question_resolution(:cancelled), do: :question_cancelled
@@ -4895,7 +4912,7 @@ defmodule MingaAgent.Session do
     case TurnExecution.interrupt_question(state.turn_execution) do
       {:interrupted, pending, execution} ->
         Process.demonitor(pending.monitor, [:flush])
-        GenServer.reply(pending.reply_to, {:error, :question_interrupted})
+        reply_pending_question(pending.reply_to, {:error, :question_interrupted})
 
         %{state | turn_execution: execution}
         |> broadcast({:question_interrupted, pending.target})
@@ -4908,8 +4925,14 @@ defmodule MingaAgent.Session do
   @spec handle_question_worker_down(state(), pid(), reference(), term()) :: state()
   defp handle_question_worker_down(state, worker, ref, reason) do
     case TurnExecution.pending_question(state.turn_execution) do
-      %PendingQuestion{reply_to: {^worker, _}, monitor: ^ref} -> interrupt_question(state)
-      _other -> connection_dependency_down(state, worker, ref, reason)
+      %PendingQuestion{reply_to: {^worker, _}, monitor: ^ref} ->
+        interrupt_question(state)
+
+      %PendingQuestion{reply_to: {:provider, ^worker, _}, monitor: ^ref} ->
+        interrupt_question(state)
+
+      _other ->
+        connection_dependency_down(state, worker, ref, reason)
     end
   end
 
@@ -10148,6 +10171,51 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp handle_provider_event(%Event.QuestionRequest{reply_to: reply_to} = event, state)
+       when is_pid(reply_to) do
+    with :ok <- validate_provider_tool_call_id(event.tool_call_id),
+         :ok <- ensure_question_driver(state),
+         {:ok, question} <- validate_provider_question(event.question),
+         :ok <- ensure_question_phase(state.turn_execution),
+         request_id when is_binary(request_id) <-
+           active_turn_request_id(state) || {:error, :turn_not_active} do
+      target = %QuestionTarget{
+        session_id: state.session_id,
+        request_id: request_id,
+        checkpoint_id: "provider",
+        tool_call_id: event.tool_call_id
+      }
+
+      {next_input, _, _, _} = TurnExecution.pending_inputs(state.turn_execution)
+      monitor = Process.monitor(reply_to)
+
+      pending = %PendingQuestion{
+        question: question,
+        target: target,
+        reply_to: {:provider, reply_to, event.tool_call_id},
+        monitor: monitor,
+        queue_from: next_input
+      }
+
+      case TurnExecution.request_question(state.turn_execution, pending) do
+        {:ok, execution} ->
+          %{state | turn_execution: execution}
+          |> broadcast({:question_requested, pending.target, pending.question})
+
+        {:error, reason} ->
+          Process.demonitor(monitor, [:flush])
+          send(reply_to, {:question_error, event.tool_call_id, reason})
+          state
+      end
+    else
+      {:error, reason} ->
+        send(reply_to, {:question_error, event.tool_call_id, reason})
+        state
+    end
+  end
+
+  defp handle_provider_event(%Event.QuestionRequest{}, state), do: state
+
   defp handle_provider_event(%Event.ToolUpdate{} = event, state) do
     handle_tool_update(event, state)
   end
@@ -10296,7 +10364,53 @@ defmodule MingaAgent.Session do
     broadcast(state, {:approval_rejected, event.tool_call_id, event.name, message})
   end
 
+  defp reject_stale_tool_approval(%Event.QuestionRequest{reply_to: reply_to} = event, state)
+       when is_pid(reply_to) do
+    send(reply_to, {:question_error, event.tool_call_id, :stale_request})
+    state
+  end
+
   defp reject_stale_tool_approval(_event, state), do: state
+
+  @spec validate_provider_tool_call_id(term()) :: :ok | {:error, {:invalid_question, String.t()}}
+  defp validate_provider_tool_call_id(id) when is_binary(id) and id != "", do: :ok
+
+  defp validate_provider_tool_call_id(_id),
+    do: {:error, {:invalid_question, "tool_call_id must be a non-empty string"}}
+
+  @spec ensure_question_driver(state()) :: :ok | {:error, :no_question_driver}
+  defp ensure_question_driver(state) do
+    if SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle),
+      do: :ok,
+      else: {:error, :no_question_driver}
+  end
+
+  @spec ensure_question_phase(TurnExecution.t()) :: :ok | {:error, :turn_not_active}
+  defp ensure_question_phase(turn_execution) do
+    if TurnExecution.phase(turn_execution) in [
+         :thinking,
+         :tool_execution,
+         :approval_waiting,
+         :question_waiting
+       ],
+       do: :ok,
+       else: {:error, :turn_not_active}
+  end
+
+  @spec validate_provider_question(term()) ::
+          {:ok, Question.t()} | {:error, {:invalid_question, String.t()}}
+  defp validate_provider_question(%Question{} = question), do: {:ok, question}
+
+  defp validate_provider_question(arguments) when is_map(arguments) do
+    case Question.from_arguments(arguments) do
+      {:ok, question} -> {:ok, question}
+      {:error, reason} -> {:error, {:invalid_question, reason}}
+    end
+  end
+
+  defp validate_provider_question(_other),
+    do: {:error, {:invalid_question, "Question must be a MingaAgent.Question struct or map"}}
+
   @spec handle_tool_file_changed(Event.ToolFileChanged.t(), String.t(), state()) :: state()
   defp handle_tool_file_changed(event, tool_name, state) do
     state
