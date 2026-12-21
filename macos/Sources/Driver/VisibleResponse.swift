@@ -272,13 +272,21 @@ private struct Failure: Error {
         let link = window.displayLink(target: self, selector: #selector(tick))
         link.add(to: .main, forMode: .common)
         defer { link.invalidate() }
-        let clock = VisibleTrace.continuous ? try beacon(in: window, editor: editor) : nil
+        let paired = actions.first?["phase"] != nil
+        let clock = VisibleTrace.continuous || (paired && window.backingScaleFactor == 2) ? try beacon(in: window, editor: editor) : nil
         defer { clock?.removeFromSuperview() }
         let samples = try WindowSamples(output.appending(path: "window.bgra"))
         let pixels = ProcessInfo.processInfo.environment["MINGA_RESPONSE_PIXELS"] == "1"
         let stream = pixels ? try await samples.start(id: CGWindowID(window.windowNumber), width: Int(size.width), height: Int(size.height)) : nil
         try await Task.sleep(for: .milliseconds(300))
         for (index, action) in actions.enumerated() {
+            // Pace the start only. Keep the original gesture and repeat cadence, and measure from actual dispatch below.
+            if let phase = action["phase"] as? Double {
+                let period = link.targetTimestamp - link.timestamp
+                guard period > 0 else { throw Failure("No active display clock for paired input") }
+                let target = link.targetTimestamp + phase * period
+                try await Task.sleep(for: .seconds(max(0, target - CACurrentMediaTime())), tolerance: .zero)
+            }
             guard focused, !lostFocus, window.firstResponder === editor, window.frame.size == size else {
                 throw Failure("Interrupted at action \(index): foreground=\(focused), prior focus loss=\(lostFocus), editor responder=\(window.firstResponder === editor), size=\(window.frame.size)")
             }

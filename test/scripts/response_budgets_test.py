@@ -92,6 +92,60 @@ class ResponseBudgetTest(unittest.TestCase):
         self.assertEqual(report["surfaces"]["typing"], budgets.INSUFFICIENT)
         self.assertIn("overlaps", report["metrics"][path]["p50"]["reason"])
 
+    def test_phase_rotation_preserves_actions_and_balances_first_uses_and_warm_repeats(self):
+        for source in (False, True):
+            plans = [list(replay.paired_plan(source, pair)) for pair in (1, 2, 3)]
+            for ordinary, *paired in zip(replay.plan(source, False), *plans, strict=True):
+                if ordinary["case"] != "reset":
+                    self.assertEqual(sorted(a["phase"] for a in paired), [1/6, 1/2, 5/6])
+                for action in paired:
+                    self.assertEqual({k: v for k, v in action.items() if k != "phase"}, ordinary)
+            for plan in plans:
+                for case in {a["case"] for a in plan} - {"reset"}:
+                    phases = [a["phase"] for a in plan if a["case"] == case and a["run"]]
+                    self.assertEqual([phases.count(p) for p in (1/6, 1/2, 5/6)], [len(phases) // 3] * 3)
+
+    def test_a_missed_phase_schedule_cannot_certify_the_trial(self):
+        self.pairs["work"]["head-1"]["numbered"]["phase_error_periods"] = {"p95": .2}
+        self.assertEqual(budgets.decide(self.controls, self.pairs)["verdict"], budgets.INSUFFICIENT)
+
+    def test_a_bounded_gap_cannot_hide_a_delay_or_inflate_the_reference(self):
+        path = "numbered/warm/isolated/editor"
+        for cells in self.controls["runs"].values():
+            cells[path][0].update(status=budgets.TIMING_GAP, earliest_ms=0, ms=90)
+        report = budgets.decide(self.controls, self.pairs)
+        self.assertEqual(report["verdict"], budgets.PASS)
+        entry = report["metrics"][path]
+        self.assertEqual(entry["controls"]["base-1"]["ms"]["n"], 102)
+        self.assertEqual(entry["controls"]["base-1"]["failures"][0]["ms"], 90)
+        self.assertEqual(entry["p95"]["relative_ms"], PERIOD / 10)
+        delay(self.pairs, path, 6)
+        self.assertEqual(budgets.decide(self.controls, self.pairs)["metrics"][path]["p95"]["verdict"], budgets.REGRESSION)
+
+    def test_uncertain_paired_base_cannot_mask_one_refresh_or_erase_wrong_pixels(self):
+        path = "numbered/cold/insert/editor"
+        for i in range(1, 4):
+            self.pairs["runs"][f"base-{i}"][path][0].update(status=budgets.TIMING_GAP, earliest_ms=20)
+        entry = budgets.decide(self.controls, self.pairs)["metrics"][path]
+        self.assertEqual(entry["verdict"], budgets.INSUFFICIENT)
+        self.assertGreater(entry["p50"]["worst_paired_delta_ms"], PERIOD)
+        self.pairs["runs"]["head-1"][path][0].update(status="wrong final pixels")
+        self.assertEqual(budgets.decide(self.controls, self.pairs)["verdict"], budgets.REGRESSION)
+
+    def test_a_gap_that_moves_the_tail_leaves_the_comparison_inconclusive(self):
+        path = "numbered/warm/isolated/editor"
+        for cells in self.controls["runs"].values():
+            for obs in cells[path][:6]:
+                obs.update(status=budgets.TIMING_GAP, earliest_ms=10, ms=90)
+        entry = budgets.decide(self.controls, self.pairs)["metrics"][path]
+        self.assertEqual(entry["p50"]["verdict"], budgets.PASS)
+        self.assertEqual(entry["p95"]["verdict"], budgets.INSUFFICIENT)
+
+    def test_a_missing_observation_cannot_be_bounded_like_a_late_callback(self):
+        path = "numbered/warm/isolated/editor"
+        self.pairs["runs"]["head-1"][path][0].update(status=budgets.TIMING_GAP, widest_interval_ms=None)
+        self.assertEqual(budgets.decide(self.controls, self.pairs)["verdict"], budgets.INSUFFICIENT)
+
     def test_reference_cannot_be_replayed_as_the_comparison(self):
         with self.assertRaisesRegex(ValueError, "reuse"):
             budgets.decide(self.controls, self.controls)
@@ -259,16 +313,27 @@ class SampleEvidenceTest(unittest.TestCase):
             group = probe.interaction(action, rows, frames, events, 1000 / 60)
             editor = budgets.observations(action, rows, group, 1000 / 60, frames)["editor"]
             self.assertEqual((editor["status"], editor["ms"], editor["widest_interval_ms"]), (status, 22, width))
+            if width == 32:
+                self.assertEqual(editor["earliest_ms"], 0)
+
+    def test_earliest_gap_bounds_progress_even_if_a_later_gap_is_wider(self):
+        captures = [dict(time=t, missing=False) for t in (1, 1.016, 1.046, 1.062, 1.098)]
+        widest, earliest = budgets.capture_bounds(1.005, 4, captures, PERIOD)
+        self.assertAlmostEqual(widest, 36)
+        self.assertEqual(earliest, 11)
+        captures[2]["missing"] = True
+        self.assertEqual(budgets.capture_bounds(1.005, 4, captures, PERIOD), (None, None))
 
     def test_missing_modeline_cannot_be_hidden_by_a_fast_editor(self):
-        action = dict(case="escape", run=1)
+        action = dict(case="escape", run=1, phase=.5)
         frames = [dict(id=i, image=i, time=t, idle=False, missing=False, mode="normal" if i else "visual", cursor=[1, 0],
                        row_text=True, selection=[] if i else [[0, 0, 8, 9]]) for i, t in enumerate([.999, 1.016, 1.032, 1.048])]
         events = {0: dict(sent=1)}
         rows = list(probe.sample_action(0, action, events, frames, PERIOD, lambda *_: {}))
         group = probe.interaction(action, rows, frames, events, PERIOD)
         del rows[0]["modeline"]
-        cells, _ = budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames)
+        cells, _, phase = budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992, 1.008])
+        self.assertAlmostEqual(phase["median"], 0)
         self.assertEqual(cells["warm/escape/editor"][0]["ms"], 16)
         self.assertEqual(cells["warm/escape/modeline"][0]["status"], "missing")
 
@@ -303,22 +368,23 @@ class SampleEvidenceTest(unittest.TestCase):
                     self.assertEqual(budgets.decide(controls)["verdict"], verdict)
 
     def test_a_signed_modeline_lead_does_not_replace_the_later_editor_response(self):
-        action = dict(case="escape", run=1)
+        action = dict(case="escape", run=1, phase=.5)
         frames = [dict(id=i, image=i, time=t, idle=False, missing=False, mode="normal" if i else "visual", cursor=[1, 0], row_text=True,
                        selection=[] if i >= 2 else [[0, 0, 8, 9]]) for i, t in enumerate([.999, 1.016, 1.032, 1.048, 1.064])]
         events = {0: dict(sent=1)}
         rows = list(probe.sample_action(0, action, events, frames, PERIOD, lambda *_: {}))
         group = probe.interaction(action, rows, frames, events, PERIOD)
-        cells, _ = budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames)
+        cells, _, phase = budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992, 1.008])
+        self.assertAlmostEqual(phase["median"], 0)
         self.assertEqual(cells["warm/escape/editor"][0]["ms"], 32)
         self.assertEqual(cells["warm/escape/modeline"][0]["skew_refreshes"], -1)
         with self.assertRaises(StopIteration):
-            budgets.actions([action], iter([]), iter([group]), {(0, 0): 1}, PERIOD, frames)
+            budgets.actions([action], iter([]), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992])
         with self.assertRaises(KeyError):
-            budgets.actions([action], iter(rows), iter([group]), {}, PERIOD, frames)
+            budgets.actions([action], iter(rows), iter([group]), {}, PERIOD, frames, [.992])
         frames[2]["idle"] = True
         with self.assertRaisesRegex(ValueError, "Invalid first"):
-            budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames)
+            budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992])
 
 
 if __name__ == "__main__":

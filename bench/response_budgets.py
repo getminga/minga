@@ -2,6 +2,7 @@
 """Calibrate with unchanged --controls, then compare --pairs against those controls with --pin."""
 
 import argparse
+from bisect import bisect_right
 from collections import Counter, defaultdict
 import hashlib
 import json
@@ -26,6 +27,7 @@ SURFACES = {
 PERIOD_TOLERANCE = .02
 TAIL_MIN = 100
 MAX_INTERVAL_PERIODS = 1.5  # Nearest refresh count: jitter is allowed, an unresolved second refresh isn't.
+TIMING_GAP = "gap before first matching window sample"
 WRONG = {"wrong", "wrong final pixels", "regressed", "superseded"}
 BAD_EVIDENCE = (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration)
 
@@ -65,18 +67,22 @@ def work(events):
                 outstanding_gpu_at_end=len(pending), failed_gpu=failed)
 
 
-def widest_interval(start, first, captures):
-    """A timestamped idle callback confirms continuity, not progress. A gap need not have a callback."""
+def capture_bounds(start, first, captures, period):
+    """Bound when an earlier match could have gone unseen, including across dispatch."""
     widest = 0
+    earliest = captures[first]["time"]
     for i in range(first, -1, -1):
         current = captures[i]
         if current["time"] <= start:
             break
         if current["missing"] or i == 0 or captures[i - 1]["missing"]:
-            return None
-        # Dispatch isn't a capture. Clipping this interval to dispatch can hide a skipped refresh.
-        widest = max(widest, (current["time"] - captures[i - 1]["time"]) * 1000)
-    return widest
+            return None, None
+        previous = captures[i - 1]["time"]
+        interval = (current["time"] - previous) * 1000
+        widest = max(widest, interval)
+        if interval >= MAX_INTERVAL_PERIODS * period:
+            earliest = max(start, previous)
+    return widest, probe.delta(start, earliest)
 
 
 def observations(action, rows, group, period, captures):
@@ -126,10 +132,12 @@ def observations(action, rows, group, period, captures):
         if endpoint != "modeline" and group["status"] == "matched":
             require(group["first_sample"] == sample["sample"] and group["first_ms"] == ms, "Different first-response endpoint")
         lost = max(0, math.ceil((ms - action.get("delay", 0)) / period) - 1)
-        interval = widest_interval(start, sample["sample"], captures)
+        interval, earliest = capture_bounds(start, sample["sample"], captures, period)
         if interval is None or interval >= MAX_INTERVAL_PERIODS * period:
-            status = "gap before first matching window sample"
+            status = TIMING_GAP
         result[endpoint] = dict(status=status, ms=ms, missed=lost, refreshes=ms / period, widest_interval_ms=interval)
+        if status == TIMING_GAP and earliest is not None:
+            result[endpoint]["earliest_ms"] = earliest
         if "delay" in action:
             result[endpoint]["beyond_delay_ms"] = ms - action["delay"]
     if mode and all(item["status"] == "matched" for item in result.values()):
@@ -137,9 +145,10 @@ def observations(action, rows, group, period, captures):
     return result
 
 
-def actions(plan, samples, groups, inputs, period, captures):
+def actions(plan, samples, groups, inputs, period, captures, ticks):
     cells = defaultdict(list)
     steps = Counter()
+    phase_errors = []
     for index, action in enumerate(plan):
         case, run = action["case"], action["run"]
         if case == "reset":
@@ -155,12 +164,18 @@ def actions(plan, samples, groups, inputs, period, captures):
             steps[record["status"]] += 1
         require((group["action"], group["case"], group["run"]) == (index, case, run), f"Missing {key} action {index}")
         endpoints = observations(action, rows, group, period, captures)
+        start = inputs[index, 0]
+        tick = bisect_right(ticks, start) - 1
+        require(tick >= 0, "No display tick before paired input")
+        phase = (start - ticks[tick]) * 1000 / period
+        error = abs(phase - action["phase"])
+        phase_errors.append(error)
         if group["status"] != "matched" and all(x["status"] == "matched" for x in endpoints.values()):
             raise ValueError(f"Inconsistent {case} outcome at {index}")
         for endpoint, obs in endpoints.items():
-            cells[f"{key}/{endpoint}"].append(dict(action=index, **obs))
+            cells[f"{key}/{endpoint}"].append(dict(action=index, phase_error_periods=error, **obs))
     require(next(samples, None) is None and next(groups, None) is None, "Unexpected actions or observations")
-    return cells, steps
+    return cells, steps, probe.stats(phase_errors)
 
 
 def dispatch_count(action):
@@ -189,7 +204,8 @@ def read_run(folder, settings, previous, periods):
         directory = folder / name
         wrapped = name == "wrapped"
         plan = json.loads((directory / "plan.json").read_text())
-        require(plan == list(replay.plan(wrapped, False)) and info["fixtures"][name] == hashlib.sha256(replay.fixture(wrapped).encode()).hexdigest(),
+        pair = int(folder.name.split("-")[1])
+        require(plan == list(replay.paired_plan(wrapped, pair)) and info["fixtures"][name] == hashlib.sha256(replay.fixture(wrapped).encode()).hexdigest(),
                 f"Different {name} plan or fixture")
         window = json.loads((directory / "window.json").read_text())
         require(window == summary[name]["window"] and window["foreground"] and window["totalLines"] == (10000 if wrapped else 200),
@@ -210,12 +226,12 @@ def read_run(folder, settings, previous, periods):
                 dispatched == [(i, step) for i, action in enumerate(plan) for step in range(dispatch_count(action))],
                 f"Incomplete dispatches in {directory}")
         with (directory / "samples.jsonl").open() as samples, (directory / "actions.jsonl").open() as groups:
-            cells, steps = actions(plan, map(json.loads, samples), map(json.loads, groups), inputs, period, probe.capture_timeline(events))
+            cells, steps, phase_error = actions(plan, map(json.loads, samples), map(json.loads, groups), inputs, period, probe.capture_timeline(events), ticks)
         measurements.update({f"{name}/{key}": values for key, values in cells.items()})
         duration = previous - events[0]["t"]
         require(duration > 0, "Missing observation interval")
         ledger = work(events)
-        counters[name] = dict(**ledger, steps=steps, missing_captures=summary[name]["missing_captures"],
+        counters[name] = dict(**ledger, steps=steps, phase_error_periods=phase_error, missing_captures=summary[name]["missing_captures"],
                               no_presented_time=summary[name]["no_presented_time"], refresh_ms=period,
                               trace_seconds=duration, draws_per_second=ledger["draws"] / duration)
     return build, measurements, counters, previous
@@ -247,7 +263,9 @@ def read_pairs(path, controls):
 
 def describe(values):
     result = dict(planned=len(values), failures=[v for v in values if v["status"] != "matched"])
-    for field in ("ms", "refreshes", "missed", "skew_refreshes", "beyond_delay_ms", "widest_interval_ms"):
+    if any(v["status"] == TIMING_GAP and "earliest_ms" in v for v in values):
+        result["earliest_ms"] = probe.stats(v.get("earliest_ms", v.get("ms")) for v in values)
+    for field in ("ms", "refreshes", "missed", "skew_refreshes", "beyond_delay_ms", "widest_interval_ms", "phase_error_periods"):
         if any(field in v for v in values):
             result[field] = probe.stats(v.get(field) for v in values)
     return result
@@ -255,31 +273,45 @@ def describe(values):
 
 def metric(rows, key, period, candidates):
     """Bound the paired statistic across every possible exchange of unchanged sides."""
-    def numbers(data):
-        return [(data[f"base-{i}"]["ms"][key], data[f"head-{i}"]["ms"][key]) for i in range(1, len(data) // 2 + 1)]
+    def bounds(run):
+        return run.get("earliest_ms", run["ms"])[key], run["ms"][key]
 
+    def numbers(data):
+        return [(bounds(data[f"base-{i}"]), bounds(data[f"head-{i}"])) for i in range(1, len(data) // 2 + 1)]
+
+    # Order statistics are monotone. Evaluate each run at both extremes, never omit a slow or ambiguous observation.
     pairs = numbers(rows)
-    center = median(x for pair in pairs for x in pair)
-    high, low = (median(fn(pair) for pair in pairs) for fn in (max, min))
-    noise = median(abs(a - b) for a, b in pairs)
+    center = median(upper for pair in pairs for _, upper in pair)
+    low = median(min(a, b) for (a, _), (b, _) in pairs)
+    high = median(max(a, b) for (_, a), (_, b) in pairs)
+    noise = median(max(a - y, b - x) for (x, a), (y, b) in pairs)
     # Reserve a tenth of a refresh beyond the observed envelope. Never widen to accept a noisy control.
-    absolute = high + .1 * period
-    relative = noise + .1 * period
+    margin = .1 * period
+    # Only the strictest possible ceilings can certify a pass. Use the widest spread to check resolution.
+    absolute = median(max(a, b) for (a, _), (b, _) in pairs) + margin
+    relative = median(max(0, x - b, y - a) for (x, a), (y, b) in pairs) + margin
     limits = dict(control_ms=center, side_range_ms=[low, high], paired_noise_ms=noise,
                   absolute_ms=absolute, relative_ms=relative, relative_pct_of_control=100 * relative / center if center else None)
     if candidates:
         trial = numbers(candidates)
-        base, head = (median(side) for side in zip(*trial))
-        difference = median(b - a for a, b in trial)
+        base = median(a for (_, a), _ in trial)
+        head = median(b for _, (_, b) in trial)
+        difference = median(b - a for (_, a), (_, b) in trial)
+        worst_delta = median(b - x for (x, _), (_, b) in trial)
+        limits["worst_paired_delta_ms"] = worst_delta
         limits.update(base_ms=base, head_ms=head, paired_delta_ms=difference,
                       paired_delta_refreshes=difference / period, paired_delta_pct_of_control=100 * difference / center if center else None)
     if key == "p95" and any(r["planned"] < TAIL_MIN for r in rows.values()):
         return dict(**limits, verdict=INSUFFICIENT, reason=f"descriptive tail only: fewer than {TAIL_MIN} actions per repeat")
-    if low + period <= absolute or period - noise <= relative:
+    if low + period <= high + margin or period - noise <= noise + margin:
         return dict(**limits, verdict=INSUFFICIENT, reason="unchanged spread overlaps a one-refresh delay")
     if candidates:
-        if head > absolute or difference > relative:
+        best_head = median(y for _, (y, _) in trial)
+        best_delta = median(y - a for (_, a), (y, _) in trial)
+        if best_head > high + margin or best_delta > noise + margin:
             return dict(**limits, verdict=REGRESSION, reason="absolute or paired latency limit exceeded")
+        if head > absolute or worst_delta > relative or head - best_head >= period or worst_delta - best_delta >= period:
+            return dict(**limits, verdict=INSUFFICIENT, reason="capture gap could change the latency verdict")
         if base > absolute:
             return dict(**limits, verdict=INSUFFICIENT, reason="paired base outside original absolute limit")
     return dict(**limits, verdict=PASS, reason="within limits" if candidates else "one refresh clears the unchanged envelope")
@@ -308,7 +340,8 @@ def decide(controls, pairs=None):
         entry = report["metrics"][path] = dict(controls=rows)
         if trial:
             entry["paired"] = trial
-        failures = [v["status"] for series in (rows, trial or {}) for run in series.values() for v in run["failures"]]
+        failures = [v["status"] for series in (rows, trial or {}) for run in series.values()
+                    for v in run["failures"] if v["status"] != TIMING_GAP or "earliest_ms" not in v]
         if failures:
             wrong = any(s in WRONG for s in failures)
             entry.update(verdict=REGRESSION if wrong else INSUFFICIENT, reason=dict(Counter(failures)))
@@ -326,6 +359,9 @@ def decide(controls, pairs=None):
         if batch:
             for name, fixtures in batch["work"].items():
                 for fixture, counters in fixtures.items():
+                    if "phase_error_periods" in counters and counters["phase_error_periods"]["p95"] >= 1 / 6:
+                        work_issues.append(dict(source=source, run=name, fixture=fixture, field="phase_error_periods",
+                                                p95=counters["phase_error_periods"]["p95"], verdict=INSUFFICIENT))
                     if counters["peak_outstanding_gpu"] > report["maximum_outstanding_gpu"][fixture]:
                         work_issues.append(dict(source=source, run=name, fixture=fixture, field="peak_outstanding_gpu",
                                                 count=counters["peak_outstanding_gpu"], verdict=REGRESSION))

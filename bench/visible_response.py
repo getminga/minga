@@ -107,6 +107,18 @@ def plan(source, smoke):
         yield key("reset", "gg0", 280)
 
 
+def paired_plan(source, pair):
+    """Cover early, middle and late dispatches in the same order on both sides of each pair."""
+    counts = {}
+    for action in plan(source, False):
+        case, run = action["case"], action["run"]
+        if case != "reset":
+            occurrence = counts.get((case, run), 0)
+            counts[case, run] = occurrence + 1
+            action["phase"] = ((pair - 1 + run + occurrence) % 3 + .5) / 3
+        yield action
+
+
 def capture(out, source=False, smoke=False, trace=True, pixels=True, *, gtk_env=None, config_text=CONFIG, actions=None):
     out.mkdir(mode=0o700)
     # Preserve the same intervening edits and gestures in both observer controls.
@@ -143,7 +155,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new, private results folder")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--smoke", action="store_true", help="short numbered-file diagnostic, not a baseline")
-    mode.add_argument("--primary-only", action="store_true", help="both full workloads, without the observer controls")
+    mode.add_argument("--pair", type=int, help="paired workloads at matching refresh phases, without observer controls")
     parser.add_argument("--no-build", action="store_true", help="reuse the traced Release build during development")
     args = parser.parse_args()
     DRIVE["install_exit_signals"]()
@@ -162,10 +174,14 @@ def main():
             "input": "synthetic AppKit NSWindow.sendEvent, US keys and precise point deltas",
             "fixtures": {name: hashlib.sha256(fixture(src).encode()).hexdigest() for name, src in [("numbered", False), ("wrapped", True)]}}
     (out / "environment.json").write_text(json.dumps(info, indent=2))
-    capture(out / "numbered", smoke=args.smoke)
+
+    def workload(source):
+        return list(paired_plan(source, args.pair)) if args.pair is not None else None
+
+    capture(out / "numbered", smoke=args.smoke, actions=workload(False))
     if not args.smoke:
-        capture(out / "wrapped", source=True)
-        if not args.primary_only:
+        capture(out / "wrapped", source=True, actions=workload(True))
+        if args.pair is None:
             capture(out / "pixels_only", trace=False)
             capture(out / "stages_only", pixels=False)
     from visible_response_report import report

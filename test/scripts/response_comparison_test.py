@@ -46,7 +46,7 @@ def write_profile(folder, start, delay):
     folder.mkdir()
     wrapped = folder.name == "wrapped"
     window = dict(foreground=True, totalLines=10000 if wrapped else 200, hostMinusCASeconds=[0, 0])
-    plan = list(replay.plan(wrapped, False))
+    plan = list(replay.paired_plan(wrapped, int(folder.parent.name.split("-")[1])))
     events, samples, groups, draws = [], [], [], []
     image = 0
 
@@ -74,7 +74,8 @@ def write_profile(folder, start, delay):
             position = tick - first - int(delay and case == "insert")
             target = None if position < 0 else targets[min(position, len(targets) - 1)][1]
             frames.append(dict(id=image, image=image, time=t, idle=False, missing=False, **state(case, target)))
-            emit("refresh", t, timestamp=t)
+            tick_time = t - action["phase"] * PERIOD
+            emit("refresh", tick_time, timestamp=tick_time)
             emit("pixels", t, time=t, idle=False, status=0, width=960)
             image += 1
         emit("apply", sent + .003, generation=1, frame=index)
