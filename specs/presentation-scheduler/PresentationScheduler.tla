@@ -345,7 +345,7 @@ Defect == "none"
 
 RedrawInit ==
     /\ Init /\ Mac /\ MarkedOnly
-    /\ owner = [view |-> "live", posted |-> FALSE, task |-> FALSE,
+    /\ owner = [view |-> "live", exposure |-> 0, posted |-> FALSE, task |-> FALSE,
                 cancelled |-> FALSE, echo |-> FALSE, age |-> 0]
 
 Awake == owner.view # "hidden"
@@ -363,8 +363,9 @@ Invalidate == LocalChange /\ owner' = Arm(FALSE)
 Suspend ==
     /\ AllowSuspend /\ owner.view = "live" /\ inputs < MaxInputs
     /\ inputs' = inputs + 1 /\ local' = local + 1 /\ dirty' = "request"
-    /\ native' = [i \in Indices(native) |-> [native[i] EXCEPT !.obsolete = TRUE]]
-    /\ owner' = [Arm(FALSE) EXCEPT !.view = "hidden", !.posted = FALSE]
+    /\ native' = IF Defect = "unfencedView" THEN native
+                 ELSE [i \in Indices(native) |-> [native[i] EXCEPT !.obsolete = TRUE]]
+    /\ owner' = [Arm(FALSE) EXCEPT !.view = "hidden", !.exposure = local', !.posted = FALSE]
     /\ UNCHANGED <<committed, marked, layer, offered, visible, modeline, failed, clock>>
 
 Return ==
@@ -400,7 +401,7 @@ Retry ==
 Cancelled ==
     /\ owner.cancelled
     /\ owner' = [owner EXCEPT !.cancelled = FALSE,
-                             !.posted = IF Defect = "cancelNew" THEN FALSE ELSE @]
+                             !.task = IF Defect = "cancelNew" THEN FALSE ELSE @]
     /\ UNCHANGED vars
 
 \* Delegate successful acquisition and handoff to the shared scheduler.
@@ -414,7 +415,7 @@ Retire(i) ==
 
 Finish(i) ==
     /\ UNCHANGED failed
-    /\ IF native[i].obsolete \/ (native[i].stage = "render" /\ Held = LayerSlots)
+    /\ IF ~Awake \/ native[i].obsolete \/ (native[i].stage = "render" /\ Held = LayerSlots)
        THEN Retire(i)
        ELSE FinishRender(i) \/ FinishCopy(i)
 
@@ -449,6 +450,17 @@ CallbackBound ==
     /\ (dirty = "retry" => Len(native) = NativeSlots)
 
 RedrawWithinBound == owner.age < RefreshLimit
+
+\* A monotonic handoff can still belong to a retired view. Check against
+\* the exposure serial independently of the renderer's obsolete bit.
+NoRetiredHandoff ==
+    [][Len(layer') > Len(layer) => (Awake /\ offered'.local >= owner.exposure)]_allVars
+
+\* A cancelled continuation can arrive after the replacement retry was
+\* queued. Forgetting the witness must be its only observable effect.
+CancelledIsInert ==
+    [][owner.cancelled /\ ~owner'.cancelled =>
+       (UNCHANGED vars /\ owner' = [owner EXCEPT !.cancelled = FALSE])]_allVars
 
 \* A failed or capacity-deferred attempt may be retried, but not while a
 \* reservation or an accepted handoff for that exact pair still exists.
