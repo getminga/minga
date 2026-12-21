@@ -104,7 +104,7 @@ impl<'a> RailAnalysis<'a> {
             || running_tool.is_some()
             || live_thinking.is_some();
 
-        let default_folded = if entries.is_empty() || is_working {
+        let default_folded = if entries.is_empty() {
             true
         } else {
             !(has_failure || has_stopped || has_folder_recovery)
@@ -790,5 +790,54 @@ mod tests {
         let stopped_analysis = RailAnalysis::inspect(&stopped_entries, false, true);
         assert!(!stopped_analysis.default_folded);
         assert!(stopped_analysis.keeps_open_when_finished());
+    }
+
+    #[test]
+    fn active_rail_auto_opens_immediately_on_failure_stop_or_folder_recovery() {
+        let active_failed = vec![
+            tool(1, b"shell", "Ran mix test", 5, 300),
+            tool(2, b"read_file", "Reading lib/a.ex", 1, 0),
+        ];
+        let failed_analysis = RailAnalysis::inspect(&active_failed, true, false);
+        assert!(failed_analysis.is_working);
+        assert!(!failed_analysis.default_folded);
+
+        let active_stopped = vec![
+            tool(1, b"shell", "Stopped while running mix test", 4, 200),
+            tool(2, b"read_file", "Reading lib/a.ex", 1, 0),
+        ];
+        let stopped_analysis = RailAnalysis::inspect(&active_stopped, true, false);
+        assert!(stopped_analysis.is_working);
+        assert!(!stopped_analysis.default_folded);
+
+        let active_recovery = vec![Arc::new(TranscriptMessage {
+            id: 1,
+            body: MessageBody::ToolCallWithFolderRecovery {
+                folder_recovery_offer: [1u8; 16],
+                action_label: b"Choose folder".to_vec(),
+                key_hint: b"SPC a f".to_vec(),
+                call: ToolCall {
+                    header: ToolCallHeader {
+                        status: ToolStatus::Complete,
+                        error: false,
+                        collapsed: true,
+                        duration_ms: 0,
+                        name: b"list_directory".to_vec(),
+                        summary: Vec::new(),
+                        state: 6,
+                        step: b"No working folder".to_vec(),
+                    },
+                    result: Vec::new(),
+                    footer: ToolCallFooter {
+                        auto_approved: AutoApproval::No,
+                        preview_kind: PreviewKind::Args,
+                        preview_lines: Vec::new(),
+                    },
+                },
+            },
+        })];
+        let recovery_analysis = RailAnalysis::inspect(&active_recovery, true, false);
+        assert!(recovery_analysis.is_working);
+        assert!(!recovery_analysis.default_folded);
     }
 }

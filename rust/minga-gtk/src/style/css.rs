@@ -1510,12 +1510,12 @@ button.minga-agent-rail-toggle-btn:disabled {{ background-color: transparent; ba
 .minga-agent-rail-body.minga-agent-rail-body-failed {{
   border-left-color: alpha(@minga_failure, 0.32);
 }}
-.minga-agent-rail .minga-agent-tool-row-btn,
-.minga-agent-rail .minga-agent-tool-chevron-btn,
-.minga-agent-rail .minga-agent-tool-icon-btn,
-.minga-agent-rail .minga-agent-source-link {{ min-height: {rail_row_min}px; }}
+.minga-agent-chat .minga-agent-rail button.minga-agent-tool-row-btn,
+.minga-agent-chat .minga-agent-rail button.minga-agent-tool-chevron-btn,
+.minga-agent-chat .minga-agent-rail button.minga-agent-tool-icon-btn,
+.minga-agent-chat .minga-agent-rail button.minga-agent-source-link {{ min-height: {rail_row_min}px; }}
 .minga-agent-rail .minga-agent-tool-sentence,
-.minga-agent-rail .minga-agent-source-link {{ font-size: {body}px; }}
+.minga-agent-chat .minga-agent-rail button.minga-agent-source-link {{ font-size: {body}px; }}
 .minga-agent-rail .minga-agent-tool-target,
 .minga-agent-rail .minga-agent-tool-duration {{ font-size: {small}px; }}
 .minga-agent-rail .minga-agent-thinking-body {{
@@ -3560,6 +3560,11 @@ mod tests {
             ".minga-agent-rail-body {",
             ".minga-agent-rail-body.minga-agent-rail-body-working {",
             ".minga-agent-rail-body.minga-agent-rail-body-failed {",
+            ".minga-agent-chat .minga-agent-rail button.minga-agent-tool-row-btn,",
+            ".minga-agent-chat .minga-agent-rail button.minga-agent-tool-chevron-btn,",
+            ".minga-agent-chat .minga-agent-rail button.minga-agent-tool-icon-btn,",
+            ".minga-agent-chat .minga-agent-rail button.minga-agent-source-link { min-height:",
+            ".minga-agent-chat .minga-agent-rail button.minga-agent-source-link { font-size:",
             ".minga-agent-rail-row-working {",
             ".minga-agent-step-working {",
             ".minga-agent-step-failed {",

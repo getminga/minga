@@ -2586,6 +2586,46 @@ struct AgentChatViewTests {
         #expect(bodyContainer != nil)
     }
 
+    @Test("Active working rails auto-open immediately when a step fails, stops, or offers folder recovery",
+          arguments: ["failure", "stop", "folder"])
+    @MainActor func activeRailAutoOpensOnAttention(outcome: String) throws {
+        let step: Wire.ToolStep = switch outcome {
+        case "failure": .init(text: "Ran `mix test` · 1 failure", state: 5)
+        case "stop": .init(text: "Stopped while running `mix test`", state: 4)
+        default: .init(text: "No working folder", state: 6, folderRecovery: .init(
+            high: 27, low: 41, label: "New conversation in folder…", keyHint: "SPC a f"
+        ))
+        }
+        let entries: [ChatMessageEntry] = [
+            .toolCall(
+                id: 1, name: "run_command", summary: "mix test", status: outcome == "failure" ? 2 : 1,
+                isError: outcome == "failure", collapsed: outcome != "failure", autoApprovedScope: 1,
+                durationMs: 250, result: outcome == "failure" ? "exit status 1" : "", previewKind: 0, previewLines: [],
+                step: step
+            ),
+            .toolCall(
+                id: 2, name: "read_file", summary: "retry.ex", status: 0, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 0, result: "", previewKind: 0, previewLines: [],
+                step: .init(text: "Reading retry.ex", state: 1)
+            )
+        ]
+        let state = chatState(messages: entries)
+        state.status = .executingTool
+
+        let rail = try AgentConversationList(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+            .find(AgentActivityRailView.self)
+
+        #expect(rail.findAll(AgentToolCallCard.self).count == 2)
+        let texts = rail.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Working · 2 steps"))
+        #expect(texts.contains("Reading retry.ex"))
+        if outcome == "failure" {
+            #expect(texts.contains("exit status 1"))
+        }
+    }
+
     @Test("Working rail row keeps 0 pt horizontal text padding and offsets only its background pill")
     @MainActor func workingRailRowAlignment() throws {
         let card = AgentToolCallCard(

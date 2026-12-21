@@ -61,7 +61,7 @@ struct AgentActivityRailView: View {
     }
 
     private var defaultFolded: Bool {
-        if entries.isEmpty || isWorking { return true }
+        if entries.isEmpty { return true }
         return !Self.keepsOpenWhenFinished(entries)
     }
 
