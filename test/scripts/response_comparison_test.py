@@ -65,6 +65,7 @@ def write_profile(folder, start, delay):
             emit("dispatched", t + .001, action=index, step=step)
         if case == "reset":
             continue
+        emit("scheduled", sent - .024, action=index, target=dispatches[int(movement)]["sent"] - .01 * PERIOD)
         targets = list(probe.requests(action))
         first = 2 + round(action.get("delay", 0) / 16)
         frames = []

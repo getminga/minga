@@ -146,7 +146,7 @@ def observations(action, rows, group, period, captures):
     return result
 
 
-def actions(plan, samples, groups, inputs, period, captures, ticks):
+def actions(plan, samples, groups, inputs, period, captures, ticks, targets):
     cells = defaultdict(list)
     steps = Counter()
     for index, action in enumerate(plan):
@@ -164,15 +164,21 @@ def actions(plan, samples, groups, inputs, period, captures, ticks):
             steps[record["status"]] += 1
         require((group["action"], group["case"], group["run"]) == (index, case, run), f"Missing {key} action {index}")
         endpoints = observations(action, rows, group, period, captures)
-        start = rows[0]["sent"]
-        tick = bisect_right(ticks, start) - 1
-        require(tick >= 0, "No display tick before paired input")
-        phase = (start - ticks[tick]) * 1000 / period
-        error = phase - action["phase"]
-        if group["status"] != "matched" and all(x["status"] == "matched" for x in endpoints.values()):
-            raise ValueError(f"Inconsistent {case} outcome at {index}")
+        # Sampling uncertainty never excuses a contradictory success or failure receipt.
+        if all(obs["status"] in ("matched", TIMING_GAP) for obs in endpoints.values()):
+            require(group["status"] == "matched" and all(row["status"] == row["visible"]["status"] for row in rows)
+                    and group["final_sample"] == rows[-1]["visible"]["settled_sample"]
+                    and group["settle_ms"] == rows[-1]["visible"]["settled_ms"], f"Inconsistent {case} outcome at {index}")
+
+        # Bracket the scheduled instant, not the dispatch. A whole refresh late must not wrap back to zero.
+        target = targets[index]
+        right = bisect_right(ticks, target)
+        aligned = (0 < right < len(ticks)
+                   and abs((target - ticks[right - 1]) * 1000 / period - action["phase"]) <= PHASE_TOLERANCE
+                   and abs((ticks[right] - target) * 1000 / period - (1 - action["phase"])) <= PHASE_TOLERANCE)
+        error = (rows[0]["sent"] - target) * 1000 / period
         for endpoint, obs in endpoints.items():
-            cells[f"{key}/{endpoint}"].append(dict(action=index, phase_error_periods=error, **obs))
+            cells[f"{key}/{endpoint}"].append(dict(action=index, phase_error_periods=error, target_bracketed=aligned, **obs))
     require(next(samples, None) is None and next(groups, None) is None, "Unexpected actions or observations")
     return cells, steps
 
@@ -217,15 +223,21 @@ def read_run(folder, settings, previous, periods):
         previous = events[-1]["t"]
         ticks = [e["timestamp"] for e in events if e["kind"] == "refresh"]
         period = median((b - a) * 1000 for a, b in zip(ticks, ticks[1:]))
-        require(len(ticks) >= 100 and period > 0 and math.isclose(period, summary[name]["refresh_ms"]), "Missing measured refresh")
+        require(len(ticks) >= 100 and all(b > a for a, b in zip(ticks, ticks[1:]))
+                and math.isclose(period, summary[name]["refresh_ms"]), "Missing or unordered measured refresh")
         periods.append(period)
         inputs = {(e["action"], e["step"]): e["t"] for e in events if e["kind"] == "input"}
         dispatched = [(e["action"], e["step"]) for e in events if e["kind"] == "dispatched"]
         require(len(inputs) == summary[name]["counts"]["input"] and list(inputs) == dispatched and
                 dispatched == [(i, step) for i, action in enumerate(plan) for step in range(dispatch_count(action))],
                 f"Incomplete dispatches in {directory}")
+        scheduled = [e for e in events if e["kind"] == "scheduled"]
+        require([e["action"] for e in scheduled] == [i for i, action in enumerate(plan) if action["case"] != "reset"]
+                and all(e["t"] <= inputs[e["action"], 0] and e["t"] < e["target"] for e in scheduled),
+                f"Missing or inconsistent dispatch targets in {directory}")
+        targets = {e["action"]: e["target"] for e in scheduled}
         with (directory / "samples.jsonl").open() as samples, (directory / "actions.jsonl").open() as groups:
-            cells, steps = actions(plan, map(json.loads, samples), map(json.loads, groups), inputs, period, probe.capture_timeline(events), ticks)
+            cells, steps = actions(plan, map(json.loads, samples), map(json.loads, groups), inputs, period, probe.capture_timeline(events), ticks, targets)
         measurements.update({f"{name}/{key}": values for key, values in cells.items()})
         duration = previous - events[0]["t"]
         require(duration > 0, "Missing observation interval")
@@ -263,7 +275,8 @@ def read_pairs(path, controls):
 def describe(values):
     result = dict(planned=len(values), failures=[v for v in values if v["status"] != "matched"])
     # For an off-phase input the matching-phase time is unknown. Keep its full rank in the sample, from zero to unbounded.
-    misses = {v["action"] for v in values if not 0 <= v.get("phase_error_periods", 0) <= PHASE_TOLERANCE}
+    misses = {v["action"] for v in values if not v.get("target_bracketed", True)
+              or not 0 <= v.get("phase_error_periods", 0) <= PHASE_TOLERANCE}
     if misses:
         result["off_phase_actions"] = sorted(misses)
     if misses or any("earliest_ms" in v for v in values):
@@ -281,15 +294,15 @@ def metric(rows, key, period, candidates):
     """Bound the paired statistic across every possible exchange of unchanged sides."""
     def bounds(run):
         if "bounds_ms" in run:
-            return run["bounds_ms"][key]
+            lower, upper = run["bounds_ms"][key]
+            return lower, math.inf if upper is None else upper
         return run["ms"][key], run["ms"][key]
 
     def numbers(data):
         return [(bounds(data[f"base-{i}"]), bounds(data[f"head-{i}"])) for i in range(1, len(data) // 2 + 1)]
 
-    for series in (rows, candidates or {}):
-        if any(bounds(run)[1] is None for run in series.values()):
-            return dict(verdict=INSUFFICIENT, reason="unbounded timing at the requested refresh phase")
+    def finite(value):
+        return value if math.isfinite(value) else None
 
     # Order statistics are monotone. Evaluate each run at both extremes, never omit a slow or ambiguous observation.
     pairs = numbers(rows)
@@ -302,7 +315,7 @@ def metric(rows, key, period, candidates):
     # Only the strictest possible ceilings can certify a pass. Use the widest spread to check resolution.
     absolute = median(max(a, b) for (a, _), (b, _) in pairs) + margin
     relative = median(max(0, x - b, y - a) for (x, a), (y, b) in pairs) + margin
-    limits = dict(control_ms=center, side_range_ms=[low, high], paired_noise_ms=noise,
+    limits = dict(control_ms=center, side_range_ms=[low, finite(high)], paired_noise_ms=finite(noise),
                   absolute_ms=absolute, relative_ms=relative, relative_pct_of_control=100 * relative / center if center else None)
     if candidates:
         trial = numbers(candidates)
@@ -312,11 +325,13 @@ def metric(rows, key, period, candidates):
         worst_base = median(a for (_, a), _ in trial)
         worst_head = median(b for _, (_, b) in trial)
         worst_delta = median(b - x for (x, _), (_, b) in trial)
-        limits.update(worst_paired_delta_ms=worst_delta, worst_head_ms=worst_head, worst_base_ms=worst_base)
+        limits.update(worst_paired_delta_ms=finite(worst_delta), worst_head_ms=finite(worst_head), worst_base_ms=finite(worst_base))
         limits.update(base_ms=base, head_ms=head, paired_delta_ms=difference,
                       paired_delta_refreshes=difference / period, paired_delta_pct_of_control=100 * difference / center if center else None)
     if key == "p95" and any(r["planned"] < TAIL_MIN for r in rows.values()):
         return dict(**limits, verdict=INSUFFICIENT, reason=f"descriptive tail only: fewer than {TAIL_MIN} actions per repeat")
+    if not math.isfinite(high) or not math.isfinite(noise):
+        return dict(**limits, verdict=INSUFFICIENT, reason="unbounded control timing at the requested refresh phase")
     if low + period <= high + margin or period - noise <= noise + margin:
         return dict(**limits, verdict=INSUFFICIENT, reason="unchanged spread overlaps a one-refresh delay")
     if candidates:

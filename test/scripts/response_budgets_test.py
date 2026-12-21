@@ -118,12 +118,34 @@ class ResponseBudgetTest(unittest.TestCase):
 
     def test_off_phase_inputs_keep_their_rank_at_both_extremes_of_a_qualified_tail(self):
         path = "numbered/warm/isolated/editor"
-        for obs in self.pairs["runs"]["head-1"][path][:6]:
-            obs["phase_error_periods"] = .2
+        for name in ("head-1", "head-2"):
+            for obs in self.pairs["runs"][name][path][:6]:
+                obs["phase_error_periods"] = .2
         entry = budgets.decide(self.controls, self.pairs)["metrics"][path]
         self.assertEqual(entry["p50"]["verdict"], budgets.PASS)
         self.assertEqual(entry["p95"]["verdict"], budgets.INSUFFICIENT)
         self.assertEqual(entry["paired"]["head-1"]["off_phase_actions"], list(range(6)))
+
+    def test_one_unbounded_launch_cannot_overrule_two_decisive_pairs(self):
+        path = "numbered/cold/insert/editor"
+        for changed, expected in ((0, budgets.PASS), (1, budgets.INSUFFICIENT), (2, budgets.REGRESSION)):
+            trial = deepcopy(self.pairs)
+            trial["runs"]["head-3"][path][0]["phase_error_periods"] = 1
+            for i in range(1, changed + 1):
+                trial["runs"][f"head-{i}"][path][0]["ms"] += PERIOD
+            report = budgets.decide(self.controls, trial)
+            self.assertEqual(report["metrics"][path]["verdict"], expected)
+            json.dumps(report, allow_nan=False)
+
+    def test_one_unbounded_control_does_not_hide_a_measured_regression(self):
+        path = "numbered/cold/insert/editor"
+        self.controls["runs"]["base-1"][path][0]["target_bracketed"] = False
+        delay(self.pairs, path)
+        self.assertEqual(budgets.decide(self.controls, self.pairs)["verdict"], budgets.REGRESSION)
+        self.controls["runs"]["base-2"][path][0]["target_bracketed"] = False
+        report = budgets.decide(self.controls, self.pairs)
+        self.assertEqual(report["metrics"][path]["verdict"], budgets.INSUFFICIENT)
+        json.dumps(report, allow_nan=False)
 
     def test_a_bounded_gap_cannot_hide_a_delay_or_inflate_the_reference(self):
         path = "numbered/warm/isolated/editor"
@@ -340,6 +362,30 @@ class SampleEvidenceTest(unittest.TestCase):
         captures[2]["missing"] = True
         self.assertEqual(budgets.capture_bounds(1.005, 4, captures, PERIOD), (None, None))
 
+    def test_a_full_cycle_late_or_an_unbracketed_target_is_not_on_time(self):
+        action = dict(case="isolated", row=1, col=0, run=0, phase=.5)
+        frames = [dict(id=i, time=t, image=i, idle=False, missing=False, cursor=[int(i > 0), 0])
+                  for i, t in enumerate((.999, 1.016, 1.032, 1.048))]
+        events = {0: dict(sent=1)}
+        rows = list(probe.sample_action(0, action, events, frames, PERIOD, lambda *_: {}))
+        group = probe.interaction(action, rows, frames, events, PERIOD)
+        for ticks, target in (([.976, .992, 1.008], .984), ([.976, 1.008], 1), ([.992, 1.024], 1)):
+            cells, _ = budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, ticks, {0: target})
+            summary = budgets.describe(cells["cold/isolated/editor"])
+            self.assertEqual(summary["off_phase_actions"], [0])
+            self.assertEqual(summary["bounds_ms"]["median"], [0, None])
+
+    def test_timing_gap_does_not_excuse_contradictory_action_receipts(self):
+        action = dict(case="isolated", row=1, col=0, run=0, phase=.5)
+        frames = [dict(id=i, time=t, image=i, idle=False, missing=False, cursor=[int(i > 0), 0])
+                  for i, t in enumerate((.999, 1.032, 1.048, 1.064))]
+        events = {0: dict(sent=1)}
+        rows = list(probe.sample_action(0, action, events, frames, PERIOD, lambda *_: {}))
+        group = probe.interaction(action, rows, frames, events, PERIOD)
+        for change in (dict(status="wrong"), dict(final_sample=3), dict(settle_ms=200)):
+            with self.assertRaisesRegex(ValueError, "Inconsistent isolated"):
+                budgets.actions([action], iter(rows), iter([dict(group, **change)]), {(0, 0): 1}, PERIOD, frames, [.992, 1.008], {0: 1})
+
     def test_missing_modeline_cannot_be_hidden_by_a_fast_editor(self):
         action = dict(case="escape", run=1, phase=.5)
         frames = [dict(id=i, image=i, time=t, idle=False, missing=False, mode="normal" if i else "visual", cursor=[1, 0],
@@ -348,7 +394,7 @@ class SampleEvidenceTest(unittest.TestCase):
         rows = list(probe.sample_action(0, action, events, frames, PERIOD, lambda *_: {}))
         group = probe.interaction(action, rows, frames, events, PERIOD)
         del rows[0]["modeline"]
-        cells, _ = budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992, 1.008])
+        cells, _ = budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992, 1.008], {0: 1})
         self.assertEqual(cells["warm/escape/editor"][0]["ms"], 16)
         self.assertEqual(cells["warm/escape/modeline"][0]["status"], "missing")
 
@@ -389,16 +435,16 @@ class SampleEvidenceTest(unittest.TestCase):
         events = {0: dict(sent=1)}
         rows = list(probe.sample_action(0, action, events, frames, PERIOD, lambda *_: {}))
         group = probe.interaction(action, rows, frames, events, PERIOD)
-        cells, _ = budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992, 1.008])
+        cells, _ = budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992, 1.008], {0: 1})
         self.assertEqual(cells["warm/escape/editor"][0]["ms"], 32)
         self.assertEqual(cells["warm/escape/modeline"][0]["skew_refreshes"], -1)
         with self.assertRaises(StopIteration):
-            budgets.actions([action], iter([]), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992])
+            budgets.actions([action], iter([]), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992], {0: 1})
         with self.assertRaises(KeyError):
-            budgets.actions([action], iter(rows), iter([group]), {}, PERIOD, frames, [.992])
+            budgets.actions([action], iter(rows), iter([group]), {}, PERIOD, frames, [.992], {0: 1})
         frames[2]["idle"] = True
         with self.assertRaisesRegex(ValueError, "Invalid first"):
-            budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992])
+            budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992], {0: 1})
 
 
 if __name__ == "__main__":

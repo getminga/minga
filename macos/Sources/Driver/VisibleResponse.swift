@@ -8,6 +8,7 @@ import Synchronization
 /// An attempt identifies a render, not a commit. A local scroll can draw the same commit many times.
 enum VisibleTrace {
     enum Event: Encodable, Sendable {
+        case scheduled(action: Int, target: Double)
         case input(action: Int, step: Int)
         case dispatched(action: Int, step: Int)
         case key(input: UInt32)
@@ -299,6 +300,7 @@ private struct Failure: Error {
                 guard period > 0 else { throw Failure("No active display clock for paired input") }
                 let lead = Double(action["intervalMs"] as? Int ?? 0) / 1000
                 let target = link.targetTimestamp + (phase + ceil(lead / period)) * period
+                VisibleTrace.record(.scheduled(action: index, target: target), always: true)
                 if lead > 0 { movementTarget = target }
                 await waitUntil(target - lead)
             }
