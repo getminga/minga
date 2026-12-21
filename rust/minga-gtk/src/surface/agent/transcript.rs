@@ -1358,14 +1358,15 @@ impl TranscriptView {
                         acknowledged_attention_ids: std::collections::BTreeSet::new(),
                         was_working: analysis.is_working,
                     });
-                    let (folded, attn_id) = analysis.resolve_folded(st, !entries.is_empty());
-                    if attn_id.is_some() {
-                        st.user_fold_override = None;
-                    } else if st.was_working
+                    if st.was_working
                         && !analysis.is_working
                         && !analysis.keeps_open_when_finished()
                     {
-                        // Turn/phase finished cleanly: clear manual overrides.
+                        // Turn/phase finished cleanly: clear manual overrides before resolving fold state.
+                        st.user_fold_override = None;
+                    }
+                    let (folded, attn_id) = analysis.resolve_folded(st, !entries.is_empty());
+                    if attn_id.is_some() {
                         st.user_fold_override = None;
                     }
                     st.was_working = analysis.is_working;
