@@ -267,7 +267,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     names
     |> Enum.reduce([], fn name, acc ->
       rendered = render_segment(name, ctx, modeline_segments_table)
-      collect_segments(name, rendered, acc)
+      collect_segments(modeline_segments_table, name, rendered, acc)
     end)
     |> Enum.reverse()
   end
@@ -281,21 +281,21 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     end
   end
 
-  @spec collect_segments(atom(), term(), [Segment.t()]) :: [Segment.t()]
-  defp collect_segments(_name, nil, acc), do: acc
-  defp collect_segments(_name, [], acc), do: acc
-  defp collect_segments(_name, %Segment{} = segment, acc), do: [segment | acc]
+  @spec collect_segments(ModelineSegments.table(), atom(), term(), [Segment.t()]) :: [Segment.t()]
+  defp collect_segments(_table, _name, nil, acc), do: acc
+  defp collect_segments(_table, _name, [], acc), do: acc
+  defp collect_segments(_table, _name, %Segment{} = segment, acc), do: [segment | acc]
 
-  defp collect_segments(name, segments, acc) when is_list(segments) do
-    collect_segment_list(segments, name, acc)
+  defp collect_segments(table, name, segments, acc) when is_list(segments) do
+    collect_segment_list(segments, table, name, acc)
   end
 
-  defp collect_segments(name, {text, fg, bg, opts, target}, acc)
+  defp collect_segments(table, name, {text, fg, bg, opts, target}, acc)
        when is_binary(text) and is_integer(fg) and is_integer(bg) and is_list(opts) and
               (is_atom(target) or is_nil(target)) do
-    with :ok <- validate_segment_text(name, text),
-         :ok <- validate_segment_colors(name, fg, bg),
-         :ok <- validate_segment_opts(name, opts) do
+    with :ok <- validate_segment_text(table, name, text),
+         :ok <- validate_segment_colors(table, name, fg, bg),
+         :ok <- validate_segment_opts(table, name, opts) do
       # A custom segment is not part of the design's order, so it is among the first to give way.
       [
         %Segment{
@@ -314,55 +314,57 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     end
   end
 
-  defp collect_segments(name, invalid, acc) do
-    invalid_segment_output(name, invalid)
+  defp collect_segments(table, name, invalid, acc) do
+    invalid_segment_output(table, name, invalid)
     acc
   end
 
-  @spec collect_segment_list([term()], atom(), [Segment.t()]) :: [Segment.t()]
-  defp collect_segment_list([], _name, acc), do: acc
+  @spec collect_segment_list([term()], ModelineSegments.table(), atom(), [Segment.t()]) ::
+          [Segment.t()]
+  defp collect_segment_list([], _table, _name, acc), do: acc
 
-  defp collect_segment_list([segment | rest], name, acc) do
-    collect_segment_list(rest, name, collect_segments(name, segment, acc))
+  defp collect_segment_list([segment | rest], table, name, acc) do
+    collect_segment_list(rest, table, name, collect_segments(table, name, segment, acc))
   end
 
-  @spec validate_segment_text(atom(), binary()) :: :ok | :error
-  defp validate_segment_text(name, text) do
+  @spec validate_segment_text(ModelineSegments.table(), atom(), binary()) :: :ok | :error
+  defp validate_segment_text(table, name, text) do
     if String.valid?(text) do
       :ok
     else
-      invalid_segment_text(name, text)
+      invalid_segment_text(table, name, text)
       :error
     end
   end
 
-  @spec validate_segment_colors(atom(), integer(), integer()) :: :ok | :error
-  defp validate_segment_colors(name, fg, bg) do
+  @spec validate_segment_colors(ModelineSegments.table(), atom(), integer(), integer()) ::
+          :ok | :error
+  defp validate_segment_colors(table, name, fg, bg) do
     if valid_color?(fg) and valid_color?(bg) do
       :ok
     else
-      invalid_segment_colors(name, fg, bg)
+      invalid_segment_colors(table, name, fg, bg)
       :error
     end
   end
 
-  @spec validate_segment_opts(atom(), term()) :: :ok | :error
-  defp validate_segment_opts(name, opts) do
+  @spec validate_segment_opts(ModelineSegments.table(), atom(), term()) :: :ok | :error
+  defp validate_segment_opts(table, name, opts) do
     if Keyword.keyword?(opts) do
-      validate_keyword_opts(name, opts)
+      validate_keyword_opts(table, name, opts)
     else
-      invalid_segment_opts(name, opts)
+      invalid_segment_opts(table, name, opts)
     end
   end
 
-  @spec validate_keyword_opts(atom(), keyword()) :: :ok | :error
-  defp validate_keyword_opts(_name, []), do: :ok
+  @spec validate_keyword_opts(ModelineSegments.table(), atom(), keyword()) :: :ok | :error
+  defp validate_keyword_opts(_table, _name, []), do: :ok
 
-  defp validate_keyword_opts(name, [{key, value} | rest]) do
+  defp validate_keyword_opts(table, name, [{key, value} | rest]) do
     if valid_segment_opt?(key, value) do
-      validate_keyword_opts(name, rest)
+      validate_keyword_opts(table, name, rest)
     else
-      invalid_segment_opt(name, key, value)
+      invalid_segment_opt(table, name, key, value)
     end
   end
 
@@ -384,25 +386,28 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @spec valid_color?(integer()) :: boolean()
   defp valid_color?(value), do: value >= 0 and value <= 0xFF_FFFF
 
-  @spec invalid_segment_text(atom(), binary()) :: :ok
-  defp invalid_segment_text(name, text) do
+  @spec invalid_segment_text(ModelineSegments.table(), atom(), binary()) :: :ok
+  defp invalid_segment_text(table, name, text) do
     ModelineSegments.warn_once(
+      table,
       {:invalid_segment_text, name},
       "Invalid modeline segment #{inspect(name)} text ignored because it is not valid UTF-8: #{inspect(text, binaries: :as_binaries)}"
     )
   end
 
-  @spec invalid_segment_colors(atom(), term(), term()) :: :ok
-  defp invalid_segment_colors(name, fg, bg) do
+  @spec invalid_segment_colors(ModelineSegments.table(), atom(), term(), term()) :: :ok
+  defp invalid_segment_colors(table, name, fg, bg) do
     ModelineSegments.warn_once(
+      table,
       {:invalid_segment_colors, name},
       "Invalid modeline segment #{inspect(name)} colors ignored: fg=#{inspect(fg)} bg=#{inspect(bg)}"
     )
   end
 
-  @spec invalid_segment_opts(atom(), term()) :: :error
-  defp invalid_segment_opts(name, opts) do
+  @spec invalid_segment_opts(ModelineSegments.table(), atom(), term()) :: :error
+  defp invalid_segment_opts(table, name, opts) do
     ModelineSegments.warn_once(
+      table,
       {:invalid_segment_opts, name},
       "Invalid modeline segment #{inspect(name)} options ignored: expected a keyword list, got #{inspect(opts, limit: 20)}"
     )
@@ -410,9 +415,10 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     :error
   end
 
-  @spec invalid_segment_opt(atom(), atom(), term()) :: :error
-  defp invalid_segment_opt(name, key, value) do
+  @spec invalid_segment_opt(ModelineSegments.table(), atom(), atom(), term()) :: :error
+  defp invalid_segment_opt(table, name, key, value) do
     ModelineSegments.warn_once(
+      table,
       {:invalid_segment_opt, name, key},
       "Invalid modeline segment #{inspect(name)} option ignored: #{inspect(key)}=#{inspect(value)}"
     )
@@ -420,11 +426,12 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     :error
   end
 
-  @spec invalid_segment_output(atom(), term()) :: :ok
-  defp invalid_segment_output(name, invalid) do
+  @spec invalid_segment_output(ModelineSegments.table(), atom(), term()) :: :ok
+  defp invalid_segment_output(table, name, invalid) do
     inspected = inspect(invalid, printable_limit: 200, limit: 20)
 
     ModelineSegments.warn_once(
+      table,
       {:invalid_segment_output, name},
       "Invalid modeline segment #{inspect(name)} output ignored: #{inspected}"
     )
@@ -894,6 +901,15 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
       end
 
     [%{problem_segment(ctx, text, :lsp_info) | compact: "LSP failed"}]
+  end
+
+  defp lsp_segment(%{data: %{lsp_status: :ready}} = ctx) do
+    [optional_segment(ctx, :lsp, "LSP running", :lsp_info, "Language server running")]
+  end
+
+  defp lsp_segment(%{data: %{lsp_status: status}} = ctx)
+       when status in [:starting, :initializing] do
+    [optional_segment(ctx, :lsp, "LSP starting", :lsp_info, "Language server starting")]
   end
 
   defp lsp_segment(_ctx), do: []

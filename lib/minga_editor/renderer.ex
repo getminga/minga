@@ -16,13 +16,16 @@ defmodule MingaEditor.Renderer do
   * `Renderer.Regions`         — region definition commands
   """
 
+  alias Minga.LSP.SyncServer, as: LspSyncServer
   alias MingaEditor.Agent.Arrival
   alias MingaEditor.RenderPipeline.Intent
   alias MingaEditor.Renderer.RenderReceipt
   alias MingaEditor.Renderer.Submission
   alias MingaEditor.Renderer.Server, as: RendererServer
+  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.State.Render, as: RenderState
 
   @typedoc "Internal editor state."
@@ -51,7 +54,7 @@ defmodule MingaEditor.Renderer do
 
   Headless and other synchronous paths use a persistent unnamed `Renderer.Server`, so they preserve the same renderer-owned state boundary without copying caches into the Editor.
 
-  Every event that changes what is on screen ends in a frame, so this is also where the parser pool learns which buffers are shown (`MingaEditor.HighlightSync.sync_visible/1`), whether or not the frame is deferred.
+  Every event that changes what is on screen ends in a frame. Synchronize buffer visibility with the parser pool and language server coordinator before deciding whether to defer the frame.
   """
   @spec render_or_async(state()) :: state()
   def render_or_async(
@@ -60,7 +63,7 @@ defmodule MingaEditor.Renderer do
       do: state
 
   def render_or_async(state) do
-    state = MingaEditor.HighlightSync.sync_visible(state)
+    state = state |> MingaEditor.HighlightSync.sync_visible() |> sync_lsp_visibility()
 
     cond do
       InFileReview.rejecting_visible_file?(state) ->
@@ -79,6 +82,31 @@ defmodule MingaEditor.Renderer do
 
       true ->
         submit_frame(state)
+    end
+  end
+
+  @doc "Replays the current visibility to a restarted language server coordinator."
+  @spec resync_lsp_visibility(state(), pid()) :: state()
+  def resync_lsp_visibility(%EditorState{frontend: %{backend: :headless}} = state, _coordinator),
+    do: state
+
+  def resync_lsp_visibility(state, coordinator) do
+    visible = SessionState.visible_source_buffers(state.workspace)
+    LspSyncServer.set_visible_buffers(visible, coordinator)
+    %{state | lsp: LSPState.record_visible_buffers(state.lsp, visible)}
+  end
+
+  @spec sync_lsp_visibility(state()) :: state()
+  defp sync_lsp_visibility(%EditorState{frontend: %{backend: :headless}} = state), do: state
+
+  defp sync_lsp_visibility(state) do
+    visible = SessionState.visible_source_buffers(state.workspace)
+
+    if visible == state.lsp.visible_buffers do
+      state
+    else
+      LspSyncServer.set_visible_buffers(visible)
+      %{state | lsp: LSPState.record_visible_buffers(state.lsp, visible)}
     end
   end
 

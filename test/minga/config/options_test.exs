@@ -145,7 +145,7 @@ defmodule Minga.Config.OptionsTest do
       assert Options.get_extension_option(s, :minga_org, :conceal) == nil
     end
 
-    test "reset disables language server auto-start after a test opts in" do
+    test "reset restores the default after opting into language server auto-start" do
       registry = :"#{__MODULE__}.lsp_reset.#{System.unique_integer([:positive])}"
       start_supervised!(Minga.Events.child_spec(name: registry))
       server = start_supervised!({Options, name: nil, events_registry: registry})

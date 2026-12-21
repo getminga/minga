@@ -376,6 +376,7 @@ defmodule MingaEditor do
     events_registry = state.extension_surfaces.events_registry
     EventBus.subscribe(:diagnostics_updated, events_registry)
     EventBus.subscribe(:lsp_status_changed, events_registry)
+    EventBus.subscribe(:lsp_visibility_requested, events_registry)
     EventBus.subscribe(:lsp_document_synced, events_registry)
     EventBus.subscribe(:file_watcher_ready, events_registry)
     EventBus.subscribe(:buffer_opened, events_registry)
@@ -1931,6 +1932,11 @@ defmodule MingaEditor do
 
   def handle_info({:minga_event, event, payload} = msg, state) do
     {:noreply, state |> EventDispatcher.dispatch(event, payload, msg) |> observe_input_focus()}
+  end
+
+  def handle_info({:lsp_project_stopped, keys}, state) do
+    state = MingaEditor.Commands.Lsp.project_stopped(state, keys)
+    {:noreply, schedule_render(state, 16)}
   end
 
   # Debounced render timer fired — perform the actual render only for the

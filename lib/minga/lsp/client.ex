@@ -86,6 +86,12 @@ defmodule Minga.LSP.Client do
     GenServer.start_link(__MODULE__, opts, gen_opts)
   end
 
+  @doc "Sets the idle grace interval for this client. Zero keeps it alive while a source pane is visible or idle shutdown is disabled."
+  @spec set_idle_timeout(pid(), non_neg_integer(), :ets.tid()) :: :ok
+  def set_idle_timeout(client, timeout, journal)
+      when is_pid(client) and is_integer(timeout) and timeout >= 0,
+      do: GenServer.cast(client, {:idle_timeout, {self(), journal}, timeout})
+
   @doc "Returns the request deadline in milliseconds."
   @spec request_timeout() :: pos_integer()
   def request_timeout, do: @request_timeout
@@ -425,9 +431,25 @@ defmodule Minga.LSP.Client do
           {:ok, term()} | {:error, term()}
   def request_sync(server, method, params, timeout \\ @request_timeout)
       when is_binary(method) and is_map(params) do
-    ref = request(server, method, params)
+    case GenServer.whereis(server) do
+      nil ->
+        {:error, :client_exited}
 
-    await_response(ref, timeout)
+      pid ->
+        monitor = Process.monitor(pid)
+        ref = request(pid, method, params)
+
+        try do
+          receive do
+            {:lsp_response, ^ref, result} -> result
+            {:DOWN, ^monitor, :process, ^pid, _reason} -> {:error, :client_exited}
+          after
+            timeout -> {:error, :timeout}
+          end
+        after
+          Process.demonitor(monitor, [:flush])
+        end
+    end
   end
 
   @doc "Sends a mutating command only if the client claims its live admission before Stop."
@@ -691,6 +713,17 @@ defmodule Minga.LSP.Client do
   end
 
   @impl true
+  def handle_cast(
+        {:idle_timeout, owner, timeout},
+        %{idle_owner: owner, idle_timeout_ms: timeout} = state
+      ),
+      do: {:noreply, state}
+
+  def handle_cast({:idle_timeout, owner, timeout}, state) do
+    state = cancel_idle_timer(state)
+    {:noreply, reconcile_idle_timer(%{state | idle_owner: owner, idle_timeout_ms: timeout})}
+  end
+
   def handle_cast({:did_open, uri, language_id, text}, %{status: :ready} = state) do
     {:noreply, open_document(state, uri, language_id, text, nil, nil)}
   end
@@ -932,6 +965,21 @@ defmodule Minga.LSP.Client do
     stop_failed_server(state, {:initialize_failed, reason})
   end
 
+  def handle_info(
+        {:timeout, timer, :idle_shutdown},
+        %{idle_timer: timer, idle_owner: {owner, journal}} = state
+      ) do
+    if Process.alive?(owner) do
+      key = {state.server_config.name, state.root_path}
+      :ets.insert(journal, {key, self()})
+      {:stop, {:shutdown, :idle}, %{state | idle_timer: nil}}
+    else
+      {:noreply, %{state | idle_timer: nil, idle_owner: nil, idle_timeout_ms: 0}}
+    end
+  end
+
+  def handle_info({:timeout, _stale, :idle_shutdown}, state), do: {:noreply, state}
+
   def handle_info({:request_timeout, id}, state) do
     case RequestRegistry.pop(state.requests, id) do
       {nil, _requests} ->
@@ -980,7 +1028,7 @@ defmodule Minga.LSP.Client do
 
     fail_pending_requests(state, reason)
 
-    if reason in [:normal, :shutdown] do
+    if reason in [:normal, :shutdown, {:shutdown, :idle}] do
       broadcast_status_changed(state, :stopped)
       shutdown_server(state)
     else
@@ -1111,7 +1159,9 @@ defmodule Minga.LSP.Client do
             Log.debug(:lsp, "← #{method} (id: #{id}, error: #{inspect(err)})")
         end
 
-        handle_method_response(method, result, from, %{state | requests: requests})
+        method
+        |> handle_method_response(result, from, %{state | requests: requests})
+        |> reconcile_idle_timer()
     end
   end
 
@@ -1891,7 +1941,7 @@ defmodule Minga.LSP.Client do
       caller_monitor: caller_monitor
     }
 
-    %{state | requests: RequestRegistry.put(state.requests, id, entry)}
+    cancel_idle_timer(%{state | requests: RequestRegistry.put(state.requests, id, entry)})
   end
 
   @spec pending_identity(State.pending_from()) :: {reference() | nil, reference() | nil}
@@ -1925,7 +1975,31 @@ defmodule Minga.LSP.Client do
   defp cancel_popped_request(state, id, entry) do
     send_notification(state, "$/cancelRequest", %{"id" => id})
     release_pending(entry)
-    put_canceled_tombstone(state, id)
+    state |> put_canceled_tombstone(id) |> reconcile_idle_timer()
+  end
+
+  @spec reconcile_idle_timer(State.t()) :: State.t()
+  defp reconcile_idle_timer(
+         %{
+           status: :ready,
+           idle_timeout_ms: timeout,
+           idle_timer: nil,
+           requests: %{pending: pending}
+         } =
+           state
+       )
+       when timeout > 0 and map_size(pending) == 0 do
+    %{state | idle_timer: :erlang.start_timer(timeout, self(), :idle_shutdown)}
+  end
+
+  defp reconcile_idle_timer(state), do: state
+
+  @spec cancel_idle_timer(State.t()) :: State.t()
+  defp cancel_idle_timer(%{idle_timer: nil} = state), do: state
+
+  defp cancel_idle_timer(%{idle_timer: timer} = state) do
+    Process.cancel_timer(timer)
+    %{state | idle_timer: nil}
   end
 
   @spec release_pending(State.pending_entry()) :: :ok

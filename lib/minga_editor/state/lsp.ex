@@ -61,6 +61,7 @@ defmodule MingaEditor.State.LSP do
   @type t :: %__MODULE__{
           status: MingaEditor.Shell.Traditional.Modeline.lsp_status(),
           server_statuses: %{server_instance() => server_status()},
+          visible_buffers: MapSet.t(pid()) | nil,
           code_lenses: [map()],
           inlay_hints: [map()],
           selection_chain: selection_chain() | nil,
@@ -78,6 +79,7 @@ defmodule MingaEditor.State.LSP do
 
   defstruct status: :none,
             server_statuses: %{},
+            visible_buffers: nil,
             code_lenses: [],
             inlay_hints: [],
             selection_chain: nil,
@@ -102,6 +104,10 @@ defmodule MingaEditor.State.LSP do
     do: %__MODULE__{
       sync_table: Keyword.get(opts, :sync_table, Minga.LSP.SyncServer.Registry)
     }
+
+  @doc "Records the visible source buffers last sent to the sync server."
+  @spec record_visible_buffers(t(), MapSet.t(pid())) :: t()
+  def record_visible_buffers(%__MODULE__{} = lsp, buffers), do: %{lsp | visible_buffers: buffers}
 
   # ── Status tracking ──────────────────────────────────────────────────────
 

@@ -377,6 +377,18 @@ After approval, an agent file edit waits if that file has unsaved text. Shell co
 
 ## LSP settings
 
+Opening or restoring a file does not start a language server by default. Run `:LspStart` from a file to start its configured server for the project. If you want servers to start automatically when you open files, add this to `config.exs`:
+
+```elixir
+set :lsp_auto_start, true
+```
+
+The modeline shows when a language server is starting or running. Run `:LspStop` from a file to stop its servers, or from chat to stop the current project's servers without switching panes.
+
+Minga stops a language server after five minutes with no visible source pane for that server and no pending requests. A file hidden behind a full-window chat does not keep the server running, but a file visible next to chat does. Showing a matching file again resumes a server stopped for idleness, not one you stopped explicitly. Set `:lsp_idle_timeout_ms` to change the grace period in milliseconds, or to `0` to keep servers running.
+
+Minga's edits to hidden files do not reset the idle timer. Automatic diagnostic feedback on those edits only uses a running server, so it stops when the server shuts down and does not restart it. To keep that feedback during a long chat session, leave a matching file visible next to chat or disable idle shutdown.
+
 Some language servers ask the editor for project settings with `workspace/configuration`. Use `lsp_settings/2` when you want Minga to answer those requests for a server.
 
 The first argument is the server name from the language definition. The second argument is the settings map that server expects. Minga deep-merges your settings with built-in language defaults, and your config wins when both define the same key.

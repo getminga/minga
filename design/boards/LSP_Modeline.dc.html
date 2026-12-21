@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Language server status in the modeline</title>
+  <style>
+    :root {
+      /* Catppuccin Frappé illustration. The anatomy spec owns measurements. */
+      --editor: #303446; --bar: #292c3c; --page: #232634; --border: #414559;
+      --text: #c6d0f5; --muted: #a5adce; --accent: #8caaee;
+      font: 13px system-ui, sans-serif; color: var(--text); background: var(--page);
+    }
+    body { margin: 24px; }
+    h1 { margin: 0 0 6px; font-size: 23px; }
+    p { margin: 0 0 18px; color: var(--muted); }
+    main { display: grid; grid-template-columns: repeat(auto-fit, minmax(630px, 1fr)); gap: 24px; }
+    h2 { margin: 0 0 10px; font-size: 15px; }
+    figure { margin: 0 0 16px; }
+    figcaption { margin-bottom: 6px; color: var(--muted); }
+    .frame { overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--editor); }
+    pre, kbd, .terminal { font-family: ui-monospace, Menlo, monospace; }
+    pre { margin: 0; padding: 10px 16px; line-height: 18px; }
+    .status { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 16px; white-space: nowrap; background: var(--bar); }
+    .mode { padding: 2px 6px; border-radius: 4px; background: var(--accent); color: var(--page); font-size: 12px; font-weight: 600; }
+    .folder, .gutter, .notice, .position { color: var(--muted); }
+    .folder, .notice, .position { font-size: 12px; }
+    .notice { margin-left: 8px; }
+    .filetype { margin-left: auto; }
+    .terminal { font-size: 12px; }
+    .terminal .status { height: 18px; gap: 1ch; padding: 0 1ch; }
+    .terminal .mode { border-radius: 0; padding: 0 1ch; }
+    kbd { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <h1>Language server status in the modeline</h1>
+  <p>The left cluster shows plain text while a server starts or runs. Click the text or press <kbd>SPC c l i</kbd> for LSP info. After <kbd>SPC c l s</kbd> stops the last server, the status disappears. The command briefly names the server in the echo area.</p>
+  <main>
+    <section>
+      <h2>macOS</h2>
+      <figure>
+        <figcaption>Server starting</figcaption>
+        <div class="frame">
+          <pre><span class="gutter">294  </span>             %{
+<span class="gutter">295  </span>               file: normalize_path(file),</pre>
+          <div class="status"><span class="mode">NORMAL</span><span>project_search.ex</span><span class="folder">lib/ledger/search</span><span>LSP starting</span><span class="filetype">Elixir</span><span class="position">Ln 294, Col 22</span></div>
+        </div>
+      </figure>
+      <figure>
+        <figcaption>Server running</figcaption>
+        <div class="frame">
+          <pre><span class="gutter">294  </span>             %{
+<span class="gutter">295  </span>               file: normalize_path(file),</pre>
+          <div class="status"><span class="mode">NORMAL</span><span>project_search.ex</span><span class="folder">lib/ledger/search</span><span>LSP running</span><span class="filetype">Elixir</span><span class="position">Ln 294, Col 22</span></div>
+        </div>
+      </figure>
+      <figure>
+        <figcaption>Last server stopped</figcaption>
+        <div class="frame">
+          <pre><span class="gutter">294  </span>             %{
+<span class="gutter">295  </span>               file: normalize_path(file),</pre>
+          <div class="status"><span class="mode">NORMAL</span><span>project_search.ex</span><span class="folder">lib/ledger/search</span><span class="notice">Stopping expert</span><span class="filetype">Elixir</span><span class="position">Ln 294, Col 22</span></div>
+        </div>
+      </figure>
+    </section>
+    <section class="terminal">
+      <h2>TUI</h2>
+      <figure>
+        <figcaption>Server starting</figcaption>
+        <div class="frame">
+          <pre><span class="gutter">294  </span>             %{
+<span class="gutter">295  </span>               file: normalize_path(file),</pre>
+          <div class="status"><span class="mode">NORMAL</span><span>project_search.ex</span><span class="folder">lib/ledger/search</span><span>LSP starting</span><span class="filetype">Elixir</span><span class="position">Ln 294, Col 22</span></div>
+        </div>
+      </figure>
+      <figure>
+        <figcaption>Server running</figcaption>
+        <div class="frame">
+          <pre><span class="gutter">294  </span>             %{
+<span class="gutter">295  </span>               file: normalize_path(file),</pre>
+          <div class="status"><span class="mode">NORMAL</span><span>project_search.ex</span><span class="folder">lib/ledger/search</span><span>LSP running</span><span class="filetype">Elixir</span><span class="position">Ln 294, Col 22</span></div>
+        </div>
+      </figure>
+      <figure>
+        <figcaption>Last server stopped</figcaption>
+        <div class="frame">
+          <pre><span class="gutter">294  </span>             %{
+<span class="gutter">295  </span>               file: normalize_path(file),</pre>
+          <div class="status"><span class="mode">NORMAL</span><span>project_search.ex</span><span class="folder">lib/ledger/search</span><span class="notice">Stopping expert</span><span class="filetype">Elixir</span><span class="position">Ln 294, Col 22</span></div>
+        </div>
+      </figure>
+    </section>
+  </main>
+</body>
+</html>

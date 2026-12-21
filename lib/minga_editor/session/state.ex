@@ -122,6 +122,21 @@ defmodule MingaEditor.Session.State do
   @spec active_window_struct(t()) :: Window.t() | nil
   def active_window_struct(%__MODULE__{windows: ws}), do: Windows.active_struct(ws)
 
+  @doc "Returns buffers in visible source panes, excluding panes covered by a full-editor view."
+  @spec visible_source_buffers(t()) :: MapSet.t(pid())
+  def visible_source_buffers(%__MODULE__{windows: windows}) do
+    ids =
+      case Windows.visible_tree(windows) do
+        nil -> []
+        tree -> MingaEditor.WindowTree.leaves(tree)
+      end
+
+    for id <- ids,
+        %Window{content: {:buffer, buffer}} <- [Map.get(windows.map, id)],
+        into: MapSet.new(),
+        do: buffer
+  end
+
   @doc "Returns the focused window viewport or the supplied terminal fallback."
   @spec current_viewport(t(), Viewport.t()) :: Viewport.t()
   def current_viewport(%__MODULE__{} = workspace, %Viewport{} = fallback) do

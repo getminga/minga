@@ -141,6 +141,8 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:recovery_problem` supplies a config failure, a failed config reload or a language server exit to the private editor before input. The focused live checks exercise the external loader and server separately.
 
+  `:lsp_phase` reports the configured checker for the start file as `:starting` or `:ready` on the private event bus, without launching an external server. Stop LSP still runs through the editor's command path.
+
   `:modeline_context` opens a companion file, tracks the start file against its real saved content with an isolated Git backend, and sends a checklist event to the attached fixture conversation.
 
   `:file_picker_inventory` supplies a list of project-relative file paths before the first input. The scenario still opens, fetches and filters through the live editor.
@@ -348,6 +350,7 @@ defmodule Minga.Test.Storyboard.Session do
     |> seed_diagnostics(Keyword.get(opts, :diagnostics, []))
     |> seed_hover_source(Keyword.get(opts, :hover_source))
     |> seed_lsp_replies(Keyword.get(opts, :lsp_replies))
+    |> seed_lsp_phase(Keyword.get(opts, :lsp_phase))
     |> seed_recovery_problem(Keyword.get(opts, :recovery_problem))
     |> seed_extension_installs(Keyword.get(opts, :extension_installs, []))
     |> seed_file_picker(project_opts[:project_server], inventory)
@@ -378,6 +381,16 @@ defmodule Minga.Test.Storyboard.Session do
     end)
 
     _ = EditorCase.editor_state(ctx)
+    session
+  end
+
+  @spec seed_lsp_phase(t(), :starting | :ready | nil) :: t()
+  defp seed_lsp_phase(session, nil), do: session
+
+  defp seed_lsp_phase(%__MODULE__{ctx: ctx, file: file} = session, phase) do
+    [config] = Minga.LSP.ServerRegistry.servers_for(:elixir)
+    root = Minga.LSP.RootDetector.find_root(file, config.root_markers)
+    :ok = Minga.Events.LspStatusEvent.publish({config.name, root}, phase, ctx.events_registry)
     session
   end
 
