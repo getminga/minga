@@ -284,7 +284,7 @@ defmodule MingaEditor.HoverPopup do
       Enum.reduce(lines, {[], 0}, fn {segments, _kind}, {links, row} ->
         {links, _bytes} =
           Enum.reduce(segments, {links, 0}, fn
-            {label, {:link, url}}, {links, byte} ->
+            {label, {kind, url}}, {links, byte} when kind in [:link, :bold_link, :code_link] ->
               {[{row, byte, {:documentation_url, url}} | links], byte + byte_size(label)}
 
             {text, _style}, {links, byte} ->

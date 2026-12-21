@@ -35,6 +35,8 @@ defmodule MingaAgent.Markdown do
           | :code
           | :bold_code
           | {:link, String.t()}
+          | {:bold_link, String.t()}
+          | {:code_link, String.t()}
           | :code_block
           | {:code_content, String.t()}
           | {:syntax, Minga.Core.Face.t()}
@@ -288,7 +290,7 @@ defmodule MingaAgent.Markdown do
   defp classify_non_fence_line(true, _line, _trimmed), do: %{kind: :rule}
 
   defp classify_non_fence_line(false, _line, "###" <> text),
-    do: %{kind: :heading, level: 3, text: String.trim(text)}
+    do: %{kind: :heading, level: 3, text: text |> String.trim_leading("#") |> String.trim()}
 
   defp classify_non_fence_line(false, _line, "##" <> text),
     do: %{kind: :heading, level: 2, text: String.trim(text)}
@@ -576,7 +578,14 @@ defmodule MingaAgent.Markdown do
   @spec parse_header_line(String.t(), :header1 | :header2 | :header3) :: parsed_line()
   defp parse_header_line(trimmed, style) do
     text = trimmed |> String.trim_leading("#") |> String.trim()
-    {[{text, style}], :header}
+
+    segments =
+      case parse_inline(text) do
+        [] -> [{text, style}]
+        parsed -> parsed |> Enum.map(&header_segment(&1, style)) |> merge_adjacent()
+      end
+
+    {segments, :header}
   end
 
   @spec parse_bullet_line(String.t(), String.t()) :: parsed_line()
@@ -646,12 +655,10 @@ defmodule MingaAgent.Markdown do
 
   # Link: [text](url)
   defp do_parse_inline("[" <> rest, acc, dead) do
-    case Regex.run(~r/^([^\]]+)\]\(([^)]+)\)(.*)$/s, rest) do
-      [_, label, url, remaining] ->
-        parse_link(label, url, remaining, acc, dead)
-
-      nil ->
-        do_parse_inline(rest, [{"[", :plain} | acc], dead)
+    if "[" in dead do
+      do_parse_inline(rest, [{"[", :plain} | acc], dead)
+    else
+      parse_inline_link(rest, acc, dead)
     end
   end
 
@@ -674,7 +681,7 @@ defmodule MingaAgent.Markdown do
   defp do_parse_inline("*" <> rest, acc, dead) do
     case String.split(rest, "*", parts: 2) do
       [italic_text, remaining] when italic_text != "" ->
-        do_parse_inline(remaining, [{italic_text, :italic} | acc], dead)
+        do_parse_inline(remaining, parse_italic_inline(italic_text, acc), dead)
 
       _ ->
         do_parse_inline(rest, [{"*", :plain} | acc], dead)
@@ -695,6 +702,20 @@ defmodule MingaAgent.Markdown do
         # Single special char that didn't match a pattern
         {char, rest} = String.split_at(text, 1)
         do_parse_inline(rest, [{char, :plain} | acc], dead)
+    end
+  end
+
+  @spec parse_inline_link(String.t(), [segment()], [String.t()]) :: [segment()]
+  defp parse_inline_link(rest, acc, dead) do
+    case match_link(rest) do
+      {:ok, label, url, remaining} ->
+        do_parse_inline(remaining, [parse_link_segment(label, url) | acc], dead)
+
+      :nomatch ->
+        do_parse_inline(rest, [{"[", :plain} | acc], dead)
+
+      :no_links ->
+        do_parse_inline(rest, [{"[", :plain} | acc], ["[" | dead])
     end
   end
 
@@ -728,7 +749,7 @@ defmodule MingaAgent.Markdown do
     end
   end
 
-  # Parses embedded inline code spans inside a **...** bold span.
+  # Parses embedded inline code and links inside a **...** bold span.
   @spec parse_bold_inline(String.t(), [segment()]) :: [segment()]
   defp parse_bold_inline("", acc), do: acc
 
@@ -742,13 +763,86 @@ defmodule MingaAgent.Markdown do
     end
   end
 
+  defp parse_bold_inline("[" <> rest, acc) do
+    case match_link(rest) do
+      {:ok, label, url, remaining} ->
+        parse_bold_inline(remaining, [parse_bold_link_segment(label, url) | acc])
+
+      :nomatch ->
+        parse_bold_inline(rest, [{"[", :bold} | acc])
+
+      :no_links ->
+        parse_bold_code_only(rest, [{"[", :bold} | acc])
+    end
+  end
+
   defp parse_bold_inline(text, acc) do
+    case :binary.match(text, ["`", "["]) do
+      {pos, _len} ->
+        prefix = binary_part(text, 0, pos)
+        rest = binary_part(text, pos, byte_size(text) - pos)
+        parse_bold_inline(rest, [{prefix, :bold} | acc])
+
+      :nomatch ->
+        [{text, :bold} | acc]
+    end
+  end
+
+  # Once no closing link delimiter remains in a bold span, only scan for inline code.
+  @spec parse_bold_code_only(String.t(), [segment()]) :: [segment()]
+  defp parse_bold_code_only("", acc), do: acc
+
+  defp parse_bold_code_only("`" <> rest, acc) do
+    case String.split(rest, "`", parts: 2) do
+      [code, remaining] ->
+        parse_bold_code_only(remaining, [{code, :bold_code} | acc])
+
+      [_no_close] ->
+        parse_bold_code_only(rest, [{"`", :bold} | acc])
+    end
+  end
+
+  defp parse_bold_code_only(text, acc) do
     case String.split(text, "`", parts: 2) do
       [plain, remaining] ->
-        parse_bold_inline("`" <> remaining, [{plain, :bold} | acc])
+        parse_bold_code_only("`" <> remaining, [{plain, :bold} | acc])
 
       [plain] ->
         [{plain, :bold} | acc]
+    end
+  end
+
+  # Parses embedded links inside a *...* italic span.
+  @spec parse_italic_inline(String.t(), [segment()]) :: [segment()]
+  defp parse_italic_inline("", acc), do: acc
+
+  defp parse_italic_inline("[" <> rest, acc) do
+    case match_link(rest) do
+      {:ok, label, url, remaining} ->
+        segment =
+          if safe_url?(url),
+            do: parse_link_segment(label, url),
+            else: {strip_link_label_delimiters(label), :italic}
+
+        parse_italic_inline(remaining, [segment | acc])
+
+      :nomatch ->
+        parse_italic_inline(rest, [{"[", :italic} | acc])
+
+      :no_links ->
+        [{"[" <> rest, :italic} | acc]
+    end
+  end
+
+  defp parse_italic_inline(text, acc) do
+    case :binary.match(text, "[") do
+      {pos, _len} ->
+        prefix = binary_part(text, 0, pos)
+        rest = binary_part(text, pos, byte_size(text) - pos)
+        parse_italic_inline(rest, [{prefix, :italic} | acc])
+
+      :nomatch ->
+        [{text, :italic} | acc]
     end
   end
 
@@ -795,15 +889,127 @@ defmodule MingaAgent.Markdown do
 
   # ── Helpers ─────────────────────────────────────────────────────────────────
 
+  @spec header_segment(segment(), :header1 | :header2 | :header3) :: segment()
+  defp header_segment({text, {:link, url}}, _style), do: {text, {:bold_link, url}}
+
+  defp header_segment({text, {kind, _url} = style}, _header_style)
+       when kind in [:bold_link, :code_link],
+       do: {text, style}
+
+  defp header_segment({text, code}, _style) when code in [:code, :bold_code],
+    do: {text, :bold_code}
+
+  defp header_segment({text, _other}, style), do: {text, style}
+
   @spec blockquote_segment(segment()) :: segment()
-  defp blockquote_segment({text, {:link, _url} = style}), do: {text, style}
+  defp blockquote_segment({text, {kind, _url} = style})
+       when kind in [:link, :bold_link, :code_link],
+       do: {text, style}
+
   defp blockquote_segment({text, _style}), do: {text, :blockquote}
 
-  @spec parse_link(String.t(), String.t(), String.t(), [segment()], [String.t()]) :: [segment()]
-  defp parse_link(label, url, remaining, acc, dead) do
-    style = if safe_url?(url), do: {:link, url}, else: :plain
-    do_parse_inline(remaining, [{label, style} | acc], dead)
+  @spec match_link(String.t()) ::
+          {:ok, String.t(), String.t(), String.t()} | :nomatch | :no_links
+  defp match_link(rest) do
+    case :binary.match(rest, ["[", "]"]) do
+      :nomatch ->
+        :no_links
+
+      {pos, 1} ->
+        match_link_bracket(rest, pos, :binary.at(rest, pos))
+    end
   end
+
+  @spec match_link_bracket(String.t(), non_neg_integer(), byte()) ::
+          {:ok, String.t(), String.t(), String.t()} | :nomatch | :no_links
+  defp match_link_bracket(rest, pos, ?]) when pos > 0 do
+    after_bracket = binary_part(rest, pos + 1, byte_size(rest) - pos - 1)
+    match_link_url(binary_part(rest, 0, pos), after_bracket)
+  end
+
+  defp match_link_bracket(_rest, _pos, _byte), do: :nomatch
+
+  @spec match_link_url(String.t(), String.t()) ::
+          {:ok, String.t(), String.t(), String.t()} | :nomatch | :no_links
+  defp match_link_url(label, "(" <> after_paren) do
+    case :binary.match(after_paren, ")") do
+      :nomatch ->
+        :no_links
+
+      {close_paren, 1} when close_paren > 0 ->
+        url = binary_part(after_paren, 0, close_paren)
+
+        remaining =
+          binary_part(after_paren, close_paren + 1, byte_size(after_paren) - close_paren - 1)
+
+        {:ok, label, url, remaining}
+
+      _empty ->
+        :nomatch
+    end
+  end
+
+  defp match_link_url(_label, _other), do: :nomatch
+
+  @spec parse_link_segment(String.t(), String.t()) :: segment()
+  defp parse_link_segment(label, url) do
+    safe? = safe_url?(url)
+
+    case unwrap_link_label(label) do
+      {:code, code} ->
+        {code, if(safe?, do: {:code_link, url}, else: :code)}
+
+      {:bold, bold} ->
+        {bold, if(safe?, do: {:bold_link, url}, else: :bold)}
+
+      {:plain, plain} ->
+        {plain, if(safe?, do: {:link, url}, else: :plain)}
+    end
+  end
+
+  @spec parse_bold_link_segment(String.t(), String.t()) :: segment()
+  defp parse_bold_link_segment(label, url) do
+    safe? = safe_url?(url)
+
+    case unwrap_link_label(label) do
+      {:code, code} ->
+        {code, if(safe?, do: {:code_link, url}, else: :bold_code)}
+
+      {_, text} ->
+        {text, if(safe?, do: {:bold_link, url}, else: :bold)}
+    end
+  end
+
+  @spec unwrap_link_label(String.t()) :: {:code | :bold | :plain, String.t()}
+  defp unwrap_link_label(label) do
+    cond do
+      wrapped_single?(label, "`") -> {:code, strip_wrapper(label, 1)}
+      wrapped_single?(label, "**") -> {:bold, strip_wrapper(label, 2)}
+      true -> {:plain, label}
+    end
+  end
+
+  @spec strip_link_label_delimiters(String.t()) :: String.t()
+  defp strip_link_label_delimiters(label) do
+    {_kind, inner} = unwrap_link_label(label)
+    inner
+  end
+
+  @spec wrapped_single?(String.t(), String.t()) :: boolean()
+  defp wrapped_single?(text, delim) do
+    dlen = byte_size(delim)
+
+    if byte_size(text) > dlen * 2 and String.starts_with?(text, delim) and
+         String.ends_with?(text, delim) do
+      inner = binary_part(text, dlen, byte_size(text) - dlen * 2)
+      not String.contains?(inner, delim)
+    else
+      false
+    end
+  end
+
+  @spec strip_wrapper(String.t(), pos_integer()) :: String.t()
+  defp strip_wrapper(text, dlen), do: binary_part(text, dlen, byte_size(text) - dlen * 2)
 
   @doc "Returns whether Markdown may expose this URI as an actionable link."
   @spec safe_url?(String.t()) :: boolean()
@@ -846,13 +1052,20 @@ defmodule MingaAgent.Markdown do
 
   @spec merge_adjacent([segment()]) :: [segment()]
   defp merge_adjacent([]), do: []
+  defp merge_adjacent([{text, style} | rest]), do: merge_adjacent(rest, style, [text], [])
 
-  defp merge_adjacent([{t1, style}, {t2, style} | rest]) do
-    merge_adjacent([{t1 <> t2, style} | rest])
+  @spec merge_adjacent([segment()], style(), [String.t()], [segment()]) :: [segment()]
+  defp merge_adjacent([], style, chunks, acc) do
+    Enum.reverse([{chunks |> Enum.reverse() |> IO.iodata_to_binary(), style} | acc])
   end
 
-  defp merge_adjacent([seg | rest]) do
-    [seg | merge_adjacent(rest)]
+  defp merge_adjacent([{text, style} | rest], style, chunks, acc) do
+    merge_adjacent(rest, style, [text | chunks], acc)
+  end
+
+  defp merge_adjacent([{text, next_style} | rest], style, chunks, acc) do
+    merged = {chunks |> Enum.reverse() |> IO.iodata_to_binary(), style}
+    merge_adjacent(rest, next_style, [text], [merged | acc])
   end
 
   @spec indent_width(String.t()) :: non_neg_integer()

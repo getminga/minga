@@ -124,6 +124,23 @@ defmodule MingaAgent.MarkdownTest do
       assert [{[{"Section", :header3}], :header}] = result
     end
 
+    test "parses inline links and code inside headings" do
+      result =
+        Markdown.parse(
+          "### 2. [minga#6015](https://github.com/getminga/minga/pull/6015) (`46774d1d7`)"
+        )
+
+      assert [
+               {[
+                  {"2. ", :header3},
+                  {"minga#6015", {:bold_link, "https://github.com/getminga/minga/pull/6015"}},
+                  {" (", :header3},
+                  {"46774d1d7", :bold_code},
+                  {")", :header3}
+                ], :header}
+             ] = result
+    end
+
     test "parses unordered list items with -" do
       result = Markdown.parse("- First item")
       assert [{segments, :list_item}] = result
@@ -403,6 +420,82 @@ defmodule MingaAgent.MarkdownTest do
                {"c", :bold_code},
                {" here", :plain}
              ]
+    end
+
+    test "parses links nested inside bold and italic spans and formatted link labels" do
+      assert Markdown.parse_inline(
+               "**[minga#6015](https://github.com/getminga/minga/pull/6015)**"
+             ) ==
+               [{"minga#6015", {:bold_link, "https://github.com/getminga/minga/pull/6015"}}]
+
+      assert Markdown.parse_inline(
+               "**2. [minga#6015](https://github.com/getminga/minga/pull/6015) (`46774d1d7`)**"
+             ) == [
+               {"2. ", :bold},
+               {"minga#6015", {:bold_link, "https://github.com/getminga/minga/pull/6015"}},
+               {" (", :bold},
+               {"46774d1d7", :bold_code},
+               {")", :bold}
+             ]
+
+      assert Markdown.parse_inline("**[unsafe](file:///etc/passwd)** and **[draft]**") == [
+               {"unsafe", :bold},
+               {" and ", :plain},
+               {"[draft]", :bold}
+             ]
+
+      assert Markdown.parse_inline("*See [docs](https://example.com/docs)*") == [
+               {"See ", :italic},
+               {"docs", {:link, "https://example.com/docs"}}
+             ]
+
+      assert Markdown.parse_inline(
+               "[**minga#6015**](https://github.com/getminga/minga/pull/6015)"
+             ) ==
+               [{"minga#6015", {:bold_link, "https://github.com/getminga/minga/pull/6015"}}]
+
+      assert Markdown.parse_inline("[`protocol.ex`](https://example.com/protocol.ex)") ==
+               [{"protocol.ex", {:code_link, "https://example.com/protocol.ex"}}]
+
+      assert Markdown.parse_inline("**[`protocol.ex`](https://example.com/protocol.ex)**") ==
+               [{"protocol.ex", {:code_link, "https://example.com/protocol.ex"}}]
+
+      assert [%{kind: :heading, level: 3, text: "Deep Heading"}] =
+               Markdown.parse_blocks("#### Deep Heading")
+    end
+
+    test "keeps an unclosed bracket before a real link as plain text instead of swallowing it" do
+      assert Markdown.parse_inline(
+               "See [TODO: check [minga#6015](https://github.com/getminga/minga/pull/6015)"
+             ) == [
+               {"See [TODO: check ", :plain},
+               {"minga#6015", {:link, "https://github.com/getminga/minga/pull/6015"}}
+             ]
+
+      assert Markdown.parse_inline(
+               "**[draft [minga#6015](https://github.com/getminga/minga/pull/6015)**"
+             ) == [
+               {"[draft ", :bold},
+               {"minga#6015", {:bold_link, "https://github.com/getminga/minga/pull/6015"}}
+             ]
+    end
+
+    test "stays linear on thousands of malformed link delimiters at top level, bold, and italic" do
+      cases = [
+        String.duplicate("[", 20_000),
+        String.duplicate("[", 20_000) <> "]",
+        String.duplicate("[a](", 20_000),
+        "**" <> String.duplicate("[", 20_000) <> "**",
+        "**" <> String.duplicate("[a](", 20_000) <> "**",
+        "*" <> String.duplicate("[", 20_000) <> "*",
+        "*" <> String.duplicate("[a](", 20_000) <> "*"
+      ]
+
+      for input <- cases do
+        {micros, segments} = :timer.tc(fn -> Markdown.parse_inline(input) end)
+        assert micros < 1_000_000, "took #{micros}us for malformed link input"
+        assert is_list(segments) and segments != []
+      end
     end
   end
 

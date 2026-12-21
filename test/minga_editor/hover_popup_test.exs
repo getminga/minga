@@ -360,6 +360,23 @@ defmodule MingaEditor.HoverPopupTest do
       assert HoverPopup.open_action_key(linked) == nil
     end
 
+    test "indexes heading, bold, and code-labeled links as clickable hover destinations" do
+      lines =
+        MingaAgent.Markdown.parse("""
+        ## [Guide](https://example.com/guide)
+        **[API](https://example.com/api)** and [`Mix`](https://example.com/mix)
+        """)
+
+      popup =
+        "initial"
+        |> Builder.new(1, 1)
+        |> HoverPopup.resolve_code(lines)
+
+      assert HoverPopup.link_at(popup, 2) == {:documentation_url, "https://example.com/guide"}
+      assert HoverPopup.link_at(popup, 3) == {:documentation_url, "https://example.com/api"}
+      assert HoverPopup.link_at(popup, 4) == {:documentation_url, "https://example.com/mix"}
+    end
+
     test "names no key when there is no Open action" do
       assert HoverPopup.open_action_key(%{Builder.new("x", 1, 1) | focused: true}) == nil
     end
