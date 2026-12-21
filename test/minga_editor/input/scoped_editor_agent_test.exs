@@ -232,6 +232,27 @@ defmodule MingaEditor.Input.ScopedEditorAgentTest do
                state.shell_runtime.state.tab_bar.active_id
     end
 
+    test "SPC w d from Composer Normal mode closes the named chat and keeps the draft", %{
+      state: state,
+      session: session,
+      file_buffer: file_buffer
+    } do
+      id = Conversations.focused_id(state)
+      state = focus_prompt(state, "unsent draft")
+      assert state.workspace.editing.mode == :normal
+      assert state.workspace.agent_ui.panel.input_focused
+      assert state.workspace.buffers.active == nil
+
+      closed = walk_keys(state, [{?\s, 0}, {?w, 0}, {?d, 0}])
+
+      assert closed.workspace.windows.active == 1
+      assert closed.workspace.windows.tree == {:leaf, 1}
+      assert closed.workspace.buffers.active == file_buffer
+      assert closed.workspace.keymap_scope == :editor
+      assert {:ok, %Conversation{session: ^session}} = Conversations.fetch(closed, id)
+      assert PromptBuffer.prompt_text(closed.workspace.agent_ui) == "unsent draft"
+    end
+
     test "ESC leaves prompt focus without clearing prompt text before returning", %{state: state} do
       state = focus_prompt(state, "keep this")
       conversation = Conversations.focused_id(state)

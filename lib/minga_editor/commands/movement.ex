@@ -954,17 +954,65 @@ defmodule MingaEditor.Commands.Movement do
           |> Windows.set_tree(new_tree)
           |> Windows.add_window(new_window)
 
-        state = %{
-          state
-          | workspace: MingaEditor.Session.State.set_windows(state.workspace, new_windows)
-        }
+        workspace =
+          state.workspace
+          |> MingaEditor.Session.State.set_windows(new_windows)
+          |> maybe_materialize_home_split(source_window, active_id, buffer, checkpoint, seq)
 
-        Layout.fit_windows(state)
+        Layout.fit_windows(%{state | workspace: workspace})
 
       :error ->
         state
     end
   end
+
+  # macOS renders Home as a full-editor overlay rather than inside one pane, so
+  # splitting Home materializes it into the split buffer and clears the launchpad.
+  @spec maybe_materialize_home_split(
+          MingaEditor.Session.State.t(),
+          Window.t(),
+          Window.id(),
+          pid(),
+          Minga.Buffer.Cursor.checkpoint(),
+          Minga.Buffer.ChangeLog.sequence()
+        ) :: MingaEditor.Session.State.t()
+  defp maybe_materialize_home_split(
+         workspace,
+         %Window{content: {:empty, :semantic}},
+         active_id,
+         buffer,
+         checkpoint,
+         seq
+       ) do
+    buffers = MingaEditor.State.Buffers.switch_to_pid(workspace.buffers, buffer)
+    workspace = MingaEditor.Session.State.activate_buffer(workspace, buffers)
+
+    windows =
+      case Windows.fetch(workspace.windows, active_id) do
+        {:ok, window} ->
+          synced =
+            window
+            |> Window.remember_cursor(checkpoint)
+            |> Window.sync_anchor_sequence(seq)
+
+          Windows.replace_window(workspace.windows, active_id, synced)
+
+        :error ->
+          workspace.windows
+      end
+
+    MingaEditor.Session.State.set_windows(workspace, windows)
+  end
+
+  defp maybe_materialize_home_split(
+         workspace,
+         _source_window,
+         _active_id,
+         _buffer,
+         _checkpoint,
+         _seq
+       ),
+       do: workspace
 
   @spec split_target_buffer(state()) :: {:ok, pid(), state()} | :error
   defp split_target_buffer(state) do

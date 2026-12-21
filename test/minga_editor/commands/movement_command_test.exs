@@ -873,12 +873,13 @@ defmodule MingaEditor.Commands.MovementCommandTest do
         |> Commands.execute(:split_horizontal)
 
       assert {:split, :horizontal, {:leaf, 1}, {:leaf, 2}, _ratio} = state.workspace.windows.tree
-      assert %Window{content: {:empty, :semantic}} = state.workspace.windows.map[1]
-      assert %Window{content: {:buffer, new_buf}} = state.workspace.windows.map[2]
+      assert %Window{content: {:buffer, new_buf}} = state.workspace.windows.map[1]
+      assert %Window{content: {:buffer, ^new_buf}} = state.workspace.windows.map[2]
       cleanup_buffer(new_buf)
 
       assert BufferProcess.buffer_name(new_buf) == "Untitled-1"
-      assert state.workspace.buffers.active == nil
+      assert state.workspace.buffers.active == new_buf
+      assert state.workspace.launchpad == nil
     end
   end
 
