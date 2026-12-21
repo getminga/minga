@@ -143,6 +143,7 @@ defmodule MingaEditor.RenderModel.UI.HoverPopupBuilder do
             ],
        do: style
 
+  defp segment_style(:bold_code), do: :code
   defp segment_style({:code_content, language}), do: {:code_content, normalize_language(language)}
   defp segment_style({:syntax, %Minga.Core.Face{} = face}), do: {:syntax, face}
   defp segment_style(_style), do: :plain

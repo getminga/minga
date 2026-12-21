@@ -732,7 +732,7 @@ minga-minibuffer-input:backdrop {{ color: @minga_text_muted; }}
     )
 }
 
-/// The agent composer capsule, separated footer toolbar, model hover card, and completion popup (`docs/design/surfaces.md`, "Conversation and composer"; `AgentPromptView.swift`; `AgentPromptCompletionPopup.swift`).
+/// The agent composer capsule, unified quiet control row, model hover card, and completion popup (`docs/design/surfaces.md`, "Conversation and composer"; `AgentPromptView.swift`; `AgentPromptCompletionPopup.swift`).
 pub fn agent_composer() -> String {
     let pitch = metrics::ROW_PITCH;
     let (pixel, hairline, xs, sm, md, lg, xl) = (
@@ -746,18 +746,19 @@ pub fn agent_composer() -> String {
     );
     let (radius_sm, radius_md, radius_lg, radius_xl) =
         (radius::SM, radius::MD, radius::LG, radius::XL);
+    let pad5 = xs + pixel;
     let pad10 = md + hairline;
     let pad14 = lg + hairline;
     let row_pad3 = xs - pixel;
-    let pill_h = pitch;
-    let pill_r = pill_h / 2;
-    let action_sz = pitch + hairline;
+    let ctrl_h = pitch - hairline;
+    let pill_r = ctrl_h / 2;
+    let action_sz = pitch;
     let action_r = action_sz / 2;
     let comp_row_h = pitch + xs;
     let raised_card = "mix(@minga_surface_raised, shade(@minga_surface, 1.35), 0.85)";
     format!(
         "
-.minga-composer {{ padding: {md}px {xl}px {lg}px {xl}px; }}
+.minga-composer {{ padding: {xs}px {xl}px {sm}px {xl}px; }}
 .minga-composer-capsule {{
   background-color: @minga_surface;
   border: 1px solid alpha(@minga_border, 0.35);
@@ -768,17 +769,13 @@ pub fn agent_composer() -> String {
 .minga-composer-capsule:backdrop,
 .minga-composer-capsule.minga-composer-focused:backdrop,
 .minga-composer-capsule.minga-composer-insert:backdrop {{ border-color: alpha(@minga_border, 0.25); }}
-.minga-composer-editor-wrap {{ margin: {pad14}px; }}
+.minga-composer-editor-wrap {{ margin: {pad10}px {pad14}px {xs}px {pad14}px; }}
 .minga-composer-placeholder {{ color: alpha(@minga_text_muted, 0.78); }}
-.minga-composer-divider {{ background-color: alpha(@minga_border, 0.22); }}
-.minga-composer-controls {{
-  background-color: alpha(@minga_text, 0.03);
-  padding: {md}px {lg}px;
-}}
+.minga-composer-controls {{ padding: {pad5}px {lg}px; }}
 
 button.minga-composer-attach {{
-  min-width: {pitch}px;
-  min-height: {pitch}px;
+  min-width: {ctrl_h}px;
+  min-height: {ctrl_h}px;
   padding: 0;
   border-radius: {radius_md}px;
   background-color: transparent;
@@ -798,11 +795,11 @@ button.minga-composer-attach.minga-composer-attach-active:hover {{
 button.minga-composer-attach:backdrop {{ color: @minga_text_muted; }}
 
 button.minga-model-pill {{
-  min-height: {pill_h}px;
-  padding: 0 {pad10}px;
+  min-height: {ctrl_h}px;
+  padding: 0 {md}px;
   border-radius: {pill_r}px;
   background-color: transparent;
-  color: @minga_text;
+  color: mix(@minga_text, @minga_text_muted, 0.45);
 }}
 button.minga-model-pill:hover {{ background-color: alpha(@minga_text, 0.08); }}
 button.minga-model-pill:active {{ background-color: alpha(@minga_text, 0.14); }}
@@ -826,8 +823,8 @@ popover.minga-model-hover-card > contents {{
 .minga-model-hover-footer {{ padding: {md}px {md}px {pixel}px {md}px; }}
 
 menubutton.minga-composer-overflow > button {{
-  min-width: {pitch}px;
-  min-height: {pitch}px;
+  min-width: {ctrl_h}px;
+  min-height: {ctrl_h}px;
   padding: 0;
   border-radius: {radius_md}px;
   background-color: transparent;
@@ -859,8 +856,8 @@ button.minga-composer-action {{
 button.minga-composer-primary {{ background-color: @minga_focus; color: @minga_surface; }}
 button.minga-composer-primary:hover {{ opacity: 0.90; }}
 button.minga-composer-primary:active {{ opacity: 0.80; }}
-button.minga-composer-primary:disabled {{ background-color: alpha(@minga_text, 0.08); color: alpha(@minga_text, 0.35); }}
-button.minga-composer-primary:backdrop {{ background-color: alpha(@minga_text_muted, 0.45); color: @minga_surface; }}
+button.minga-composer-primary:disabled {{ background-color: alpha(@minga_text, 0.06); color: alpha(@minga_text_muted, 0.55); border: none; }}
+button.minga-composer-primary:not(:disabled):backdrop {{ background-color: alpha(@minga_text_muted, 0.45); color: @minga_surface; }}
 
 button.minga-composer-stop {{ background-color: alpha(@minga_failure, 0.14); color: @minga_failure; }}
 button.minga-composer-stop:hover {{ background-color: alpha(@minga_failure, 0.18); }}
@@ -870,9 +867,12 @@ button.minga-composer-stop:backdrop {{ color: alpha(@minga_failure, 0.78); }}
 
 .minga-composer-note {{ color: alpha(@minga_text, 0.78); }}
 .minga-composer-note:backdrop {{ color: @minga_text_muted; }}
+.minga-composer-hints {{ padding: 0 {hairline}px; }}
 .minga-composer-hint-key {{ color: @minga_text; }}
 .minga-composer-hint-action {{ color: @minga_text_muted; }}
-.minga-composer-hints:backdrop .minga-composer-hint-key {{ color: @minga_text_muted; }}
+.minga-composer-hints .minga-composer-hint-key {{ color: @minga_text_muted; }}
+.minga-composer-hints .minga-composer-hint-action {{ color: alpha(@minga_text_muted, 0.75); }}
+.minga-composer-hints:backdrop .minga-composer-hint-key {{ color: alpha(@minga_text_muted, 0.75); }}
 
 .minga-completion-popup {{
   background-color: {raised_card};
@@ -3631,6 +3631,14 @@ mod tests {
         ] {
             assert!(rules.contains(selector), "missing CSS rule `{selector}`");
         }
+    }
+
+    #[test]
+    fn composer_primary_backdrop_does_not_override_disabled_ghost_style() {
+        let rules = rules();
+        assert!(rules.contains("button.minga-composer-primary:disabled {"));
+        assert!(rules.contains("button.minga-composer-primary:not(:disabled):backdrop {"));
+        assert!(!rules.contains("button.minga-composer-primary:backdrop {"));
     }
 
     #[test]

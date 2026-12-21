@@ -77,6 +77,22 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       assert Bitwise.band(flags, 0x10) != 0
     end
 
+    test "bold inline code strips backticks and sets both bold and code flags" do
+      text = "Press **`SPC a S h`** to inspect history"
+      result = MarkdownHighlight.stylize(text, @theme_syntax)
+
+      assert [line] = result
+
+      assert [
+               {"Press ", 0xBBC2CF, 0, 0},
+               {"SPC a S h", 0x98BE65, 0x21242B, flags},
+               {" to inspect history", 0xBBC2CF, 0, 0}
+             ] = line
+
+      assert Bitwise.band(flags, 0x01) != 0
+      assert Bitwise.band(flags, 0x10) != 0
+    end
+
     test "link text strips markdown and carries url metadata" do
       text = "Read [the docs](https://example.com/docs)"
       result = MarkdownHighlight.stylize(text, @theme_syntax)
@@ -217,6 +233,33 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       assert Bitwise.band(flags, 0x10) != 0
       refute Bitwise.band(flags, 0x01) != 0
       refute_received {:unexpected_highlight, _language, _source, _opts}
+    end
+
+    test "headings parse inline bold code without leaking raw markers" do
+      [heading] =
+        MarkdownHighlight.render_blocks(
+          "## Press **`SPC a S h`** for history",
+          @theme_syntax,
+          101
+        )
+
+      assert heading.kind == :heading
+      assert heading.level == 2
+
+      assert [
+               [
+                 {"Press ", 0x51AFEF, 0, prefix_flags},
+                 {"SPC a S h", 0x98BE65, 0x21242B, code_flags},
+                 {" for history", 0x51AFEF, 0, suffix_flags}
+               ]
+             ] = heading.lines
+
+      assert Bitwise.band(prefix_flags, 0x01) != 0
+      assert Bitwise.band(prefix_flags, 0x10) == 0
+      assert Bitwise.band(code_flags, 0x01) != 0
+      assert Bitwise.band(code_flags, 0x10) != 0
+      assert Bitwise.band(suffix_flags, 0x01) != 0
+      assert Bitwise.band(suffix_flags, 0x10) == 0
     end
   end
 end

@@ -370,6 +370,40 @@ defmodule MingaAgent.MarkdownTest do
       assert Markdown.parse_inline("_private and _other") == [{"_private and _other", :plain}]
       assert Markdown.parse_inline("a _ b") == [{"a _ b", :plain}]
     end
+
+    test "parses inline code nested inside bold spans" do
+      assert Markdown.parse_inline("**`SPC a S h`**") == [{"SPC a S h", :bold_code}]
+
+      assert Markdown.parse_inline("**Press `SPC a S h` now**") == [
+               {"Press ", :bold},
+               {"SPC a S h", :bold_code},
+               {" now", :bold}
+             ]
+
+      assert Markdown.parse_inline("Try **`a` and `b`** here") == [
+               {"Try ", :plain},
+               {"a", :bold_code},
+               {" and ", :bold},
+               {"b", :bold_code},
+               {" here", :plain}
+             ]
+    end
+
+    test "keeps an unclosed backtick inside bold text as bold literal text" do
+      assert Markdown.parse_inline("**foo `bar**") == [{"foo `bar", :bold}]
+    end
+
+    test "does not truncate bold spans when inline code contains **" do
+      assert Markdown.parse_inline("**`src/**/*.ex`**") == [{"src/**/*.ex", :bold_code}]
+
+      assert Markdown.parse_inline("Match **`a**b` and `c`** here") == [
+               {"Match ", :plain},
+               {"a**b", :bold_code},
+               {" and ", :bold},
+               {"c", :bold_code},
+               {" here", :plain}
+             ]
+    end
   end
 
   describe "extract_code_blocks/1" do

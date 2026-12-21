@@ -130,7 +130,7 @@ public struct AgentChatControls: View {
     private var pillAttributedLabel: AttributedString {
         var result = AttributedString(pillLabel)
         result.font = Typography.font(.body, weight: .medium)
-        result.foregroundColor = theme.agentTextFg
+        result.foregroundColor = theme.agentSecondaryFg
         if let range = result.range(of: " · ") {
             let suffix = range.lowerBound..<result.endIndex
             result[suffix].font = Typography.font(.body)
@@ -160,7 +160,7 @@ public struct AgentChatControls: View {
             }
             .padding(.horizontal, ConversationMetrics.composerPillPaddingH)
             .frame(height: ConversationMetrics.composerControlHeight)
-            .background(Capsule().fill(theme.agentTextFg.opacity(isModelHovered ? 0.14 : 0.08)))
+            .background(Capsule().fill(theme.agentTextFg.opacity(isModelHovered ? 0.08 : 0)))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
