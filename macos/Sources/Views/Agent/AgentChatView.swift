@@ -458,8 +458,10 @@ struct AgentConversationList: View {
             .padding(.top, ConversationMetrics.turnPaddingTop)
             .padding(.bottom, ConversationMetrics.turnPaddingBottom)
             .background {
-                shape.fill(theme.roleColor(.surfaceRaised).opacity(ConversationMetrics.userCardFillOpacity))
-                    .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(ConversationMetrics.userCardBorderOpacity), lineWidth: Spacing.pixel))
+                let fillOpacity = theme.isLightSurface ? ConversationMetrics.userCardFillOpacityLight : ConversationMetrics.userCardFillOpacity
+                let borderOpacity = theme.isLightSurface ? ConversationMetrics.userCardBorderOpacityLight : ConversationMetrics.userCardBorderOpacity
+                shape.fill(theme.roleColor(.surfaceRaised).opacity(fillOpacity))
+                    .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(borderOpacity), lineWidth: Spacing.pixel))
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -723,8 +725,10 @@ struct AgentConversationList: View {
         .padding(.horizontal, Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            shape.fill(theme.roleColor(.surfaceRaised).opacity(ConversationMetrics.userCardFillOpacity))
-                .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(ConversationMetrics.userCardBorderOpacity), lineWidth: Spacing.pixel))
+            let fillOpacity = theme.isLightSurface ? ConversationMetrics.userCardFillOpacityLight : ConversationMetrics.userCardFillOpacity
+            let borderOpacity = theme.isLightSurface ? ConversationMetrics.userCardBorderOpacityLight : ConversationMetrics.userCardBorderOpacity
+            shape.fill(theme.roleColor(.surfaceRaised).opacity(fillOpacity))
+                .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(borderOpacity), lineWidth: Spacing.pixel))
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }

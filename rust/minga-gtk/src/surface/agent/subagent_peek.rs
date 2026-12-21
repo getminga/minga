@@ -542,7 +542,19 @@ impl SubagentPeekSurface {
         self.frame.set_pane_metrics(metrics, grid);
     }
 
+    pub fn set_light_theme(&self, is_light: bool) {
+        if is_light {
+            self.body_box.add_css_class("minga-light-theme");
+        } else {
+            self.body_box.remove_css_class("minga-light-theme");
+        }
+    }
+
     pub fn set_theme(&self, roles: RoleColors) {
+        let surface = roles.get(ColorRole::Surface);
+        let surface_rgb =
+            (u32::from(surface.0) << 16) | (u32::from(surface.1) << 8) | u32::from(surface.2);
+        self.set_light_theme(crate::surface::which_key::is_light_rgb(surface_rgb));
         self.transcript.set_theme(&roles);
         *self.roles.borrow_mut() = roles;
         self.draft_state.borrow_mut().text_rgb = Some(self.roles.borrow().get(ColorRole::Text));
@@ -1067,6 +1079,13 @@ impl Surface for SubagentPeekSurface {
     }
 
     fn present(&self, model: Presented<'_>) {
+        let theme = model.committed.theme();
+        if !theme.colors().is_empty() {
+            let is_light = theme
+                .color(ColorRole::Surface.slot())
+                .is_some_and(crate::surface::which_key::is_light_rgb);
+            self.set_light_theme(is_light);
+        }
         if !model.chrome.is_open(SurfaceKind::SubagentPeek) {
             self.present_peek(None, None);
             return;

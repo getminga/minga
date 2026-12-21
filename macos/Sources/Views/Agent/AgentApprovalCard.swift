@@ -274,18 +274,41 @@ public struct AgentApprovalCard: View {
 
     // MARK: - Key hint
 
-    /// How to reach the card's keys from the composer, exactly as the BEAM wrote it: the keys, then what they let you do ("esc esc answer with keys").
+    /// How to reach the card's keys from the composer, split into individual keycap pills so repeated tokens like "esc esc" read clearly instead of as a typo.
     private func approvalKeyHint(_ hint: AgentComposerHint) -> some View {
-        HStack(spacing: Spacing.xs) {
-            Text(hint.keys)
-                .font(Typography.font(.body, weight: .medium, design: .monospaced))
-                .foregroundStyle(theme.agentTextFg)
+        let keyTokens = hint.keys.split(whereSeparator: \.isWhitespace).map(String.init)
+        let keycapShape = RoundedRectangle(cornerRadius: Radius.sm)
+        let keycapFillOpacity = theme.isLightSurface
+            ? ConversationMetrics.userCardFillOpacityLight
+            : ConversationMetrics.userCardFillOpacity
+        let keycapBorderOpacity = theme.isLightSurface
+            ? ConversationMetrics.userCardBorderOpacityLight
+            : ConversationMetrics.userCardBorderOpacity
+
+        return HStack(spacing: Spacing.sm) {
+            HStack(spacing: Spacing.xs) {
+                ForEach(Array(keyTokens.enumerated()), id: \.offset) { _, token in
+                    Text(token)
+                        .font(Typography.font(.small, weight: .medium, design: .monospaced))
+                        .foregroundStyle(theme.agentTextFg)
+                        .padding(.horizontal, Spacing.sm)
+                        .padding(.vertical, Spacing.hairline)
+                        .background(keycapShape.fill(theme.roleColor(.surfaceRaised).opacity(keycapFillOpacity)))
+                        .overlay(
+                            keycapShape.strokeBorder(
+                                theme.roleColor(.border).opacity(keycapBorderOpacity),
+                                lineWidth: Spacing.pixel
+                            )
+                        )
+                }
+            }
             Text(hint.action)
                 .font(Typography.font(.body))
                 .foregroundStyle(theme.agentMutedFg)
         }
         .lineLimit(1)
         .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(hint.keys) \(hint.action)")
     }
 
     // MARK: - Card chrome
@@ -294,8 +317,9 @@ public struct AgentApprovalCard: View {
 
     private var approvalCardBackground: some View {
         let shape = RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+        let fillOpacity = theme.isLightSurface ? ConversationMetrics.userCardFillOpacityLight : ConversationMetrics.userCardFillOpacity
         return shape
-            .fill(theme.roleColor(.surfaceRaised).opacity(ConversationMetrics.userCardFillOpacity))
+            .fill(theme.roleColor(.surfaceRaised).opacity(fillOpacity))
             .overlay {
                 if isFocused {
                     shape.fill(theme.roleColor(.needsYou).opacity(ConversationMetrics.approvalFocusedTintOpacity))
@@ -312,11 +336,14 @@ public struct AgentApprovalCard: View {
     }
 
     private var approvalCardBorder: some View {
-        RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+        let unfocusedBorderOpacity = theme.isLightSurface
+            ? ConversationMetrics.userCardBorderOpacityLight
+            : ConversationMetrics.approvalUnfocusedBorderOpacity
+        return RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
             .strokeBorder(
                 isFocused
                     ? theme.roleColor(.needsYou).opacity(Self.cardBorderOpacity)
-                    : theme.roleColor(.border).opacity(ConversationMetrics.approvalUnfocusedBorderOpacity),
+                    : theme.roleColor(.border).opacity(unfocusedBorderOpacity),
                 lineWidth: Spacing.pixel
             )
     }

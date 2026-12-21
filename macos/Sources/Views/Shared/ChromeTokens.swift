@@ -141,8 +141,12 @@ public enum ConversationMetrics {
     public static let turnSpeakerGap: CGFloat = Spacing.xs + Spacing.pixel
     /// 0.65: neutral `surfaceRaised` tint opacity for resting user prompt cards.
     public static let userCardFillOpacity: Double = 0.65
+    /// 0.28: softer `surfaceRaised` tint opacity for resting user prompt cards on light themes.
+    public static let userCardFillOpacityLight: Double = 0.28
     /// 0.45: hairline neutral border opacity for resting user prompt cards.
     public static let userCardBorderOpacity: Double = 0.45
+    /// 0.35: softer hairline neutral border opacity for resting user prompt cards on light themes.
+    public static let userCardBorderOpacityLight: Double = 0.35
     /// 13.5pt: answer prose and user prompt reading size.
     public static let proseFontSize: CGFloat = 13.5
     /// 21.5pt: line height for 13.5pt conversation prose.

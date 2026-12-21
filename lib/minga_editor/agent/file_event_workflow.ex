@@ -21,7 +21,6 @@ defmodule MingaEditor.Agent.FileEventWorkflow do
   alias MingaEditor.Shell.Workflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Remote
-  alias MingaAgent.Session
 
   @typep reload_notice ::
            {:info, String.t()} | {:warning, String.t()} | {:error, String.t()}
@@ -36,7 +35,6 @@ defmodule MingaEditor.Agent.FileEventWorkflow do
     |> record_edit(change)
     |> TaskReviewWorkflow.timeline_edited()
     |> track_active_shell_agent_file(path)
-    |> add_file_changed_message(change)
     |> MingaEditor.schedule_render(16)
     |> log_reload_notices(notices)
   end
@@ -210,34 +208,6 @@ defmodule MingaEditor.Agent.FileEventWorkflow do
     state
   end
 
-  @spec add_file_changed_message(EditorState.t(), FileChange.t()) :: EditorState.t()
-  defp add_file_changed_message(state, %FileChange{path: path, tool_name: tool_name}) do
-    case MingaEditor.State.Conversations.session(state) do
-      pid when is_pid(pid) ->
-        short_path = shorten_to_relative(state, path)
-        Session.add_system_message(pid, "#{file_change_verb(tool_name)} #{short_path}")
-        state
-
-      _session ->
-        state
-    end
-  catch
-    :exit, _reason -> state
-  end
-
-  @spec file_change_verb(String.t()) :: String.t()
-  defp file_change_verb("write"), do: "Wrote"
-  defp file_change_verb("edit"), do: "Edited"
-  defp file_change_verb(_tool_name), do: "Modified"
-
-  @spec shorten_to_relative(EditorState.t(), String.t()) :: String.t()
-  defp shorten_to_relative(state, path) do
-    case project_root(state) do
-      root when is_binary(root) -> Path.relative_to(path, root)
-      _root -> Path.basename(path)
-    end
-  end
-
   @spec record_file_activity(EditorState.t(), String.t()) :: EditorState.t()
   defp record_file_activity(state, path) do
     ui = state.workspace.agent_ui
@@ -283,7 +253,4 @@ defmodule MingaEditor.Agent.FileEventWorkflow do
 
     %{state | shell_runtime: runtime}
   end
-
-  @spec project_root(EditorState.t()) :: String.t() | nil
-  defp project_root(state), do: state.workspace.file_tree.project_root
 end

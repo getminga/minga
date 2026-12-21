@@ -81,6 +81,11 @@ pub fn key_hint_visible(card: &ApprovalCard) -> bool {
     !card.key_hint_keys.is_empty()
 }
 
+/// Splits a composer leave key sequence into individual keycap tokens so repeated tokens like `"esc esc"` render as separate pills.
+pub fn key_hint_tokens(keys: &str) -> Vec<&str> {
+    keys.split_ascii_whitespace().collect()
+}
+
 /// Draws the needs-you halo dot (`SpineState::NeedsYou`, `HaloDot`) using the widget's CSS `color`.
 pub(crate) fn build_halo_dot(size_px: i32, role_class: &str) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
@@ -631,19 +636,36 @@ impl AgentApprovalCard {
         if key_hint_visible(card) {
             let hint_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::SM as i32)
+                .valign(gtk::Align::Center)
+                .accessible_role(gtk::AccessibleRole::Group)
+                .css_classes(["minga-approval-hint"])
+                .build();
+            let keycaps_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
                 .spacing(metrics::spacing::XS as i32)
+                .valign(gtk::Align::Center)
+                .accessible_role(gtk::AccessibleRole::Presentation)
                 .build();
-            let keys_label = gtk::Label::builder()
-                .label(hint_keys.as_ref())
-                .css_classes(["minga-approval-hint-keys", "monospace"])
-                .build();
+            for token in key_hint_tokens(hint_keys.as_ref()) {
+                let keycap_label = gtk::Label::builder()
+                    .label(token)
+                    .single_line_mode(true)
+                    .accessible_role(gtk::AccessibleRole::Presentation)
+                    .css_classes(["minga-approval-hint-keycap", "monospace"])
+                    .build();
+                keycaps_box.append(&keycap_label);
+            }
             let action_label = gtk::Label::builder()
                 .label(hint_action.as_ref())
                 .ellipsize(gtk::pango::EllipsizeMode::End)
+                .accessible_role(gtk::AccessibleRole::Presentation)
                 .css_classes(["minga-approval-hint-action"])
                 .build();
-            hint_box.append(&keys_label);
+            hint_box.append(&keycaps_box);
             hint_box.append(&action_label);
+            let accessible_hint = format!("{hint_keys} {hint_action}");
+            hint_box.update_property(&[gtk::accessible::Property::Label(&accessible_hint)]);
             self.root.append(&hint_box);
         }
     }
@@ -809,6 +831,13 @@ mod tests {
             Some(ApprovalDecision::ApproveRuleProject)
         );
         assert_eq!(outbound_decision(AgentApprovalDecision::Unknown), None);
+    }
+
+    #[test]
+    fn key_hint_tokens_splits_ascii_whitespace_sequences() {
+        assert_eq!(key_hint_tokens("esc esc"), vec!["esc", "esc"]);
+        assert_eq!(key_hint_tokens("  SPC  a\tr "), vec!["SPC", "a", "r"]);
+        assert!(key_hint_tokens("").is_empty());
     }
 
     #[test]

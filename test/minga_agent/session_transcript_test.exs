@@ -218,6 +218,199 @@ defmodule MingaAgent.SessionTranscriptTest do
       assert "-old content" in tool_call.preview.lines
       assert "+new content" in tool_call.preview.lines
     end
+
+    test "appends the file-change notice synchronously before the subsequent assistant reply" do
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "edit file")
+      send_provider_event(session, %Event.AgentStart{})
+
+      send_provider_event(
+        session,
+        %Event.ToolStart{
+          tool_call_id: "tc1",
+          name: "edit",
+          args: %{"path" => "lib/retry.ex"}
+        }
+      )
+
+      send_provider_event(
+        session,
+        %Event.ToolFileChanged{
+          tool_call_id: "tc1",
+          path: "lib/retry.ex",
+          before_content: "old",
+          after_content: "new"
+        }
+      )
+
+      send_provider_event(session, %Event.TextDelta{delta: "Updated retry logic."})
+      Call.state(session)
+
+      messages = Session.messages(session)
+
+      notice_index =
+        Enum.find_index(messages, fn
+          {:system, "Edited retry.ex", :info} -> true
+          _other -> false
+        end)
+
+      reply_index =
+        Enum.find_index(messages, fn
+          {:assistant, text} -> String.contains?(text, "Updated retry logic.")
+          _other -> false
+        end)
+
+      assert is_integer(notice_index)
+      assert is_integer(reply_index)
+      assert notice_index < reply_index
+    end
+
+    test "orders Native edit_file notice before the immediately streamed assistant reply" do
+      {:ok, dir} = Minga.Project.Root.canonical_path(Minga.Test.TempDir.create!())
+      lib_dir = Path.join(dir, "lib")
+      File.mkdir_p!(lib_dir)
+      path = Path.join(lib_dir, "retry.ex")
+      original = "def retry?(_reason), do: true\n"
+      File.write!(path, original)
+
+      oauth_path = Path.join(dir, "credentials/oauth.json")
+
+      assert :ok =
+               MingaAgent.OAuth.write_oauth_file(
+                 %{
+                   access: "fixture-access",
+                   refresh: "fixture-refresh",
+                   account_id: "fixture-account",
+                   expires: System.system_time(:millisecond) + 3_600_000
+                 },
+                 oauth_path
+               )
+
+      credential_opts = [
+        config_dir: Path.join(dir, "credentials"),
+        env: %{},
+        oauth_path: oauth_path
+      ]
+
+      resolver_opts =
+        MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
+        |> Keyword.delete(:credential_snapshot)
+
+      events = :"native_order_events_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :duplicate, name: events})
+      options = start_supervised!({Minga.Config.Options, name: nil, events_registry: events})
+      assert {:ok, :none} = Minga.Config.Options.set(options, :agent_tool_approval, :none)
+
+      event_log =
+        start_supervised!(
+          {MingaAgent.EventLog,
+           name: nil,
+           db_dir: Path.join(dir, "events"),
+           retention_sweep?: false,
+           health_check: :none}
+        )
+
+      artifact_suffix = System.unique_integer([:positive])
+
+      artifact_opts = [
+        name: nil,
+        root: Path.join(dir, "artifacts"),
+        quota: Module.concat(__MODULE__, "NativeOrderQuota#{artifact_suffix}"),
+        registry: Module.concat(__MODULE__, "NativeOrderRegistry#{artifact_suffix}"),
+        store_supervisor: Module.concat(__MODULE__, "NativeOrderStores#{artifact_suffix}")
+      ]
+
+      start_supervised!({MingaAgent.ArtifactSupervisor, artifact_opts})
+      {:ok, artifact_runtime} = MingaAgent.ArtifactSupervisor.runtime(artifact_opts)
+
+      call_count = :counters.new(1, [:atomics])
+
+      client = fn _model, messages, opts ->
+        with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+          count = :counters.get(call_count, 1)
+          :counters.add(call_count, 1, 1)
+
+          chunks =
+            if count == 0 do
+              [
+                ReqLLM.StreamChunk.tool_call(
+                  "edit_file",
+                  %{
+                    "path" => path,
+                    "expected_revision" =>
+                      Minga.Buffer.FileMutation.revision(original, nil, {:project_view, path}),
+                    "edits" => [
+                      %{
+                        "old_text" => "def retry?(_reason), do: true",
+                        "new_text" => "def retry?(reason), do: reason != :usage_limit_reached"
+                      }
+                    ]
+                  },
+                  %{id: "tc_edit_retry", index: 0}
+                ),
+                ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
+              ]
+            else
+              [
+                ReqLLM.StreamChunk.text("Updated retry logic."),
+                ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+              ]
+            end
+
+          MingaAgent.Test.NativeProviderFixture.build_stream_response(chunks)
+        end
+      end
+
+      session =
+        start_test_session(
+          provider: MingaAgent.Providers.Native,
+          options_server: options,
+          event_log_server: event_log,
+          artifact_runtime: artifact_runtime,
+          credentials_snapshot_fn: fn -> MingaAgent.Credentials.snapshot(credential_opts) end,
+          provider_opts: [
+            model: "openai:gpt-6.1-sol",
+            model_resolver_opts: resolver_opts,
+            credential_opts: credential_opts,
+            project_root: dir,
+            llm_client: client,
+            tools: MingaAgent.Tools.all(project_root: dir),
+            config: MingaAgent.Test.NativeProviderFixture.agent_config(tool_approval: :none)
+          ]
+        )
+
+      assert :ok = Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "Stop retrying on usage limits.")
+
+      receive do
+        {:agent_event, ^session, {:status_changed, :idle}} ->
+          :ok
+
+        {:agent_event, ^session, {:error, message}} ->
+          flunk("native turn failed: #{inspect(message)}")
+      after
+        10_000 ->
+          flunk("timed out waiting for native turn to finish")
+      end
+
+      messages = Session.messages(session)
+
+      notice_index =
+        Enum.find_index(messages, fn
+          {:system, "Modified lib/retry.ex", :info} -> true
+          _other -> false
+        end)
+
+      reply_index =
+        Enum.find_index(messages, fn
+          {:assistant, text} -> String.contains?(text, "Updated retry logic.")
+          _other -> false
+        end)
+
+      assert is_integer(notice_index), "expected Modified lib/retry.ex in #{inspect(messages)}"
+      assert is_integer(reply_index), "expected assistant reply in #{inspect(messages)}"
+      assert notice_index < reply_index
+    end
   end
 
   describe "thinking block collapse" do

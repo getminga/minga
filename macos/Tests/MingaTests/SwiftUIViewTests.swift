@@ -1748,6 +1748,7 @@ struct AgentChatViewTests {
         #expect(ready.labels.contains("[n] Deny"))
         #expect(ready.texts.contains("y"))
         #expect(ready.texts.contains("n"))
+        #expect(!ready.texts.contains("esc"))
         #expect(!ready.texts.contains("esc esc"))
 
         let composer = Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: Self.standardApprovalOffer.actions, keyHint: AgentComposerHint(keys: "esc esc", action: "answer with keys"))
@@ -1757,7 +1758,8 @@ struct AgentChatViewTests {
         #expect(!focused.labels.contains { $0.hasPrefix("[") })
         #expect(!focused.texts.contains("y"))
         #expect(!focused.texts.contains("n"))
-        #expect(focused.texts.contains("esc esc"))
+        #expect(!focused.texts.contains("esc esc"))
+        #expect(focused.texts.filter { $0 == "esc" }.count == 2)
         #expect(focused.texts.contains("answer with keys"))
     }
 
