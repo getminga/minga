@@ -154,8 +154,13 @@ defmodule MingaEditor.Agent.MarkdownHighlight do
   end
 
   @spec heading_style_to_run(String.t(), Markdown.style(), map()) :: styled_run()
-  defp heading_style_to_run(text, {:link, url}, theme) do
+  defp heading_style_to_run(text, {kind, url}, theme) when kind in [:link, :bold_link] do
     {text, link_fg(theme), 0, @flag_bold + @flag_underline + @flag_link, url}
+  end
+
+  defp heading_style_to_run(text, {:code_link, url}, theme) do
+    {text, link_fg(theme), code_bg(theme), @flag_bold + @flag_code + @flag_underline + @flag_link,
+     url}
   end
 
   defp heading_style_to_run(text, style, theme) when style in [:code, :bold_code] do
@@ -304,8 +309,9 @@ defmodule MingaEditor.Agent.MarkdownHighlight do
   # ── Regex-based style mapping ──────────────────────────────────────────────
 
   @spec style_to_run(String.t(), Markdown.style(), map()) :: styled_run()
-  defp style_to_run(text, {:link, url}, theme) do
-    {fg, bg, flags} = md_style_to_colors({:link, url}, theme)
+  defp style_to_run(text, {kind, url} = style, theme)
+       when kind in [:link, :bold_link, :code_link] do
+    {fg, bg, flags} = md_style_to_colors(style, theme)
     {text, fg, bg, flags, url}
   end
 
@@ -329,6 +335,12 @@ defmodule MingaEditor.Agent.MarkdownHighlight do
 
   defp md_style_to_colors({:link, _url}, theme),
     do: {link_fg(theme), 0, @flag_underline + @flag_link}
+
+  defp md_style_to_colors({:bold_link, _url}, theme),
+    do: {link_fg(theme), 0, @flag_bold + @flag_underline + @flag_link}
+
+  defp md_style_to_colors({:code_link, _url}, theme),
+    do: {link_fg(theme), code_bg(theme), @flag_code + @flag_underline + @flag_link}
 
   defp md_style_to_colors(:code_block, theme), do: {code_fg(theme), 0, 0}
 

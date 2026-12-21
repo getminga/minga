@@ -102,6 +102,48 @@ defmodule MingaEditor.RenderModel.UI.HoverPopupBuilderTest do
 
       refute model.visible?
     end
+
+    test "preserves bold and code fallback styles in lines/1 and clickable links in build/1" do
+      parsed =
+        MingaAgent.Markdown.parse("""
+        ## [Guide](https://example.com/guide)
+        **[API](https://example.com/api)** and [`Enum.map/2`](https://example.com/enum)
+        """)
+
+      unindexed_lines = HoverPopupBuilder.lines(parsed)
+
+      assert [
+               %Line{segments: [%Segment{text: "Guide", style: :bold}], line_type: :header},
+               %Line{
+                 segments: [
+                   %Segment{text: "API", style: :bold},
+                   %Segment{text: " and ", style: :plain},
+                   %Segment{text: "Enum.map/2", style: :code}
+                 ],
+                 line_type: :text
+               }
+               | _rest
+             ] = unindexed_lines
+
+      popup =
+        "initial"
+        |> MingaEditor.HoverPopup.Builder.new(5, 10)
+        |> MingaEditor.HoverPopup.resolve_code(parsed)
+
+      model = HoverPopupBuilder.build(build_minimal_context(%{hover_popup: popup}))
+
+      assert [
+               %Line{segments: [%Segment{text: "Guide", style: {:link, 2, false}}]},
+               %Line{
+                 segments: [
+                   %Segment{text: "API", style: {:link, 3, false}},
+                   %Segment{text: " and ", style: :plain},
+                   %Segment{text: "Enum.map/2", style: {:link, 4, false}}
+                 ]
+               }
+               | _rest
+             ] = model.content_lines
+    end
   end
 
   defp build_minimal_context(shell_state) do

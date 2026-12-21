@@ -138,7 +138,10 @@ defmodule MingaEditor.HoverPopup.Terminal do
   defp indexed_style({:hover_link, id}, next, last) when id <= last,
     do: {{:hover_link, id}, next}
 
-  defp indexed_style({:link, _url}, id, last) when id <= last, do: {{:hover_link, id}, id + 1}
+  defp indexed_style({kind, _url}, id, last)
+       when kind in [:link, :bold_link, :code_link] and id <= last,
+       do: {{:hover_link, id}, id + 1}
+
   defp indexed_style(style, id, _last), do: {style, id}
 
   # Match Go's run-local graphemes without losing the row's last fitting word break.

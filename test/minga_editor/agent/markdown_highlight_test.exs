@@ -110,6 +110,29 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       assert Bitwise.band(flags, 0x08) != 0
     end
 
+    test "stylize parses links and inline code inside headings and bold spans" do
+      [heading_line] =
+        MarkdownHighlight.stylize(
+          "### 2. [minga#6015](https://github.com/getminga/minga/pull/6015) (`46774d1d7`)",
+          @theme_syntax
+        )
+
+      assert [
+               {"2. ", 0x51AFEF, 0, 0x01},
+               {"minga#6015", 0x61AFEF, 0, link_flags,
+                "https://github.com/getminga/minga/pull/6015"},
+               {" (", 0x51AFEF, 0, 0x01},
+               {"46774d1d7", 0x98BE65, 0x21242B, code_flags},
+               {")", 0x51AFEF, 0, 0x01}
+             ] = heading_line
+
+      assert Bitwise.band(link_flags, 0x01) != 0
+      assert Bitwise.band(link_flags, 0x04) != 0
+      assert Bitwise.band(link_flags, 0x08) != 0
+      assert Bitwise.band(code_flags, 0x01) != 0
+      assert Bitwise.band(code_flags, 0x10) != 0
+    end
+
     test "multiline text produces multiple lines" do
       text = "line one\nline two\nline three"
       result = MarkdownHighlight.stylize(text, @theme_syntax)
@@ -260,6 +283,61 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       assert Bitwise.band(code_flags, 0x10) != 0
       assert Bitwise.band(suffix_flags, 0x01) != 0
       assert Bitwise.band(suffix_flags, 0x10) == 0
+    end
+
+    test "headings and bold list items render clickable markdown links and code spans" do
+      [heading, bold_heading, list_item, code_link_item] =
+        """
+        ### 2. [minga#6015](https://github.com/getminga/minga/pull/6015) (`46774d1d7`)
+        ### **3. [minga#6009](https://github.com/getminga/minga/pull/6009) (`1ff1a4171`)**
+        - **[getminga/minga#6011](https://github.com/getminga/minga/pull/6011)**
+        - [`protocol.ex`](https://example.com/protocol.ex)
+        """
+        |> String.trim()
+        |> MarkdownHighlight.render_blocks(@theme_syntax, 102)
+
+      assert heading.kind == :heading
+
+      assert [
+               [
+                 {"2. ", 0x51AFEF, 0, 0x01},
+                 {"minga#6015", 0x61AFEF, 0, 0x0D, "https://github.com/getminga/minga/pull/6015"},
+                 {" (", 0x51AFEF, 0, 0x01},
+                 {"46774d1d7", 0x98BE65, 0x21242B, 0x11},
+                 {")", 0x51AFEF, 0, 0x01}
+               ]
+             ] = heading.lines
+
+      assert bold_heading.kind == :heading
+
+      assert [
+               [
+                 {"3. ", 0x51AFEF, 0, 0x01},
+                 {"minga#6009", 0x61AFEF, 0, 0x0D, "https://github.com/getminga/minga/pull/6009"},
+                 {" (", 0x51AFEF, 0, 0x01},
+                 {"1ff1a4171", 0x98BE65, 0x21242B, 0x11},
+                 {")", 0x51AFEF, 0, 0x01}
+               ]
+             ] = bold_heading.lines
+
+      assert list_item.kind == :list_item
+
+      assert [
+               [
+                 {"• ", 0xBBC2CF, 0, 0},
+                 {"getminga/minga#6011", 0x61AFEF, 0, 0x0D,
+                  "https://github.com/getminga/minga/pull/6011"}
+               ]
+             ] = list_item.lines
+
+      assert code_link_item.kind == :list_item
+
+      assert [
+               [
+                 {"• ", 0xBBC2CF, 0, 0},
+                 {"protocol.ex", 0x61AFEF, 0x21242B, 0x1C, "https://example.com/protocol.ex"}
+               ]
+             ] = code_link_item.lines
     end
   end
 end
