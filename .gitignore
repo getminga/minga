@@ -106,6 +106,8 @@ go/mcp/minga-mcp
 !/bench/gutter_response.py
 !/bench/gtk_response.py
 !/bench/compare_response.py
+!/bench/cursor_glide.py
+!/bench/cursor_glide_report.py
 !/bench/latency_budgets.json
 !/bench/response_pairs.py
 !/bench/response_budgets.py
