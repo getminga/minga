@@ -525,17 +525,54 @@ fn child() {
         4,
         "non-zero status must still draw all BEAM-sent actions"
     );
+    let hint_box: gtk::Box = find_descendant(&approval.widget(), |b: &gtk::Box| {
+        b.has_css_class("minga-approval-hint")
+    })
+    .expect("non-zero status must still draw BEAM-sent key hint container");
+    assert_eq!(
+        hint_box.accessible_role(),
+        gtk::AccessibleRole::Group,
+        "approval hint container must expose Group role for its combined accessible name"
+    );
+    let keycaps_box = hint_box
+        .first_child()
+        .and_then(|w| w.downcast::<gtk::Box>().ok())
+        .expect("hint container must start with the keycaps box");
+    assert_eq!(
+        keycaps_box.accessible_role(),
+        gtk::AccessibleRole::Presentation,
+        "keycaps wrapper must be Presentation so screen readers announce only the combined hint"
+    );
     let mut hint_keycaps: Vec<gtk::Label> = Vec::new();
     collect_descendants(&approval.widget(), &mut hint_keycaps);
-    let keycap_texts: Vec<String> = hint_keycaps
-        .into_iter()
+    let keycap_labels: Vec<gtk::Label> = hint_keycaps
+        .iter()
         .filter(|l| l.has_css_class("minga-approval-hint-keycap"))
-        .map(|l| l.text().to_string())
+        .cloned()
         .collect();
     assert_eq!(
-        keycap_texts,
+        keycap_labels
+            .iter()
+            .map(|l| l.text().to_string())
+            .collect::<Vec<_>>(),
         vec!["esc".to_string(), "esc".to_string()],
         "non-zero status must still draw BEAM-sent key hint as individual keycaps"
+    );
+    for label in &keycap_labels {
+        assert_eq!(
+            label.accessible_role(),
+            gtk::AccessibleRole::Presentation,
+            "keycap label must be Presentation so screen readers do not repeat individual tokens"
+        );
+    }
+    let action_label: gtk::Label = hint_keycaps
+        .into_iter()
+        .find(|l| l.has_css_class("minga-approval-hint-action"))
+        .expect("approval hint must draw action label");
+    assert_eq!(
+        action_label.accessible_role(),
+        gtk::AccessibleRole::Presentation,
+        "hint action label must be Presentation so screen readers announce only the combined hint"
     );
 
     let mut all_labels: Vec<gtk::Label> = Vec::new();

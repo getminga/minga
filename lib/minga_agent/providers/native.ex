@@ -1207,6 +1207,12 @@ defmodule MingaAgent.Providers.Native do
     {:reply, :ok, %{state | max_cost: nil}}
   end
 
+  def handle_call({:emit_agent_event, request_id, event}, _from, state)
+      when is_binary(request_id) do
+    notify(state.subscriber, request_id, event)
+    {:reply, :ok, state}
+  end
+
   @spec start_agent_turn(state(), Request.t()) :: state()
   defp start_agent_turn(state, request) do
     notify(state.subscriber, request.request_id, %Event.AgentStart{})
@@ -3034,7 +3040,7 @@ defmodule MingaAgent.Providers.Native do
 
   @spec emit_tool_end(loop_ctx(), map(), settled_tool_result()) :: :ok
   defp emit_tool_end(lctx, tool_call, result) do
-    emit(lctx, %Event.ToolEnd{
+    emit_sync(lctx, %Event.ToolEnd{
       tool_call_id: tool_call.id,
       name: tool_call.name,
       result: result.result_text,
@@ -3346,7 +3352,7 @@ defmodule MingaAgent.Providers.Native do
          }
        )
        when before_content != after_content do
-    emit(lctx, %Event.ToolFileChanged{
+    emit_sync(lctx, %Event.ToolFileChanged{
       tool_call_id: tool_call.id,
       path: path,
       before_content: before_content,
@@ -4878,4 +4884,19 @@ defmodule MingaAgent.Providers.Native do
 
   @spec emit(loop_ctx(), Event.t()) :: :ok
   defp emit(lctx, event), do: send_agent_event(lctx.provider_pid, lctx.request, event)
+
+  @spec emit_sync(loop_ctx(), Event.t()) :: :ok
+  defp emit_sync(lctx, event) do
+    if lctx.provider_pid == self() do
+      emit(lctx, event)
+    else
+      GenServer.call(
+        lctx.provider_pid,
+        {:emit_agent_event, lctx.request.request_id, event},
+        30_000
+      )
+    end
+  catch
+    :exit, _reason -> :ok
+  end
 end

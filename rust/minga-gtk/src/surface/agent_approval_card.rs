@@ -638,16 +638,20 @@ impl AgentApprovalCard {
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(metrics::spacing::SM as i32)
                 .valign(gtk::Align::Center)
+                .accessible_role(gtk::AccessibleRole::Group)
+                .css_classes(["minga-approval-hint"])
                 .build();
             let keycaps_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(metrics::spacing::XS as i32)
                 .valign(gtk::Align::Center)
+                .accessible_role(gtk::AccessibleRole::Presentation)
                 .build();
             for token in key_hint_tokens(hint_keys.as_ref()) {
                 let keycap_label = gtk::Label::builder()
                     .label(token)
                     .single_line_mode(true)
+                    .accessible_role(gtk::AccessibleRole::Presentation)
                     .css_classes(["minga-approval-hint-keycap", "monospace"])
                     .build();
                 keycaps_box.append(&keycap_label);
@@ -655,6 +659,7 @@ impl AgentApprovalCard {
             let action_label = gtk::Label::builder()
                 .label(hint_action.as_ref())
                 .ellipsize(gtk::pango::EllipsizeMode::End)
+                .accessible_role(gtk::AccessibleRole::Presentation)
                 .css_classes(["minga-approval-hint-action"])
                 .build();
             hint_box.append(&keycaps_box);

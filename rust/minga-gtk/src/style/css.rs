@@ -949,7 +949,8 @@ fn agent_approvals_questions() -> String {
   border-radius: {radius_lg}px;
   padding: {lg}px;
 }}
-.minga-agent-chat.minga-light-theme .minga-approval-card {{
+.minga-agent-chat.minga-light-theme .minga-approval-card,
+.minga-subagent-peek.minga-light-theme .minga-approval-card {{
   background-color: mix(alpha(@minga_surface_raised, {user_fill_light}), @minga_needs_you, {approval_tint});
 }}
 .minga-approval-card.minga-approval-unfocused {{
@@ -957,7 +958,8 @@ fn agent_approvals_questions() -> String {
   border: 1px solid alpha(@minga_border, {approval_unfocused_border});
   border-left: 1px solid alpha(@minga_border, {approval_unfocused_border});
 }}
-.minga-agent-chat.minga-light-theme .minga-approval-card.minga-approval-unfocused {{
+.minga-agent-chat.minga-light-theme .minga-approval-card.minga-approval-unfocused,
+.minga-subagent-peek.minga-light-theme .minga-approval-card.minga-approval-unfocused {{
   background-color: alpha(@minga_surface_raised, {user_fill_light});
   border-color: alpha(@minga_border, {user_border_light});
   border-left-color: alpha(@minga_border, {user_border_light});
@@ -969,7 +971,9 @@ fn agent_approvals_questions() -> String {
   border-left-color: alpha(@minga_border, 0.40);
 }}
 .minga-agent-chat.minga-light-theme .minga-approval-card:backdrop,
-.minga-agent-chat.minga-light-theme .minga-approval-card.minga-approval-unfocused:backdrop {{
+.minga-agent-chat.minga-light-theme .minga-approval-card.minga-approval-unfocused:backdrop,
+.minga-subagent-peek.minga-light-theme .minga-approval-card:backdrop,
+.minga-subagent-peek.minga-light-theme .minga-approval-card.minga-approval-unfocused:backdrop {{
   background-color: alpha(@minga_surface_raised, {user_fill_light});
   border-color: alpha(@minga_border, {user_border_light});
   border-left-color: alpha(@minga_border, {user_border_light});
@@ -1084,7 +1088,8 @@ button.minga-approval-btn.minga-approval-btn-deny:disabled {{
   background-color: alpha(@minga_surface_raised, {user_fill});
   border: 1px solid alpha(@minga_border, {user_border});
 }}
-.minga-agent-chat.minga-light-theme .minga-approval-hint-keycap {{
+.minga-agent-chat.minga-light-theme .minga-approval-hint-keycap,
+.minga-subagent-peek.minga-light-theme .minga-approval-hint-keycap {{
   background-color: alpha(@minga_surface_raised, {user_fill_light});
   border-color: alpha(@minga_border, {user_border_light});
 }}
@@ -1380,14 +1385,16 @@ fn agent_conversation() -> String {
   background-color: alpha(@minga_surface_raised, {user_fill});
   border: 1px solid alpha(@minga_border, {user_border});
 }}
-.minga-agent-chat.minga-light-theme .minga-agent-turn-you {{
+.minga-agent-chat.minga-light-theme .minga-agent-turn-you,
+.minga-subagent-peek.minga-light-theme .minga-agent-turn-you {{
   background-color: alpha(@minga_surface_raised, {user_fill_light});
   border-color: alpha(@minga_border, {user_border_light});
 }}
 .minga-agent-turn-you:backdrop {{
   border-color: alpha(@minga_border, 0.32);
 }}
-.minga-agent-chat.minga-light-theme .minga-agent-turn-you:backdrop {{
+.minga-agent-chat.minga-light-theme .minga-agent-turn-you:backdrop,
+.minga-subagent-peek.minga-light-theme .minga-agent-turn-you:backdrop {{
   border-color: alpha(@minga_border, 0.32);
 }}
 .minga-agent-turn-minga {{
@@ -1408,7 +1415,8 @@ fn agent_conversation() -> String {
   background-color: alpha(@minga_surface_raised, {user_fill});
   border: 1px solid alpha(@minga_border, {user_border});
 }}
-.minga-agent-chat.minga-light-theme .minga-agent-sent-now {{
+.minga-agent-chat.minga-light-theme .minga-agent-sent-now,
+.minga-subagent-peek.minga-light-theme .minga-agent-sent-now {{
   background-color: alpha(@minga_surface_raised, {user_fill_light});
   border-color: alpha(@minga_border, {user_border_light});
 }}
@@ -3573,14 +3581,21 @@ mod tests {
     fn light_theme_conversation_cards_and_approval_keycaps_have_dedicated_rules() {
         let rules = rules();
         for selector in [
-            ".minga-agent-chat.minga-light-theme .minga-agent-turn-you {",
-            ".minga-agent-chat.minga-light-theme .minga-agent-turn-you:backdrop {",
-            ".minga-agent-chat.minga-light-theme .minga-agent-sent-now {",
-            ".minga-agent-chat.minga-light-theme .minga-approval-card {",
-            ".minga-agent-chat.minga-light-theme .minga-approval-card.minga-approval-unfocused {",
+            ".minga-agent-chat.minga-light-theme .minga-agent-turn-you,",
+            ".minga-subagent-peek.minga-light-theme .minga-agent-turn-you {",
+            ".minga-agent-chat.minga-light-theme .minga-agent-turn-you:backdrop,",
+            ".minga-subagent-peek.minga-light-theme .minga-agent-turn-you:backdrop {",
+            ".minga-agent-chat.minga-light-theme .minga-agent-sent-now,",
+            ".minga-subagent-peek.minga-light-theme .minga-agent-sent-now {",
+            ".minga-agent-chat.minga-light-theme .minga-approval-card,",
+            ".minga-subagent-peek.minga-light-theme .minga-approval-card {",
+            ".minga-agent-chat.minga-light-theme .minga-approval-card.minga-approval-unfocused,",
+            ".minga-subagent-peek.minga-light-theme .minga-approval-card.minga-approval-unfocused {",
             ".minga-agent-chat.minga-light-theme .minga-approval-card:backdrop,",
+            ".minga-subagent-peek.minga-light-theme .minga-approval-card:backdrop,",
             ".minga-approval-hint-keycap {",
-            ".minga-agent-chat.minga-light-theme .minga-approval-hint-keycap {",
+            ".minga-agent-chat.minga-light-theme .minga-approval-hint-keycap,",
+            ".minga-subagent-peek.minga-light-theme .minga-approval-hint-keycap {",
         ] {
             assert!(rules.contains(selector), "missing CSS rule `{selector}`");
         }
@@ -3589,7 +3604,7 @@ mod tests {
             "approval key hint must use per-token keycap class instead of one flat keys label"
         );
         let (_, light_turn_after) = rules
-            .split_once(".minga-agent-chat.minga-light-theme .minga-agent-turn-you {")
+            .split_once(".minga-subagent-peek.minga-light-theme .minga-agent-turn-you {")
             .expect("light user card rule exists");
         let light_turn_body = light_turn_after
             .split_once('}')
