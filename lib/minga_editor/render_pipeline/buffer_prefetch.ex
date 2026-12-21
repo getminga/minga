@@ -1785,8 +1785,8 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
        ) do
     cond do
       cursor_line < first_line ->
-        {vp, snap} = refetch_wrapped_viewport(Map.merge(params, %{top: cursor_line, offset: 0}))
-        {vp, snap, true}
+        {Viewport.put_top(params.viewport, cursor_line), fetch_wrapped_top(params, cursor_line),
+         true}
 
       cursor_line >= first_line + length(lines) ->
         snapshot =
@@ -2027,37 +2027,94 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
            oracle: oracle
          } = params
        ) do
-    wrap_map = compute_wrap_map(lines, content_w, oracle, snapshot.options)
     cursor_idx = cursor_line - first_line
 
     cursor_visual_row =
-      case Enum.at(wrap_map, cursor_idx) do
-        nil -> 0
-        entry -> entry |> WrapMap.row_at_byte(cursor_byte_col) |> elem(0)
+      if cursor_byte_col == 0 do
+        0
+      else
+        text = Enum.fetch!(lines, cursor_idx)
+
+        [rows] =
+          WrapMap.compute(
+            [text],
+            content_w,
+            WrapLayout.options(content_w, oracle, snapshot.options)
+          )
+
+        {index, _row} = WrapMap.row_at_byte(rows, cursor_byte_col)
+        index
       end
 
-    counts = measure_wrapped_rows(params, snapshot)
-    rows_before_cursor = counts |> Tuple.to_list() |> Enum.take(cursor_idx) |> Enum.sum()
+    {rows_before_cursor, top_count, counts} = cursor_wrap_geometry(params, snapshot, cursor_idx)
     cursor_abs = rows_before_cursor + cursor_visual_row
     effective_margin = min(scroll_margin, div(visible_rows - 1, 2))
-    current_start = min(viewport.visual_row_offset, elem(counts, 0) - 1)
+    current_start = min(viewport.visual_row_offset, top_count - 1)
 
     desired_start =
       desired_visual_start(current_start, cursor_abs, visible_rows, effective_margin)
 
     delta = desired_start - current_start
-    {vp, snap} = follow_wrapped_viewport(params, delta, :anchor, counts)
-    {vp, snap, delta != 0}
+
+    if delta == 0 do
+      {Viewport.put_top_visual(viewport, first_line, current_start, top_count), snapshot, false}
+    else
+      {vp, snap} = follow_wrapped_viewport(params, delta, :anchor, counts)
+      {vp, snap, true}
+    end
+  end
+
+  # Until the anchor moves, only the top and cursor ranks matter.
+  @spec cursor_wrap_geometry(map(), RenderSnapshot.t(), non_neg_integer()) ::
+          {non_neg_integer(), pos_integer(), ResidentStore.t() | tuple()}
+  defp cursor_wrap_geometry(params, snapshot, cursor_idx) do
+    %{window: window, content_w: width, oracle: oracle, cursor_line: line} = params
+    buffer = buffer_pid(window)
+    basis = WrapLayout.basis(snapshot, width, oracle, line)
+    %{version: version, change_sequence: sequence, first_line: first} = snapshot
+
+    # Highlight boundaries can change where inline text lands without changing the buffer's decoration version.
+    reusable? =
+      is_nil(params.preview) and not Decorations.has_virtual_texts?(snapshot.decorations)
+
+    case Window.text_presentation(window) do
+      %TextPresentation{
+        buffer: ^buffer,
+        source_version: ^version,
+        source_sequence: ^sequence,
+        identity: {:wrapped_resident, ^basis, _, _},
+        rows: {:resident, store}
+      }
+      when is_integer(sequence) and reusable? ->
+        {start, top_count} = ResidentStore.line_extent(store, first)
+        {ResidentStore.visual_rank(store, line) - start, top_count, store}
+
+      _ ->
+        counts = measure_wrapped_rows(params, snapshot)
+        before = counts |> Tuple.to_list() |> Enum.take(cursor_idx) |> Enum.sum()
+        {before, elem(counts, 0), counts}
+    end
   end
 
   # Moves a followed wrapped view `delta` display rows from its anchor, the first fetched line, and stops it with the
   # last visual row on the bottom row unless a scroll already put the view past there (`Viewport.follow_visual_rows/5`).
   # `counts` holds the visual rows of the fetched lines, or nil to measure them.
-  @spec follow_wrapped_viewport(map(), integer(), :anchor | :above, tuple() | nil) ::
+  @spec follow_wrapped_viewport(
+          map(),
+          integer(),
+          :anchor | :above,
+          ResidentStore.t() | tuple() | nil
+        ) ::
           {Viewport.t(), RenderSnapshot.t()}
+  defp follow_wrapped_viewport(params, delta, :anchor, %ResidentStore{} = store) do
+    follow_measured_rows(params, delta, :anchor, fn line ->
+      {_rank, rows} = ResidentStore.line_extent(store, line)
+      rows
+    end)
+  end
+
   defp follow_wrapped_viewport(
          %{
-           viewport: viewport,
            snapshot: %RenderSnapshot{first_line: first_line, line_count: line_count} = snapshot,
            buf: buf,
            visible_rows: visible_rows
@@ -2094,23 +2151,30 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
           List.to_tuple(Tuple.to_list(measure.(base, first_line - base)) ++ Tuple.to_list(counts)),
         else: counts
 
-    top_count = elem(counts, first_line - base)
+    follow_measured_rows(params, delta, from, &elem(counts, &1 - base))
+  end
+
+  @spec follow_measured_rows(map(), integer(), :anchor | :above, (non_neg_integer() ->
+                                                                    pos_integer())) ::
+          {Viewport.t(), RenderSnapshot.t()}
+  defp follow_measured_rows(
+         %{viewport: viewport, snapshot: snapshot} = params,
+         delta,
+         from,
+         count
+       ) do
+    first = snapshot.first_line
 
     {followed, _shows_last_row?} =
       viewport
-      |> Viewport.put_top_visual(first_line, viewport.visual_row_offset, top_count)
-      |> Viewport.follow_visual_rows(delta, line_count, &elem(counts, &1 - base), from)
+      |> Viewport.put_top_visual(first, viewport.visual_row_offset, count.(first))
+      |> Viewport.follow_visual_rows(delta, snapshot.line_count, count, from)
 
-    if followed.top == first_line do
+    # The anchor is already clamped to composed rows. A refetch changes the source slice, not its geometry.
+    if followed.top == first do
       {followed, snapshot}
     else
-      refetch_wrapped_viewport(
-        Map.merge(params, %{
-          viewport: followed,
-          top: followed.top,
-          offset: followed.visual_row_offset
-        })
-      )
+      {followed, fetch_wrapped_top(params, followed.top)}
     end
   end
 
@@ -2134,35 +2198,9 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     |> List.to_tuple()
   end
 
-  @spec refetch_wrapped_viewport(map()) :: {Viewport.t(), RenderSnapshot.t()}
-  defp refetch_wrapped_viewport(%{
-         viewport: viewport,
-         snapshot: prior_snapshot,
-         top: top,
-         offset: offset,
-         buf: buf,
-         content_w: content_w,
-         fetch_count: fetch_count,
-         oracle: oracle
-       }) do
-    snapshot =
-      fetch_at_revision!(
-        buf,
-        {prior_snapshot.version, prior_snapshot.change_sequence},
-        top,
-        fetch_count
-      )
-
-    wrap_map = compute_wrap_map(snapshot.lines, content_w, oracle, prior_snapshot.options)
-
-    top_count =
-      wrap_map
-      |> List.first([%{byte_offset: 0, text: "", source_text: "", indent_width: 0}])
-      |> Enum.count()
-      |> max(1)
-
-    viewport = Viewport.put_top_visual(viewport, top, offset, top_count)
-    {viewport, snapshot}
+  @spec fetch_wrapped_top(map(), non_neg_integer()) :: RenderSnapshot.t()
+  defp fetch_wrapped_top(%{buf: buf, snapshot: prior, fetch_count: count}, top) do
+    fetch_at_revision!(buf, {prior.version, prior.change_sequence}, top, count)
   end
 
   @spec desired_visual_start(
@@ -2187,10 +2225,6 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
   end
 
   defp desired_visual_start(current_start, _cursor_abs, _visible_rows, _margin), do: current_start
-
-  @spec compute_wrap_map([String.t()], pos_integer(), WidthOracle.t(), map()) :: WrapMap.t()
-  defp compute_wrap_map(lines, content_w, oracle, options),
-    do: WrapMap.compute(lines, content_w, WrapLayout.options(content_w, oracle, options))
 
   @spec maybe_scroll_active_window_to_cursor(
           Viewport.t(),
