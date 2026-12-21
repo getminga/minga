@@ -97,9 +97,9 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
     opcode = Opcodes.gui_agent_transcript_details()
 
     assert <<^opcode, size::32, 7::32, 1::32, 2::32, 1, 0::32, 1::32, 0::16, 0::64, 0::16, 0::16,
-             0, 0::16, 0::16, transcript::binary>> = frame
+             0, 0::16, 0::16, 0::64, transcript::binary>> = frame
 
-    assert size == 40
+    assert size == 48
     assert %{mode: @mode_append, base: 1, count: 1} = decode(transcript)
     assert ids(decode(transcript)) == [2]
     assert {nil, ^caches} = Encoder.encode(next, caches)
@@ -108,7 +108,12 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
   test "a completed reply annotation resends only its resident row" do
     first = model(7, [user(1, "edit it"), {2, {:assistant, "edited"}}])
     {_, caches} = Encoder.encode(first, Caches.new())
-    presentation = %{timestamp: "8:55 PM", footer: {:changed, "1 file changed", "12 s"}}
+
+    presentation = %{
+      timestamp: "8:55 PM",
+      occurred_at_unix_ms: 1_800_000_000_000,
+      footer: {:changed, "1 file changed", "12 s"}
+    }
 
     next = %{
       first
@@ -119,7 +124,8 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
     opcode = Opcodes.gui_agent_transcript_details()
 
     assert <<^opcode, _size::32, 7::32, 1::32, 2::32, 0, 0::32, 0::32, 0::16, 0::64, 0::16, 7::16,
-             "8:55 PM", 2, 14::16, "1 file changed", 4::16, "12 s", transcript::binary>> = frame
+             "8:55 PM", 2, 14::16, "1 file changed", 4::16, "12 s", 1_800_000_000_000::64,
+             transcript::binary>> = frame
 
     assert %{mode: @mode_append, base: 1, count: 1} = decode(transcript)
     assert ids(decode(transcript)) == [2]

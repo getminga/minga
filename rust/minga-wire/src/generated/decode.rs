@@ -758,7 +758,7 @@ fn read_array_u32_agent_transcript_entry_details(cursor: &mut Cursor<'_>) -> Res
         Ok(v) => v as usize,
         Err(e) => return Err(e),
     };
-    if count > cursor.remaining() / 32 {
+    if count > cursor.remaining() / 40 {
         return Err(ErrorKind::CountExceedsWindow);
     }
     let mut items = Vec::new();
@@ -3040,6 +3040,10 @@ pub fn decode_agent_transcript_entry_details(cursor: &mut Cursor<'_>) -> Result<
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_occurred_at_unix_ms = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(AgentTranscriptEntryDetails {
         id: f_id,
         has_diff: f_has_diff,
@@ -3052,6 +3056,7 @@ pub fn decode_agent_transcript_entry_details(cursor: &mut Cursor<'_>) -> Result<
         footer_kind: f_footer_kind,
         footer_label: f_footer_label,
         footer_duration: f_footer_duration,
+        occurred_at_unix_ms: f_occurred_at_unix_ms,
     })
 }
 

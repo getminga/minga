@@ -530,6 +530,7 @@ pub struct AgentTranscriptEntryDetails {
     pub footer_kind: u8,
     pub footer_label: Vec<u8>,
     pub footer_duration: Vec<u8>,
+    pub occurred_at_unix_ms: u64,
 }
 
 /// The `subagent_peek_step` structure.

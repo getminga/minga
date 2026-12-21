@@ -161,7 +161,8 @@ version = "2.0.0"
 # protocol_version 117 widens authoritative_scroll_seq from u32 to u64 in scroll_batch (0x09), upgrading it to fixed:41, and in the gui_window_content scroll_presentation section (0x0A). The value is an opaque ordered token that frontends compare and echo unchanged; values do not change.
 # protocol_version 118 (#5792) adds gui_install_output_drawer (0xBA), one extension's installer output in a bottom drawer with lines appended by id, its install_output_drawer_action gui_action (0x87) and gui_focus_owner surface 20.
 # protocol_version 119 (#5552) adds the local timestamp and reply footer to gui_agent_transcript_details, and gui_agent_chat section 0x19 with the conversation clock anchor and active Review shortcut.
-protocol_version = 119
+# protocol_version 120 (#6007) appends occurred_at_unix_ms (u64, 0 when absent) to agent_transcript_entry_details so frontends format relative gap dividers and exact hover times locally.
+protocol_version = 120
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -2851,6 +2852,7 @@ fields = [
   { name = "footer_kind", type = "u8" },
   { name = "footer_label", type = "string16" },
   { name = "footer_duration", type = "string16" },
+  { name = "occurred_at_unix_ms", type = "u64" },
 ]
 
 [[structures]]

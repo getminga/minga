@@ -104,7 +104,11 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @type reply_footer :: {:waiting, String.t()} | {:changed, String.t(), String.t()}
 
   @typedoc "Native presentation facts for a single transcript entry."
-  @type turn_presentation :: %{timestamp: String.t() | nil, footer: reply_footer() | nil}
+  @type turn_presentation :: %{
+          timestamp: String.t() | nil,
+          occurred_at_unix_ms: non_neg_integer() | nil,
+          footer: reply_footer() | nil
+        }
 
   @typedoc "A message with its stable identity and optional presentation facts, or a bare body."
   @type message ::
