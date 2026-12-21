@@ -273,6 +273,14 @@ public enum ConversationMetrics {
     public static let stickyBarPaddingH: CGFloat = Spacing.lg
     /// 72 chars: maximum stripped length for short single-line system milestones grouped as centered hairlines.
     public static let milestoneMaxLength: Int = 72
+    /// 900,000 ms (15 min): quiet gap threshold before inserting a relative-time divider between exchanges.
+    public static let timeGapThresholdMs: UInt64 = 15 * 60 * 1_000
+    /// 0.11: subtle hairline opacity for centered milestone and relative-time dividers.
+    public static let dividerRuleOpacity: Double = 0.11
+    /// 0.92: backing fill opacity for the hover-only timestamp and token metadata pill.
+    public static let hoverMetaPillOpacity: Double = 0.92
+    /// 0.35: hairline border opacity for the hover-only timestamp and token metadata pill.
+    public static let hoverMetaBorderOpacity: Double = 0.35
 
     private static func lineSpacing(for font: NSFont, lineHeight: CGFloat) -> CGFloat {
         max(0, lineHeight - (font.ascender - font.descender + font.leading))

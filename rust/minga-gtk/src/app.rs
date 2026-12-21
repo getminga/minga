@@ -204,6 +204,9 @@ impl Shell {
 
     fn build_with(app: &gtk::Application, storyboard_size: Option<(i32, i32)>) -> Rc<Shell> {
         let storyboard_mode = storyboard_size.is_some();
+        if storyboard_mode {
+            agent::transcript::set_storyboard_mode(true);
+        }
         let default_roles = default_theme_roles();
         let stylesheet = gdk::Display::default().map(|d| Stylesheet::install(&d, &default_roles));
         let window = MingaWindow::new(app);

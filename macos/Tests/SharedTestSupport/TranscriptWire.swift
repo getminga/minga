@@ -91,19 +91,21 @@ enum TranscriptWire {
         var footerKind: UInt8 = 0
         var footerLabel: [UInt8] = []
         var footerDuration: [UInt8] = []
+        var occurredAtUnixMs: UInt64 = 0
 
-        init(timestamp: String = "", footerKind: UInt8 = 0, footerLabel: String = "", footerDuration: String = "") {
-            self.init(raw: Array(timestamp.utf8), footerKind: footerKind, footerLabel: Array(footerLabel.utf8), footerDuration: Array(footerDuration.utf8))
+        init(timestamp: String = "", footerKind: UInt8 = 0, footerLabel: String = "", footerDuration: String = "", occurredAtUnixMs: UInt64 = 0) {
+            self.init(raw: Array(timestamp.utf8), footerKind: footerKind, footerLabel: Array(footerLabel.utf8), footerDuration: Array(footerDuration.utf8), occurredAtUnixMs: occurredAtUnixMs)
         }
 
-        init(raw timestamp: [UInt8], footerKind: UInt8, footerLabel: [UInt8], footerDuration: [UInt8]) {
+        init(raw timestamp: [UInt8], footerKind: UInt8, footerLabel: [UInt8], footerDuration: [UInt8], occurredAtUnixMs: UInt64 = 0) {
             self.timestamp = timestamp
             self.footerKind = footerKind
             self.footerLabel = footerLabel
             self.footerDuration = footerDuration
+            self.occurredAtUnixMs = occurredAtUnixMs
         }
 
-        var isEmpty: Bool { timestamp.isEmpty && footerKind == 0 && footerLabel.isEmpty && footerDuration.isEmpty }
+        var isEmpty: Bool { timestamp.isEmpty && footerKind == 0 && footerLabel.isEmpty && footerDuration.isEmpty && occurredAtUnixMs == 0 }
     }
 
     private static func command(
@@ -167,7 +169,7 @@ enum TranscriptWire {
             records.append(presentation.footerKind)
             appendBytes16(presentation.footerLabel, to: &records)
             appendBytes16(presentation.footerDuration, to: &records)
-            withUnsafeBytes(of: UInt64(0).bigEndian) { records.append(contentsOf: $0) }
+            withUnsafeBytes(of: presentation.occurredAtUnixMs.bigEndian) { records.append(contentsOf: $0) }
         }
         guard count > 0 else { return Data() }
         var payload = Data()

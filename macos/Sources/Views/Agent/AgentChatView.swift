@@ -19,10 +19,152 @@ private struct AgentConversationListEvaluationProbeKey: EnvironmentKey {
     static let defaultValue: AgentConversationListEvaluationProbe? = nil
 }
 
+private struct AgentConversationReferenceNowKey: EnvironmentKey {
+    static let defaultValue: Date? = nil
+}
+
 extension EnvironmentValues {
     var agentConversationListEvaluationProbe: AgentConversationListEvaluationProbe? {
         get { self[AgentConversationListEvaluationProbeKey.self] }
         set { self[AgentConversationListEvaluationProbeKey.self] = newValue }
+    }
+
+    var agentConversationReferenceNow: Date? {
+        get { self[AgentConversationReferenceNowKey.self] }
+        set { self[AgentConversationReferenceNowKey.self] = newValue }
+    }
+}
+
+/// Folded token usage and reported cost attached to the closing segment of a Minga reply.
+struct AgentTurnUsage: Sendable, Equatable {
+    let input: UInt32
+    let output: UInt32
+    let cacheRead: UInt32
+    let cacheWrite: UInt32
+    let costMicros: UInt32
+
+    func adding(_ other: AgentTurnUsage) -> AgentTurnUsage {
+        AgentTurnUsage(
+            input: Self.saturatingAdd(input, other.input),
+            output: Self.saturatingAdd(output, other.output),
+            cacheRead: Self.saturatingAdd(cacheRead, other.cacheRead),
+            cacheWrite: Self.saturatingAdd(cacheWrite, other.cacheWrite),
+            costMicros: Self.saturatingAdd(costMicros, other.costMicros)
+        )
+    }
+
+    private static func saturatingAdd(_ lhs: UInt32, _ rhs: UInt32) -> UInt32 {
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        return overflow ? UInt32.max : sum
+    }
+}
+
+/// Pure formatting and gap-detection rules for conversation relative-time dividers and hover metadata.
+enum AgentConversationTime {
+    static let gapThresholdMs: UInt64 = ConversationMetrics.timeGapThresholdMs
+    static let secondsPerMinute: TimeInterval = 60
+
+    static func shouldInsertDivider(
+        previousUnixMs: UInt64,
+        currentUnixMs: UInt64,
+        calendar: Calendar = .current
+    ) -> Bool {
+        guard previousUnixMs > 0, currentUnixMs > previousUnixMs else { return false }
+        if currentUnixMs - previousUnixMs > gapThresholdMs {
+            return true
+        }
+        let prevDate = Date(timeIntervalSince1970: Double(previousUnixMs) / 1_000)
+        let currDate = Date(timeIntervalSince1970: Double(currentUnixMs) / 1_000)
+        return !calendar.isDate(prevDate, inSameDayAs: currDate)
+    }
+
+    static func relativeLabel(
+        for date: Date,
+        now: Date,
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> String {
+        let elapsedSeconds = now.timeIntervalSince(date)
+        if elapsedSeconds < secondsPerMinute {
+            return "Just now"
+        }
+        if calendar.isDate(date, inSameDayAs: now) {
+            let minutes = Int(elapsedSeconds / secondsPerMinute)
+            if minutes < 60 {
+                return "\(minutes)m ago"
+            }
+            let hours = Int(elapsedSeconds / 3_600)
+            return "\(hours)h ago"
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: now)),
+           calendar.isDate(date, inSameDayAs: yesterday) {
+            return "Yesterday, \(exactLocalTime(for: date, calendar: calendar, locale: locale))"
+        }
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = locale
+        formatter.dateFormat = "MMM d"
+        return formatter.string(from: date)
+    }
+
+    static func exactLocalTime(
+        for date: Date,
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = locale
+        formatter.dateFormat = "h:mm a"
+        formatter.amSymbol = "AM"
+        formatter.pmSymbol = "PM"
+        return formatter.string(from: date)
+    }
+
+    static func reportedCost(_ micros: UInt32) -> String {
+        let dollars = micros / 1_000_000
+        var fraction = micros % 1_000_000
+        var places: Int32 = 6
+        while places > 2 && fraction.isMultiple(of: 10) {
+            fraction /= 10
+            places -= 1
+        }
+        return String(format: "$%u.%0*u", dollars, places, fraction)
+    }
+
+    static func formattedTokenCount(_ count: UInt32) -> String {
+        let digits = Array(String(count))
+        var out = ""
+        out.reserveCapacity(digits.count + digits.count / 3)
+        for (index, ch) in digits.enumerated() {
+            if index > 0 && (digits.count - index).isMultiple(of: 3) {
+                out.append(",")
+            }
+            out.append(ch)
+        }
+        return out
+    }
+
+    static func hoverMetadataParts(
+        occurredAtUnixMs: UInt64,
+        usage: AgentTurnUsage?,
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> [String] {
+        var parts: [String] = []
+        if occurredAtUnixMs > 0 {
+            let date = Date(timeIntervalSince1970: Double(occurredAtUnixMs) / 1_000)
+            parts.append(exactLocalTime(for: date, calendar: calendar, locale: locale))
+        }
+        if let usage {
+            parts.append("↑ \(formattedTokenCount(usage.input)) ↓ \(formattedTokenCount(usage.output))")
+            if usage.costMicros > 0 {
+                parts.append(reportedCost(usage.costMicros))
+            }
+        }
+        return parts
     }
 }
 
@@ -279,6 +421,8 @@ struct AgentConversationList: View {
     @State private var isTranscriptOverflowing: Bool = false
     @State private var scrollOffsetY: CGFloat = 0
     @State private var transcriptViewportHeight: CGFloat = 0
+    @State private var hoveredUserID: AgentTranscriptSegment.ID?
+    @State private var hoveredReplySegments: [AgentTranscriptSegment.ID: AgentTranscriptSegment.ID] = [:]
     /// Whether auto-scroll should follow streaming output.
     private var shouldAutoScroll: Bool { !userHasScrolledUp }
     private var animationsDisabled: Bool { reduceMotion || motionPaused }
@@ -445,6 +589,10 @@ struct AgentConversationList: View {
                 .padding(.top, placement.gap.height)
         } else if placement.speaker == .you {
             let shape = RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+            let hoverMetaText = AgentConversationTime.hoverMetadataParts(
+                occurredAtUnixMs: segment.occurredAtUnixMs,
+                usage: nil
+            ).joined(separator: " · ")
             let baseRow = VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
                 switch segment.kind {
                 case .message(let offset):
@@ -465,8 +613,21 @@ struct AgentConversationList: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
+            .overlay(alignment: .bottomTrailing) {
+                if hoveredUserID == segment.id, segment.occurredAtUnixMs > 0 {
+                    AgentHoverMetaPill(occurredAtUnixMs: segment.occurredAtUnixMs, usage: nil)
+                }
+            }
+            .onHover { hovering in
+                if hovering {
+                    hoveredUserID = segment.id
+                } else if hoveredUserID == segment.id {
+                    hoveredUserID = nil
+                }
+            }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("You")
+            .accessibilityValueIfPresent(hoverMetaText)
             .accessibilityAddTraits(.isHeader)
             .padding(.top, placement.gap.height)
 
@@ -490,6 +651,10 @@ struct AgentConversationList: View {
                 baseRow
             }
         } else {
+            let hoverMetaText = AgentConversationTime.hoverMetadataParts(
+                occurredAtUnixMs: segment.occurredAtUnixMs,
+                usage: segment.usage
+            ).joined(separator: " · ")
             VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
                 switch segment.kind {
                 case .message(let offset):
@@ -506,6 +671,8 @@ struct AgentConversationList: View {
                     )
                 case .milestoneGroup(_, let labels):
                     milestoneDivider(labels: labels)
+                case .timeDivider:
+                    EmptyView()
                 case .workingPlaceholder:
                     AgentActivityRailView(
                         entries: [],
@@ -523,6 +690,26 @@ struct AgentConversationList: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, placement.opens ? placement.gap.height : Spacing.xs)
             .padding(.bottom, placement.closes ? Spacing.xs : 0)
+            .overlay(alignment: .bottomTrailing) {
+                if placement.closes,
+                   let groupID = segment.replyGroupID,
+                   hoveredReplySegments.values.contains(groupID),
+                   segment.occurredAtUnixMs > 0 || segment.usage != nil {
+                    AgentHoverMetaPill(
+                        occurredAtUnixMs: segment.occurredAtUnixMs,
+                        usage: segment.usage
+                    )
+                }
+            }
+            .onHover { hovering in
+                guard let groupID = segment.replyGroupID else { return }
+                if hovering {
+                    hoveredReplySegments[segment.id] = groupID
+                } else {
+                    hoveredReplySegments.removeValue(forKey: segment.id)
+                }
+            }
+            .mingaTurnAccessibility(closes: placement.closes, value: hoverMetaText)
         }
     }
 
@@ -531,6 +718,8 @@ struct AgentConversationList: View {
         switch segment.kind {
         case .milestoneGroup(_, let labels):
             milestoneDivider(labels: labels)
+        case .timeDivider(let occurredAtUnixMs):
+            AgentTimeDividerView(occurredAtUnixMs: occurredAtUnixMs)
         case .message(let offset):
             if case .system(_, let text, let isError) = messages[offset] {
                 systemMessage(text, isError: isError)
@@ -558,7 +747,7 @@ struct AgentConversationList: View {
 
     private var milestoneRule: some View {
         Rectangle()
-            .fill(theme.agentTextFg.opacity(0.11))
+            .fill(theme.agentTextFg.opacity(ConversationMetrics.dividerRuleOpacity))
             .frame(height: Spacing.pixel)
             .frame(minWidth: Spacing.lg, maxWidth: .infinity)
     }
@@ -677,8 +866,8 @@ struct AgentConversationList: View {
             AgentApprovalCard(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines, offer: offer, sendAction: childAction { .toolApproval($0) })
         case .system(_, let text, let isError):
             systemMessage(text, isError: isError)
-        case .usage(_, let input, let output, _, _, let costMicros):
-            usageRow(input: input, output: output, costMicros: costMicros)
+        case .usage:
+            EmptyView()
         }
     }
 
@@ -1009,36 +1198,6 @@ struct AgentConversationList: View {
         }
     }
 
-    @ViewBuilder
-    private func usageRow(input: UInt32, output: UInt32, costMicros: UInt32) -> some View {
-        HStack(spacing: Spacing.lg) {
-            Spacer()
-            Label("\(input)", systemImage: "arrow.up")
-                .accessibilityLabel("\(input) input tokens")
-            Label("\(output)", systemImage: "arrow.down")
-                .accessibilityLabel("\(output) output tokens")
-            if costMicros > 0 {
-                let amount = reportedCost(costMicros)
-                Text(amount)
-                    .accessibilityLabel("Reported cost \(amount)")
-            }
-        }
-        .font(Typography.font(.caption))
-        .foregroundStyle(theme.agentTextFg.opacity(0.3))
-        .lineLimit(1)
-    }
-
-    private func reportedCost(_ micros: UInt32) -> String {
-        let dollars = micros / 1_000_000
-        var fraction = micros % 1_000_000
-        var places: Int32 = 6
-        while places > 2 && fraction.isMultiple(of: 10) {
-            fraction /= 10
-            places -= 1
-        }
-        return String(format: "$%u.%0*u", dollars, places, fraction)
-    }
-
     // MARK: - Follow output pill
 
     @ViewBuilder
@@ -1097,6 +1256,95 @@ struct AgentConversationList: View {
         let animation: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.15)
         withAnimation(animation) {
             position.scrollTo(edge: .bottom)
+        }
+    }
+}
+
+private struct AgentTimeDividerView: View {
+    let occurredAtUnixMs: UInt64
+    @Environment(\.themeColors) private var theme
+    @Environment(\.motionPaused) private var motionPaused
+    @Environment(\.agentConversationReferenceNow) private var referenceNow
+    @State private var frozenNow = Date()
+
+    var body: some View {
+        let date = Date(timeIntervalSince1970: Double(occurredAtUnixMs) / 1_000)
+        if motionPaused {
+            dividerContent(label: AgentConversationTime.relativeLabel(for: date, now: referenceNow ?? frozenNow))
+        } else {
+            TimelineView(.periodic(from: date, by: AgentConversationTime.secondsPerMinute)) { context in
+                dividerContent(label: AgentConversationTime.relativeLabel(for: date, now: referenceNow ?? context.date))
+            }
+        }
+    }
+
+    private func dividerContent(label: String) -> some View {
+        HStack(spacing: Spacing.md) {
+            rule
+            Text(label)
+                .font(Typography.font(.caption))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .lineLimit(1)
+                .fixedSize()
+            rule
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, Spacing.sm)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var rule: some View {
+        Rectangle()
+            .fill(theme.agentTextFg.opacity(ConversationMetrics.dividerRuleOpacity))
+            .frame(height: Spacing.pixel)
+            .frame(minWidth: Spacing.lg, maxWidth: .infinity)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func accessibilityValueIfPresent(_ value: String) -> some View {
+        if value.isEmpty {
+            self
+        } else {
+            self.accessibilityValue(value)
+        }
+    }
+
+    @ViewBuilder
+    func mingaTurnAccessibility(closes: Bool, value: String) -> some View {
+        if closes, !value.isEmpty {
+            self
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Minga")
+                .accessibilityValue(value)
+        } else {
+            self
+        }
+    }
+}
+
+private struct AgentHoverMetaPill: View {
+    let occurredAtUnixMs: UInt64
+    let usage: AgentTurnUsage?
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        let parts = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: occurredAtUnixMs, usage: usage)
+        if !parts.isEmpty {
+            let label = parts.joined(separator: " · ")
+            Text(label)
+                .font(Typography.font(.caption))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .lineLimit(1)
+                .padding(.horizontal, Spacing.sm)
+                .padding(.vertical, Spacing.hairline)
+                .background(Capsule().fill(theme.editorBg.opacity(ConversationMetrics.hoverMetaPillOpacity)))
+                .overlay(Capsule().strokeBorder(theme.roleColor(.border).opacity(ConversationMetrics.hoverMetaBorderOpacity), lineWidth: Spacing.pixel))
+                .padding(.trailing, Spacing.xs)
+                .padding(.bottom, Spacing.xs)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 }
@@ -1293,6 +1541,7 @@ struct AgentTranscriptSegment: Identifiable {
         case message(Int)
         case rail(Int)
         case milestoneGroup(Int)
+        case timeDivider(Int)
         case workingPlaceholder
     }
 
@@ -1300,6 +1549,7 @@ struct AgentTranscriptSegment: Identifiable {
         case message(offset: Int)
         case rail(range: Range<Int>, isActivePhase: Bool, followedByProse: Bool)
         case milestoneGroup(firstID: Int, labels: [String])
+        case timeDivider(occurredAtUnixMs: UInt64)
         case workingPlaceholder
     }
 
@@ -1308,7 +1558,10 @@ struct AgentTranscriptSegment: Identifiable {
     let placement: AgentTurnPlacement
 
     let timestamp: String?
+    let occurredAtUnixMs: UInt64
     let footer: Wire.AgentReplyFooter?
+    let usage: AgentTurnUsage?
+    let replyGroupID: ID?
 
     var isLiveActivity: Bool {
         switch kind {
@@ -1330,17 +1583,21 @@ enum AgentTranscriptSegmentation {
 
     private struct RawSegment {
         let id: AgentTranscriptSegment.ID
+        let anchorMessageID: Int
         let speaker: AgentTurnPlacement.Speaker
         let kind: AgentTranscriptSegment.Kind
         var timestamp: String? = nil
+        var occurredAtUnixMs: UInt64 = 0
         var footer: Wire.AgentReplyFooter? = nil
+        var usage: AgentTurnUsage? = nil
     }
 
     @MainActor
     static func build(
         _ messages: AgentTranscriptMessages,
         peekState: SubagentPeekState?,
-        showWorkingTail: Bool
+        showWorkingTail: Bool,
+        calendar: Calendar = .current
     ) -> Result {
         var raw: [RawSegment] = []
         var activeUserID: Int?
@@ -1349,6 +1606,7 @@ enum AgentTranscriptSegmentation {
         var railStartOffset: Int?
         var railFirstID: Int?
         var railTimestamp: String?
+        var railOccurredAtMs: UInt64 = 0
         var railFooter: Wire.AgentReplyFooter?
         var milestoneFirstID: Int?
         var milestoneLabels: [String] = []
@@ -1358,14 +1616,17 @@ enum AgentTranscriptSegmentation {
             guard let start = railStartOffset, let firstID = railFirstID else { return }
             raw.append(RawSegment(
                 id: .rail(firstID),
+                anchorMessageID: firstID,
                 speaker: .minga,
                 kind: .rail(range: start..<endOffset, isActivePhase: isActivePhase, followedByProse: followedByProse),
                 timestamp: railTimestamp,
+                occurredAtUnixMs: railOccurredAtMs,
                 footer: railFooter
             ))
             railStartOffset = nil
             railFirstID = nil
             railTimestamp = nil
+            railOccurredAtMs = 0
             railFooter = nil
         }
 
@@ -1373,11 +1634,24 @@ enum AgentTranscriptSegmentation {
             guard let firstID = milestoneFirstID, !milestoneLabels.isEmpty else { return }
             raw.append(RawSegment(
                 id: .milestoneGroup(firstID),
+                anchorMessageID: firstID,
                 speaker: .system,
                 kind: .milestoneGroup(firstID: firstID, labels: milestoneLabels)
             ))
             milestoneFirstID = nil
             milestoneLabels = []
+        }
+
+        func foldUsage(_ usage: AgentTurnUsage) {
+            for index in raw.indices.reversed() {
+                if raw[index].speaker == .minga {
+                    raw[index].usage = raw[index].usage.map { $0.adding(usage) } ?? usage
+                    return
+                }
+                if raw[index].speaker == .you {
+                    return
+                }
+            }
         }
 
         var offset = 0
@@ -1387,6 +1661,19 @@ enum AgentTranscriptSegmentation {
             if case .user(let id, let text) = msg {
                 activeUserID = id
                 activeUserText = text
+            }
+
+            if case .usage(_, let input, let output, let cacheRead, let cacheWrite, let costMicros) = msg {
+                flushRail(endingAt: offset, followedByProse: false, isActivePhase: false)
+                foldUsage(AgentTurnUsage(
+                    input: input,
+                    output: output,
+                    cacheRead: cacheRead,
+                    cacheWrite: cacheWrite,
+                    costMicros: costMicros
+                ))
+                offset += 1
+                continue
             }
 
             let isRailActivity: Bool = {
@@ -1407,6 +1694,9 @@ enum AgentTranscriptSegmentation {
                     railStartOffset = offset
                     railFirstID = msg.id
                     railTimestamp = presentation?.timestamp
+                    railOccurredAtMs = presentation?.occurredAtUnixMs ?? 0
+                } else if let ms = presentation?.occurredAtUnixMs, ms > 0 {
+                    railOccurredAtMs = ms
                 }
                 if let footer = presentation?.footer { railFooter = footer }
             } else {
@@ -1421,6 +1711,7 @@ enum AgentTranscriptSegmentation {
                         flushMilestones()
                         raw.append(RawSegment(
                             id: .message(id),
+                            anchorMessageID: id,
                             speaker: .system,
                             kind: .message(offset: offset)
                         ))
@@ -1433,9 +1724,11 @@ enum AgentTranscriptSegmentation {
                     }()
                     raw.append(RawSegment(
                         id: .message(msg.id),
+                        anchorMessageID: msg.id,
                         speaker: speaker,
                         kind: .message(offset: offset),
                         timestamp: presentation?.timestamp,
+                        occurredAtUnixMs: presentation?.occurredAtUnixMs ?? 0,
                         footer: presentation?.footer
                     ))
                 }
@@ -1451,6 +1744,7 @@ enum AgentTranscriptSegmentation {
         if showWorkingTail, !hasTrailingRail, needsImmediateWorkingPlaceholder(lastMessage: lastMessage) {
             raw.append(RawSegment(
                 id: .workingPlaceholder,
+                anchorMessageID: 0,
                 speaker: .minga,
                 kind: .workingPlaceholder
             ))
@@ -1460,14 +1754,43 @@ enum AgentTranscriptSegmentation {
         segments.reserveCapacity(raw.count)
         var hasSpokenMingaSinceLastYou = false
         var replyFooter: Wire.AgentReplyFooter?
+        var replyUsage: AgentTurnUsage?
+        var replyOccurredAtMs: UInt64 = 0
+        var activeReplyGroupID: AgentTranscriptSegment.ID?
+        var previousExchangeOccurredAtMs: UInt64 = 0
 
         for index in raw.indices {
             let item = raw[index]
             let prevSpeaker = index > 0 ? raw[index - 1].speaker : nil
             let nextSpeaker = index + 1 < raw.count ? raw[index + 1].speaker : nil
 
+            let isExchangeBoundary =
+                (item.speaker == .you && index > 0)
+                || (item.speaker == .minga && prevSpeaker != .minga && prevSpeaker != .you && index > 0)
+            var insertedDivider = false
+            if isExchangeBoundary,
+               AgentConversationTime.shouldInsertDivider(
+                   previousUnixMs: previousExchangeOccurredAtMs,
+                   currentUnixMs: item.occurredAtUnixMs,
+                   calendar: calendar
+               ) {
+                segments.append(AgentTranscriptSegment(
+                    id: .timeDivider(item.anchorMessageID),
+                    kind: .timeDivider(occurredAtUnixMs: item.occurredAtUnixMs),
+                    placement: AgentTurnPlacement(speaker: .system, opens: true, closes: true, gap: .betweenExchanges),
+                    timestamp: nil,
+                    occurredAtUnixMs: item.occurredAtUnixMs,
+                    footer: nil,
+                    usage: nil,
+                    replyGroupID: nil
+                ))
+                insertedDivider = true
+            }
+
             let gap: AgentTurnPlacement.Gap
-            if index == 0 {
+            if insertedDivider {
+                gap = .withinExchange
+            } else if index == 0 {
                 gap = .none
             } else {
                 switch item.speaker {
@@ -1484,28 +1807,60 @@ enum AgentTranscriptSegmentation {
             switch item.speaker {
             case .you:
                 hasSpokenMingaSinceLastYou = false
+                activeReplyGroupID = nil
+                if item.occurredAtUnixMs > 0 {
+                    previousExchangeOccurredAtMs = item.occurredAtUnixMs
+                } else {
+                    previousExchangeOccurredAtMs = 0
+                }
                 placement = AgentTurnPlacement(speaker: .you, opens: true, closes: true, gap: gap)
             case .system:
+                activeReplyGroupID = nil
                 placement = AgentTurnPlacement(speaker: .system, opens: true, closes: true, gap: gap)
             case .minga:
                 hasSpokenMingaSinceLastYou = true
+                let opens = prevSpeaker != .minga
+                let closes = nextSpeaker != .minga
+                if opens {
+                    activeReplyGroupID = item.id
+                    replyOccurredAtMs = item.occurredAtUnixMs
+                } else if item.occurredAtUnixMs > 0 {
+                    replyOccurredAtMs = item.occurredAtUnixMs
+                }
+                if closes, replyOccurredAtMs > 0 {
+                    previousExchangeOccurredAtMs = replyOccurredAtMs
+                }
                 placement = AgentTurnPlacement(
                     speaker: .minga,
-                    opens: prevSpeaker != .minga,
-                    closes: nextSpeaker != .minga,
+                    opens: opens,
+                    closes: closes,
                     gap: gap
                 )
             }
 
             if let footer = item.footer { replyFooter = footer }
+            if let usage = item.usage { replyUsage = replyUsage.map { $0.adding(usage) } ?? usage }
+            let resolvedOccurredAtMs: UInt64 = switch item.speaker {
+            case .you: item.occurredAtUnixMs
+            case .minga: placement.closes ? replyOccurredAtMs : item.occurredAtUnixMs
+            case .system: 0
+            }
             segments.append(AgentTranscriptSegment(
                 id: item.id,
                 kind: item.kind,
                 placement: placement,
                 timestamp: placement.opens ? item.timestamp : nil,
-                footer: item.speaker == .minga && placement.closes ? replyFooter : nil
+                occurredAtUnixMs: resolvedOccurredAtMs,
+                footer: item.speaker == .minga && placement.closes ? replyFooter : nil,
+                usage: item.speaker == .minga && placement.closes ? replyUsage : nil,
+                replyGroupID: item.speaker == .minga ? activeReplyGroupID : nil
             ))
-            if placement.closes { replyFooter = nil }
+            if placement.closes {
+                replyFooter = nil
+                replyUsage = nil
+                replyOccurredAtMs = 0
+                activeReplyGroupID = nil
+            }
         }
 
         return Result(segments: segments, activeUserID: activeUserID, activeUserText: activeUserText)

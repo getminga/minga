@@ -1295,6 +1295,97 @@ struct AgentChatViewTests {
         let segments = AgentTranscriptSegmentation.build(state.messages, peekState: nil, showWorkingTail: false).segments
         let footers = segments.compactMap(\.footer)
         #expect(footers == [.changed(label: "1 file changed", duration: "12 s")])
+        #expect(segments.first(where: { $0.id == .message(2) })?.usage == AgentTurnUsage(input: 5, output: 5, cacheRead: 0, cacheWrite: 0, costMicros: 0))
+        #expect(segments.first(where: { $0.id == .message(5) })?.usage == AgentTurnUsage(input: 10, output: 10, cacheRead: 0, cacheWrite: 0, costMicros: 0))
+        #expect(!strings.contains("5"))
+        #expect(!strings.contains("10"))
+    }
+
+    @Test("Gap-only relative-time dividers appear only across >15m gaps or local midnight, never when timestamps are absent")
+    @MainActor func gapTimeDividersAndFormatting() throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let locale = Locale(identifier: "en_US_POSIX")
+        let baseMs: UInt64 = 1_766_260_800_000 // 2025-12-20 20:00:00 UTC
+
+        func ms(_ date: Date) -> UInt64 { UInt64(date.timeIntervalSince1970 * 1_000) }
+        func date(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int) throws -> Date {
+            try #require(utc.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min)))
+        }
+
+        // Threshold checks: <= 15m same day hidden, > 15m shown, cross-midnight shown, 0 omitted.
+        #expect(!AgentConversationTime.shouldInsertDivider(previousUnixMs: baseMs, currentUnixMs: baseMs + 15 * 60 * 1_000, calendar: utc))
+        #expect(AgentConversationTime.shouldInsertDivider(previousUnixMs: baseMs, currentUnixMs: baseMs + 15 * 60 * 1_000 + 1, calendar: utc))
+        let lateNight = try date(2026, 12, 20, 23, 55)
+        let afterMidnight = try date(2026, 12, 21, 0, 5)
+        #expect(AgentConversationTime.shouldInsertDivider(previousUnixMs: ms(lateNight), currentUnixMs: ms(afterMidnight), calendar: utc))
+        #expect(!AgentConversationTime.shouldInsertDivider(previousUnixMs: 0, currentUnixMs: baseMs, calendar: utc))
+        #expect(!AgentConversationTime.shouldInsertDivider(previousUnixMs: baseMs, currentUnixMs: 0, calendar: utc))
+        #expect(!AgentConversationTime.shouldInsertDivider(previousUnixMs: ms(afterMidnight), currentUnixMs: ms(lateNight), calendar: utc))
+
+        // Relative label checks.
+        let now = try date(2026, 12, 21, 18, 0)
+        let thirtySecondsAgo = now.addingTimeInterval(-30)
+        #expect(AgentConversationTime.relativeLabel(for: thirtySecondsAgo, now: now, calendar: utc, locale: locale) == "Just now")
+        #expect(AgentConversationTime.relativeLabel(for: try date(2026, 12, 21, 17, 59), now: now, calendar: utc, locale: locale) == "1m ago")
+        #expect(AgentConversationTime.relativeLabel(for: try date(2026, 12, 21, 17, 42), now: now, calendar: utc, locale: locale) == "18m ago")
+        #expect(AgentConversationTime.relativeLabel(for: try date(2026, 12, 21, 16, 0), now: now, calendar: utc, locale: locale) == "2h ago")
+        #expect(AgentConversationTime.relativeLabel(for: try date(2026, 12, 20, 16, 12), now: now, calendar: utc, locale: locale) == "Yesterday, 4:12 PM")
+        #expect(AgentConversationTime.relativeLabel(for: try date(2026, 12, 18, 11, 0), now: now, calendar: utc, locale: locale) == "Dec 18")
+
+        // Hover metadata formatting checks.
+        #expect(AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: 0, usage: nil, calendar: utc, locale: locale).isEmpty)
+        let usage = AgentTurnUsage(input: 571_654, output: 2_458, cacheRead: 0, cacheWrite: 0, costMicros: 45_000)
+        #expect(AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: ms(try date(2026, 12, 20, 16, 12)), usage: usage, calendar: utc, locale: locale) == ["4:12 PM", "↑ 571,654 ↓ 2,458", "$0.045"])
+        #expect(AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: ms(try date(2026, 12, 20, 16, 12)), usage: nil, calendar: utc, locale: locale) == ["4:12 PM"])
+
+        // Segmentation inserts divider only at >15m gap and folds usage onto closing reply without standalone usage row.
+        let state = chatState()
+        let t0 = ms(try date(2026, 12, 21, 14, 0))
+        let t1 = t0 + 10 * 60 * 1_000
+        let t2 = t1 + 18 * 60 * 1_000
+        state.publishRows([
+            (.user(id: 1, text: "First"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t0)),
+            (.assistant(id: 2, text: "Reply 1"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t0 + 5_000)),
+            (.usage(id: 3, input: 100, output: 20, cacheRead: 0, cacheWrite: 0, costMicros: 0), nil),
+            (.user(id: 4, text: "Second"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t1)),
+            (.assistant(id: 5, text: "Reply 2"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t1 + 5_000)),
+            (.user(id: 6, text: "Third"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t2)),
+            (.assistant(id: 7, text: "Reply 3"), .init(timestamp: nil, footer: nil, occurredAtUnixMs: t2 + 5_000)),
+            (.usage(id: 8, input: 571_654, output: 2_458, cacheRead: 0, cacheWrite: 0, costMicros: 45_000), nil)
+        ])
+
+        let segments = AgentTranscriptSegmentation.build(state.messages, peekState: nil, showWorkingTail: false, calendar: utc).segments
+        let dividers = segments.compactMap { seg -> UInt64? in
+            if case .timeDivider(let ms) = seg.kind { return ms }
+            return nil
+        }
+        #expect(dividers == [t2])
+        #expect(!segments.contains { if case .message(let off) = $0.kind, case .usage = state.messages[off] { return true }; return false })
+        #expect(segments.first(where: { $0.id == .message(2) })?.usage == AgentTurnUsage(input: 100, output: 20, cacheRead: 0, cacheWrite: 0, costMicros: 0))
+        #expect(segments.first(where: { $0.id == .message(7) })?.usage == usage)
+
+        // At rest with motionPaused, only the >15m divider renders; no permanent token counters appear.
+        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .environment(\.motionPaused, true)
+            .environment(\.agentConversationReferenceNow, Date(timeIntervalSince1970: Double(t2 + 18 * 60 * 1_000) / 1_000))
+            .inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("18m ago"))
+        #expect(!strings.contains { $0.contains("571,654") })
+        #expect(!strings.contains { $0.contains("2,458") })
+        #expect(!strings.contains { $0.contains("$0.045") })
+
+        // Accessibility values expose exact local time on prompts and time + tokens + cost on closing replies even unhovered.
+        let expectedUserMeta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: t0, usage: nil).joined(separator: " · ")
+        let expectedReplyMeta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: t2 + 5_000, usage: usage).joined(separator: " · ")
+        let youCards = body.findAll(ViewType.VStack.self) { (try? $0.accessibilityLabel().string()) == "You" }
+        #expect(youCards.contains { (try? $0.accessibilityValue().string()) == expectedUserMeta })
+        let mingaTurns = body.findAll(ViewType.VStack.self) { (try? $0.accessibilityLabel().string()) == "Minga" }
+        #expect(mingaTurns.contains { (try? $0.accessibilityValue().string()) == expectedReplyMeta })
+        #expect(expectedReplyMeta.contains("↑ 571,654 ↓ 2,458"))
+        #expect(expectedReplyMeta.contains("$0.045"))
     }
 
     @Test("The needs-you footer stays below later steps in the same tool batch")

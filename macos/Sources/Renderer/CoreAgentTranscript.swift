@@ -139,8 +139,8 @@ extension Wire.AgentTurnPresentation {
         default: nil
         }
         let timestamp = details.timestamp.isEmpty ? nil : details.timestamp
-        guard timestamp != nil || footer != nil else { return nil }
-        self.init(timestamp: timestamp, footer: footer)
+        guard timestamp != nil || details.occurredAtUnixMs > 0 || footer != nil else { return nil }
+        self.init(timestamp: timestamp, footer: footer, occurredAtUnixMs: details.occurredAtUnixMs)
     }
 }
 

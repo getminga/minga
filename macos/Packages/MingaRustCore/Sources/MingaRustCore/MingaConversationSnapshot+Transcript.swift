@@ -386,10 +386,13 @@ public struct MingaTranscriptDetails: Sendable, Equatable {
     public let footerKind: UInt8
     public let footerLabel: String
     public let footerDuration: String
+    /// The message's Unix-millisecond wall-clock timestamp, or `0` when absent.
+    public let occurredAtUnixMs: UInt64
 
     public init(
         diffCounts: DiffCounts?, editFilename: String, startedAtUnixMs: UInt64?, stopKey: String,
-        timestamp: String = "", footerKind: UInt8 = 0, footerLabel: String = "", footerDuration: String = ""
+        timestamp: String = "", footerKind: UInt8 = 0, footerLabel: String = "", footerDuration: String = "",
+        occurredAtUnixMs: UInt64 = 0
     ) {
         self.diffCounts = diffCounts
         self.editFilename = editFilename
@@ -399,6 +402,7 @@ public struct MingaTranscriptDetails: Sendable, Equatable {
         self.footerKind = footerKind
         self.footerLabel = footerLabel
         self.footerDuration = footerDuration
+        self.occurredAtUnixMs = occurredAtUnixMs
     }
 
     init(_ raw: CMingaMacosCore.MingaTranscriptDetails) {
@@ -410,7 +414,8 @@ public struct MingaTranscriptDetails: Sendable, Equatable {
             timestamp: MingaText.display(raw.timestamp),
             footerKind: raw.footer_kind,
             footerLabel: MingaText.display(raw.footer_label),
-            footerDuration: MingaText.display(raw.footer_duration)
+            footerDuration: MingaText.display(raw.footer_duration),
+            occurredAtUnixMs: raw.occurred_at_unix_ms
         )
     }
 }
