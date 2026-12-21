@@ -689,6 +689,27 @@ fn child() {
         "body box must intercept pointer events"
     );
 
+    // Completed successful edit rail starts collapsed; expand it to access source link and retained output.
+    assert!(
+        find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-source-link")
+        })
+        .is_none(),
+        "completed edit rail must start collapsed"
+    );
+    let edit_rail_toggle: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-rail-toggle-btn")
+            && find_descendant(b.upcast_ref(), |l: &gtk::Label| l.text() == "Edited 1 file")
+                .is_some()
+    })
+    .expect("completed edit rail toggle button exists");
+    edit_rail_toggle.emit_clicked();
+    settle(&window);
+
     // Test source link, retained output, earlier messages, stop/continue turn actions.
     let src_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
         b.css_classes()
