@@ -40,14 +40,14 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
     {kind, label, duration} = footer_fields(presentation.footer)
 
     {id, encode_message_body(body),
-       %{
-         details
-         | timestamp: presentation.timestamp || "",
-           footer_kind: kind,
-           footer_label: label,
-           footer_duration: duration,
-           occurred_at_unix_ms: Map.get(presentation, :occurred_at_unix_ms) || 0
-       }}
+     %{
+       details
+       | timestamp: presentation.timestamp || "",
+         footer_kind: kind,
+         footer_label: label,
+         footer_duration: duration,
+         occurred_at_unix_ms: Map.get(presentation, :occurred_at_unix_ms) || 0
+     }}
   end
 
   def resident_entry({id, body}) when is_integer(id),
