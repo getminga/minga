@@ -460,6 +460,18 @@ defmodule MingaAgent.MarkdownTest do
       assert Markdown.parse_inline("**[`protocol.ex`](https://example.com/protocol.ex)**") ==
                [{"protocol.ex", {:code_link, "https://example.com/protocol.ex"}}]
 
+      assert Markdown.parse_inline("[`items[0]`](https://example.com/items)") ==
+               [{"items[0]", {:code_link, "https://example.com/items"}}]
+
+      assert Markdown.parse_inline("**[`items[0]`](https://example.com/items)**") ==
+               [{"items[0]", {:code_link, "https://example.com/items"}}]
+
+      assert Markdown.parse_inline("*[glob docs](https://example.com/search?q=*.ex)*") ==
+               [{"glob docs", {:link, "https://example.com/search?q=*.ex"}}]
+
+      assert Markdown.parse_inline("**[glob docs](https://example.com/search?q=a**b)**") ==
+               [{"glob docs", {:bold_link, "https://example.com/search?q=a**b"}}]
+
       assert [%{kind: :heading, level: 3, text: "Deep Heading"}] =
                Markdown.parse_blocks("#### Deep Heading")
     end
@@ -485,6 +497,7 @@ defmodule MingaAgent.MarkdownTest do
         String.duplicate("[", 20_000),
         String.duplicate("[", 20_000) <> "]",
         String.duplicate("[a](", 20_000),
+        String.duplicate("[`", 20_000),
         "**" <> String.duplicate("[", 20_000) <> "**",
         "**" <> String.duplicate("[a](", 20_000) <> "**",
         "*" <> String.duplicate("[", 20_000) <> "*",

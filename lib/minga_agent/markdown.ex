@@ -664,8 +664,8 @@ defmodule MingaAgent.Markdown do
 
   # Bold: **...**
   defp do_parse_inline("**" <> rest, acc, dead) do
-    case split_bold_span(rest, []) do
-      {bold_text, remaining} ->
+    case split_emphasis_span(rest, "**", [], "[" in dead) do
+      {:ok, bold_text, remaining} ->
         do_parse_inline(remaining, parse_bold_inline(bold_text, acc), dead)
 
       :no_close ->
@@ -679,8 +679,8 @@ defmodule MingaAgent.Markdown do
 
   # Italic: *...*  (but not ** which is bold)
   defp do_parse_inline("*" <> rest, acc, dead) do
-    case String.split(rest, "*", parts: 2) do
-      [italic_text, remaining] when italic_text != "" ->
+    case split_emphasis_span(rest, "*", [], "[" in dead) do
+      {:ok, italic_text, remaining} when italic_text != "" ->
         do_parse_inline(remaining, parse_italic_inline(italic_text, acc), dead)
 
       _ ->
@@ -719,30 +719,54 @@ defmodule MingaAgent.Markdown do
     end
   end
 
-  # Finds the closing ** delimiter outside complete `...` code spans.
-  @spec split_bold_span(String.t(), [iodata()]) :: {String.t(), String.t()} | :no_close
-  defp split_bold_span("", _acc), do: :no_close
+  # Finds the closing emphasis delimiter (`*` or `**`) outside complete `...` code spans and `[label](url)` links.
+  @spec split_emphasis_span(String.t(), String.t(), [iodata()], boolean()) ::
+          {:ok, String.t(), String.t()} | :no_close
+  defp split_emphasis_span("", _delim, _acc, _no_links?), do: :no_close
 
-  defp split_bold_span("`" <> after_tick, acc) do
+  defp split_emphasis_span("`" <> after_tick, delim, acc, no_links?) do
     case String.split(after_tick, "`", parts: 2) do
       [code, remaining] ->
-        split_bold_span(remaining, [["`", code, "`"] | acc])
+        split_emphasis_span(remaining, delim, [["`", code, "`"] | acc], no_links?)
 
       [_no_close] ->
-        split_bold_span(after_tick, ["`" | acc])
+        split_emphasis_span(after_tick, delim, ["`" | acc], no_links?)
     end
   end
 
-  defp split_bold_span("**" <> remaining, acc) do
-    {acc |> Enum.reverse() |> IO.iodata_to_binary(), remaining}
+  defp split_emphasis_span("[" <> after_bracket, delim, acc, false) do
+    case match_link(after_bracket) do
+      {:ok, label, url, remaining} ->
+        split_emphasis_span(remaining, delim, [["[", label, "](", url, ")"] | acc], false)
+
+      :nomatch ->
+        split_emphasis_span(after_bracket, delim, ["[" | acc], false)
+
+      :no_links ->
+        split_emphasis_span(after_bracket, delim, ["[" | acc], true)
+    end
   end
 
-  defp split_bold_span(text, acc) do
-    case :binary.match(text, ["`", "**"]) do
+  defp split_emphasis_span(text, delim, acc, no_links?) do
+    if String.starts_with?(text, delim) do
+      dlen = byte_size(delim)
+      remaining = binary_part(text, dlen, byte_size(text) - dlen)
+      {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary(), remaining}
+    else
+      advance_emphasis_span(text, delim, acc, no_links?)
+    end
+  end
+
+  @spec advance_emphasis_span(String.t(), String.t(), [iodata()], boolean()) ::
+          {:ok, String.t(), String.t()} | :no_close
+  defp advance_emphasis_span(text, delim, acc, no_links?) do
+    needles = if no_links?, do: ["`", delim], else: ["`", "[", delim]
+
+    case :binary.match(text, needles) do
       {pos, _len} ->
         prefix = binary_part(text, 0, pos)
         rest = binary_part(text, pos, byte_size(text) - pos)
-        split_bold_span(rest, [prefix | acc])
+        split_emphasis_span(rest, delim, [prefix | acc], no_links?)
 
       :nomatch ->
         :no_close
@@ -910,24 +934,39 @@ defmodule MingaAgent.Markdown do
 
   @spec match_link(String.t()) ::
           {:ok, String.t(), String.t(), String.t()} | :nomatch | :no_links
-  defp match_link(rest) do
-    case :binary.match(rest, ["[", "]"]) do
+  defp match_link(rest), do: scan_link_label(rest, 0)
+
+  @spec scan_link_label(String.t(), non_neg_integer()) ::
+          {:ok, String.t(), String.t(), String.t()} | :nomatch | :no_links
+  defp scan_link_label(rest, offset) when offset >= byte_size(rest), do: :no_links
+
+  defp scan_link_label(rest, offset) do
+    case :binary.match(rest, ["`", "[", "]"], scope: {offset, byte_size(rest) - offset}) do
       :nomatch ->
         :no_links
 
       {pos, 1} ->
-        match_link_bracket(rest, pos, :binary.at(rest, pos))
+        handle_link_label_byte(rest, pos, :binary.at(rest, pos))
     end
   end
 
-  @spec match_link_bracket(String.t(), non_neg_integer(), byte()) ::
+  @spec handle_link_label_byte(String.t(), non_neg_integer(), byte()) ::
           {:ok, String.t(), String.t(), String.t()} | :nomatch | :no_links
-  defp match_link_bracket(rest, pos, ?]) when pos > 0 do
+  defp handle_link_label_byte(rest, pos, ?`) do
+    after_tick = pos + 1
+
+    case :binary.match(rest, "`", scope: {after_tick, byte_size(rest) - after_tick}) do
+      {close_tick, 1} -> scan_link_label(rest, close_tick + 1)
+      :nomatch -> scan_link_label(rest, after_tick)
+    end
+  end
+
+  defp handle_link_label_byte(rest, pos, ?]) when pos > 0 do
     after_bracket = binary_part(rest, pos + 1, byte_size(rest) - pos - 1)
     match_link_url(binary_part(rest, 0, pos), after_bracket)
   end
 
-  defp match_link_bracket(_rest, _pos, _byte), do: :nomatch
+  defp handle_link_label_byte(_rest, _pos, _byte), do: :nomatch
 
   @spec match_link_url(String.t(), String.t()) ::
           {:ok, String.t(), String.t(), String.t()} | :nomatch | :no_links
