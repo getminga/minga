@@ -114,15 +114,25 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   @spec close_visible(EditorState.t()) :: EditorState.t()
   def close_visible(%EditorState{} = state), do: close_visible(state, :close)
 
+  @doc "Closes the window showing conversation `id`, regardless of `last_conversation`."
+  @spec close_conversation(EditorState.t(), Conversation.id()) :: EditorState.t()
+  def close_conversation(%EditorState{} = state, id) when is_binary(id),
+    do: close_conversation(state, id, :close)
+
   @spec close_visible(EditorState.t(), :close | :replace) :: EditorState.t()
-  defp close_visible(%EditorState{last_conversation: id} = state, intent) when is_binary(id) do
+  defp close_visible(%EditorState{last_conversation: id} = state, intent) when is_binary(id),
+    do: close_conversation(state, id, intent)
+
+  defp close_visible(%EditorState{} = state, _intent), do: state
+
+  @spec close_conversation(EditorState.t(), Conversation.id(), :close | :replace) ::
+          EditorState.t()
+  defp close_conversation(%EditorState{} = state, id, intent) when is_binary(id) do
     case Windows.find_conversation(state.workspace.windows, id) do
       {window_id, window} -> close_window(state, window_id, window.launched_from, intent)
       nil -> state
     end
   end
-
-  defp close_visible(%EditorState{} = state, _intent), do: state
 
   @spec close_window(EditorState.t(), Window.id(), Window.id() | nil, :close | :replace) ::
           EditorState.t()
@@ -205,7 +215,14 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   A conversation that fills the window has no pane to return to, so it first gets back the empty pane it replaced, on its left. A file opened from it then shows beside the conversation, as it does when the conversation was opened beside a file.
   """
   @spec focus_source(EditorState.t()) :: EditorState.t()
-  def focus_source(%EditorState{last_conversation: id, workspace: %{windows: windows}} = state)
+  def focus_source(%EditorState{last_conversation: id} = state) when is_binary(id),
+    do: focus_source(state, id)
+
+  def focus_source(%EditorState{} = state), do: state
+
+  @doc "Focuses the source pane for conversation `id`, regardless of `last_conversation`."
+  @spec focus_source(EditorState.t(), Conversation.id()) :: EditorState.t()
+  def focus_source(%EditorState{workspace: %{windows: windows}} = state, id)
       when is_binary(id) do
     with {conversation, window} <- Windows.find_conversation(windows, id),
          {:ok, state, source} <- source_pane(state, conversation, window) do
@@ -214,8 +231,6 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
       _missing -> state
     end
   end
-
-  def focus_source(%EditorState{} = state), do: state
 
   @spec source_pane(EditorState.t(), Window.id(), Window.t()) ::
           {:ok, EditorState.t(), Window.id()} | :error

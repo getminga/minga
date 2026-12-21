@@ -1542,8 +1542,15 @@ defmodule MingaEditor.PickerUI do
        do: {:locations, picker, picker.match_count}
 
   defp match_offer(%PickerState{source: source, picker: picker}, _item)
-       when source in [BufferSource, BufferAllSource],
-       do: {:buffers, picker, picker.match_count}
+       when source in [BufferSource, BufferAllSource] do
+    case Picker.count_matching(
+           picker,
+           &match?(%Item{id: {tag, pid}} when tag in [:buffer, :pid] and is_pid(pid), &1)
+         ) do
+      0 -> nil
+      count -> {:buffers, picker, count}
+    end
+  end
 
   defp match_offer(_ps, _item), do: nil
 

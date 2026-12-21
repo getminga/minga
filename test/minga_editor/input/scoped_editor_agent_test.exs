@@ -253,6 +253,167 @@ defmodule MingaEditor.Input.ScopedEditorAgentTest do
       assert PromptBuffer.prompt_text(closed.workspace.agent_ui) == "unsent draft"
     end
 
+    test "SPC b d from an agent chat pane closes the pane even when buffers.active is nil", %{
+      state: state,
+      session: session,
+      file_buffer: file_buffer
+    } do
+      id = Conversations.focused_id(state)
+      assert state.workspace.buffers.active == nil
+
+      closed = walk_keys(%{state | last_conversation: nil}, [{?\s, 0}, {?b, 0}, {?d, 0}])
+
+      assert closed.workspace.windows.active == 1
+      assert closed.workspace.windows.tree == {:leaf, 1}
+      assert closed.workspace.buffers.active == file_buffer
+      assert closed.workspace.keymap_scope == :editor
+      assert {:ok, %Conversation{session: ^session}} = Conversations.fetch(closed, id)
+    end
+
+    test "SPC b B from an agent chat pane opens the all-buffers picker", %{state: state} do
+      assert state.workspace.buffers.active == nil
+
+      opened = walk_keys(state, [{?\s, 0}, {?b, 0}, {?B, 0}])
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.BufferAllSource}}} =
+               opened.shell_runtime.state.modal
+    end
+
+    test "SPC b n and SPC b p cycle between open buffers and agent conversations", %{
+      state: state,
+      file_buffer: file_buffer
+    } do
+      first_id = Conversations.focused_id(state)
+      second_id = "second-agent"
+
+      state =
+        Conversations.open(
+          state,
+          Conversation.new(second_id, UIState.new())
+        )
+
+      # From first conversation -> next goes to second conversation
+      on_second = walk_keys(state, [{?\s, 0}, {?b, 0}, {?n, 0}])
+      assert Conversations.focused_id(on_second) == second_id
+      assert on_second.workspace.keymap_scope == :agent
+
+      # From second conversation -> next wraps to the file buffer
+      on_file = walk_keys(on_second, [{?\s, 0}, {?b, 0}, {?n, 0}])
+      assert on_file.workspace.buffers.active == file_buffer
+      assert on_file.workspace.keymap_scope == :editor
+
+      # From file buffer -> next enters the first conversation
+      back_to_first = walk_keys(on_file, [{?\s, 0}, {?b, 0}, {?n, 0}])
+      assert Conversations.focused_id(back_to_first) == first_id
+      assert back_to_first.workspace.keymap_scope == :agent
+
+      # From first conversation -> prev goes back to the file buffer
+      prev_to_file = walk_keys(back_to_first, [{?\s, 0}, {?b, 0}, {?p, 0}])
+      assert prev_to_file.workspace.buffers.active == file_buffer
+      assert prev_to_file.workspace.keymap_scope == :editor
+    end
+
+    test "SPC b n from an agent chat pane to an unmounted buffer leaves :agent scope even when last_conversation is nil",
+         %{state: state} do
+      {:ok, unmounted_buf} = Minga.Buffer.Process.start_link(content: "unmounted")
+
+      buffers = %{
+        state.workspace.buffers
+        | list: [unmounted_buf | state.workspace.buffers.list]
+      }
+
+      state = %{
+        state
+        | last_conversation: nil,
+          workspace: MingaEditor.Session.State.set_buffers(state.workspace, buffers)
+      }
+
+      cycled = walk_keys(state, [{?\s, 0}, {?b, 0}, {?n, 0}])
+      assert cycled.workspace.buffers.active == unmounted_buf
+      assert cycled.workspace.keymap_scope == :editor
+      assert cycled.workspace.windows.active == 1
+    end
+
+    test "SPC b d on *home* with a background buffer does not kill that buffer" do
+      state = base_state(keymap_scope: :editor)
+      bg_buf = state.workspace.buffers.active
+      home_win = MingaEditor.Window.new_empty_state(1, 24, 80)
+
+      windows =
+        MingaEditor.State.Windows.new(MingaEditor.WindowTree.new(1), 1, 2, %{1 => home_win})
+
+      buffers = MingaEditor.State.Buffers.set_active_override(state.workspace.buffers, nil)
+
+      workspace =
+        state.workspace
+        |> MingaEditor.Session.State.set_windows(windows)
+        |> MingaEditor.Session.State.set_buffers(buffers)
+
+      home_state = %{state | workspace: workspace}
+      assert home_state.workspace.buffers.active == nil
+
+      after_kill = MingaEditor.Commands.execute(home_state, :kill_buffer)
+      assert Process.alive?(bg_buf)
+      assert bg_buf in after_kill.workspace.buffers.list
+      assert after_kill.workspace.buffers.active == nil
+    end
+
+    test "SPC b D from an agent chat pane keeps buffers.active nil when a dirty buffer survives",
+         %{state: state, file_buffer: clean_buf} do
+      {:ok, dirty_buf} = Minga.Buffer.Process.start_link(content: "draft")
+      :ok = Minga.Buffer.insert_char(dirty_buf, "!")
+
+      buffers = %{
+        state.workspace.buffers
+        | list: [clean_buf, dirty_buf],
+          active: nil
+      }
+
+      state = %{
+        state
+        | workspace: MingaEditor.Session.State.set_buffers(state.workspace, buffers)
+      }
+
+      after_kill = MingaEditor.Commands.execute(state, :kill_other_buffers)
+
+      assert Process.alive?(dirty_buf)
+      assert after_kill.workspace.buffers.list == [dirty_buf]
+      assert after_kill.workspace.buffers.active == nil
+      assert after_kill.workspace.keymap_scope == :agent
+    end
+
+    test "SPC b n from a subagent peek pane leaves :subagent_peek scope cleanly", %{
+      state: state,
+      file_buffer: file_buffer
+    } do
+      peek_ref = {2, {"task-1", "child-1"}}
+
+      peek_win = %MingaEditor.Window{
+        MingaEditor.Window.new_empty_state(3, 24, 80)
+        | content: MingaEditor.Window.Content.subagent_peek(peek_ref)
+      }
+
+      {:ok, tree} = MingaEditor.WindowTree.split(state.workspace.windows.tree, 2, :vertical, 3)
+
+      windows =
+        state.workspace.windows
+        |> MingaEditor.State.Windows.set_tree(tree)
+        |> MingaEditor.State.Windows.add_window(peek_win)
+        |> MingaEditor.State.Windows.set_active(3)
+
+      workspace =
+        state.workspace
+        |> MingaEditor.Session.State.set_windows(windows)
+        |> MingaEditor.Session.State.set_keymap_scope(:subagent_peek)
+
+      peek_state = %{state | workspace: workspace}
+      cycled = MingaEditor.Commands.execute(peek_state, :buffer_next)
+
+      assert cycled.workspace.buffers.active == file_buffer
+      assert cycled.workspace.keymap_scope == :editor
+      assert cycled.workspace.windows.active == 1
+    end
+
     test "ESC leaves prompt focus without clearing prompt text before returning", %{state: state} do
       state = focus_prompt(state, "keep this")
       conversation = Conversations.focused_id(state)

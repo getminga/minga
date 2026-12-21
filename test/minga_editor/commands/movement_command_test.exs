@@ -881,6 +881,62 @@ defmodule MingaEditor.Commands.MovementCommandTest do
       assert state.workspace.buffers.active == new_buf
       assert state.workspace.launchpad == nil
     end
+
+    test "window_close closes an active agent chat pane even when last_conversation is nil or differs" do
+      file_buf = start_buffer("hello")
+      source = Window.new(1, file_buf, 24, 80, {0, 0})
+      chat = Window.new_agent_chat(2, "active-session", Viewport.new(24, 80), 1)
+      {:ok, tree} = MingaEditor.WindowTree.split(MingaEditor.WindowTree.new(1), 1, :vertical, 2)
+      windows = Windows.new(tree, 2, 3, %{1 => source, 2 => chat})
+
+      for last_conv <- [nil, "other-session"] do
+        state =
+          build_non_buffer_state(chat, %Buffers{active: nil, list: [file_buf]})
+          |> then(fn s ->
+            %{
+              s
+              | last_conversation: last_conv,
+                workspace: MingaEditor.Session.State.set_windows(s.workspace, windows)
+            }
+          end)
+
+        closed = Commands.execute(state, :window_close)
+        assert closed.workspace.windows.active == 1
+        assert closed.workspace.windows.tree == {:leaf, 1}
+        assert closed.workspace.buffers.active == file_buf
+      end
+    end
+
+    test "editor-wide window, buffer, extension, and test commands do not require an active buffer" do
+      editor_wide_commands = [
+        :window_left,
+        :window_right,
+        :window_up,
+        :window_down,
+        :split_vertical,
+        :split_horizontal,
+        :window_close,
+        :buffer_list,
+        :buffer_list_all,
+        :buffer_next,
+        :buffer_prev,
+        :kill_buffer,
+        :force_kill_buffer,
+        :kill_other_buffers,
+        :kill_all_buffers,
+        :extension_list,
+        :extension_browse_documented,
+        :extension_update_all,
+        :extension_update,
+        :test_rerun,
+        :test_output
+      ]
+
+      for cmd <- editor_wide_commands do
+        assert {:ok, %{requires_buffer: false}} = Command.lookup(cmd),
+               "expected #{inspect(cmd)} to have requires_buffer: false"
+      end
+    end
   end
 
   defp lines(range), do: Enum.map_join(range, "\n", &"line #{&1}")

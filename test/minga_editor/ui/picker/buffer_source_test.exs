@@ -428,4 +428,73 @@ defmodule MingaEditor.UI.Picker.BufferSourceTest do
       assert Enum.count(candidates) == 1
     end
   end
+
+  describe "BufferAllSource agent conversations" do
+    test "lists open conversations in opened_order alongside buffers while BufferSource omits them" do
+      first =
+        MingaEditor.State.Conversation.new("conv-1", MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.set_opened_order(0)
+
+      second =
+        MingaEditor.State.Conversation.new("conv-2", MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.set_opened_order(1)
+        |> MingaEditor.State.Conversation.set_status(:thinking)
+
+      ctx = %MingaEditor.UI.Picker.Context{
+        fake_state([])
+        | conversations: %{"conv-2" => second, "conv-1" => first},
+          tasks: [%{id: "conv-1", title: "Fix window close", state: "working"}]
+      }
+
+      all_items = BufferAllSource.candidates(ctx)
+      conv_items = Enum.filter(all_items, &match?(%Item{id: {:conversation, _}}, &1))
+
+      assert Enum.map(conv_items, & &1.id) == [
+               {:conversation, "conv-1"},
+               {:conversation, "conv-2"}
+             ]
+
+      assert Enum.map(conv_items, & &1.label) == ["*agent* Fix window close", "*agent* conv-2"]
+      assert Enum.map(conv_items, & &1.description) == ["Agent (idle)", "Agent (thinking)"]
+
+      assert BufferSource.candidates(ctx) == []
+    end
+
+    test "actions for a conversation item expose only Switch" do
+      item = %Item{id: {:conversation, "conv-1"}, label: "*agent* conv-1"}
+      assert BufferAllSource.actions(item) == [{"Switch", :switch}]
+    end
+
+    test "on_select ignores conversation items during live preview and opens on confirmation" do
+      state = Minga.Test.ScopedInputHelpers.base_state(keymap_scope: :editor)
+      id = "conv-picker-test"
+      entry = MingaEditor.State.Conversation.new(id, MingaEditor.Agent.UIState.new())
+      state = MingaEditor.State.Conversations.open(state, entry)
+      item = %Item{id: {:conversation, id}, label: "*agent* #{id}"}
+
+      preview_state = %{
+        state
+        | buffer_lifecycle:
+            MingaEditor.State.BufferLifecycle.expect_buffer(state.buffer_lifecycle, :preview)
+      }
+
+      after_preview = BufferAllSource.on_select(item, preview_state)
+      assert after_preview.workspace.keymap_scope == :editor
+      assert after_preview.last_conversation == nil
+
+      # Mount an ordinary window so Conversations.open_in_split can split beside it.
+      buf = state.workspace.buffers.active
+      win = MingaEditor.Window.new(1, buf, 24, 80, {0, 0})
+      windows = MingaEditor.State.Windows.new(MingaEditor.WindowTree.new(1), 1, 2, %{1 => win})
+
+      state = %{
+        state
+        | workspace: MingaEditor.Session.State.set_windows(state.workspace, windows)
+      }
+
+      confirmed = BufferAllSource.on_select(item, state)
+      assert MingaEditor.State.Conversations.focused_id(confirmed) == id
+      assert confirmed.workspace.keymap_scope == :agent
+    end
+  end
 end
