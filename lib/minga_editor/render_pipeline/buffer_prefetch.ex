@@ -2064,7 +2064,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     end
   end
 
-  # Only the ranks up to the cursor matter until the anchor actually moves. A resident store already indexes the composed rows.
+  # Until the anchor moves, only the top and cursor ranks matter.
   @spec cursor_wrap_geometry(map(), RenderSnapshot.t(), non_neg_integer()) ::
           {non_neg_integer(), pos_integer(), ResidentStore.t() | tuple()}
   defp cursor_wrap_geometry(params, snapshot, cursor_idx) do
