@@ -400,7 +400,9 @@ extension EditorNSView {
         VisibleTrace.record(.key(input: seq))
 #endif
         let receipt = encoder.send(.keyPress(codepoint: codepoint, modifiers: modifiers, sequence: seq, composerOffer: composerOffer))
-        if receipt.wasAccepted, focusOwner?.ownsPicker == true {
+        guard receipt.wasAccepted else { return }
+        pendingKeyEcho = seq
+        if focusOwner?.ownsPicker == true {
             dispatcher.previewPickerNavigation(codepoint: codepoint, modifiers: modifiers, sequence: seq)
         }
     }

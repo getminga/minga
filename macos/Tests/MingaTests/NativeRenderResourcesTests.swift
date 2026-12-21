@@ -1483,6 +1483,84 @@ struct NativeRenderResourcesTests {
 // Use the view's real AppKit draw override and production admission, with explicit display ticks
 // and a controlled Metal completion order. These traces do not require a foreground window.
 extension ContentViewTests {
+    private func pressDown(_ fixture: NativeViewFixture, spy: SpyEncoder) throws -> UInt32 {
+        let event = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad], timestamp: 0,
+            windowNumber: fixture.window.windowNumber, context: nil, characters: "\u{F701}",
+            charactersIgnoringModifiers: "\u{F701}", isARepeat: false, keyCode: 125
+        ))
+        let start = spy.actions.count
+        fixture.view.keyDown(with: event)
+        let inputs = spy.actions.dropFirst(start).compactMap { action -> UInt32? in
+            guard case .keyPress(_, _, let sequence, _) = action else { return nil }
+            return sequence
+        }
+        return try #require(inputs.first)
+    }
+
+    @Test("only the newest accepted key can draw early, once, through the ordinary draw owner")
+    func earlyKeyEcho() throws {
+        let spy = SpyEncoder()
+        let fixture = try makeNativeViewFixture(encoder: spy)
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        fixture.window.controlledKeyWindow = true
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+        view.presentationBoundaryReached()
+
+        let first = try pressDown(fixture, spy: spy)
+        let second = try pressDown(fixture, spy: spy)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11, inputSeq: first)
+        #expect(fixture.completions.completions.count == 2)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 3, anchorTop: 12, inputSeq: second)
+        try fixture.completions.completePresentation(2)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 3)
+        view.draw(view.bounds)
+        #expect(fixture.completions.completions.count == 4)
+
+        let third = try pressDown(fixture, spy: spy)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 4, anchorTop: 13, inputSeq: third)
+        view.draw(view.bounds)
+        #expect(fixture.completions.completions.count == 4)
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 4)
+
+        // A later pointer update still carries the same sequence, even across a tick.
+        view.presentationBoundaryReached()
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 5, anchorTop: 14, inputSeq: third)
+        #expect(fixture.completions.completions.count == 6)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(6)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 5)
+    }
+
+    @Test("a rejected key or a previous connection cannot make an unrelated frame draw early", arguments: [false, true])
+    func ineligibleKeyEcho(reconnect: Bool) throws {
+        let spy = SpyEncoder()
+        let fixture = try makeNativeViewFixture(encoder: ClosureOutboundActionEncoder { action in
+            spy.send(action)
+            if case .keyPress = action, !reconnect { return .rejected(.disconnected) }
+            return .accepted
+        })
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        fixture.window.controlledKeyWindow = true
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+        let sent = try pressDown(fixture, spy: spy)
+        if reconnect { view.replaceConnection(encoder: spy) }
+        view.presentationBoundaryReached()
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11, inputSeq: sent)
+        #expect(fixture.completions.completions.count == 2)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(2)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+    }
+
     @Test("commits coalesce at draw, and duplicate callbacks cannot redraw an owned revision")
     func coalescedSnapshotAndDuplicateCallbacks() throws {
         let fixture = try makeNativeViewFixture()

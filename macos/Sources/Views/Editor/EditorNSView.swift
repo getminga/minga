@@ -211,6 +211,9 @@ package final class EditorNSView: MTKView {
     private var redrawWakeup = RedrawWakeup.none
     private var retriedRefusal = false
     private var drewThisInterval = false
+    /// The core repeats the last processed input on later frames, including pointer updates.
+    /// Only the first editor commit echoing the latest accepted key can use an early turn.
+    var pendingKeyEcho: UInt32?
     private var presentationAvailable = false
     private var presentationAvailabilityEpoch: UInt64 = 0
     private var presentationScale: CGFloat?
@@ -828,6 +831,8 @@ package final class EditorNSView: MTKView {
     var verticalScrollDirections: [UInt16: Int] = [:]
 
     private func committedPresentationChanged() {
+        let echoesKey = pendingKeyEcho == dispatcher.lastCommittedInputSeq
+        if echoesKey { pendingKeyEcho = nil }
         if let reason = presentationPreflightDiscardReason() {
             if presentationAvailable { suspendPresentation(reason: reason) }
             else if window != nil { discardPresentationSample(reason) }
@@ -836,6 +841,10 @@ package final class EditorNSView: MTKView {
             invalidateLocalPresentation()
         } else if presentationAvailable {
             invalidateLocalPresentation()
+            // Take the posted request now if eligible. AppKit can still deliver its callback, but it cannot spend this turn twice.
+            if echoesKey, !drewThisInterval, !inLiveResize, window?.isKeyWindow == true {
+                drawPendingPresentation()
+            }
         } else {
             // A first commit can arrive before AppKit delivers its initial exposure notification.
             exposePresentation()
@@ -903,6 +912,7 @@ package final class EditorNSView: MTKView {
     package func invalidateConnection() {
         self.encoder = ClosureOutboundActionEncoder { _ in .rejected(.disconnected) }
         inputEnabled = false
+        pendingKeyEcho = nil
         suspendPresentation(reason: .hidden)
         readySent = false
         pendingReadyEpoch = nil
@@ -968,6 +978,10 @@ package final class EditorNSView: MTKView {
 
     /// AppKit may deliver an invalidation more than once, or before the next eligible interval.
     package override func draw(_ dirtyRect: NSRect) {
+        drawPendingPresentation()
+    }
+
+    private func drawPendingPresentation() {
         guard case .appKit = redrawWakeup else { return }
         redrawWakeup = .none
         if let reason = presentationPreflightDiscardReason() {

@@ -122,6 +122,8 @@ private struct MountedEditorSurface: View {
 @MainActor
 final class ControlledPresentationWindow: NSWindow {
     var controlledOcclusionState: NSWindow.OcclusionState = .visible
+    var controlledKeyWindow = false
+    override var isKeyWindow: Bool { controlledKeyWindow || super.isKeyWindow }
     override var occlusionState: NSWindow.OcclusionState { controlledOcclusionState }
     override var isVisible: Bool { true }
 }
