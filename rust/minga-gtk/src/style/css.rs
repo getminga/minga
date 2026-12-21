@@ -735,14 +735,13 @@ minga-minibuffer-input:backdrop {{ color: @minga_text_muted; }}
 /// The agent composer capsule, unified quiet control row, model hover card, and completion popup (`docs/design/surfaces.md`, "Conversation and composer"; `AgentPromptView.swift`; `AgentPromptCompletionPopup.swift`).
 pub fn agent_composer() -> String {
     let pitch = metrics::ROW_PITCH;
-    let (pixel, hairline, xs, sm, md, lg, xl) = (
+    let (pixel, hairline, xs, sm, md, lg) = (
         spacing::PIXEL,
         spacing::HAIRLINE,
         spacing::XS,
         spacing::SM,
         spacing::MD,
         spacing::LG,
-        spacing::XL,
     );
     let (radius_sm, radius_md, radius_lg, radius_xl) =
         (radius::SM, radius::MD, radius::LG, radius::XL);
