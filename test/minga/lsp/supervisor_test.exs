@@ -324,7 +324,7 @@ defmodule Minga.LSP.SupervisorTest do
     refute_receive {:DOWN, ^monitor, :process, ^client, _reason}, 160
 
     Client.cancel_request(client, ref)
-    assert_receive {:DOWN, ^monitor, :process, ^client, {:shutdown, :idle}}, 1_500
+    assert_receive {:DOWN, ^monitor, :process, ^client, {:shutdown, :idle}}
     assert Client.request_sync(client, "mock/transcript", %{}) == {:error, :client_exited}
 
     :ok = stop_supervised(Minga.LSP.SyncServer)
@@ -379,7 +379,7 @@ defmodule Minga.LSP.SupervisorTest do
     assert Minga.LSP.SyncServer.clients_for_buffer(untouched, table) == []
     after_wake_monitor = Process.monitor(after_wake)
     Minga.LSP.SyncServer.set_visible_buffers(hidden, sync)
-    assert_receive {:DOWN, ^after_wake_monitor, :process, ^after_wake, {:shutdown, :idle}}, 1_500
+    assert_receive {:DOWN, ^after_wake_monitor, :process, ^after_wake, {:shutdown, :idle}}
 
     Minga.LSP.SyncServer.stop_project(root, events, sync)
     assert_receive {:lsp_project_stopped, []}
