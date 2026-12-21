@@ -36,9 +36,9 @@ def plan(source, pairs, *, reduced=False):
             yield key("isolated", "k", 0)
         yield key("repeat", "j", 8, repeat=7)
         yield key("jump", "gg")
-        # Reverse inside the renderer's 35 ms interpolation interval. Check
-        # actual dispatch and require sampled travel in both directions.
-        yield key("outward", "j", 4, 24, repeat=3)
+        # Let the cold leg settle for pixel calibration. The warm pause alone
+        # cannot establish that the reverse key interrupted a visible glide.
+        yield key("outward", "j", 4, 24 if run else 160, repeat=3)
         yield key("reverse", "k", 1, repeat=2)
         yield key("reset", "gg0")
         yield key("visual", "V")

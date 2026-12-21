@@ -55,6 +55,38 @@ class CursorGlideTest(unittest.TestCase):
                 self.assertEqual(row["final_settle_ms"], 30)
                 self.assertEqual(row["arrival_minus_change_ms"], 0)
 
+    def test_only_a_visible_interruption_enters_the_paired_reversal_timings(self):
+        outward = dict(sent=1, input=3, target=[4, 0])
+        draw = dict(input=3, row=4, col=0, attempt=1, t=1.001, render_submit=1.002, displayed=1.005)
+        reverse = dict(sent=1.024, enqueue=1.025)
+        goal = observation(0, 80)["box"]
+        control = dict(case="reverse", action=1, status="matched", arrival_ms=40, first_motion_ms=10,
+                       final_settle_ms=40, modeline_ms=15, changed_ms=40, to_target_draw_ms=13,
+                       arrival_minus_change_ms=0, extra_draws=0, period_ms=10)
+        glide.qualify_reversal(control, outward, reverse, [], [], goal, dict(cursorAnimate=False))
+        self.assertEqual(control["outward"]["status"], "snap_control")
+        for reason, ys, presentation, key in [
+            ("mid_glide", [51, 61, 72], draw, reverse),
+            ("already_arrived", [61, 80, 80], draw, reverse),
+            ("insufficient_pixels", [61, None, 72], draw, reverse),
+            ("no_travel_across_key", [51, 61, 61], draw, reverse),
+            ("no_outward_presentation_before_key", [51, 61, 72], dict(draw, displayed=1.030), reverse),
+            ("no_outward_presentation_before_key", [51, 61, 72], dict(draw, input=2), reverse),
+            ("outside_glide_interval", [51, 61, 72], draw, dict(reverse, enqueue=1.065)),
+        ]:
+            with self.subTest(reason=reason):
+                frames = [observation(i, y) if y else dict(observation(i, 0), box=None)
+                          for i, y in enumerate(ys, 1)]
+                row = dict(control, arrival_ms=90)
+                glide.qualify_reversal(row, outward, key, [presentation], frames, goal,
+                                       dict(cursorAnimate=True, cursorDuration=.035))
+                self.assertEqual(row["outward"]["status"], reason)
+                count = int(reason == "mid_glide")
+                self.assertEqual(glide.paired([row], [control])["reverse"]["arrival_ms"]["n"], count)
+                summary = glide.group([row])["reverse"]
+                self.assertEqual("arrival_ms" in summary, bool(count))
+                self.assertEqual(summary["return_move"]["arrival_ms"]["median"], 90)
+
     def test_pointer_movement_alone_invalidates_the_idle_control(self):
         def idle(source, event):
             return 0 if event == 5 else 1000

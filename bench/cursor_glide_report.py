@@ -162,6 +162,42 @@ def idle_observation(frames, goal, first, draws):
                 idle_draws=sum(d["t"] >= first + .25 for d in draws))
 
 
+def qualify_reversal(record, outward, reverse, draws, frames, goal, window):
+    """Require visible outward travel across the first reverse key, not just a short pause."""
+    record["reversal_interval_ms"] = response.delta(outward["sent"], reverse["sent"])
+    key = reverse.get("enqueue")
+    evidence = record["outward"] = dict(input=outward.get("input"), reverse_key=key, target_box=goal)
+    if not window["cursorAnimate"]:
+        evidence["status"] = "snap_control"
+        return
+
+    draw = next((d for d in draws if outward.get("input") and d.get("input") == outward["input"]
+                 and (d["row"], d["col"]) == tuple(outward["target"]) and "render_submit" in d
+                 and d["t"] >= outward["sent"] and d.get("displayed")), None)
+    if draw:
+        evidence.update(attempt=draw["attempt"], displayed=draw["displayed"])
+    if not key or not draw or draw["displayed"] >= key:
+        evidence["status"] = "no_outward_presentation_before_key"
+    elif key - draw["displayed"] >= window["cursorDuration"]:
+        evidence["status"] = "outside_glide_interval"
+    else:
+        before = [f for f in frames if outward["sent"] <= f["time"] < key]
+        after = next((f for f in frames if f["time"] >= key), None)
+        evidence["path"] = [{k: f[k] for k in ("id", "time", "box")} for f in before + ([after] if after else [])]
+        if (not goal or len(before) < 2 or before[-1]["time"] < draw["displayed"] or not after
+                or any(not f["box"] for f in before + [after])):
+            evidence["status"] = "insufficient_pixels"
+        elif any(f["box"][1] >= goal[1] for f in before):
+            evidence["status"] = "already_arrived"
+        elif before[-2]["box"][1] < before[-1]["box"][1] < after["box"][1] < goal[1]:
+            evidence["status"] = "mid_glide"
+            return
+        else:
+            evidence["status"] = "no_travel_across_key"
+    if record["status"] == "matched":
+        record["status"] = "inconclusive_reversal"
+
+
 def reduce_run(folder, source, movie=None):
     window = json.loads((folder / "window.json").read_text())
     plan = json.loads((folder / "plan.json").read_text())
@@ -179,7 +215,7 @@ def reduce_run(folder, source, movie=None):
     warm_start = None
     for index, action in enumerate(plan):
         case = action["case"]
-        if case in ("reset", "outward", "visual", "insert_mode", "playback"):
+        if case in ("reset", "visual", "insert_mode", "playback") or (case == "outward" and action["run"]):
             continue
         target = action["row"], action.get("col", 0)
         first = inputs[index, 1 if case == "jump" else 0]["sent"]
@@ -212,7 +248,14 @@ def reduce_run(folder, source, movie=None):
         result.update(action=index, case=case, period_ms=period,
                       path=[{k: f[k] for k in ("id", "time", "box")} for f in frames if not f["idle"]])
         if case == "reverse":
-            result["reversal_interval_ms"] = response.delta(inputs[index - 1, 3]["sent"], first)
+            leg = plan[index - 1]
+            outward = inputs[index - 1, leg["repeat"]]
+            destination = leg["row"], leg.get("col", 0)
+            prior = captures[bisect_left(times, outward["sent"]):bisect_left(times, first) - 1]
+            history = [dict(s, box=None if s["missing"] else caret_box(images[s["image"]][probe.crop], probe.pixels.accent))
+                       for s in prior]
+            qualify_reversal(result, dict(outward, target=destination), inputs[index, 0], draws,
+                             history + frames, probe.references[destination][0], window)
         records.append(result)
     if movie:
         video(movie, images, captures, warm_start - .08, first + .25, period)
@@ -231,6 +274,13 @@ def group(records):
         ok = [r for r in rows if r["status"] == "matched"]
         totals = dict(counts=Counter(r["status"] for r in rows),
                       changed={"insert": "text", "extend": "selection"}.get(case, "cursor line"))
+        if case == "reverse":
+            totals["outward"] = Counter(r["outward"]["status"] for r in rows)
+            # The ordinary return leg remains measurable even when interruption is unproven.
+            returns = [dict(r, case="return_move", status="matched") for r in rows
+                       if r["status"] in ("matched", "inconclusive_reversal")]
+            if returns:
+                totals["return_move"] = group(returns)["return_move"]
         for field in ("first_motion_ms", "arrival_ms", "final_settle_ms", "modeline_ms", "changed_ms", "to_target_draw_ms",
                       "arrival_minus_change_ms", "arrival_minus_modeline_ms", "reversal_interval_ms",
                       "draws", "submitted", "presented", "extra_draws"):
@@ -273,6 +323,7 @@ def summarize(out, info):
     result = {name: group(rows) for name, rows in records.items()}
     result["on_minus_off"] = {name: paired(**arms) for name, arms in pairs.items()}
     result["basis"] = dict(
+        reverse="Glide requires a displayed outward target draw and sampled travel short of the target across the first reverse key. Snap is a control.",
         first_motion="First movement request to first sampled displacement in the requested direction.",
         to_target_draw="Last request to start of first submitted draw with its sequence and row/column. Not visibility.",
         changed="Last request to first sampled final text, selection or cursor line.",
