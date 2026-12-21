@@ -41,6 +41,44 @@ defmodule MingaEditor.ProjectHomeTest do
     editor_state(editor)
   end
 
+  for {keys, direction} <- [{"<Space>ws", :horizontal}, {"<Space>wv", :vertical}] do
+    test "#{keys} from Home splits into visible buffer panes without an opaque Home overlay",
+         ctx do
+      editor = open_home(ctx)
+      assert showing_home?(editor)
+
+      before_model =
+        editor
+        |> editor_state()
+        |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+        |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+      assert before_model.visible?
+
+      send_keys_sync(editor, unquote(keys))
+
+      state = editor_state(editor)
+      refute showing_home?(editor)
+      assert state.workspace.launchpad == nil
+      assert MingaEditor.State.Windows.split?(state.workspace.windows)
+
+      assert {:split, unquote(direction), {:leaf, first}, {:leaf, second}, _ratio} =
+               state.workspace.windows.tree
+
+      assert %{content: {:buffer, buf}} = state.workspace.windows.map[first]
+      assert %{content: {:buffer, ^buf}} = state.workspace.windows.map[second]
+      assert state.workspace.buffers.active == buf
+      assert Minga.Buffer.buffer_name(buf) == "Untitled-1"
+
+      after_model =
+        state
+        |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+        |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+      refute after_model.visible?
+    end
+  end
+
   test "a project opens on its home, and q does nothing there", ctx do
     editor = open_home(ctx)
     assert showing_home?(editor)

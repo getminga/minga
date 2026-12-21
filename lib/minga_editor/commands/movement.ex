@@ -95,9 +95,9 @@ defmodule MingaEditor.Commands.Movement do
     {:window_right, "Focus window right", false},
     {:window_up, "Focus window up", false},
     {:window_down, "Focus window down", false},
-    {:split_vertical, "Split window vertically", true},
-    {:split_horizontal, "Split window horizontally", true},
-    {:window_close, "Close window", true},
+    {:split_vertical, "Split window vertically", false},
+    {:split_horizontal, "Split window horizontally", false},
+    {:window_close, "Close window", false},
     {:describe_key, "Describe key binding", false}
   ]
 
@@ -922,8 +922,133 @@ defmodule MingaEditor.Commands.Movement do
 
         Layout.fit_windows(state)
 
+      {:ok, %Window{} = source_window} ->
+        apply_non_buffer_split(state, ws, source_window, new_tree, active_id, new_id)
+
       :error ->
         state
+    end
+  end
+
+  @spec apply_non_buffer_split(
+          state(),
+          Windows.t(),
+          Window.t(),
+          WindowTree.t(),
+          Window.id(),
+          Window.id()
+        ) :: state()
+  defp apply_non_buffer_split(state, ws, source_window, new_tree, active_id, new_id) do
+    case split_target_buffer(state) do
+      {:ok, buffer, state} ->
+        checkpoint = {_cursor, seq} = Buffer.cursor_checkpoint(buffer)
+
+        new_window =
+          Window.new(new_id, buffer, 24, 80)
+          |> Window.remember_cursor(checkpoint)
+          |> Window.sync_anchor_sequence(seq)
+
+        new_windows =
+          ws
+          |> Windows.replace_window(active_id, Window.tile(source_window))
+          |> Windows.set_tree(new_tree)
+          |> Windows.add_window(new_window)
+
+        workspace =
+          state.workspace
+          |> MingaEditor.Session.State.set_windows(new_windows)
+          |> maybe_materialize_home_split(source_window, active_id, buffer, checkpoint, seq)
+
+        Layout.fit_windows(%{state | workspace: workspace})
+
+      :error ->
+        state
+    end
+  end
+
+  # macOS renders Home as a full-editor overlay rather than inside one pane, so
+  # splitting Home materializes it into the split buffer and clears the launchpad.
+  @spec maybe_materialize_home_split(
+          MingaEditor.Session.State.t(),
+          Window.t(),
+          Window.id(),
+          pid(),
+          Minga.Buffer.Cursor.checkpoint(),
+          Minga.Buffer.ChangeLog.sequence()
+        ) :: MingaEditor.Session.State.t()
+  defp maybe_materialize_home_split(
+         workspace,
+         %Window{content: {:empty, :semantic}},
+         active_id,
+         buffer,
+         checkpoint,
+         seq
+       ) do
+    buffers = MingaEditor.State.Buffers.switch_to_pid(workspace.buffers, buffer)
+    workspace = MingaEditor.Session.State.activate_buffer(workspace, buffers)
+
+    windows =
+      case Windows.fetch(workspace.windows, active_id) do
+        {:ok, window} ->
+          synced =
+            window
+            |> Window.remember_cursor(checkpoint)
+            |> Window.sync_anchor_sequence(seq)
+
+          Windows.replace_window(workspace.windows, active_id, synced)
+
+        :error ->
+          workspace.windows
+      end
+
+    MingaEditor.Session.State.set_windows(workspace, windows)
+  end
+
+  defp maybe_materialize_home_split(
+         workspace,
+         _source_window,
+         _active_id,
+         _buffer,
+         _checkpoint,
+         _seq
+       ),
+       do: workspace
+
+  @spec split_target_buffer(state()) :: {:ok, pid(), state()} | :error
+  defp split_target_buffer(state) do
+    prompt_buffer = state.workspace.agent_ui.panel.prompt_buffer
+    buffers = state.workspace.buffers
+
+    if live_user_buffer?(buffers.active, prompt_buffer) and buffers.active in buffers.list do
+      {:ok, buffers.active, state}
+    else
+      case Enum.find(buffers.list, &live_user_buffer?(&1, prompt_buffer)) do
+        pid when is_pid(pid) -> {:ok, pid, state}
+        nil -> start_split_buffer(state)
+      end
+    end
+  end
+
+  @spec live_user_buffer?(term(), pid() | nil) :: boolean()
+  defp live_user_buffer?(pid, prompt_buffer),
+    do: is_pid(pid) and pid != prompt_buffer and Process.alive?(pid)
+
+  @spec start_split_buffer(state()) :: {:ok, pid(), state()} | :error
+  defp start_split_buffer(state) do
+    case DynamicSupervisor.start_child(
+           Minga.Buffer.Supervisor,
+           {Minga.Buffer,
+            content: "",
+            buffer_name: "Untitled-1",
+            options_server: state.interaction.options_server}
+         ) do
+      {:ok, pid} ->
+        state = MingaEditor.Handlers.BufferRegistry.add_background_buffer(state, pid)
+        {:ok, pid, state}
+
+      {:error, reason} ->
+        Minga.Log.error(:editor, "Failed to create buffer for split: #{inspect(reason)}")
+        :error
     end
   end
 
