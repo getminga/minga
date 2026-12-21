@@ -2073,6 +2073,10 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     basis = WrapLayout.basis(snapshot, width, oracle, line)
     %{version: version, change_sequence: sequence, first_line: first} = snapshot
 
+    # Highlight boundaries can change where inline text lands without changing the buffer's decoration version.
+    reusable? =
+      is_nil(params.preview) and not Decorations.has_virtual_texts?(snapshot.decorations)
+
     case Window.text_presentation(window) do
       %TextPresentation{
         buffer: ^buffer,
@@ -2081,7 +2085,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         identity: {:wrapped_resident, ^basis, _, _},
         rows: {:resident, store}
       }
-      when is_integer(sequence) and is_nil(params.preview) ->
+      when is_integer(sequence) and reusable? ->
         {start, top_count} = ResidentStore.line_extent(store, first)
         {ResidentStore.visual_rank(store, line) - start, top_count, store}
 

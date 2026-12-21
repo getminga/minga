@@ -4756,6 +4756,35 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       {state, rows_per_line}
     end
 
+    test "clearing a highlight between inline hints keeps the bottom cursor in view" do
+      content = "ab cdef\n" <> String.duplicate("a\n", 20)
+      cols = 5 + MingaEditor.Renderer.Gutter.total_width(0)
+      editor = gui_state(content: content, rows: 10, cols: cols, filetype: :text)
+      buffer = editor.workspace.buffers.active
+      assert {:ok, :none} = BufferProcess.set_option(buffer, :line_numbers, :none)
+      assert {:ok, 0} = BufferProcess.set_option(buffer, :scroll_margin, 0)
+      assert {:ok, true} = BufferProcess.set_option(buffer, :wrap, true)
+      assert {:ok, true} = BufferProcess.set_option(buffer, :linebreak, true)
+
+      for {col, text} <- [{1, "x"}, {2, "yy"}] do
+        BufferProcess.add_virtual_text(buffer, {0, col},
+          segments: [{text, Minga.Core.Face.new()}],
+          placement: :inline
+        )
+      end
+
+      {_, state} = build_frame(editor)
+      state = state |> install_spans(1, [HighlightSpan.new(0, 2, 0)]) |> warm()
+      {initial, state} = build_frame(state)
+      assert {:resident, _} = initial.row_store_mode
+      assert %{cols: 5, rows: rows} = initial.geometry.viewport
+      assert {0, 2} = ResidentStore.line_extent(wrapped_store(state), 0)
+      assert :ok = BufferProcess.move_to(buffer, {rows - 2, 0})
+      {cleared, _} = state |> install_spans(2, []) |> build_frame()
+      assert cleared.cursor_visible
+      assert cleared.geometry.viewport.visual_row_offset == 1
+    end
+
     defp wrapped_store(state) do
       window = Map.fetch!(state.renderer.resident_windows, state.editor.workspace.windows.active)
       window.render_cache.resident_build.store
