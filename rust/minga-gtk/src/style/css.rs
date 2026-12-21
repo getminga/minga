@@ -936,6 +936,9 @@ fn agent_approvals_questions() -> String {
     let approval_tint = conversation::APPROVAL_FOCUSED_TINT_OPACITY;
     let approval_unfocused_border = conversation::APPROVAL_UNFOCUSED_BORDER_OPACITY;
     let user_fill = conversation::USER_CARD_FILL_OPACITY;
+    let user_fill_light = conversation::USER_CARD_FILL_OPACITY_LIGHT;
+    let user_border = conversation::USER_CARD_BORDER_OPACITY;
+    let user_border_light = conversation::USER_CARD_BORDER_OPACITY_LIGHT;
     format!(
         "
 .minga-approval-card {{
@@ -946,16 +949,30 @@ fn agent_approvals_questions() -> String {
   border-radius: {radius_lg}px;
   padding: {lg}px;
 }}
+.minga-agent-chat.minga-light-theme .minga-approval-card {{
+  background-color: mix(alpha(@minga_surface_raised, {user_fill_light}), @minga_needs_you, {approval_tint});
+}}
 .minga-approval-card.minga-approval-unfocused {{
   background-color: alpha(@minga_surface_raised, {user_fill});
   border: 1px solid alpha(@minga_border, {approval_unfocused_border});
   border-left: 1px solid alpha(@minga_border, {approval_unfocused_border});
+}}
+.minga-agent-chat.minga-light-theme .minga-approval-card.minga-approval-unfocused {{
+  background-color: alpha(@minga_surface_raised, {user_fill_light});
+  border-color: alpha(@minga_border, {user_border_light});
+  border-left-color: alpha(@minga_border, {user_border_light});
 }}
 .minga-approval-card:backdrop,
 .minga-approval-card.minga-approval-unfocused:backdrop {{
   background-color: alpha(@minga_surface_raised, {user_fill});
   border-color: alpha(@minga_border, 0.40);
   border-left-color: alpha(@minga_border, 0.40);
+}}
+.minga-agent-chat.minga-light-theme .minga-approval-card:backdrop,
+.minga-agent-chat.minga-light-theme .minga-approval-card.minga-approval-unfocused:backdrop {{
+  background-color: alpha(@minga_surface_raised, {user_fill_light});
+  border-color: alpha(@minga_border, {user_border_light});
+  border-left-color: alpha(@minga_border, {user_border_light});
 }}
 .minga-approval-summary {{
   font-size: {emphasis}px;
@@ -1058,13 +1075,21 @@ button.minga-approval-btn.minga-approval-btn-deny:disabled {{
   border-color: alpha(@minga_focus, 0.45);
   color: @minga_text;
 }}
-.minga-approval-hint-keys {{
-  font-size: {caption}px;
+.minga-approval-hint-keycap {{
+  font-size: {small}px;
   font-weight: 500;
   color: @minga_text;
+  padding: {hairline}px {sm}px;
+  border-radius: {radius_sm}px;
+  background-color: alpha(@minga_surface_raised, {user_fill});
+  border: 1px solid alpha(@minga_border, {user_border});
+}}
+.minga-agent-chat.minga-light-theme .minga-approval-hint-keycap {{
+  background-color: alpha(@minga_surface_raised, {user_fill_light});
+  border-color: alpha(@minga_border, {user_border_light});
 }}
 .minga-approval-hint-action {{
-  font-size: {caption}px;
+  font-size: {body}px;
   color: @minga_text_muted;
 }}
 
@@ -1288,7 +1313,9 @@ fn agent_conversation() -> String {
     let prose_op = conversation::PROSE_OPACITY;
     let marker_op = conversation::LIST_MARKER_OPACITY;
     let user_fill = conversation::USER_CARD_FILL_OPACITY;
+    let user_fill_light = conversation::USER_CARD_FILL_OPACITY_LIGHT;
     let user_border = conversation::USER_CARD_BORDER_OPACITY;
+    let user_border_light = conversation::USER_CARD_BORDER_OPACITY_LIGHT;
     let card_radius = conversation::CARD_RADIUS_PX;
     let raised_card = "mix(@minga_surface_raised, shade(@minga_surface, 1.35), 0.85)";
     format!(
@@ -1353,7 +1380,14 @@ fn agent_conversation() -> String {
   background-color: alpha(@minga_surface_raised, {user_fill});
   border: 1px solid alpha(@minga_border, {user_border});
 }}
+.minga-agent-chat.minga-light-theme .minga-agent-turn-you {{
+  background-color: alpha(@minga_surface_raised, {user_fill_light});
+  border-color: alpha(@minga_border, {user_border_light});
+}}
 .minga-agent-turn-you:backdrop {{
+  border-color: alpha(@minga_border, 0.32);
+}}
+.minga-agent-chat.minga-light-theme .minga-agent-turn-you:backdrop {{
   border-color: alpha(@minga_border, 0.32);
 }}
 .minga-agent-turn-minga {{
@@ -1373,6 +1407,10 @@ fn agent_conversation() -> String {
   border-radius: {radius_md}px;
   background-color: alpha(@minga_surface_raised, {user_fill});
   border: 1px solid alpha(@minga_border, {user_border});
+}}
+.minga-agent-chat.minga-light-theme .minga-agent-sent-now {{
+  background-color: alpha(@minga_surface_raised, {user_fill_light});
+  border-color: alpha(@minga_border, {user_border_light});
 }}
 .minga-agent-sent-now-you {{ font-size: {small}px; font-weight: 600; color: alpha(@minga_text, 0.78); }}
 .minga-agent-sent-now-badge {{ font-size: {small}px; color: @minga_warning; }}
@@ -3528,6 +3566,38 @@ mod tests {
         assert!(
             !rec_body.contains("@minga_focus") && !rec_body.contains("@minga_needs_you"),
             "recommended pill must be neutral: {rec_body}"
+        );
+    }
+
+    #[test]
+    fn light_theme_conversation_cards_and_approval_keycaps_have_dedicated_rules() {
+        let rules = rules();
+        for selector in [
+            ".minga-agent-chat.minga-light-theme .minga-agent-turn-you {",
+            ".minga-agent-chat.minga-light-theme .minga-agent-turn-you:backdrop {",
+            ".minga-agent-chat.minga-light-theme .minga-agent-sent-now {",
+            ".minga-agent-chat.minga-light-theme .minga-approval-card {",
+            ".minga-agent-chat.minga-light-theme .minga-approval-card.minga-approval-unfocused {",
+            ".minga-agent-chat.minga-light-theme .minga-approval-card:backdrop,",
+            ".minga-approval-hint-keycap {",
+            ".minga-agent-chat.minga-light-theme .minga-approval-hint-keycap {",
+        ] {
+            assert!(rules.contains(selector), "missing CSS rule `{selector}`");
+        }
+        assert!(
+            !rules.contains(".minga-approval-hint-keys {"),
+            "approval key hint must use per-token keycap class instead of one flat keys label"
+        );
+        let (_, light_turn_after) = rules
+            .split_once(".minga-agent-chat.minga-light-theme .minga-agent-turn-you {")
+            .expect("light user card rule exists");
+        let light_turn_body = light_turn_after
+            .split_once('}')
+            .map(|(b, _)| b)
+            .expect("light user card rule closes");
+        assert!(light_turn_body.contains(&conversation::USER_CARD_FILL_OPACITY_LIGHT.to_string()));
+        assert!(
+            light_turn_body.contains(&conversation::USER_CARD_BORDER_OPACITY_LIGHT.to_string())
         );
     }
 

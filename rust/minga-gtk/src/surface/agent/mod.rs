@@ -535,7 +535,19 @@ impl AgentChatSurface {
         self.composer.set_font(font);
     }
 
+    pub fn set_light_theme(&self, is_light: bool) {
+        if is_light {
+            self.body_box.add_css_class("minga-light-theme");
+        } else {
+            self.body_box.remove_css_class("minga-light-theme");
+        }
+    }
+
     pub fn set_theme(&self, roles: RoleColors, editor_theme: EditorTheme) {
+        let surface = roles.get(ColorRole::Surface);
+        let surface_rgb =
+            (u32::from(surface.0) << 16) | (u32::from(surface.1) << 8) | u32::from(surface.2);
+        self.set_light_theme(crate::surface::which_key::is_light_rgb(surface_rgb));
         self.transcript.set_theme(&roles);
         self.queue.set_theme(&roles);
         self.question.set_theme(&roles);
@@ -583,6 +595,10 @@ impl AgentChatSurface {
     pub fn present_model(&self, model: Presented<'_>) {
         let theme = model.committed.theme();
         if !theme.colors().is_empty() {
+            let is_light = theme
+                .color(ColorRole::Surface.slot())
+                .is_some_and(crate::surface::which_key::is_light_rgb);
+            self.set_light_theme(is_light);
             let fallback = RoleColors::default();
             let roles = RoleColors::from_fn(|role| {
                 theme

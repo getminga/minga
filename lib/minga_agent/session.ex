@@ -10455,6 +10455,8 @@ defmodule MingaAgent.Session do
 
   @spec handle_tool_file_changed(Event.ToolFileChanged.t(), String.t(), state()) :: state()
   defp handle_tool_file_changed(event, tool_name, state) do
+    short_path = shorten_file_change_path(state, event.path)
+
     state
     |> retain_task_touched_file(event.path)
     |> broadcast(
@@ -10462,7 +10464,21 @@ defmodule MingaAgent.Session do
        event.after_content, event.tool_call_id, tool_name}
     )
     |> record_tool_file_preview(event)
+    |> append_system_message("#{file_change_verb(tool_name)} #{short_path}", :info)
     |> notify_messages_changed()
+  end
+
+  @spec file_change_verb(String.t()) :: String.t()
+  defp file_change_verb("write"), do: "Wrote"
+  defp file_change_verb("edit"), do: "Edited"
+  defp file_change_verb(_tool_name), do: "Modified"
+
+  @spec shorten_file_change_path(state(), String.t()) :: String.t()
+  defp shorten_file_change_path(state, path) do
+    case session_root(state) || state.workdir do
+      root when is_binary(root) -> Path.relative_to(path, root)
+      _root -> Path.basename(path)
+    end
   end
 
   @spec handle_tool_update(Event.ToolUpdate.t(), state()) :: state()

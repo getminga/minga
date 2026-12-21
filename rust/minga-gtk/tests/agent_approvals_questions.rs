@@ -525,12 +525,17 @@ fn child() {
         4,
         "non-zero status must still draw all BEAM-sent actions"
     );
-    assert!(
-        find_descendant(&approval.widget(), |l: &gtk::Label| {
-            l.has_css_class("minga-approval-hint-keys") && l.text() == "esc esc"
-        })
-        .is_some(),
-        "non-zero status must still draw BEAM-sent key hint"
+    let mut hint_keycaps: Vec<gtk::Label> = Vec::new();
+    collect_descendants(&approval.widget(), &mut hint_keycaps);
+    let keycap_texts: Vec<String> = hint_keycaps
+        .into_iter()
+        .filter(|l| l.has_css_class("minga-approval-hint-keycap"))
+        .map(|l| l.text().to_string())
+        .collect();
+    assert_eq!(
+        keycap_texts,
+        vec!["esc".to_string(), "esc".to_string()],
+        "non-zero status must still draw BEAM-sent key hint as individual keycaps"
     );
 
     let mut all_labels: Vec<gtk::Label> = Vec::new();

@@ -218,6 +218,52 @@ defmodule MingaAgent.SessionTranscriptTest do
       assert "-old content" in tool_call.preview.lines
       assert "+new content" in tool_call.preview.lines
     end
+
+    test "appends the file-change notice synchronously before the subsequent assistant reply" do
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "edit file")
+      send_provider_event(session, %Event.AgentStart{})
+
+      send_provider_event(
+        session,
+        %Event.ToolStart{
+          tool_call_id: "tc1",
+          name: "edit",
+          args: %{"path" => "lib/retry.ex"}
+        }
+      )
+
+      send_provider_event(
+        session,
+        %Event.ToolFileChanged{
+          tool_call_id: "tc1",
+          path: "lib/retry.ex",
+          before_content: "old",
+          after_content: "new"
+        }
+      )
+
+      send_provider_event(session, %Event.TextDelta{delta: "Updated retry logic."})
+      Call.state(session)
+
+      messages = Session.messages(session)
+
+      notice_index =
+        Enum.find_index(messages, fn
+          {:system, "Edited retry.ex", :info} -> true
+          _other -> false
+        end)
+
+      reply_index =
+        Enum.find_index(messages, fn
+          {:assistant, text} -> String.contains?(text, "Updated retry logic.")
+          _other -> false
+        end)
+
+      assert is_integer(notice_index)
+      assert is_integer(reply_index)
+      assert notice_index < reply_index
+    end
   end
 
   describe "thinking block collapse" do
