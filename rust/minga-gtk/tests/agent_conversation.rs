@@ -1625,7 +1625,7 @@ fn child() {
         });
         settle(&window);
 
-        // Open then manually refold the healthy working rail.
+        // Open via keyboard focus, then verify focus stays on the replacement disclosure for consecutive activations.
         let open_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
             b.css_classes()
                 .iter()
@@ -1633,8 +1633,54 @@ fn child() {
         })
         .expect("working rail toggle exists");
         assert!(open_btn.is_focusable());
+        assert!(open_btn.grab_focus());
+        settle(&window);
+        assert!(open_btn.is_focus());
         open_btn.emit_clicked();
         settle(&window);
+
+        let focused_after_open = GtkWindowExt::focus(&window)
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("disclosure button must stay focused after opening rail");
+        assert!(
+            focused_after_open.has_css_class("minga-agent-rail-toggle-btn"),
+            "focus must stay on the rail disclosure button after opening"
+        );
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "lib/step_1.ex"
+            })
+            .is_some(),
+            "activating focused disclosure button must open rail"
+        );
+
+        // Activate the currently focused disclosure button again without tabbing back -> closes and keeps focus.
+        focused_after_open.emit_clicked();
+        settle(&window);
+        let focused_after_close = GtkWindowExt::focus(&window)
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("disclosure button must stay focused after closing rail");
+        assert!(
+            focused_after_close.has_css_class("minga-agent-rail-toggle-btn"),
+            "focus must stay on the rail disclosure button after closing"
+        );
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "lib/step_1.ex"
+            })
+            .is_none(),
+            "second consecutive activation on focused disclosure button must close rail"
+        );
+
+        // Reopen with the same focused disclosure button and verify scroll preservation across ordinary step updates.
+        focused_after_close.emit_clicked();
+        settle(&window);
+        assert!(
+            GtkWindowExt::focus(&window)
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .is_some_and(|b| b.has_css_class("minga-agent-rail-toggle-btn")),
+            "focus must remain on disclosure button after reopening rail"
+        );
 
         // Scroll up away from the tail inside the expanded rail scroller and verify ordinary updates keep it.
         let rail_root: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {

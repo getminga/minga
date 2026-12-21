@@ -1483,6 +1483,10 @@ impl TranscriptView {
         }
 
         for (idx, snap) in new_items.into_iter().enumerate().skip(prefix) {
+            let restore_rail_focus = idx < turn.items.len()
+                && matches!(snap.item, DisplayItem::ActivityRail { .. })
+                && find_rail_toggle_button(&turn.items[idx].widget)
+                    .is_some_and(|btn| btn.has_focus() || btn.is_focus());
             let new_widget = self.build_item_widget(&snap);
             if idx < turn.items.len() {
                 if idx == 0 {
@@ -1495,6 +1499,9 @@ impl TranscriptView {
                     new_widget.insert_after(&turn.container, Some(&turn.items[idx - 1].widget));
                 }
                 turn.container.remove(&turn.items[idx].widget);
+                if restore_rail_focus && let Some(new_btn) = find_rail_toggle_button(&new_widget) {
+                    new_btn.grab_focus();
+                }
                 turn.items[idx] = RenderedItem {
                     snapshot: snap,
                     widget: new_widget,
@@ -1768,6 +1775,22 @@ impl TranscriptView {
     pub fn list_box(&self) -> &gtk::Box {
         &self.list_box
     }
+}
+
+fn find_rail_toggle_button(root: &gtk::Widget) -> Option<gtk::Button> {
+    if let Ok(btn) = root.clone().downcast::<gtk::Button>()
+        && btn.has_css_class("minga-agent-rail-toggle-btn")
+    {
+        return Some(btn);
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_rail_toggle_button(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
 }
 
 fn sticky_prompt_preview(text: &str) -> &str {
