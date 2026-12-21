@@ -291,6 +291,15 @@ defmodule MingaAgent.QuestionTest do
 
     for {bad, expected} <- [
           {%Question{prompt: "", choices: []}, "prompt must not be empty"},
+          {%Question{prompt: "Bad choices", choices: ["A" | :bad]},
+           "choices must contain 0 to 8 entries"},
+          {%Question{prompt: "Bad steps", choices: [], steps: [valid_step | :bad]},
+           "questions must contain 1 to 4 entries"},
+          {%Question{
+             prompt: "Pick mode",
+             choices: ["Fast", "Slow"],
+             steps: [%{valid_step | options: [hd(valid_step.options) | :bad]}]
+           }, "options must contain 2 to 8 entries"},
           {%Question{prompt: "Dup", choices: ["A", "A"]}, "duplicate labels"},
           {%Question{prompt: "Ctrl\0", choices: []}, "control characters"},
           {%Question{prompt: "NL", choices: ["A\nB"]}, "newlines or tabs"},
@@ -377,6 +386,23 @@ defmodule MingaAgent.QuestionTest do
       assert {:error, reason} = Question.validate(bad)
       assert reason =~ expected
     end
+
+    for bad_map <- [
+          %{"prompt" => "Bad map choices", "choices" => ["A" | :bad]},
+          %{"questions" => [item() | :bad]},
+          %{"questions" => [item(%{"options" => [%{"label" => "A"} | :bad]})]}
+        ] do
+      assert {:error, reason} = Question.validate(bad_map)
+      assert reason =~ "entries"
+    end
+
+    {:ok, structured_q} = Question.from_arguments(%{"questions" => [item()]})
+
+    assert {:error, :invalid_answer} =
+             Question.resolve(structured_q, {:answers, [%{choices: [0 | :bad], text: ""}]})
+
+    assert {:error, :invalid_answer} =
+             Question.resolve(structured_q, {:answers, [%{choices: [0], text: ""} | :bad]})
   end
 
   defp with_option(option),

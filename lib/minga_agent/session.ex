@@ -4908,8 +4908,10 @@ defmodule MingaAgent.Session do
   defp reply_pending_question({:provider, pid, tool_call_id}, {:ok, outcome}) when is_pid(pid),
     do: send(pid, {:question_response, tool_call_id, outcome})
 
-  defp reply_pending_question({:provider, pid, tool_call_id}, {:error, reason}) when is_pid(pid),
-    do: send(pid, {:question_error, tool_call_id, reason})
+  defp reply_pending_question({:provider, pid, tool_call_id}, {:error, reason})
+       when is_pid(pid) do
+    if Process.alive?(pid), do: send(pid, {:question_error, tool_call_id, reason})
+  end
 
   @spec question_resolution(Question.outcome()) :: :question_answered | :question_cancelled
   defp question_resolution({:answered, _answer}), do: :question_answered
@@ -4931,9 +4933,9 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec interrupt_provider_question(state()) :: state()
-  defp interrupt_provider_question(state) do
-    case TurnExecution.interrupt_provider_question(state.turn_execution) do
+  @spec retire_provider_question_on_end(state()) :: state()
+  defp retire_provider_question_on_end(%{continuation: %{tool_checkpoint: nil}} = state) do
+    case TurnExecution.record_provider_end(state.turn_execution) do
       {:interrupted, pending, execution} ->
         Process.demonitor(pending.monitor, [:flush])
         reply_pending_question(pending.reply_to, {:error, :question_interrupted})
@@ -4941,10 +4943,12 @@ defmodule MingaAgent.Session do
         %{state | turn_execution: execution}
         |> broadcast({:question_interrupted, pending.target})
 
-      :no_question ->
-        state
+      {:ok, execution} ->
+        %{state | turn_execution: execution}
     end
   end
+
+  defp retire_provider_question_on_end(state), do: state
 
   @spec handle_question_worker_down(state(), pid(), reference(), term()) :: state()
   defp handle_question_worker_down(state, worker, ref, reason) do
@@ -7355,7 +7359,7 @@ defmodule MingaAgent.Session do
         {:error, :invalid_phase} -> {:error, state}
       end
     else
-      {:error, interrupt_provider_question(state)}
+      {:error, retire_provider_question_on_end(state)}
     end
   end
 
@@ -10415,12 +10419,13 @@ defmodule MingaAgent.Session do
 
   @spec ensure_question_phase(TurnExecution.t()) :: :ok | {:error, :turn_not_active}
   defp ensure_question_phase(turn_execution) do
-    if TurnExecution.phase(turn_execution) in [
-         :thinking,
-         :tool_execution,
-         :approval_waiting,
-         :question_waiting
-       ],
+    if not TurnExecution.provider_ended?(turn_execution) and
+         TurnExecution.phase(turn_execution) in [
+           :thinking,
+           :tool_execution,
+           :approval_waiting,
+           :question_waiting
+         ],
        do: :ok,
        else: {:error, :turn_not_active}
   end

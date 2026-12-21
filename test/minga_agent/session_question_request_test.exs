@@ -371,6 +371,171 @@ defmodule MingaAgent.SessionQuestionRequestTest do
            ]
   end
 
+  test "late QuestionRequest after AgentEnd with unsettled tools is rejected before and after ToolEnd" do
+    {session, provider, request} = start_provider_session()
+    emit_question(provider, request.request_id, "q-before-end", @structured_args)
+    assert_receive {:agent_event, ^session, {:question_requested, target, _q}}
+
+    send(
+      provider,
+      {:emit_event, request.request_id,
+       %Event.ToolStart{tool_call_id: "t-unsettled", name: "shell", args: %{}}}
+    )
+
+    assert_receive {:agent_event, ^session, {:status_changed, :tool_executing}}
+    send(provider, {:emit_event, request.request_id, %Event.AgentEnd{}})
+
+    assert_receive {:question_error, "q-before-end", :question_interrupted}
+    assert_receive {:agent_event, ^session, {:question_interrupted, ^target}}
+
+    emit_question(provider, request.request_id, "q-late-1", @structured_args)
+    assert_receive {:question_error, "q-late-1", :turn_not_active}
+    assert Session.pending_question(session) == nil
+
+    send(
+      provider,
+      {:emit_event, request.request_id,
+       %Event.ToolEnd{
+         tool_call_id: "t-unsettled",
+         name: "shell",
+         outcome: :complete,
+         result: "done"
+       }}
+    )
+
+    assert_receive {:agent_event, ^session,
+                    {:tool_ended, %Event.ToolEnd{tool_call_id: "t-unsettled"}}}
+
+    emit_question(provider, request.request_id, "q-late-2", @structured_args)
+    assert_receive {:question_error, "q-late-2", :turn_not_active}
+    assert Session.pending_question(session) == nil
+  end
+
+  test "AgentEnd with unsettled tool and no prior card fences late QuestionRequest" do
+    {session, provider, request} = start_provider_session()
+
+    send(
+      provider,
+      {:emit_event, request.request_id,
+       %Event.ToolStart{tool_call_id: "t-only", name: "shell", args: %{}}}
+    )
+
+    assert_receive {:agent_event, ^session, {:status_changed, :tool_executing}}
+    send(provider, {:emit_event, request.request_id, %Event.AgentEnd{}})
+
+    emit_question(provider, request.request_id, "q-after-end", @structured_args)
+    assert_receive {:question_error, "q-after-end", :turn_not_active}
+    assert Session.pending_question(session) == nil
+  end
+
+  test "tool-first external flow supports QuestionRequest, answer, ToolEnd, and AgentEnd" do
+    {session, provider, request} = start_provider_session()
+
+    send(
+      provider,
+      {:emit_event, request.request_id,
+       %Event.ToolStart{tool_call_id: "t-first", name: "read_file", args: %{}}}
+    )
+
+    assert_receive {:agent_event, ^session, {:status_changed, :tool_executing}}
+
+    emit_question(provider, request.request_id, "q-after-tool", @legacy_args)
+    assert_receive {:agent_event, ^session, {:question_requested, target, _q}}
+    assert :ok = Session.respond_to_question_as(session, self(), target, {:choice, 1})
+    assert_receive {:question_response, "q-after-tool", {:answered, "Beta"}}
+
+    send(
+      provider,
+      {:emit_event, request.request_id,
+       %Event.ToolEnd{
+         tool_call_id: "t-first",
+         name: "read_file",
+         outcome: :complete,
+         result: "ok"
+       }}
+    )
+
+    assert_receive {:agent_event, ^session,
+                    {:tool_ended, %Event.ToolEnd{tool_call_id: "t-first"}}}
+
+    outcome =
+      MingaAgent.Session.Outcome.new(
+        request,
+        Enum.concat(request.messages, [ReqLLM.Context.assistant("Done")])
+      )
+
+    send(provider, {:emit_event, request.request_id, %Event.AgentEnd{outcome: outcome}})
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+  end
+
+  test "improper lists in QuestionRequest or answer choices are rejected without crashing Session" do
+    {session, provider, request} = start_provider_session()
+    emit_question(provider, request.request_id, "q-active", @structured_args)
+    assert_receive {:agent_event, ^session, {:question_requested, target, _q}}
+
+    emit_question(provider, request.request_id, "q-imp-map", %{
+      "prompt" => "Bad",
+      "choices" => ["A" | :bad]
+    })
+
+    assert_receive {:question_error, "q-imp-map", {:invalid_question, _}}
+
+    emit_question(provider, request.request_id, "q-imp-struct", %Question{
+      prompt: "Bad",
+      choices: ["A" | :bad]
+    })
+
+    assert_receive {:question_error, "q-imp-struct", {:invalid_question, _}}
+
+    assert {:error, :invalid_answer} =
+             Session.respond_to_question_as(
+               session,
+               self(),
+               target,
+               {:answers, [%{choices: [0 | :bad], text: ""}, nil]}
+             )
+
+    assert Process.alive?(session)
+    assert {^target, _q} = Session.pending_question(session)
+    assert :ok = Session.respond_to_question_as(session, self(), target, :cancel)
+    assert_receive {:question_response, "q-active", :declined}
+  end
+
+  test "stale DOWN from an earlier reply_to does not clear a replacement card" do
+    {session, provider, request} = start_provider_session()
+
+    waiter1 =
+      spawn(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    waiter2 =
+      spawn(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    on_exit(fn -> Process.exit(waiter2, :kill) end)
+
+    emit_question(provider, request.request_id, "q-w1", @legacy_args, waiter1)
+    assert_receive {:agent_event, ^session, {:question_requested, target1, _q}}
+    assert :ok = Session.respond_to_question_as(session, self(), target1, {:text, "One"})
+
+    emit_question(provider, request.request_id, "q-w2", @legacy_args, waiter2)
+    assert_receive {:agent_event, ^session, {:question_requested, target2, _q}}
+
+    ref = Process.monitor(waiter1)
+    Process.exit(waiter1, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^waiter1, :killed}
+
+    assert {^target2, _q} = Session.pending_question(session)
+    assert :ok = Session.respond_to_question_as(session, self(), target2, {:text, "Two"})
+    assert Session.pending_question(session) == nil
+  end
+
   defp collect_shutdown_events(_target, [_, _, _] = acc), do: Enum.reverse(acc)
 
   defp collect_shutdown_events(target, acc) do
