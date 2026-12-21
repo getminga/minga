@@ -1436,16 +1436,9 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   # Cycles through open buffers (current tab plus dedicated file tabs) and open conversations.
   # Dedicated buffer targets switch tab focus; inline targets switch in-place; conversations open or focus their pane.
+  # Resting views such as `*home*` (where neither a buffer nor a conversation is focused) leave hidden files alone.
   @spec cycle_from_active([cycle_target()], state(), cycle_target() | nil, 1 | -1) :: state()
-  defp cycle_from_active([], state, _current, _step), do: state
-
-  defp cycle_from_active([only], state, nil, _step), do: activate_cycle_target(state, only)
-
-  defp cycle_from_active([_, _ | _] = entries, state, nil, 1),
-    do: activate_cycle_target(state, hd(entries))
-
-  defp cycle_from_active([_, _ | _] = entries, state, nil, -1),
-    do: activate_cycle_target(state, Enum.at(entries, -1))
+  defp cycle_from_active(_entries, state, nil, _step), do: state
 
   defp cycle_from_active([_, _ | _] = entries, state, current, step) do
     active_index = Enum.find_index(entries, &(&1 == current)) || 0
