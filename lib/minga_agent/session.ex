@@ -294,10 +294,13 @@ defmodule MingaAgent.Session do
           job_epoch: non_neg_integer(),
           job_ledger: JobLedger.t(),
           job_admissions: %{reference() => JobRecord.id()},
-          children: Children.t()
+          children: Children.t(),
+          external_tool_grace_ms: non_neg_integer(),
+          external_tool_grace_timer: {reference(), reference() | nil, String.t()} | nil
         }
 
   @provider_stop_timeout_ms 1_000
+  @default_external_tool_grace_ms 5_000
   @approval_decisions [
     :approve,
     :approve_session,
@@ -2276,7 +2279,10 @@ defmodule MingaAgent.Session do
       job_epoch: 0,
       job_ledger: JobLedger.new(),
       job_admissions: %{},
-      children: new_children(opts)
+      children: new_children(opts),
+      external_tool_grace_ms:
+        Keyword.get(opts, :external_tool_grace_ms, @default_external_tool_grace_ms),
+      external_tool_grace_timer: nil
     }
 
     state = maybe_start_job_owner(state, Keyword.get(opts, :start_job_owner?, true))
@@ -4935,20 +4941,138 @@ defmodule MingaAgent.Session do
 
   @spec retire_provider_question_on_end(state(), Event.agent_end()) :: state()
   defp retire_provider_question_on_end(%{continuation: %{tool_checkpoint: nil}} = state, ended) do
-    case TurnExecution.record_provider_end(state.turn_execution, ended) do
-      {:interrupted, pending, execution} ->
-        Process.demonitor(pending.monitor, [:flush])
-        reply_pending_question(pending.reply_to, {:error, :question_interrupted})
+    state =
+      case TurnExecution.record_provider_end(state.turn_execution, ended) do
+        {:interrupted, pending, execution} ->
+          Process.demonitor(pending.monitor, [:flush])
+          reply_pending_question(pending.reply_to, {:error, :question_interrupted})
 
-        %{state | turn_execution: execution}
-        |> broadcast({:question_interrupted, pending.target})
+          %{state | turn_execution: execution}
+          |> broadcast({:question_interrupted, pending.target})
 
-      {:ok, execution} ->
-        %{state | turn_execution: execution}
-    end
+        {:ok, execution} ->
+          %{state | turn_execution: execution}
+      end
+
+    schedule_external_tool_grace_timer(state)
   end
 
   defp retire_provider_question_on_end(state, _ended), do: state
+
+  @spec schedule_external_tool_grace_timer(state()) :: state()
+  defp schedule_external_tool_grace_timer(
+         %{
+           provider: %ProviderLifecycle{module: module},
+           continuation: %{tool_checkpoint: nil}
+         } = state
+       )
+       when module != MingaAgent.Providers.Native do
+    if TurnExecution.provider_ended?(state.turn_execution) do
+      arm_external_tool_grace_timer(state, active_turn_request_id(state))
+    else
+      state
+    end
+  end
+
+  defp schedule_external_tool_grace_timer(state), do: state
+
+  @spec arm_external_tool_grace_timer(state(), String.t() | nil) :: state()
+  defp arm_external_tool_grace_timer(
+         %{external_tool_grace_timer: {_token, _ref, request_id}} = state,
+         request_id
+       )
+       when is_binary(request_id),
+       do: state
+
+  defp arm_external_tool_grace_timer(state, request_id) when is_binary(request_id) do
+    state = cancel_external_tool_grace_timer(state)
+    token = make_ref()
+
+    timer_ref =
+      if state.external_tool_grace_ms == 0 do
+        send(self(), {:external_tool_grace_timeout, token, request_id})
+        nil
+      else
+        Process.send_after(
+          self(),
+          {:external_tool_grace_timeout, token, request_id},
+          state.external_tool_grace_ms
+        )
+      end
+
+    %{state | external_tool_grace_timer: {token, timer_ref, request_id}}
+  end
+
+  defp arm_external_tool_grace_timer(state, _request_id), do: state
+
+  @spec cancel_external_tool_grace_timer(state()) :: state()
+  defp cancel_external_tool_grace_timer(%{external_tool_grace_timer: nil} = state), do: state
+
+  defp cancel_external_tool_grace_timer(
+         %{external_tool_grace_timer: {_token, timer_ref, _request_id}} = state
+       ) do
+    if is_reference(timer_ref), do: Process.cancel_timer(timer_ref)
+    %{state | external_tool_grace_timer: nil}
+  end
+
+  @spec settle_orphaned_external_tools(state(), String.t()) :: state()
+  defp settle_orphaned_external_tools(state, reason_text) do
+    state = cancel_external_tool_grace_timer(state)
+    active = TurnExecution.active_tools(state.turn_execution)
+
+    if TurnExecution.provider_ended?(state.turn_execution) and active != [] do
+      tool_ids = Enum.map_join(active, ", ", fn {id, _name} -> id end)
+
+      Minga.Log.warning(
+        :agent,
+        "[Agent.Session] settling orphaned external tool(s) after AgentEnd (#{state.provider.provider_name}): #{tool_ids}"
+      )
+
+      Enum.reduce(active, state, &settle_orphaned_external_tool(&1, &2, reason_text))
+    else
+      state
+    end
+  end
+
+  @spec settle_orphaned_external_tool({String.t(), String.t()}, state(), String.t()) :: state()
+  defp settle_orphaned_external_tool({id, name}, acc, reason_text) do
+    event =
+      case Transcript.current_tool_call(acc.transcript, id) do
+        %ToolCall{status: status, terminal_reason: reason, result: result, output: output}
+        when status != :running ->
+          %Event.ToolEnd{
+            tool_call_id: id,
+            name: name,
+            outcome: status,
+            reason: reason,
+            result: result,
+            output: output,
+            is_error: status != :complete
+          }
+
+        %ToolCall{result: existing} when is_binary(existing) and existing != "" ->
+          %Event.ToolEnd{
+            tool_call_id: id,
+            name: name,
+            outcome: :error,
+            reason: nil,
+            result: existing <> "\n\n" <> reason_text,
+            is_error: true
+          }
+
+        _other ->
+          %Event.ToolEnd{
+            tool_call_id: id,
+            name: name,
+            outcome: :error,
+            reason: nil,
+            result: reason_text,
+            is_error: true
+          }
+      end
+
+    handle_provider_event(event, acc)
+  end
 
   @spec handle_question_worker_down(state(), pid(), reference(), term()) :: state()
   defp handle_question_worker_down(state, worker, ref, reason) do
@@ -6149,6 +6273,7 @@ defmodule MingaAgent.Session do
 
     state =
       state
+      |> cancel_external_tool_grace_timer()
       |> interrupt_live_effects(:aborted)
       |> stop_save_waits()
       |> cancel_admission({:error, admission_replaced_message()})
@@ -6170,6 +6295,7 @@ defmodule MingaAgent.Session do
     timestamp = Minga.Log.LocalTime.format_hms(now)
 
     state = cancel_save_timer(state)
+    state = cancel_external_tool_grace_timer(state)
     execution = TurnExecution.reset(source_execution)
 
     # A new conversation in this session works where the session does, whatever the previous one was.
@@ -6802,6 +6928,27 @@ defmodule MingaAgent.Session do
     handle_reclaim_timeout(state, timer_ref)
   end
 
+  def handle_info(
+        {:external_tool_grace_timeout, token, request_id},
+        %{external_tool_grace_timer: {token, _timer_ref, request_id}} = state
+      ) do
+    state = %{state | external_tool_grace_timer: nil}
+
+    if active_turn_request_id(state) == request_id do
+      {:noreply,
+       settle_orphaned_external_tools(
+         state,
+         "Turn ended before the provider reported this tool's completion."
+       )}
+    else
+      {:noreply, state}
+    end
+  end
+
+  def handle_info({:external_tool_grace_timeout, _stale_token, _request_id}, state) do
+    {:noreply, state}
+  end
+
   def handle_info({:session_drain, mode, reply_to}, state)
       when mode in [:settle, :now] and is_pid(reply_to) do
     {:noreply, enter_drain_mode(state, mode, reply_to)}
@@ -7355,7 +7502,7 @@ defmodule MingaAgent.Session do
         |> interrupt_question()
 
       case TurnExecution.begin_completion(state.turn_execution) do
-        {:ok, completing} -> {:ok, completing, state}
+        {:ok, completing} -> {:ok, completing, cancel_external_tool_grace_timer(state)}
         {:error, :invalid_phase} -> {:error, state}
       end
     else
@@ -8247,6 +8394,7 @@ defmodule MingaAgent.Session do
 
   @spec mark_provider_failed(state(), String.t()) :: state()
   defp mark_provider_failed(state, message) do
+    state = cancel_external_tool_grace_timer(state)
     source_execution = state.turn_execution
     execution = TurnExecution.fail(source_execution, message)
 
@@ -8270,6 +8418,7 @@ defmodule MingaAgent.Session do
 
     state =
       state
+      |> cancel_external_tool_grace_timer()
       |> interrupt_live_effects(:aborted)
       |> stop_save_waits()
       |> cancel_admission({:error, admission_replaced_message()})
@@ -10382,6 +10531,7 @@ defmodule MingaAgent.Session do
     case TurnExecution.take_provider_end(execution) do
       {:ok, %Event.AgentEnd{usage: usage, outcome: outcome}, ready_execution} ->
         state
+        |> cancel_external_tool_grace_timer()
         |> Map.put(:turn_execution, ready_execution)
         |> complete_provider_turn(usage, outcome)
 
@@ -13865,7 +14015,7 @@ defmodule MingaAgent.Session do
 
   @spec cancel_provider_request(state()) :: state()
   defp cancel_provider_request(state) do
-    state = revoke_execution_authority(state)
+    state = state |> cancel_external_tool_grace_timer() |> revoke_execution_authority()
 
     if effect_persistence_failed?(state),
       do: state,
@@ -14973,6 +15123,7 @@ defmodule MingaAgent.Session do
     case ProviderLifecycle.process_down(state.provider, pid, monitor_ref, reason) do
       {:failed, lifecycle, lease, health_timer} ->
         cancel_provider_timer(health_timer)
+        state = cancel_external_tool_grace_timer(state)
         Minga.Log.warning(:agent, "[Agent.Session] provider process died: #{inspect(reason)}")
         state = end_admission_without_provider(state)
         release_provider_lease(lease)
@@ -14991,7 +15142,11 @@ defmodule MingaAgent.Session do
       {:stopped, lifecycle, lease, health_timer} ->
         cancel_provider_timer(health_timer)
         release_provider_lease(lease)
+
         %{state | provider: lifecycle}
+        |> settle_orphaned_external_tools(
+          "Provider exited before reporting this tool's completion."
+        )
 
       {:stale, _lifecycle} ->
         state
@@ -17794,6 +17949,7 @@ defmodule MingaAgent.Session do
 
     dispatch_session_end(state, reason)
     state = cancel_save_timer(state)
+    state = cancel_external_tool_grace_timer(state)
     state = %{state | children: Children.teardown(state.children)}
     reap_job_owner(state.job_owner)
     retire_connection_dependencies(state.connection, :cancel)
