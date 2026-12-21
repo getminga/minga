@@ -730,15 +730,34 @@ defmodule MingaAgent.ToolApprovalTest do
       assert old_new_string.kind == :diff
       assert old_new_string.lines == ["file: lib/app.ex", "-before", "+after"]
 
-      delete_with_nil_replacement =
+      explicit_empty_deletion =
         ToolApproval.build_transcript_preview("edit_file", %{
           "Path" => "lib/app.ex",
           "Target" => "removed",
+          "Replacement" => ""
+        })
+
+      assert explicit_empty_deletion.kind == :diff
+      assert explicit_empty_deletion.lines == ["file: lib/app.ex", "-removed"]
+
+      incomplete_missing_replacement =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/app.ex",
+          "Target" => "should not look deleted"
+        })
+
+      assert incomplete_missing_replacement.kind == :target
+      assert incomplete_missing_replacement.lines == []
+
+      incomplete_nil_replacement =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/app.ex",
+          "Target" => "should not look deleted",
           "Replacement" => nil
         })
 
-      assert delete_with_nil_replacement.kind == :diff
-      assert delete_with_nil_replacement.lines == ["file: lib/app.ex", "-removed"]
+      assert incomplete_nil_replacement.kind == :target
+      assert incomplete_nil_replacement.lines == []
 
       without_path =
         ToolApproval.build_transcript_preview("edit_file", %{
@@ -782,6 +801,46 @@ defmodule MingaAgent.ToolApprovalTest do
 
       assert noop_edit.kind == :diff
       assert noop_edit.lines == ["file: lib/app.ex", "No textual changes detected"]
+    end
+
+    test "completed edit cards cap total batch bytes and edit work with an explicit omission note" do
+      large_chunk = String.duplicate("a", 20_000)
+      replacement_chunk = String.duplicate("b", 20_000)
+
+      byte_over_budget =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/large.ex",
+          "Edits" => [
+            %{"Target" => large_chunk, "Replacement" => replacement_chunk},
+            %{"Target" => large_chunk, "Replacement" => replacement_chunk}
+          ]
+        })
+
+      assert byte_over_budget.kind == :target
+      assert byte_over_budget.summary == "lib/large.ex"
+      assert byte_over_budget.lines == ["file: lib/large.ex", "Change is too large to preview."]
+
+      # Each edit pair changes 50 lines (100 Myers edits); three pairs total 300 edits, over the 256 batch budget.
+      pair = fn prefix ->
+        %{
+          "Target" => Enum.map_join(1..50, "\n", &"#{prefix}_old_#{&1}"),
+          "Replacement" => Enum.map_join(1..50, "\n", &"#{prefix}_new_#{&1}")
+        }
+      end
+
+      edits_over_budget =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/many_edits.ex",
+          "Edits" => [pair.("first"), pair.("second"), pair.("third")]
+        })
+
+      assert edits_over_budget.kind == :target
+      assert edits_over_budget.summary == "lib/many_edits.ex"
+
+      assert edits_over_budget.lines == [
+               "file: lib/many_edits.ex",
+               "Change is too large to preview."
+             ]
     end
 
     test "removed tool names have no special diff preview" do
