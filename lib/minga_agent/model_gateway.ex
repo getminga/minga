@@ -111,6 +111,13 @@ defmodule MingaAgent.ModelGateway do
 
   def pin_credential(_route_id, _endpoint, %Credential{}), do: :ok
 
+  @doc "Returns the opaque revision of an installed gateway credential, never a token."
+  @spec connection_revision(String.t(), Credential.t()) :: String.t() | nil
+  def connection_revision("gateway-" <> _name, %Credential{env: env}),
+    do: Map.get(env, "MINGA_GATEWAY_CONNECTION")
+
+  def connection_revision(_route_id, %Credential{}), do: nil
+
   @spec unbound_credential() :: {:error, {:route_unavailable, String.t()}}
   defp unbound_credential,
     do:

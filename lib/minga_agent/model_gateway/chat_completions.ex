@@ -121,11 +121,9 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
   @spec encode_request(Request.t()) :: {:ok, iodata()} | {:error, :invalid_request}
   defp encode_request(request) do
     with {:ok, messages} <- wire_messages(request.messages, []),
-         {:ok, body} <- Jason.encode_to_iodata(payload(request, messages)) do
-      {:ok, body}
-    else
-      {:error, _reason} -> {:error, :invalid_request}
-    end
+         do: {:ok, JSON.encode_to_iodata!(payload(request, messages))}
+  rescue
+    _exception in [ArgumentError, Protocol.UndefinedError] -> {:error, :invalid_request}
   end
 
   @spec payload(Request.t(), [wire_message()]) :: map()
@@ -216,19 +214,13 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
     do: assistant_parts(rest, acc, calls)
 
   defp assistant_parts([{:tool_call, %ToolCall{} = call} | rest], text, calls) do
-    case Jason.encode(call.arguments) do
-      {:ok, arguments} ->
-        wire_call = %{
-          id: call.id,
-          type: "function",
-          function: %{name: call.name, arguments: arguments}
-        }
+    wire_call = %{
+      id: call.id,
+      type: "function",
+      function: %{name: call.name, arguments: JSON.encode!(call.arguments)}
+    }
 
-        assistant_parts(rest, text, [wire_call | calls])
-
-      {:error, _reason} ->
-        {:error, :invalid_request}
-    end
+    assistant_parts(rest, text, [wire_call | calls])
   end
 
   defp assistant_parts(_unsupported, _text, _calls), do: {:error, :invalid_request}

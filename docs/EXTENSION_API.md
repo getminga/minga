@@ -968,6 +968,8 @@ An unavailable route cannot become the active model. Selecting it shows your rem
 
 Your route's model list can depend on things outside Minga. The user installs your CLI, signs in, or upgrades a plan, and new models become available. You do not need to re-register. Every time Minga checks your route's availability, for example when the user opens `/model`, it calls `models/1` again with the `:config` you registered, in the same worker and under the same deadline as `availability/2`. If the new list is invalid or the call fails, Minga keeps the previous list and writes the reason to `*Messages*`. A saved selection whose model disappears restores as unavailable instead of falling back.
 
+If one request checks the connection and discovers its models, implement `discover(config, credential)` instead of `availability/2`. It returns `{availability, models}`, where `models` can be `[]` to clear the list or `:keep_models` to retain the previous list on failure. Minga still calls `models/1` at registration for the initial list, which can be empty on a route that implements `discover/2`. The configuration you registered is also available as `Request.config` when your route streams a reply.
+
 ### A setup row in `/model`
 
 A subscription route has states an API-key model does not: the CLI might be missing, or the user might be signed out. Declare a setup action and `/model` shows a row for your route while it is registered:

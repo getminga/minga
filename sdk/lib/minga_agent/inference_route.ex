@@ -33,6 +33,11 @@ defmodule MingaAgent.InferenceRoute do
   @callback availability(route_id :: String.t(), credential :: route_credential()) ::
               availability()
 
+  @callback discover(config :: keyword(), credential :: route_credential()) ::
+              {availability(), [Model.t()] | :keep_models}
+
+  @optional_callbacks availability: 2, discover: 2
+
   @callback stream(Request.t()) :: {:ok, Response.t()} | {:error, term()}
 
   @callback classify_error(term()) :: {error_kind(), message :: String.t()}

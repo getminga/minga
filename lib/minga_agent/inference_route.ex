@@ -40,8 +40,4 @@ defmodule MingaAgent.InferenceRoute do
   @doc "Returns the callbacks every route module must export."
   @spec callbacks() :: [{atom(), arity()}]
   def callbacks, do: [models: 1, stream: 1, classify_error: 1]
-
-  @doc "Whether the route checks readiness and lists models together."
-  @spec discovers_models?(module()) :: boolean()
-  def discovers_models?(module), do: function_exported?(module, :discover, 2)
 end

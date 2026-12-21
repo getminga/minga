@@ -155,18 +155,18 @@ defmodule MingaAgent.Credentials do
          do: {:ok, Binding.api_key(material, previous)}
   end
 
-  def bind_request(%RouteOwned{route_id: "gateway-" <> _name} = credential, _previous, opts) do
-    with {:ok, material} <- request_options(credential, opts) do
-      %RouteCredential{env: %{"MINGA_GATEWAY_CONNECTION" => connection_id}} =
-        Keyword.fetch!(material, :route_credential)
-
-      {:ok, Binding.gateway(material, connection_id)}
-    end
-  end
-
   def bind_request(%RouteOwned{} = credential, _previous, opts) do
-    with {:ok, material} <- request_options(credential, opts),
-         do: {:ok, Binding.route(material, credential.route_id, credential.account_ref)}
+    with {:ok, material} <- request_options(credential, opts) do
+      installed = Keyword.fetch!(material, :route_credential)
+
+      binding =
+        case ModelGateway.connection_revision(credential.route_id, installed) do
+          nil -> Binding.route(material, credential.route_id, credential.account_ref)
+          connection_id -> Binding.gateway(material, connection_id)
+        end
+
+      {:ok, binding}
+    end
   end
 
   def bind_request(%OAuth{} = credential, _previous, opts) do

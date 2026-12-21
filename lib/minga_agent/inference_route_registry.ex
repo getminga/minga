@@ -462,7 +462,7 @@ defmodule MingaAgent.InferenceRouteRegistry do
         {{:accepted, Map.fetch!(state.routes, id), Map.fetch!(state.discovery_guards, id)}, state}
 
       {:ok, %Entry{registration: ^registration, spec: spec} = entry} ->
-        if InferenceRoute.discovers_models?(spec.module) do
+        if discovers_models?(spec.module) do
           {:discarded, state}
         else
           {:discarded, put_route(state, refreshed_models(entry, models))}
@@ -633,7 +633,7 @@ defmodule MingaAgent.InferenceRouteRegistry do
         Enum.all?(InferenceRoute.callbacks(), fn {fun, arity} ->
           function_exported?(module, fun, arity)
         end) and
-        (InferenceRoute.discovers_models?(module) or function_exported?(module, :availability, 2))
+        (discovers_models?(module) or function_exported?(module, :availability, 2))
 
     if exported?, do: :ok, else: {:error, {:invalid_route_module, module}}
   end
@@ -643,12 +643,15 @@ defmodule MingaAgent.InferenceRouteRegistry do
   defp list_models(module, config) do
     case module.models(config) do
       [_first | _rest] = models -> validate_models(models)
-      [] -> if InferenceRoute.discovers_models?(module), do: {:ok, []}, else: empty_model_list()
+      [] -> if discovers_models?(module), do: {:ok, []}, else: empty_model_list()
       other -> {:error, {:invalid_models, {:expected_non_empty_list, other}}}
     end
   rescue
     exception -> {:error, {:invalid_models, {:exception, Exception.message(exception)}}}
   end
+
+  @spec discovers_models?(module()) :: boolean()
+  defp discovers_models?(module), do: function_exported?(module, :discover, 2)
 
   @spec empty_model_list() :: {:error, {:invalid_models, {:expected_non_empty_list, []}}}
   defp empty_model_list, do: {:error, {:invalid_models, {:expected_non_empty_list, []}}}
@@ -685,7 +688,7 @@ defmodule MingaAgent.InferenceRouteRegistry do
 
     {pid, monitor} =
       spawn_monitor(fn ->
-        if InferenceRoute.discovers_models?(spec.module) do
+        if discovers_models?(spec.module) do
           probe_catalog(entry, credential_fn, parent, tag)
         else
           probe_availability(entry, credential_fn, parent, tag)
