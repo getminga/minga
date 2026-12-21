@@ -88,8 +88,7 @@ defmodule MingaEditor.Agent.MarkdownHighlight do
   end
 
   defp render_block(%{kind: :heading, level: level, text: heading}, id, context) do
-    line = [{heading, header_fg(context.theme_syntax), 0, @flag_bold}]
-    MarkdownBlock.heading(id, level, [line])
+    MarkdownBlock.heading(id, level, [heading_line_to_runs(heading, context.theme_syntax)])
   end
 
   defp render_block(
@@ -145,6 +144,32 @@ defmodule MingaEditor.Agent.MarkdownHighlight do
     line
     |> Markdown.parse_inline()
     |> Enum.map(fn {segment, style} -> style_to_run(segment, style, theme_syntax) end)
+  end
+
+  @spec heading_line_to_runs(String.t(), map()) :: styled_line()
+  defp heading_line_to_runs(heading, theme_syntax) do
+    heading
+    |> Markdown.parse_inline()
+    |> Enum.map(fn {segment, style} -> heading_style_to_run(segment, style, theme_syntax) end)
+  end
+
+  @spec heading_style_to_run(String.t(), Markdown.style(), map()) :: styled_run()
+  defp heading_style_to_run(text, {:link, url}, theme) do
+    {text, link_fg(theme), 0, @flag_bold + @flag_underline + @flag_link, url}
+  end
+
+  defp heading_style_to_run(text, style, theme) when style in [:code, :bold_code] do
+    {text, code_fg(theme), code_bg(theme), @flag_bold + @flag_code}
+  end
+
+  defp heading_style_to_run(text, style, theme) do
+    flags =
+      case style do
+        s when s in [:italic, :bold_italic] -> @flag_bold + @flag_italic
+        _ -> @flag_bold
+      end
+
+    {text, header_fg(theme), 0, flags}
   end
 
   @spec code_lines_to_runs([String.t()], boolean(), render_context(), String.t()) ::

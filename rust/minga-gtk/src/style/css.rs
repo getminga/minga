@@ -857,7 +857,7 @@ button.minga-composer-primary {{ background-color: @minga_focus; color: @minga_s
 button.minga-composer-primary:hover {{ opacity: 0.90; }}
 button.minga-composer-primary:active {{ opacity: 0.80; }}
 button.minga-composer-primary:disabled {{ background-color: alpha(@minga_text, 0.06); color: alpha(@minga_text_muted, 0.55); border: none; }}
-button.minga-composer-primary:backdrop {{ background-color: alpha(@minga_text_muted, 0.45); color: @minga_surface; }}
+button.minga-composer-primary:not(:disabled):backdrop {{ background-color: alpha(@minga_text_muted, 0.45); color: @minga_surface; }}
 
 button.minga-composer-stop {{ background-color: alpha(@minga_failure, 0.14); color: @minga_failure; }}
 button.minga-composer-stop:hover {{ background-color: alpha(@minga_failure, 0.18); }}
@@ -3631,6 +3631,14 @@ mod tests {
         ] {
             assert!(rules.contains(selector), "missing CSS rule `{selector}`");
         }
+    }
+
+    #[test]
+    fn composer_primary_backdrop_does_not_override_disabled_ghost_style() {
+        let rules = rules();
+        assert!(rules.contains("button.minga-composer-primary:disabled {"));
+        assert!(rules.contains("button.minga-composer-primary:not(:disabled):backdrop {"));
+        assert!(!rules.contains("button.minga-composer-primary:backdrop {"));
     }
 
     #[test]

@@ -657,11 +657,11 @@ defmodule MingaAgent.Markdown do
 
   # Bold: **...**
   defp do_parse_inline("**" <> rest, acc, dead) do
-    case String.split(rest, "**", parts: 2) do
-      [bold_text, remaining] ->
+    case split_bold_span(rest, []) do
+      {bold_text, remaining} ->
         do_parse_inline(remaining, parse_bold_inline(bold_text, acc), dead)
 
-      [_no_close] ->
+      :no_close ->
         do_parse_inline(rest, [{"**", :plain} | acc], dead)
     end
   end
@@ -695,6 +695,36 @@ defmodule MingaAgent.Markdown do
         # Single special char that didn't match a pattern
         {char, rest} = String.split_at(text, 1)
         do_parse_inline(rest, [{char, :plain} | acc], dead)
+    end
+  end
+
+  # Finds the closing ** delimiter outside complete `...` code spans.
+  @spec split_bold_span(String.t(), [iodata()]) :: {String.t(), String.t()} | :no_close
+  defp split_bold_span("", _acc), do: :no_close
+
+  defp split_bold_span("`" <> after_tick, acc) do
+    case String.split(after_tick, "`", parts: 2) do
+      [code, remaining] ->
+        split_bold_span(remaining, [["`", code, "`"] | acc])
+
+      [_no_close] ->
+        split_bold_span(after_tick, ["`" | acc])
+    end
+  end
+
+  defp split_bold_span("**" <> remaining, acc) do
+    {acc |> Enum.reverse() |> IO.iodata_to_binary(), remaining}
+  end
+
+  defp split_bold_span(text, acc) do
+    case :binary.match(text, ["`", "**"]) do
+      {pos, _len} ->
+        prefix = binary_part(text, 0, pos)
+        rest = binary_part(text, pos, byte_size(text) - pos)
+        split_bold_span(rest, [prefix | acc])
+
+      :nomatch ->
+        :no_close
     end
   end
 

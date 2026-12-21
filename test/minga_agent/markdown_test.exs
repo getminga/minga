@@ -392,6 +392,18 @@ defmodule MingaAgent.MarkdownTest do
     test "keeps an unclosed backtick inside bold text as bold literal text" do
       assert Markdown.parse_inline("**foo `bar**") == [{"foo `bar", :bold}]
     end
+
+    test "does not truncate bold spans when inline code contains **" do
+      assert Markdown.parse_inline("**`src/**/*.ex`**") == [{"src/**/*.ex", :bold_code}]
+
+      assert Markdown.parse_inline("Match **`a**b` and `c`** here") == [
+               {"Match ", :plain},
+               {"a**b", :bold_code},
+               {" and ", :bold},
+               {"c", :bold_code},
+               {" here", :plain}
+             ]
+    end
   end
 
   describe "extract_code_blocks/1" do
