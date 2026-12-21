@@ -841,6 +841,38 @@ defmodule MingaAgent.ToolApprovalTest do
                "file: lib/many_edits.ex",
                "Change is too large to preview."
              ]
+
+      # Exceeding the entry count limit with tiny or rejected entries halts before walking the batch.
+      tiny_noop_batch = List.duplicate(%{"Target" => "", "Replacement" => ""}, 257)
+
+      entries_over_budget =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/many_empty_entries.ex",
+          "Edits" => tiny_noop_batch
+        })
+
+      assert entries_over_budget.kind == :target
+      assert entries_over_budget.summary == "lib/many_empty_entries.ex"
+
+      assert entries_over_budget.lines == [
+               "file: lib/many_empty_entries.ex",
+               "Change is too large to preview."
+             ]
+
+      rejected_entry_batch = List.duplicate(%{"unknown" => 1}, 257)
+
+      rejected_over_budget =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/many_unknown_entries.ex",
+          "Edits" => rejected_entry_batch
+        })
+
+      assert rejected_over_budget.kind == :target
+
+      assert rejected_over_budget.lines == [
+               "file: lib/many_unknown_entries.ex",
+               "Change is too large to preview."
+             ]
     end
 
     test "removed tool names have no special diff preview" do

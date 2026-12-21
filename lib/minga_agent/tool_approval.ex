@@ -35,6 +35,7 @@ defmodule MingaAgent.ToolApproval do
   @sample_diff_lines 20
   @transcript_diff_max_bytes 65_536
   @transcript_diff_max_edits 256
+  @transcript_diff_max_entries 256
 
   @typedoc "A pending tool approval."
   @type t :: %__MODULE__{
@@ -293,21 +294,28 @@ defmodule MingaAgent.ToolApproval do
     |> transcript_safe_preview()
   end
 
-  @spec edit_transcript_preview(String.t(), [{String.t(), String.t()}]) :: preview()
-  defp edit_transcript_preview(path, []), do: Preview.new(:target, path, [])
+  @spec edit_transcript_preview(String.t(), {:ok, [{String.t(), String.t()}]} | :over_budget) ::
+          preview()
+  defp edit_transcript_preview(path, :over_budget), do: transcript_diff_too_large(path)
+  defp edit_transcript_preview(path, {:ok, []}), do: Preview.new(:target, path, [])
 
-  defp edit_transcript_preview(path, pairs) do
-    case requested_edit_diff(pairs) do
+  defp edit_transcript_preview(path, {:ok, pairs}) do
+    case diff_edit_batch(pairs, @transcript_diff_max_edits, []) do
       {:ok, changes} ->
         path |> diff_preview(changes, @sample_diff_lines) |> sample_preview()
 
       :over_budget ->
-        Preview.new(
-          :target,
-          path,
-          preview_lines(["file: #{path}", "Change is too large to preview."])
-        )
+        transcript_diff_too_large(path)
     end
+  end
+
+  @spec transcript_diff_too_large(String.t()) :: preview()
+  defp transcript_diff_too_large(path) do
+    Preview.new(
+      :target,
+      path,
+      preview_lines(["file: #{path}", "Change is too large to preview."])
+    )
   end
 
   @spec read_only_preview(String.t(), map()) :: preview()
@@ -448,74 +456,105 @@ defmodule MingaAgent.ToolApproval do
     end)
   end
 
-  @spec extract_edit_pairs(map()) :: [{String.t(), String.t()}]
+  @spec extract_edit_pairs(map()) :: {:ok, [{String.t(), String.t()}]} | :over_budget
   defp extract_edit_pairs(args) do
     case Map.get(args, "edits") || Map.get(args, "Edits") do
       edits when is_list(edits) ->
-        edit_pairs(edits)
+        extract_list_pairs(edits, 0, 0, [])
 
       _other ->
-        case edit_pair(args) do
-          {:ok, pair} -> [pair]
-          :error -> []
-        end
+        extract_single_pair(args)
     end
   end
 
-  @spec edit_pairs([term()]) :: [{String.t(), String.t()}]
-  defp edit_pairs(edits) when is_list(edits) do
-    Enum.flat_map(edits, fn
-      edit when is_map(edit) ->
-        case edit |> stringify_keys() |> edit_pair() do
-          {:ok, pair} -> [pair]
-          :error -> []
+  @spec extract_single_pair(map()) :: {:ok, [{String.t(), String.t()}]} | :over_budget
+  defp extract_single_pair(args) do
+    case edit_pair(args) do
+      {:ok, {old_text, new_text} = pair} ->
+        if byte_size(old_text) + byte_size(new_text) > @transcript_diff_max_bytes,
+          do: :over_budget,
+          else: {:ok, [pair]}
+
+      :error ->
+        {:ok, []}
+    end
+  end
+
+  # Counts every inspected entry and cumulative pair bytes while extracting, so a large external
+  # batch halts before walking or allocating the whole list.
+  @spec extract_list_pairs(
+          [term()],
+          non_neg_integer(),
+          non_neg_integer(),
+          [{String.t(), String.t()}]
+        ) :: {:ok, [{String.t(), String.t()}]} | :over_budget
+  defp extract_list_pairs([], _inspected, _bytes, acc), do: {:ok, Enum.reverse(acc)}
+
+  defp extract_list_pairs(_edits, inspected, _bytes, _acc)
+       when inspected >= @transcript_diff_max_entries,
+       do: :over_budget
+
+  defp extract_list_pairs([edit | rest], inspected, bytes, acc) when is_map(edit) do
+    case edit_pair(edit) do
+      {:ok, {old_text, new_text} = pair} ->
+        total_bytes = bytes + byte_size(old_text) + byte_size(new_text)
+
+        if total_bytes > @transcript_diff_max_bytes do
+          :over_budget
+        else
+          extract_list_pairs(rest, inspected + 1, total_bytes, [pair | acc])
         end
 
-      _other ->
-        []
-    end)
+      :error ->
+        extract_list_pairs(rest, inspected + 1, bytes, acc)
+    end
+  end
+
+  defp extract_list_pairs([_non_map | rest], inspected, bytes, acc) do
+    extract_list_pairs(rest, inspected + 1, bytes, acc)
   end
 
   @spec edit_pair(map()) :: {:ok, {String.t(), String.t()}} | :error
   defp edit_pair(map) do
-    cond do
-      is_binary(Map.get(map, "old_text")) and is_binary(Map.get(map, "new_text")) ->
-        {:ok, {Map.fetch!(map, "old_text"), Map.fetch!(map, "new_text")}}
+    with :error <- fetch_pair(map, "old_text", :old_text, "new_text", :new_text),
+         :error <- fetch_pair(map, "Target", :Target, "Replacement", :Replacement) do
+      fetch_pair(map, "old_string", :old_string, "new_string", :new_string)
+    end
+  end
 
-      is_binary(Map.get(map, "Target")) and is_binary(Map.get(map, "Replacement")) ->
-        {:ok, {Map.fetch!(map, "Target"), Map.fetch!(map, "Replacement")}}
+  @spec fetch_pair(map(), String.t(), atom(), String.t(), atom()) ::
+          {:ok, {String.t(), String.t()}} | :error
+  defp fetch_pair(map, old_str, old_atom, new_str, new_atom) do
+    old_val = fetch_binary(map, old_str, old_atom)
+    new_val = fetch_binary(map, new_str, new_atom)
 
-      is_binary(Map.get(map, "old_string")) and is_binary(Map.get(map, "new_string")) ->
-        {:ok, {Map.fetch!(map, "old_string"), Map.fetch!(map, "new_string")}}
+    if is_binary(old_val) and is_binary(new_val) do
+      {:ok, {old_val, new_val}}
+    else
+      :error
+    end
+  end
 
-      true ->
-        :error
+  @spec fetch_binary(map(), String.t(), atom()) :: String.t() | nil
+  defp fetch_binary(map, str_key, atom_key) do
+    case Map.fetch(map, str_key) do
+      {:ok, val} when is_binary(val) -> val
+      {:ok, _other} -> nil
+      :error -> fetch_atom_binary(map, atom_key)
+    end
+  end
+
+  @spec fetch_atom_binary(map(), atom()) :: String.t() | nil
+  defp fetch_atom_binary(map, atom_key) do
+    case Map.fetch(map, atom_key) do
+      {:ok, val} when is_binary(val) -> val
+      _other -> nil
     end
   end
 
   # Historical cards can sample requested replacements without claiming placement or exact counts.
-  # Both total batch input bytes and total edit distance are bounded so large external edits never
-  # stall transcript building (even when the card is collapsed).
-  @spec requested_edit_diff([{String.t(), String.t()}]) :: {:ok, [numbered()]} | :over_budget
-  defp requested_edit_diff(edits) do
-    with :ok <- check_edit_batch_bytes(edits, 0) do
-      diff_edit_batch(edits, @transcript_diff_max_edits, [])
-    end
-  end
-
-  @spec check_edit_batch_bytes([{String.t(), String.t()}], non_neg_integer()) ::
-          :ok | :over_budget
-  defp check_edit_batch_bytes([], _bytes), do: :ok
-
-  defp check_edit_batch_bytes([{old_text, new_text} | rest], bytes) do
-    total = bytes + byte_size(old_text) + byte_size(new_text)
-
-    if total > @transcript_diff_max_bytes do
-      :over_budget
-    else
-      check_edit_batch_bytes(rest, total)
-    end
-  end
+  # Entry count, total batch bytes, and total edit distance are all bounded so large external edits
+  # never stall transcript building (even when the card is collapsed).
 
   @spec diff_edit_batch([{String.t(), String.t()}], non_neg_integer(), [[numbered()]]) ::
           {:ok, [numbered()]} | :over_budget
