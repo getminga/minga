@@ -75,7 +75,7 @@ def write_profile(folder, start, delay):
             position = tick - first - int(delay and case == "insert")
             target = None if position < 0 else targets[min(position, len(targets) - 1)][1]
             frames.append(dict(id=image, image=image, time=t, idle=False, missing=False, **state(case, target)))
-            tick_time = t - action["phase"] * PERIOD
+            tick_time = t - (action["phase"] + .01) * PERIOD
             emit("refresh", tick_time, timestamp=tick_time)
             emit("pixels", t, time=t, idle=False, status=0, width=960)
             image += 1
@@ -140,7 +140,7 @@ class PinnedComparisonTest(unittest.TestCase):
             self.assertEqual(data["surfaces"]["scrolling"], "pass")
             for case in ("scroll", "drag"):
                 endpoint = data["metrics"][f"numbered/cold/{case}/editor"]
-                self.assertAlmostEqual(endpoint["paired"]["head-1"]["phase_error_periods"]["worst"], 0)
+                self.assertAlmostEqual(endpoint["paired"]["head-1"]["phase_error_periods"]["worst"], .01)
             self.assertEqual(data["metrics"]["numbered/warm/insert/editor"]["p50"]["paired_delta_ms"], 16)
             self.assertAlmostEqual(data["work"]["base-1"]["numbered"]["draws_per_second"],
                                    data["work"]["head-1"]["numbered"]["draws_per_second"])

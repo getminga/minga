@@ -107,12 +107,14 @@ class ResponseBudgetTest(unittest.TestCase):
 
     def test_many_on_time_keys_cannot_hide_a_cold_insert_on_opposite_sides_of_a_refresh_boundary(self):
         path = "numbered/cold/insert/editor"
-        for name, cells in self.pairs["runs"].items():
-            obs = cells[path][0]
-            obs.update(phase_error_periods=.04, ms=obs["ms"] + (1.28 if name.startswith("head") else 0))
-        report = budgets.decide(self.controls, self.pairs)
-        self.assertEqual(report["metrics"][path]["verdict"], budgets.INSUFFICIENT)
-        self.assertEqual(report["surfaces"]["navigation"], budgets.PASS)
+        for error in (.04, .02):
+            with self.subTest(error=error):
+                for name, cells in self.pairs["runs"].items():
+                    offset = -error if name.startswith("head") else error
+                    cells[path][0].update(phase_error_periods=offset, ms=41 - PERIOD * offset)
+                report = budgets.decide(self.controls, self.pairs)
+                self.assertEqual(report["metrics"][path]["verdict"], budgets.INSUFFICIENT)
+                self.assertEqual(report["surfaces"]["navigation"], budgets.PASS)
 
     def test_off_phase_inputs_keep_their_rank_at_both_extremes_of_a_qualified_tail(self):
         path = "numbered/warm/isolated/editor"

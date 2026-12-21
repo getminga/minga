@@ -28,7 +28,7 @@ PERIOD_TOLERANCE = .02
 TAIL_MIN = 100
 MAX_INTERVAL_PERIODS = 1.5  # Nearest refresh count: jitter is allowed, an unresolved second refresh isn't.
 TIMING_GAP = "gap before first matching window sample"
-PHASE_TOLERANCE = .025  # Opposite errors can spend at most half of the 0.1-period margin.
+PHASE_TOLERANCE = .025  # Only accept the same side of the planned dispatch boundary.
 WRONG = {"wrong", "wrong final pixels", "regressed", "superseded"}
 BAD_EVIDENCE = (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration)
 
@@ -168,7 +168,7 @@ def actions(plan, samples, groups, inputs, period, captures, ticks):
         tick = bisect_right(ticks, start) - 1
         require(tick >= 0, "No display tick before paired input")
         phase = (start - ticks[tick]) * 1000 / period
-        error = abs(phase - action["phase"])
+        error = phase - action["phase"]
         if group["status"] != "matched" and all(x["status"] == "matched" for x in endpoints.values()):
             raise ValueError(f"Inconsistent {case} outcome at {index}")
         for endpoint, obs in endpoints.items():
@@ -263,7 +263,7 @@ def read_pairs(path, controls):
 def describe(values):
     result = dict(planned=len(values), failures=[v for v in values if v["status"] != "matched"])
     # For an off-phase input the matching-phase time is unknown. Keep its full rank in the sample, from zero to unbounded.
-    misses = {v["action"] for v in values if v.get("phase_error_periods", 0) > PHASE_TOLERANCE}
+    misses = {v["action"] for v in values if not 0 <= v.get("phase_error_periods", 0) <= PHASE_TOLERANCE}
     if misses:
         result["off_phase_actions"] = sorted(misses)
     if misses or any("earliest_ms" in v for v in values):
