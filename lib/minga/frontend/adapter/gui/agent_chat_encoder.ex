@@ -17,6 +17,8 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   `AgentChat.Usage`.
   """
 
+  import Bitwise
+
   alias Minga.Design.Tokens
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.Wire.VimMode
@@ -61,6 +63,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_pane_target 0x18
   @section_chat_reply_chrome 0x19
   @section_chat_stop_key_hint 0x1A
+  @section_chat_transcript_focus 0x1B
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do
@@ -137,6 +140,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> add_question_section(model.pending_question)
       |> add_turn_target_section(@section_chat_stop_target, model.stop_target)
       |> add_stop_key_hint_section(model.stop_key_hint)
+      |> add_transcript_focus_section(model.transcript_focus)
       |> add_turn_target_section(@section_chat_continue_target, model.continue_target)
       |> add_queue_target_section(model.queue_target)
       |> add_lifecycle_section(model)
@@ -241,6 +245,26 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> IO.iodata_to_binary()
 
     [encode_section(@section_chat_stop_key_hint, payload) | sections]
+  end
+
+  @spec add_transcript_focus_section([binary()], AgentChat.transcript_focus() | nil) :: [binary()]
+  defp add_transcript_focus_section(sections, nil), do: sections
+
+  defp add_transcript_focus_section(sections, %{focused_entry_id: 0, rail_toggle_gen: 0}),
+    do: sections
+
+  defp add_transcript_focus_section(sections, focus) do
+    payload =
+      %{
+        focused_entry_id: focus.focused_entry_id,
+        focused_block_index: band(focus.focused_block_index, 0xFFFF_FFFF),
+        rail_toggle_entry_id: focus.rail_toggle_entry_id,
+        rail_toggle_gen: focus.rail_toggle_gen
+      }
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_transcript_focus()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_transcript_focus, payload) | sections]
   end
 
   @spec add_pane_target_section([binary()], AgentChat.pane_target()) :: [binary()]

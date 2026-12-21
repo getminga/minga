@@ -140,6 +140,12 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       pending_question: card,
       stop_target: {"session-1", "request-1"},
       stop_key_hint: "⌘.",
+      transcript_focus: %{
+        focused_entry_id: 42,
+        focused_block_index: 1,
+        rail_toggle_entry_id: 17,
+        rail_toggle_gen: 3
+      },
       continue_target: {"session-1", "request-0"},
       session_started_at_unix_ms: 1_765_432_100_123,
       reply_review_key: "SPC a r",
@@ -234,6 +240,20 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       end)
       |> maybe(m.stop_target != nil, fn -> {0x0C, "stop_target", turn_target(m.stop_target)} end)
       |> maybe(m.stop_key_hint != nil, fn -> s.("stop_key_hint", %{key: m.stop_key_hint}) end)
+      |> maybe(
+        m.transcript_focus != nil and
+          (m.transcript_focus.focused_entry_id > 0 or m.transcript_focus.rail_toggle_gen > 0),
+        fn ->
+          tf = m.transcript_focus
+
+          s.("transcript_focus", %{
+            focused_entry_id: tf.focused_entry_id,
+            focused_block_index: band(tf.focused_block_index, 0xFFFF_FFFF),
+            rail_toggle_entry_id: tf.rail_toggle_entry_id,
+            rail_toggle_gen: tf.rail_toggle_gen
+          })
+        end
+      )
       |> maybe(m.continue_target != nil, fn ->
         {session, request} = m.continue_target
         s.("continue_target", %{session_id: session, request_id: request})

@@ -10,6 +10,7 @@ defmodule MingaEditor.Agent.UIState do
   renderers read the focused UI value from the editor workspace.
   """
   alias MingaEditor.Agent.UIState.Panel
+  alias MingaEditor.Agent.TranscriptNav
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaEditor.Agent.QueueSurface
   alias MingaEditor.Agent.ConnectionPrompt
@@ -559,7 +560,7 @@ defmodule MingaEditor.Agent.UIState do
   @spec set_input_focused(t(), boolean()) :: t()
   def set_input_focused(%__MODULE__{} = state, true) do
     state = state |> blur_queue() |> clear_prefix()
-    %{state | panel: %{state.panel | input_focused: true}}
+    %{state | panel: %{state.panel | input_focused: true, focused_transcript_item: nil}}
   end
 
   def set_input_focused(%__MODULE__{panel: panel} = state, false) do
@@ -679,11 +680,78 @@ defmodule MingaEditor.Agent.UIState do
 
   @doc "Discards transient transcript controls without changing the draft or connection."
   @spec blur_transcript(t()) :: t()
-  def blur_transcript(%__MODULE__{panel: %{pending_prefix: nil, help_visible: false}} = state),
-    do: state
+  def blur_transcript(
+        %__MODULE__{
+          panel: %{pending_prefix: nil, help_visible: false, focused_transcript_item: nil}
+        } = state
+      ),
+      do: state
 
   def blur_transcript(%__MODULE__{panel: panel} = state),
-    do: %{state | panel: %{panel | pending_prefix: nil, help_visible: false}}
+    do: %{
+      state
+      | panel: %{
+          panel
+          | pending_prefix: nil,
+            help_visible: false,
+            focused_transcript_item: nil
+        }
+    }
+
+  # ── Transcript keyboard focus ────────────────────────────────────────────────
+
+  @doc "Focuses the last navigable transcript item, or clears focus if none exist."
+  @spec focus_latest_transcript_item(t(), [TranscriptNav.item()]) :: t()
+  def focus_latest_transcript_item(%__MODULE__{panel: panel} = state, items)
+      when is_list(items) do
+    %{state | panel: %{panel | focused_transcript_item: TranscriptNav.last(items)}}
+  end
+
+  @doc "Focuses the first navigable transcript item, or clears focus if none exist."
+  @spec focus_first_transcript_item(t(), [TranscriptNav.item()]) :: t()
+  def focus_first_transcript_item(%__MODULE__{panel: panel} = state, items)
+      when is_list(items) do
+    %{state | panel: %{panel | focused_transcript_item: TranscriptNav.first(items)}}
+  end
+
+  @doc "Steps transcript keyboard focus forward or backward across navigable items."
+  @spec step_transcript_focus(t(), :next | :prev, [TranscriptNav.item()]) :: t()
+  def step_transcript_focus(%__MODULE__{panel: panel} = state, direction, items)
+      when direction in [:next, :prev] and is_list(items) do
+    next = TranscriptNav.step(items, panel.focused_transcript_item, direction)
+    %{state | panel: %{panel | focused_transcript_item: next}}
+  end
+
+  @doc "Clears transcript keyboard focus without changing the composer or rail toggle counter."
+  @spec clear_transcript_focus(t()) :: t()
+  def clear_transcript_focus(%__MODULE__{panel: %{focused_transcript_item: nil}} = state),
+    do: state
+
+  def clear_transcript_focus(%__MODULE__{panel: panel} = state),
+    do: %{state | panel: %{panel | focused_transcript_item: nil}}
+
+  @doc "Emits a one-shot rail toggle signal when the focused transcript item is an activity rail; no-op otherwise."
+  @spec toggle_focused_rail(t(), [TranscriptNav.item()]) :: t()
+  def toggle_focused_rail(%__MODULE__{panel: panel} = state, items) when is_list(items) do
+    case panel.focused_transcript_item do
+      {entry_id, -1} = target ->
+        if TranscriptNav.kind_for(items, target) == :rail do
+          %{
+            state
+            | panel: %{
+                panel
+                | rail_toggle_entry_id: entry_id,
+                  rail_toggle_gen: panel.rail_toggle_gen + 1
+              }
+          }
+        else
+          state
+        end
+
+      _other ->
+        state
+    end
+  end
 
   @doc "Toggles the conversation help overlay."
   @spec toggle_help(t()) :: t()

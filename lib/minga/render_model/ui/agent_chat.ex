@@ -146,6 +146,18 @@ defmodule Minga.RenderModel.UI.AgentChat do
           | {:failed, String.t(), StartRemedy.t() | nil}
           | :unavailable
 
+  @typedoc """
+  BEAM-owned keyboard focus target in the conversation transcript plus one-shot rail toggle signal.
+
+  `focused_entry_id == 0` means no transcript item holds focus; `focused_block_index == -1` selects the whole entry or rail, and `>= 0` selects that 0-based fenced code block inside an assistant reply.
+  """
+  @type transcript_focus :: %{
+          focused_entry_id: non_neg_integer(),
+          focused_block_index: integer(),
+          rail_toggle_entry_id: non_neg_integer(),
+          rail_toggle_gen: non_neg_integer()
+        }
+
   @type t :: %__MODULE__{
           visible?: boolean(),
           title: String.t() | nil,
@@ -179,6 +191,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
           pending_question: Minga.RenderModel.UI.QuestionCard.t() | nil,
           stop_target: {String.t(), String.t()} | nil,
           stop_key_hint: String.t() | nil,
+          transcript_focus: transcript_focus() | nil,
           continue_target: {String.t(), String.t()} | nil,
           queue_target: {String.t(), String.t(), pos_integer()} | nil,
           prompt_completion: PromptCompletion.t() | nil,
@@ -212,6 +225,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
             pending_question: nil,
             stop_target: nil,
             stop_key_hint: nil,
+            transcript_focus: nil,
             continue_target: nil,
             prompt_line_count: 1,
             prompt_cursor_line: 0,

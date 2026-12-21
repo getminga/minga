@@ -91,12 +91,13 @@ defmodule Minga.Keymap.ScopeTest do
       assert {:prefix, _node} = Scope.resolve_key(:agent, :normal, {?z, 0})
     end
 
-    test "zA resolves to agent_toggle_all_collapse and stale fold keys are absent" do
+    test "za and zA resolve to rail/all fold commands and stale fold keys are absent" do
       {:prefix, z_node} = Scope.resolve_key(:agent, :normal, {?z, 0})
 
+      assert {:command, :agent_toggle_focused_rail} = Scope.resolve_key_in_node(z_node, {?a, 0})
       assert {:command, :agent_toggle_all_collapse} = Scope.resolve_key_in_node(z_node, {?A, 0})
 
-      for key <- [?a, ?o, ?c, ?M, ?R] do
+      for key <- [?o, ?c, ?M, ?R] do
         assert :not_found = Scope.resolve_key_in_node(z_node, {key, 0})
       end
     end

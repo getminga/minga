@@ -1858,6 +1858,122 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     messages
   end
 
+  describe "transcript focus" do
+    test "emits focus when transcript owns keys and suppresses it when composer, question, queue, approval, or another surface competes" do
+      session = fake_session_pid()
+
+      base_panel = %{
+        synced_panel([{:user, "hi"}])
+        | input_focused: false,
+          focused_transcript_item: {10, 1},
+          rail_toggle_entry_id: 4,
+          rail_toggle_gen: 2
+      }
+
+      # Active transcript focus
+      model = context(session, base_panel) |> AgentChatBuilder.build()
+
+      assert model.transcript_focus == %{
+               focused_entry_id: 10,
+               focused_block_index: 1,
+               rail_toggle_entry_id: 4,
+               rail_toggle_gen: 2
+             }
+
+      # Suppressed while composer holds focus (still carries rail toggle signal)
+      composer = context(session, %{base_panel | input_focused: true}) |> AgentChatBuilder.build()
+
+      assert composer.transcript_focus == %{
+               focused_entry_id: 0,
+               focused_block_index: -1,
+               rail_toggle_entry_id: 4,
+               rail_toggle_gen: 2
+             }
+
+      # Suppressed while a question card is pending
+      q_target = %MingaAgent.Question.Target{
+        session_id: "fixture-agent",
+        request_id: "request",
+        checkpoint_id: "checkpoint",
+        tool_call_id: "question"
+      }
+
+      {:ok, question} = MingaAgent.Question.new("Pick one?", ["A", "B"])
+      q_agent = AgentState.project_question(%AgentState{}, session, {q_target, question})
+      with_q = context(session, base_panel, agent: q_agent) |> AgentChatBuilder.build()
+
+      assert with_q.transcript_focus == %{
+               focused_entry_id: 0,
+               focused_block_index: -1,
+               rail_toggle_entry_id: 4,
+               rail_toggle_gen: 2
+             }
+
+      # Suppressed while queue surface is focused
+      origin = {"fixture-agent", session, "fixture-agent"}
+
+      focused_queue =
+        %MingaEditor.Agent.QueueSurface{}
+        |> MingaEditor.Agent.QueueSurface.bind(origin)
+        |> MingaEditor.Agent.QueueSurface.open(:transcript)
+
+      with_queue = context(session, base_panel, queue: focused_queue) |> AgentChatBuilder.build()
+
+      assert with_queue.transcript_focus == %{
+               focused_entry_id: 0,
+               focused_block_index: -1,
+               rail_toggle_entry_id: 4,
+               rail_toggle_gen: 2
+             }
+
+      # Suppressed while an approval card is waiting
+      approval_target = ApprovalTarget.new("session-A", "request-1", "tool-1")
+
+      approval =
+        PublicApproval.new(
+          approval_target,
+          "shell",
+          %{"command" => "mix test"},
+          Preview.new(:command, "mix test", [])
+        )
+
+      a_agent =
+        AgentState.set_pending_approval(%AgentState{}, PendingApproval.new(session, approval))
+
+      with_approval = context(session, base_panel, agent: a_agent) |> AgentChatBuilder.build()
+
+      assert with_approval.transcript_focus == %{
+               focused_entry_id: 0,
+               focused_block_index: -1,
+               rail_toggle_entry_id: 4,
+               rail_toggle_gen: 2
+             }
+
+      # Suppressed when focus_owner surface is not :agent
+      other_ctx = context(session, base_panel)
+      other_ctx = put_in(other_ctx.intent.frame.focus_owner.surface, :editor)
+
+      assert AgentChatBuilder.build(other_ctx).transcript_focus == %{
+               focused_entry_id: 0,
+               focused_block_index: -1,
+               rail_toggle_entry_id: 4,
+               rail_toggle_gen: 2
+             }
+
+      # Returns nil when unfocused and no rail toggle has occurred
+      idle_panel = %{
+        base_panel
+        | focused_transcript_item: nil,
+          rail_toggle_entry_id: 0,
+          rail_toggle_gen: 0
+      }
+
+      assert context(session, idle_panel)
+             |> AgentChatBuilder.build()
+             |> Map.fetch!(:transcript_focus) == nil
+    end
+  end
+
   defp stop_hints(model), do: Enum.filter(model.composer_hints, &match?({_keys, "stop"}, &1))
 
   defp fake_session_pid do

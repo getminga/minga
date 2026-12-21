@@ -162,7 +162,8 @@ version = "2.0.0"
 # protocol_version 118 (#5792) adds gui_install_output_drawer (0xBA), one extension's installer output in a bottom drawer with lines appended by id, its install_output_drawer_action gui_action (0x87) and gui_focus_owner surface 20.
 # protocol_version 119 (#5552) adds the local timestamp and reply footer to gui_agent_transcript_details, and gui_agent_chat section 0x19 with the conversation clock anchor and active Review shortcut.
 # protocol_version 120 (#6007) appends occurred_at_unix_ms (u64, 0 when absent) to agent_transcript_entry_details so frontends format relative gap dividers and exact hover times locally.
-protocol_version = 120
+# protocol_version 121 (#6008) adds gui_agent_chat section 0x1B (transcript_focus) carrying the BEAM-owned keyboard focus target in the conversation transcript plus a one-shot rail toggle signal.
+protocol_version = 121
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -3910,6 +3911,19 @@ id = 0x1A
 name = "stop_key_hint"
 fields = [
   { name = "key", type = "string16" },
+]
+
+# BEAM-owned keyboard focus target in the conversation transcript plus one-shot rail toggle signal.
+# focused_block_index encodes -1 (whole entry or rail) as 0xFFFFFFFF (two's-complement i32) and 0..N as the 0-based code block index inside an assistant reply.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x1B
+name = "transcript_focus"
+fields = [
+  { name = "focused_entry_id", type = "u32" },
+  { name = "focused_block_index", type = "u32" },
+  { name = "rail_toggle_entry_id", type = "u32" },
+  { name = "rail_toggle_gen", type = "u32" },
 ]
 
 # ── Command field layouts for custom-framed commands ───────────────────────
