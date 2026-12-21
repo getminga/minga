@@ -3,7 +3,8 @@
 use super::*;
 use minga_wire::codec::{write_string8, write_string32, write_u24};
 use minga_wire::generated::messages::{
-    GuiSubagentPeek, Rect, SubagentPeekPane, SubagentPeekSibling, SubagentPeekStep,
+    AgentTranscriptEntryDetails, GuiAgentTranscriptDetails, GuiSubagentPeek, Rect,
+    SubagentPeekPane, SubagentPeekSibling, SubagentPeekStep,
 };
 use minga_wire::{Command, encode_command};
 
@@ -1016,27 +1017,39 @@ const NO_PRESENTATION: Presentation<'static> = (b"", 0, b"", b"");
 
 /// A `gui_agent_transcript_details` (0xB9) of `epoch` with one record per entry.
 fn details_cmd(epoch: u32, entries: &[DetailsRecord<'_>]) -> Vec<u8> {
-    let mut payload = Vec::new();
-    write_u32(&mut payload, epoch);
-    write_u32(&mut payload, entries.len() as u32);
-    for (id, has_diff, filename, started_at, stop_key, (timestamp, footer_kind, label, duration)) in
-        entries
-    {
-        write_u32(&mut payload, *id);
-        payload.push(*has_diff);
-        write_u32(&mut payload, 5);
-        write_u32(&mut payload, 2);
-        s16(&mut payload, filename);
-        payload.extend_from_slice(&started_at.to_be_bytes());
-        s16(&mut payload, stop_key);
-        s16(&mut payload, timestamp);
-        payload.push(*footer_kind);
-        s16(&mut payload, label);
-        s16(&mut payload, duration);
-    }
-    let mut out = vec![opcodes::GUI_AGENT_TRANSCRIPT_DETAILS];
-    write_u32(&mut out, payload.len() as u32);
-    out.extend(payload);
+    let entries = entries
+        .iter()
+        .map(
+            |(
+                id,
+                has_diff,
+                filename,
+                started_at,
+                stop_key,
+                (timestamp, footer_kind, label, duration),
+            )| {
+                // Keep the struct update so future additive 0xB9 schema PRs compile without touching this test under spec-code-separation.
+                #[allow(clippy::needless_update)]
+                AgentTranscriptEntryDetails {
+                    id: *id,
+                    has_diff: *has_diff,
+                    lines_added: 5,
+                    lines_removed: 2,
+                    edit_filename: filename.to_vec(),
+                    started_at_unix_ms: *started_at,
+                    stop_key: stop_key.to_vec(),
+                    timestamp: timestamp.to_vec(),
+                    footer_kind: *footer_kind,
+                    footer_label: label.to_vec(),
+                    footer_duration: duration.to_vec(),
+                    ..AgentTranscriptEntryDetails::default()
+                }
+            },
+        )
+        .collect();
+    let cmd = Command::GuiAgentTranscriptDetails(GuiAgentTranscriptDetails { epoch, entries });
+    let mut out = Vec::new();
+    encode_command(&cmd, &mut out).unwrap();
     out
 }
 
