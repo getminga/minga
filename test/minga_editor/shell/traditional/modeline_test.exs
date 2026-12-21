@@ -1050,31 +1050,22 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       refute String.contains?(segment_text(right), "BAD_OPTS")
     end
 
-    test "invalid custom segment warnings use stable keys for changing output" do
-      segment_name = :dynamic_invalid_output_modeline_test
-      counter = :counters.new(1, [])
-      warnings_table = Minga.Config.ModelineSegments.Warnings
-      table = start_segment_registry()
-      ModelineSegments.reset_warnings()
+    test "each registry warns once for a custom segment even when its invalid output changes" do
+      for table <- [start_segment_registry(), start_segment_registry()] do
+        counter = :counters.new(1, [])
 
-      try do
-        register_segment(table, segment_name, [side: :left], fn _ctx ->
+        register_segment(table, :changing_invalid_output, [side: :left], fn _ctx ->
           :counters.add(counter, 1, 1)
           {:bad_output, :counters.get(counter, 1)}
         end)
 
-        registry_segments(table)
-        registry_segments(table)
+        {_segments, first_log} = with_log(fn -> registry_segments(table) end)
+        {_segments, next_log} = with_log(fn -> registry_segments(table) end)
 
-        warning_keys =
-          warnings_table
-          |> :ets.tab2list()
-          |> Enum.map(fn {key, true} -> key end)
+        assert first_log =~
+                 "Invalid modeline segment :changing_invalid_output output ignored: {:bad_output, 1}"
 
-        assert Enum.count(warning_keys, &(&1 == {:invalid_segment_output, segment_name})) == 1
-        refute Enum.any?(warning_keys, &match?({:invalid_segment_output, ^segment_name, _}, &1))
-      after
-        ModelineSegments.reset_warnings()
+        refute next_log =~ "Invalid modeline segment :changing_invalid_output"
       end
     end
 
