@@ -38,7 +38,7 @@ struct AgentQueueView: View {
             }
         }
         .background { Color.clear.anatomyPart("conversation.queue").accessibilityHidden(true).allowsHitTesting(false) }
-        .padding(.horizontal, Spacing.xl)
+        .conversationColumn()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(queue.title))
     }

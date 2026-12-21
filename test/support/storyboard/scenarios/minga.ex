@@ -1347,8 +1347,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: fn model ->
           Model.open?(model, :agent_chat) and
             Enum.any?(model.ui.agent_chat.resident_messages, fn
-              {_id, {:approval_tool_call, %{filename: "retry.ex"}},
-               %{footer: {:waiting, "Waiting for you"}}} ->
+              {_id, {:approval_tool_call, %{filename: "retry.ex"}}, %{footer: nil}} ->
+                true
+
+              {_id, {:approval_tool_call, %{filename: "retry.ex"}}} ->
                 true
 
               _other ->
@@ -1358,7 +1360,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         checks: [
           Check.new("the pending edit names its file and exact counts", fn model ->
             assert Enum.any?(model.ui.agent_chat.resident_messages, fn
-                     {_id, {:approval_tool_call, %{filename: "retry.ex", diff_counts: {1, 1}}}, _} ->
+                     {_id, {:approval_tool_call, %{filename: "retry.ex", diff_counts: {1, 1}}},
+                      %{footer: nil}} ->
+                       true
+
+                     {_id, {:approval_tool_call, %{filename: "retry.ex", diff_counts: {1, 1}}}} ->
                        true
 
                      _other ->

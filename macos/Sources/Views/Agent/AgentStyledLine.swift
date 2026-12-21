@@ -8,6 +8,7 @@ struct AgentStyledLine: View {
     let baseFontSize: CGFloat
     let monospaced: Bool
     var allowHorizontalScroll: Bool = true
+    var softenProse: Bool = false
 
     @Environment(\.themeColors) private var theme
 
@@ -34,10 +35,13 @@ struct AgentStyledLine: View {
         }
     }
 
-    private func buildAttributedString(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat = Typography.Step.title.rawValue, monospaced: Bool = false) -> AttributedString {
+    private func buildAttributedString(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat = ConversationMetrics.proseFontSize, monospaced: Bool = false) -> AttributedString {
         var result = AttributedString()
         for run in runs {
             var attr = AttributedString(run.text)
+            let isLink = run.linkURL != nil
+            let shouldSoften = softenProse && !monospaced && !run.bold && !run.code && !isLink
+            let alpha = shouldSoften ? ConversationMetrics.proseOpacity : 1.0
             let fg = Color(
                 red: Double(run.fgR) / 255.0,
                 green: Double(run.fgG) / 255.0,
@@ -45,9 +49,9 @@ struct AgentStyledLine: View {
             )
             // Only apply foreground if not all zeros (default/unstyled)
             if run.fgR != 0 || run.fgG != 0 || run.fgB != 0 {
-                attr.foregroundColor = fg
+                attr.foregroundColor = shouldSoften ? fg.opacity(alpha) : fg
             } else {
-                attr.foregroundColor = theme.agentTextFg
+                attr.foregroundColor = shouldSoften ? theme.agentTextFg.opacity(alpha) : theme.agentTextFg
             }
             // Apply background if non-zero, or tint inline code spans cleanly against the dark code surface.
             if run.bgR != 0 || run.bgG != 0 || run.bgB != 0 {

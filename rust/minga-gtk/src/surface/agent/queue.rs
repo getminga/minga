@@ -440,8 +440,6 @@ impl AgentQueueView {
             .spacing(0)
             .hexpand(true)
             .vexpand(false)
-            .margin_start(metrics::spacing::XL as i32)
-            .margin_end(metrics::spacing::XL as i32)
             .margin_bottom(metrics::spacing::XS as i32)
             .css_classes(["minga-agent-queue"])
             .build();

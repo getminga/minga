@@ -10,9 +10,19 @@ enum AgentInlineCode {
         color: Color,
         theme: ThemeColors
     ) -> AttributedString {
+        attributedString(text, fontSize: step.rawValue, weight: weight, color: color, theme: theme)
+    }
+
+    static func attributedString(
+        _ text: String,
+        fontSize: CGFloat,
+        weight: Font.Weight = .regular,
+        color: Color,
+        theme: ThemeColors
+    ) -> AttributedString {
         var result = AttributedString()
-        let baseFont = Typography.font(step, weight: weight)
-        let codeFont = Typography.relative(to: step.rawValue, scale: ConversationMetrics.inlineCodeScale, weight: weight, design: .monospaced)
+        let baseFont = Typography.relative(to: fontSize, weight: weight)
+        let codeFont = Typography.relative(to: fontSize, scale: ConversationMetrics.inlineCodeScale, weight: weight, design: .monospaced)
 
         var cursor = text.startIndex
         var plainStart = cursor

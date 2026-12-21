@@ -1168,7 +1168,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
                    summary: "Edit lib/app.ex?",
                    preview_kind: :diff,
                    preview_lines: ["-captured old", "+captured new"]
-                 }}, %{footer: {:waiting, "Waiting for you"}}},
+                 }}},
                {2, {:tool_call, %ToolCallView{name: "read_file", summary: "README.md"}}}
                | _
              ] = model.resident_messages
@@ -1261,7 +1261,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
 
       model = context(session, panel, agent: agent) |> AgentChatBuilder.build()
 
-      assert [{_id, {:approval_tool_call, %ApprovalView{summary: ^headline}}, _} | _] =
+      assert [{_id, {:approval_tool_call, %ApprovalView{summary: ^headline}}} | _] =
                model.resident_messages
 
       refute headline =~ name
@@ -1349,7 +1349,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
                  request_id: "new-admitted-request",
                  tool_call_id: "reused-tool-id",
                  summary: "Run `echo current`?"
-               }}, %{footer: {:waiting, "Waiting for you"}}}
+               }}}
              | _
            ] = model.resident_messages
   end
@@ -1473,7 +1473,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
         context(session, %{panel | input_focused: false}, agent: agent)
         |> AgentChatBuilder.build()
 
-      assert [{_, {:approval_tool_call, %ApprovalView{key_hint: nil, actions: [_ | _]}}, _} | _] =
+      assert [{_, {:approval_tool_call, %ApprovalView{key_hint: nil, actions: [_ | _]}}} | _] =
                unfocused.resident_messages
 
       focused = context(session, %{panel | input_focused: true}, agent: agent)
@@ -1489,7 +1489,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
           |> put_in([Access.key!(:frame), Access.key!(:editing_model)], editing_model)
           |> put_in([Access.key!(:workspace), Access.key!(:editing), Access.key!(:mode)], mode)
 
-        assert [{_, {:approval_tool_call, %ApprovalView{key_hint: hint}}, _} | _] =
+        assert [{_, {:approval_tool_call, %ApprovalView{key_hint: hint}}} | _] =
                  seeded_messages(intent, panel.transcript)
 
         assert hint == {keys, "answer with keys"}, "#{editing_model} #{mode}"
@@ -1532,7 +1532,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
             if owner, do: put_in(intent.frame.focus_owner, owner), else: intent
           end)
 
-        assert [{_, {:approval_tool_call, %ApprovalView{key_hint: {^keys, _action}}}, _} | _] =
+        assert [{_, {:approval_tool_call, %ApprovalView{key_hint: {^keys, _action}}}} | _] =
                  seeded_messages(intent, panel.transcript),
                "#{editing_model} #{mode} popup=#{popup != nil} overlay=#{owner != nil}"
       end
@@ -1561,10 +1561,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
           unfocused_intent
         )
 
-      assert [{id, {:approval_tool_call, %ApprovalView{key_hint: {_keys, _action}}}, _} | _] =
+      assert [{id, {:approval_tool_call, %ApprovalView{key_hint: {_keys, _action}}}} | _] =
                resident_messages(focused)
 
-      assert [{^id, {:approval_tool_call, %ApprovalView{key_hint: nil}}, _} | _] =
+      assert [{^id, {:approval_tool_call, %ApprovalView{key_hint: nil}}} | _] =
                resident_messages(unfocused)
     end
   end
@@ -1585,8 +1585,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     pending = context(session, panel, agent: agent) |> AgentChatBuilder.build()
 
     assert [
-             {42, {:approval_tool_call, %ApprovalView{}},
-              %{footer: {:waiting, "Waiting for you"}}}
+             {42, {:approval_tool_call, %ApprovalView{}}}
              | _
            ] =
              pending.resident_messages
@@ -1605,7 +1604,12 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       assert model.visible?
       assert model.lifecycle == presented
       assert model.prompt == "Unsent draft café"
-      refute Enum.any?(model.resident_messages, &match?({_, {:approval_tool_call, _}, _}, &1))
+
+      refute Enum.any?(
+               model.resident_messages,
+               &(match?({_, {:approval_tool_call, _}}, &1) or
+                   match?({_, {:approval_tool_call, _}, _}, &1))
+             )
     end
 
     resolved_agent = AgentState.clear_approval(agent, target, session)
@@ -1625,7 +1629,12 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       assert view.is_error == resolved_tool.is_error
       assert view.preview_kind == :command
       assert view.preview_lines == ["echo hello"]
-      refute Enum.any?(model.resident_messages, &match?({_, {:approval_tool_call, _}, _}, &1))
+
+      refute Enum.any?(
+               model.resident_messages,
+               &(match?({_, {:approval_tool_call, _}}, &1) or
+                   match?({_, {:approval_tool_call, _}, _}, &1))
+             )
     end
   end
 

@@ -42,6 +42,16 @@ pub fn safe_link_url(raw: &str) -> Option<&str> {
 
 /// Builds Pango markup for one `StyledLine`.
 pub fn styled_line_markup(runs: &[StyledRun], monospaced: bool) -> (String, bool) {
+    styled_line_markup_with_softening(runs, monospaced, false)
+}
+
+/// Builds Pango markup for one `StyledLine`, optionally softening regular prose runs to 85% alpha
+/// so bold spans, headings, links, and inline code remain at 100% brightness.
+pub fn styled_line_markup_with_softening(
+    runs: &[StyledRun],
+    monospaced: bool,
+    soften_prose: bool,
+) -> (String, bool) {
     let mut markup = String::new();
     let mut has_links = false;
     for run in runs {
@@ -64,12 +74,18 @@ pub fn styled_line_markup(runs: &[StyledRun], monospaced: bool) -> (String, bool
             None
         };
 
+        let should_soften = soften_prose && !monospaced && !is_bold && !is_code && link.is_none();
+
         let mut span = String::from("<span");
         if run.fg != 0 {
             let r = (run.fg >> 16) & 0xFF;
             let g = (run.fg >> 8) & 0xFF;
             let b = run.fg & 0xFF;
             span.push_str(&format!(" foreground=\"#{r:02x}{g:02x}{b:02x}\""));
+        }
+        if should_soften {
+            let alpha_pct = (metrics::conversation::PROSE_OPACITY * 100.0).round() as u32;
+            span.push_str(&format!(" foreground_alpha=\"{alpha_pct}%\""));
         }
         if run.bg != 0 {
             let r = (run.bg >> 16) & 0xFF;
@@ -124,6 +140,16 @@ pub fn render_styled_line(
     monospaced: bool,
     allow_horizontal_scroll: bool,
 ) -> gtk::Widget {
+    render_styled_line_with_softening(line, step, monospaced, allow_horizontal_scroll, false)
+}
+
+fn render_styled_line_with_softening(
+    line: &StyledLine,
+    step: TypeStep,
+    monospaced: bool,
+    allow_horizontal_scroll: bool,
+    soften_prose: bool,
+) -> gtk::Widget {
     let step_class = format!("minga-text-{}", step.name());
     let empty = line.runs.is_empty() || line.runs.iter().all(|r| r.text.is_empty());
     if empty {
@@ -142,7 +168,8 @@ pub fn render_styled_line(
     }
 
     let hscroll = allow_horizontal_scroll && should_scroll_horizontally(&line.runs);
-    let (markup, has_links) = styled_line_markup(&line.runs, monospaced);
+    let (markup, has_links) =
+        styled_line_markup_with_softening(&line.runs, monospaced, soften_prose);
     let mut classes = vec![step_class.as_str()];
     if monospaced {
         classes.push("monospace");
@@ -193,20 +220,63 @@ pub fn render_styled_lines(
     monospaced: bool,
     allow_horizontal_scroll: bool,
 ) -> gtk::Box {
+    render_styled_lines_with_softening(lines, step, monospaced, allow_horizontal_scroll, false)
+}
+
+/// Renders a vertical stack of `StyledLine`s, optionally softening non-bold prose runs.
+pub fn render_styled_lines_with_softening(
+    lines: &[StyledLine],
+    step: TypeStep,
+    monospaced: bool,
+    allow_horizontal_scroll: bool,
+    soften_prose: bool,
+) -> gtk::Box {
     let vbox = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(metrics::spacing::HAIRLINE as i32)
         .hexpand(true)
         .build();
     for line in lines {
-        vbox.append(&render_styled_line(
+        vbox.append(&render_styled_line_with_softening(
             line,
             step,
             monospaced,
             allow_horizontal_scroll,
+            soften_prose,
         ));
     }
     vbox
+}
+
+/// Strips leading indentation spaces and list marker prefix emitted by `markdown_highlight.ex`.
+pub fn extract_list_marker(line: &StyledLine, fallback: &str) -> (String, StyledLine) {
+    let Some(first) = line.runs.first() else {
+        return (fallback.to_string(), line.clone());
+    };
+    let text = checked_text(&first.text);
+    let trimmed = text.trim_start_matches(' ');
+    let (marker, rest) = if let Some(after) = trimmed.strip_prefix("\u{2022} ") {
+        ("\u{2022}".to_string(), after)
+    } else if let Some(after) = trimmed.strip_prefix("- ") {
+        ("\u{2022}".to_string(), after)
+    } else if let Some(after) = trimmed.strip_prefix("* ") {
+        ("\u{2022}".to_string(), after)
+    } else if let Some((digits, after)) = trimmed.split_once(". ")
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        (format!("{digits}."), after)
+    } else {
+        return (fallback.to_string(), line.clone());
+    };
+
+    let mut runs = line.runs.clone();
+    if rest.is_empty() {
+        runs.remove(0);
+    } else {
+        runs[0].text = rest.as_bytes().to_vec();
+    }
+    (marker, StyledLine { runs })
 }
 
 /// Renders BEAM-authored semantic `MarkdownBlock`s (`AgentChatView.assistantMarkdownBlock`).
@@ -220,7 +290,8 @@ pub fn render_markdown_blocks(blocks: &[MarkdownBlock]) -> gtk::Box {
     for block in blocks {
         let widget: gtk::Widget = match &block.content {
             MarkdownContent::Paragraph { lines } => {
-                render_styled_lines(lines, TypeStep::Title, false, true).upcast()
+                render_styled_lines_with_softening(lines, TypeStep::Title, false, true, true)
+                    .upcast()
             }
             MarkdownContent::Heading { level, lines } => {
                 let step = if *level <= 1 {
@@ -230,13 +301,61 @@ pub fn render_markdown_blocks(blocks: &[MarkdownBlock]) -> gtk::Box {
                 };
                 render_styled_lines(lines, step, false, true).upcast()
             }
-            MarkdownContent::ListItem { indent, lines, .. } => {
-                let item = render_styled_lines(lines, TypeStep::Title, false, true);
-                item.set_margin_start(i32::from(*indent) * metrics::spacing::LG as i32);
-                item.upcast()
+            MarkdownContent::ListItem {
+                indent,
+                ordered,
+                ordinal,
+                lines,
+            } => {
+                let fallback = if *ordered {
+                    format!("{ordinal}.")
+                } else {
+                    "\u{2022}".to_string()
+                };
+                let (marker, body_lines) = if let Some(first) = lines.first() {
+                    let (m, stripped) = extract_list_marker(first, &fallback);
+                    let mut rest = Vec::with_capacity(lines.len());
+                    rest.push(stripped);
+                    rest.extend(lines.iter().skip(1).cloned());
+                    (m, rest)
+                } else {
+                    (fallback, Vec::new())
+                };
+                let row = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(0)
+                    .hexpand(true)
+                    .margin_start(
+                        i32::from(*indent) * metrics::conversation::LIST_INDENT_STEP_PX as i32,
+                    )
+                    .build();
+                let marker_lbl = gtk::Label::builder()
+                    .label(&marker)
+                    .xalign(0.0)
+                    .yalign(0.0)
+                    .valign(gtk::Align::Start)
+                    .width_request(metrics::conversation::LIST_INDENT_STEP_PX as i32)
+                    .margin_end(if *ordered {
+                        metrics::spacing::XS as i32
+                    } else {
+                        0
+                    })
+                    .css_classes(["minga-agent-list-marker"])
+                    .build();
+                row.append(&marker_lbl);
+                let body = render_styled_lines_with_softening(
+                    &body_lines,
+                    TypeStep::Title,
+                    false,
+                    true,
+                    true,
+                );
+                row.append(&body);
+                row.upcast()
             }
             MarkdownContent::Blockquote { lines } => {
-                let quote = render_styled_lines(lines, TypeStep::Title, false, true);
+                let quote =
+                    render_styled_lines_with_softening(lines, TypeStep::Title, false, true, true);
                 quote.add_css_class("minga-agent-md-blockquote");
                 quote.upcast()
             }
@@ -410,5 +529,65 @@ mod tests {
         let (markup, has_links) = styled_line_markup(&runs, false);
         assert!(has_links);
         assert!(markup.contains("<a href=\"https://example.com/guide?a=1&amp;b=2\">"));
+    }
+
+    #[test]
+    fn extract_list_marker_strips_indent_and_prefix() {
+        let bullet = StyledLine {
+            runs: vec![StyledRun {
+                text: b"  \xe2\x80\xa2 Doubles each attempt".to_vec(),
+                fg: 0,
+                bg: 0,
+                flags: 0,
+                url: None,
+            }],
+        };
+        let (marker, rest) = extract_list_marker(&bullet, "\u{2022}");
+        assert_eq!(marker, "\u{2022}");
+        assert_eq!(rest.runs[0].text, b"Doubles each attempt");
+
+        let ordered = StyledLine {
+            runs: vec![StyledRun {
+                text: b"12. Cap at 30 s".to_vec(),
+                fg: 0,
+                bg: 0,
+                flags: 0,
+                url: None,
+            }],
+        };
+        let (marker, rest) = extract_list_marker(&ordered, "12.");
+        assert_eq!(marker, "12.");
+        assert_eq!(rest.runs[0].text, b"Cap at 30 s");
+    }
+
+    #[test]
+    fn styled_line_markup_softens_prose_without_dimming_bold_or_code() {
+        let runs = vec![
+            StyledRun {
+                text: b"plain ".to_vec(),
+                fg: 0,
+                bg: 0,
+                flags: 0,
+                url: None,
+            },
+            StyledRun {
+                text: b"bold".to_vec(),
+                fg: 0,
+                bg: 0,
+                flags: RUN_FLAG_BOLD,
+                url: None,
+            },
+            StyledRun {
+                text: b"code".to_vec(),
+                fg: 0,
+                bg: 0,
+                flags: RUN_FLAG_CODE,
+                url: None,
+            },
+        ];
+        let (markup, _) = styled_line_markup_with_softening(&runs, false, true);
+        assert!(markup.contains("<span foreground_alpha=\"85%\">plain </span>"));
+        assert!(markup.contains("<span weight=\"bold\">bold</span>"));
+        assert!(markup.contains("<span font_family=\"monospace\">code</span>"));
     }
 }

@@ -581,6 +581,134 @@ impl TurnBox {
     }
 }
 
+mod reading_column_imp {
+    use super::*;
+
+    pub struct ReadingColumn {
+        pub(super) max_width: Cell<i32>,
+        pub(super) inset: Cell<i32>,
+        pub(super) clamped: Cell<bool>,
+    }
+
+    impl Default for ReadingColumn {
+        fn default() -> Self {
+            Self {
+                max_width: Cell::new(metrics::conversation::READING_MAX_WIDTH_PX as i32),
+                inset: Cell::new(metrics::spacing::XL as i32),
+                clamped: Cell::new(true),
+            }
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for ReadingColumn {
+        const NAME: &'static str = "MingaAgentReadingColumn";
+        type Type = super::ReadingColumn;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_css_name("minga-reading-column");
+        }
+    }
+
+    impl ObjectImpl for ReadingColumn {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().set_hexpand(true);
+        }
+
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for ReadingColumn {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            let Some(child) = self.obj().first_child() else {
+                return (0, 0, -1, -1);
+            };
+            if !self.clamped.get() {
+                return child.measure(orientation, for_size);
+            }
+            let pad = self.inset.get().saturating_mul(2);
+            let max_w = self.max_width.get().max(1);
+            match orientation {
+                gtk::Orientation::Horizontal => {
+                    let (c_min, c_nat, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
+                    let min_w = c_min.min(max_w).saturating_add(pad);
+                    let nat_w = c_nat.min(max_w).saturating_add(pad).max(min_w);
+                    (min_w, nat_w, -1, -1)
+                }
+                gtk::Orientation::Vertical => {
+                    let inner_w = if for_size < 0 {
+                        -1
+                    } else {
+                        (for_size - pad).clamp(0, max_w)
+                    };
+                    child.measure(gtk::Orientation::Vertical, inner_w)
+                }
+                _ => (0, 0, -1, -1),
+            }
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            let Some(child) = self.obj().first_child() else {
+                return;
+            };
+            if !self.clamped.get() {
+                let _ = child.measure(gtk::Orientation::Vertical, width.max(0));
+                child.size_allocate(&gtk::Allocation::new(0, 0, width, height), baseline);
+                return;
+            }
+            let pad = self.inset.get().saturating_mul(2);
+            let max_w = self.max_width.get().max(1);
+            let inner_w = (width - pad).clamp(0, max_w);
+            let x = (width - inner_w) / 2;
+            let _ = child.measure(gtk::Orientation::Vertical, inner_w);
+            child.size_allocate(&gtk::Allocation::new(x, 0, inner_w, height), baseline);
+        }
+    }
+}
+
+glib::wrapper! {
+    /// Centers a conversation child inside the shared `760 px` reading column on wide panes
+    /// and expands to full width minus side insets in narrow splits.
+    pub struct ReadingColumn(ObjectSubclass<reading_column_imp::ReadingColumn>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl ReadingColumn {
+    pub fn new(max_width: i32, inset: i32) -> ReadingColumn {
+        let obj: ReadingColumn = glib::Object::new();
+        let imp = obj.imp();
+        imp.max_width.set(max_width.max(1));
+        imp.inset.set(inset.max(0));
+        obj
+    }
+
+    pub fn set_child(&self, child: &impl IsA<gtk::Widget>) {
+        while let Some(prev) = self.first_child() {
+            prev.unparent();
+        }
+        child.set_parent(self);
+    }
+
+    pub fn set_clamped(&self, clamped: bool) {
+        let imp = self.imp();
+        if imp.clamped.get() != clamped {
+            imp.clamped.set(clamped);
+            self.queue_resize();
+        }
+    }
+}
+
 struct RenderedItem {
     snapshot: ItemSnapshot,
     widget: gtk::Widget,
@@ -615,6 +743,7 @@ struct PeekStepsState {
 pub struct TranscriptView {
     root: gtk::Overlay,
     scroller: gtk::ScrolledWindow,
+    list_column: ReadingColumn,
     list_box: gtk::Box,
     earlier_btn: gtk::Button,
     sticky_wrap: gtk::Box,
@@ -677,26 +806,22 @@ impl TranscriptView {
         }
         list_box.append(&earlier_btn);
 
+        let list_column = ReadingColumn::new(
+            metrics::conversation::READING_MAX_WIDTH_PX as i32,
+            metrics::spacing::XL as i32,
+        );
+        list_column.set_child(&list_box);
+
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .hexpand(true)
             .vexpand(true)
-            .child(&list_box)
+            .child(&list_column)
             .build();
         root.set_child(Some(&scroller));
 
         // Sticky prompt anchor bar (pinned to top when active user prompt scrolls offscreen).
-        let sticky_left = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::SM as i32)
-            .hexpand(true)
-            .valign(gtk::Align::Center)
-            .build();
-        let sticky_you = gtk::Label::builder()
-            .label("You")
-            .css_classes(["minga-agent-speaker-you"])
-            .build();
         let sticky_preview = gtk::Label::builder()
             .xalign(0.0)
             .hexpand(true)
@@ -704,8 +829,6 @@ impl TranscriptView {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["minga-text-body", "minga-agent-sticky-preview"])
             .build();
-        sticky_left.append(&sticky_you);
-        sticky_left.append(&sticky_preview);
 
         let sticky_jump = gtk::Label::builder()
             .label("Jump to prompt \u{2191}")
@@ -719,7 +842,7 @@ impl TranscriptView {
             .spacing(metrics::spacing::MD as i32)
             .hexpand(true)
             .build();
-        sticky_row.append(&sticky_left);
+        sticky_row.append(&sticky_preview);
         sticky_row.append(&sticky_jump);
 
         let sticky_bar = gtk::Button::builder()
@@ -731,6 +854,12 @@ impl TranscriptView {
             .build();
         sticky_bar.set_cursor_from_name(Some("pointer"));
         sticky_bar.update_property(&[gtk::accessible::Property::Label("Jump to prompt")]);
+
+        let sticky_column = ReadingColumn::new(
+            metrics::conversation::READING_MAX_WIDTH_PX as i32,
+            metrics::spacing::XL as i32,
+        );
+        sticky_column.set_child(&sticky_bar);
 
         let sticky_border = gtk::Box::builder()
             .hexpand(true)
@@ -745,7 +874,7 @@ impl TranscriptView {
             .visible(false)
             .css_classes(["minga-agent-sticky-wrap"])
             .build();
-        sticky_wrap.append(&sticky_bar);
+        sticky_wrap.append(&sticky_column);
         sticky_wrap.append(&sticky_border);
         root.add_overlay(&sticky_wrap);
 
@@ -775,6 +904,7 @@ impl TranscriptView {
         let view = Rc::new(TranscriptView {
             root,
             scroller,
+            list_column,
             list_box,
             earlier_btn,
             sticky_wrap,
@@ -853,12 +983,14 @@ impl TranscriptView {
         self.is_compact.set(compact);
         if compact {
             self.sticky_wrap.set_visible(false);
+            self.list_column.set_clamped(false);
             self.list_box.set_valign(gtk::Align::Start);
             self.list_box
                 .remove_css_class("minga-agent-transcript-list");
             self.list_box
                 .add_css_class("minga-agent-transcript-embedded");
         } else {
+            self.list_column.set_clamped(true);
             self.list_box.set_valign(gtk::Align::End);
             self.list_box
                 .remove_css_class("minga-agent-transcript-embedded");
@@ -1551,40 +1683,19 @@ impl TranscriptView {
             };
         }
 
-        let (turn_class, fill_alpha) = match speaker {
-            Speaker::You => ("minga-agent-turn-you", 0.08_f32),
-            Speaker::Minga | Speaker::System => ("minga-agent-turn-minga", 0.035_f32),
+        let (turn_class, a11y_label) = match speaker {
+            Speaker::You => ("minga-agent-turn-you", "You"),
+            Speaker::Minga | Speaker::System => ("minga-agent-turn-minga", "Minga"),
         };
-        let card_radius = (metrics::spacing::MD + metrics::spacing::HAIRLINE) as f32;
-        let edge_width = (metrics::spacing::PIXEL * 3) as f32;
-        let turn_box = TurnBox::new(card_radius, fill_alpha, edge_width, turn_class);
-        turn_box.set_margin_top(top_gap);
-
         let container = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing((metrics::spacing::XS + metrics::spacing::PIXEL) as i32)
             .hexpand(true)
-            .css_classes(["minga-agent-turn-content"])
+            .margin_top(top_gap)
+            .css_classes([turn_class])
             .build();
-        turn_box.set_child(&container);
-
-        let speaker_lbl = gtk::Label::builder()
-            .label(match speaker {
-                Speaker::You => "You",
-                Speaker::Minga | Speaker::System => "Minga",
-            })
-            .xalign(0.0)
-            .css_classes([match speaker {
-                Speaker::You => "minga-agent-speaker-you",
-                Speaker::Minga | Speaker::System => "minga-agent-speaker-minga",
-            }])
-            .build();
-        speaker_lbl.update_property(&[gtk::accessible::Property::Label(match speaker {
-            Speaker::You => "You",
-            Speaker::Minga | Speaker::System => "Minga",
-        })]);
-        let header_widget: gtk::Widget = speaker_lbl.upcast();
-        container.append(&header_widget);
+        container.set_accessible_role(gtk::AccessibleRole::Group);
+        container.update_property(&[gtk::accessible::Property::Label(a11y_label)]);
 
         let mut rendered_items = Vec::with_capacity(items.len());
         for snap in items {
@@ -1600,9 +1711,9 @@ impl TranscriptView {
             speaker,
             top_gap,
             user_entry_id,
-            wrapper: turn_box.upcast(),
+            wrapper: container.clone().upcast(),
             container,
-            header_widget: Some(header_widget),
+            header_widget: None,
             items: rendered_items,
         }
     }
@@ -1719,9 +1830,14 @@ impl TranscriptView {
                     .build();
                 lbl.upcast()
             }
-            MessageBody::StyledAssistant { lines } => {
-                markdown::render_styled_lines(lines, metrics::TypeStep::Title, false, true).upcast()
-            }
+            MessageBody::StyledAssistant { lines } => markdown::render_styled_lines_with_softening(
+                lines,
+                metrics::TypeStep::Title,
+                false,
+                true,
+                true,
+            )
+            .upcast(),
             MessageBody::AssistantMarkdown { blocks } => {
                 markdown::render_markdown_blocks(blocks).upcast()
             }
@@ -1839,23 +1955,15 @@ fn build_milestone_group(labels: &[String]) -> gtk::Box {
     row
 }
 
-fn build_sent_now_box(text: &str, roles: &RoleColors) -> TurnBox {
-    let wrapper = TurnBox::new(
-        metrics::radius::MD as f32,
-        0.08,
-        (metrics::spacing::PIXEL * 3) as f32,
-        "minga-agent-sent-now",
-    );
-    wrapper.set_margin_top(metrics::spacing::XS as i32);
-    wrapper.set_margin_bottom(metrics::spacing::XS as i32);
-
+fn build_sent_now_box(text: &str, roles: &RoleColors) -> gtk::Box {
     let box_root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(metrics::spacing::XS as i32)
         .hexpand(true)
-        .css_classes(["minga-agent-sent-now-content"])
+        .margin_top(metrics::spacing::XS as i32)
+        .margin_bottom(metrics::spacing::XS as i32)
+        .css_classes(["minga-agent-sent-now"])
         .build();
-    wrapper.set_child(&box_root);
 
     let header = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -1887,10 +1995,10 @@ fn build_sent_now_box(text: &str, roles: &RoleColors) -> TurnBox {
     inline_code::apply_inline_code(&body, text, roles);
     box_root.append(&body);
 
-    wrapper.update_property(&[gtk::accessible::Property::Label(&format!(
+    box_root.update_property(&[gtk::accessible::Property::Label(&format!(
         "You, sent now: {text}"
     ))]);
-    wrapper
+    box_root
 }
 
 pub(super) fn build_brain_icon() -> gtk::DrawingArea {

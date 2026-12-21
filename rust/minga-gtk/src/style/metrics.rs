@@ -185,8 +185,32 @@ pub mod task_review {
 pub mod conversation {
     use super::spacing;
 
+    /// `ConversationMetrics.readingMaxWidth`: 760 px centered reading column max width.
+    pub const READING_MAX_WIDTH_PX: u32 = 760;
     /// `ConversationMetrics.cardRadius`: 10 px corner radius for popup panels, cards, and modals.
     pub const CARD_RADIUS_PX: u32 = spacing::MD + spacing::HAIRLINE;
+    /// `ConversationMetrics.proseFontSize`: 13.5 px answer prose and user prompt size.
+    pub const PROSE_FONT_SIZE_PX: &str = "13.5px";
+    /// `ConversationMetrics.proseLineHeight`: 21.5 px line height for 13.5 px prose.
+    pub const PROSE_LINE_HEIGHT_PX: &str = "21.5px";
+    /// `ConversationMetrics.proseOpacity`: 0.85 regular prose opacity so bold and headings stay at 100%.
+    pub const PROSE_OPACITY: f64 = 0.85;
+    /// `ConversationMetrics.listIndentStep`: 16 px hanging-indent marker column and nested indent step.
+    pub const LIST_INDENT_STEP_PX: u32 = spacing::XL;
+    /// `ConversationMetrics.listMarkerOpacity`: 0.35 muted bullet and ordinal marker opacity.
+    pub const LIST_MARKER_OPACITY: f64 = 0.35;
+    /// `ConversationMetrics.userCardFillOpacity`: 0.65 neutral `surface_raised` fill opacity for user prompts.
+    pub const USER_CARD_FILL_OPACITY: f64 = 0.65;
+    /// `ConversationMetrics.userCardBorderOpacity`: 0.45 hairline neutral border opacity for user prompts.
+    pub const USER_CARD_BORDER_OPACITY: f64 = 0.45;
+    /// `ConversationMetrics.approvalEdgeWidth`: 2.5 px leading `needs_you` bar on focused approval cards.
+    pub const APPROVAL_EDGE_WIDTH_PX: &str = "2.5px";
+    /// `ConversationMetrics.approvalFocusedTintOpacity`: 0.05 subtle `needs_you` wash on focused approval cards.
+    pub const APPROVAL_FOCUSED_TINT_OPACITY: f64 = 0.05;
+    /// `ConversationMetrics.approvalUnfocusedBorderOpacity`: 0.45 muted border opacity on unfocused approval cards.
+    pub const APPROVAL_UNFOCUSED_BORDER_OPACITY: f64 = 0.45;
+    /// `ConversationMetrics.questionOptionFontSize`: 12.5 px option label size in the question card.
+    pub const QUESTION_OPTION_FONT_SIZE_PX: &str = "12.5px";
 
     /// `ConversationMetrics.railMaxHeight`: 240 px maximum scroll height for the expanded activity rail body.
     pub const RAIL_MAX_HEIGHT_PX: u32 = 240;
@@ -544,6 +568,50 @@ mod tests {
         let swift = include_str!("../../../../macos/Sources/Views/Shared/ChromeTokens.swift");
         let conv_block = block(swift, "public enum ConversationMetrics", "");
         for line in [
+            format!(
+                "static let readingMaxWidth: CGFloat = {}\n",
+                conversation::READING_MAX_WIDTH_PX
+            ),
+            format!(
+                "static let proseFontSize: CGFloat = {}\n",
+                conversation::PROSE_FONT_SIZE_PX.trim_end_matches("px")
+            ),
+            format!(
+                "static let proseLineHeight: CGFloat = {}\n",
+                conversation::PROSE_LINE_HEIGHT_PX.trim_end_matches("px")
+            ),
+            format!(
+                "static let proseOpacity: Double = {}\n",
+                conversation::PROSE_OPACITY
+            ),
+            format!(
+                "static let listMarkerOpacity: Double = {}\n",
+                conversation::LIST_MARKER_OPACITY
+            ),
+            format!(
+                "static let userCardFillOpacity: Double = {}\n",
+                conversation::USER_CARD_FILL_OPACITY
+            ),
+            format!(
+                "static let userCardBorderOpacity: Double = {}\n",
+                conversation::USER_CARD_BORDER_OPACITY
+            ),
+            format!(
+                "static let approvalEdgeWidth: CGFloat = {}\n",
+                conversation::APPROVAL_EDGE_WIDTH_PX.trim_end_matches("px")
+            ),
+            format!(
+                "static let approvalFocusedTintOpacity: Double = {}\n",
+                conversation::APPROVAL_FOCUSED_TINT_OPACITY
+            ),
+            format!(
+                "static let approvalUnfocusedBorderOpacity: Double = {}\n",
+                conversation::APPROVAL_UNFOCUSED_BORDER_OPACITY
+            ),
+            format!(
+                "static let questionOptionFontSize: CGFloat = {}\n",
+                conversation::QUESTION_OPTION_FONT_SIZE_PX.trim_end_matches("px")
+            ),
             format!(
                 "static let railMaxHeight: CGFloat = {}\n",
                 conversation::RAIL_MAX_HEIGHT_PX

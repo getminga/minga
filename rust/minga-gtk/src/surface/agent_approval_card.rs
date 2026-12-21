@@ -530,6 +530,13 @@ impl AgentApprovalCard {
         self.root
             .update_property(&[gtk::accessible::Property::Label(summary_text.as_ref())]);
 
+        let focused = card.key_hint_keys.is_empty();
+        if focused {
+            self.root.remove_css_class("minga-approval-unfocused");
+        } else {
+            self.root.add_css_class("minga-approval-unfocused");
+        }
+
         // Header: needs-you state mark (from `SpineState::NeedsYou`) + BEAM-authored headline (`AgentApprovalCard.swift:67-79`).
         let header = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -538,7 +545,11 @@ impl AgentApprovalCard {
             .build();
         let state = SpineState::NeedsYou;
         debug_assert_eq!(state.token().shape, StateShape::HaloDot);
-        let dot_role = state_mark_role_class(state);
+        let dot_role = if focused {
+            state_mark_role_class(state)
+        } else {
+            "minga-muted".to_string()
+        };
         header.append(&build_halo_dot(14, &dot_role));
 
         let summary_label = gtk::Label::builder()

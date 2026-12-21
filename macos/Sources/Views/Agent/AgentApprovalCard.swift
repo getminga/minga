@@ -89,15 +89,15 @@ public struct AgentApprovalCard: View {
     private var approvalQuestion: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
             Image(systemName: "exclamationmark.shield")
-                .font(Typography.font(.title))
-                .foregroundStyle(theme.roleColor(.needsYou))
+                .font(Typography.font(.emphasis))
+                .foregroundStyle(isFocused ? theme.roleColor(.needsYou) : theme.agentMutedFg)
                 .accessibilityHidden(true)
 
             Text(summary)
-                .font(Typography.font(.title, weight: .semibold))
+                .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.agentTextFg)
                 .lineLimit(2)
-                .anatomyPart("conversation.approvalQuestion", text: summary, font: .title)
+                .anatomyPart("conversation.approvalQuestion", text: summary, font: .emphasis)
         }
     }
 
@@ -290,14 +290,35 @@ public struct AgentApprovalCard: View {
 
     // MARK: - Card chrome
 
+    private var isFocused: Bool { offer.keyHint == nil }
+
     private var approvalCardBackground: some View {
-        RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
-            .fill(theme.roleColor(.needsYou).opacity(Self.cardTint))
+        let shape = RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+        return shape
+            .fill(theme.roleColor(.surfaceRaised).opacity(ConversationMetrics.userCardFillOpacity))
+            .overlay {
+                if isFocused {
+                    shape.fill(theme.roleColor(.needsYou).opacity(ConversationMetrics.approvalFocusedTintOpacity))
+                }
+            }
+            .overlay(alignment: .leading) {
+                if isFocused {
+                    Rectangle()
+                        .fill(theme.roleColor(.needsYou))
+                        .frame(width: ConversationMetrics.approvalEdgeWidth)
+                }
+            }
+            .clipShape(shape)
     }
 
     private var approvalCardBorder: some View {
         RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
-            .strokeBorder(theme.roleColor(.needsYou).opacity(Self.cardBorderOpacity), lineWidth: Spacing.pixel)
+            .strokeBorder(
+                isFocused
+                    ? theme.roleColor(.needsYou).opacity(Self.cardBorderOpacity)
+                    : theme.roleColor(.border).opacity(ConversationMetrics.approvalUnfocusedBorderOpacity),
+                lineWidth: Spacing.pixel
+            )
     }
 
     private var approvalPreviewBackground: some View {
