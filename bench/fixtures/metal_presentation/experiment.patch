@@ -1,0 +1,363 @@
+--- a/bench/response_pairs.py
++++ b/bench/response_pairs.py
+@@ -16,5 +16,6 @@
+ import visible_response as replay
+ 
+-FIXTURES = ("numbered", "wrapped")
++diagnostic = os.environ.get("METAL_DIAGNOSTIC") == "1"
++FIXTURES = ("numbered",) if diagnostic else ("numbered", "wrapped")
+ MIN_PAIRS = 3
+ # CGEventType: left/right buttons and motion, keys and modifiers, wheel, tablet and other buttons.
+@@ -111,5 +112,6 @@
+ 
+ def collect(root, folder, since):
+-    command = [sys.executable, "bench/visible_response.py", "--primary-only", "--no-build", "--out", str(folder)]
++    mode = "--smoke" if diagnostic else "--primary-only"
++    command = [sys.executable, "bench/visible_response.py", mode, "--no-build", "--out", str(folder)]
+     with subprocess.Popen(command, cwd=root) as process:
+         try:
+@@ -143,4 +145,10 @@
+                 if not expected or sum(1 for _ in map(json.loads, f)) != expected:
+                     raise ValueError(f"Incomplete {fixture} {filename}")
++    from patches import fingerprint_pixels
++    environment = folder / "environment.json"
++    info = json.loads(environment.read_text())
++    expected = os.environ["METAL_ARM"] if folder.name.startswith("head-") else "base"
++    info["metal"] = {fixture: fingerprint_pixels(folder / fixture, expected) for fixture in FIXTURES}
++    environment.write_text(json.dumps(info, indent=2))
+     digest = receipt(folder)
+     for fixture in FIXTURES:
+@@ -192,7 +200,8 @@
+         builds[root] = build
+     out = args.out.resolve()
+-    order = list(schedule(args.pairs))
++    order = ["head-1"] if diagnostic else list(schedule(args.pairs))
+     conditions = dict(pairs=args.pairs, controls=args.head is None, ruler=ruler(base), displays=displays(),
+                       builds={"base": builds[base], "head": builds[head]})
++    conditions.update(arm=os.environ["METAL_ARM"], diagnostic=diagnostic, exercise=os.environ["METAL_EXERCISE"])
+     if args.resume:
+         manifest = resume(out, conditions, order)
+--- a/bench/visible_response.py
++++ b/bench/visible_response.py
+@@ -78,4 +78,10 @@
+ 
+ def plan(source, smoke):
++    if os.environ.get("METAL_EXERCISE") == "1":
++        for fault in (None, "busy", "missing", "submission", "resize", "hide"):
++            for key, row in (("j", 1), ("k", 0)):
++                yield dict(action="key", case="isolated", keys=key, pause=420, row=row, col=0, run=0,
++                           fault=fault if row else None)
++        return
+     def key(case, keys, pause=180, **extra):
+         return dict(action="key", case=case, keys=keys, pause=pause, run=run, **extra)
+@@ -122,4 +128,6 @@
+                    MINGA_RESPONSE_TRACE=str(int(trace)), MINGA_RESPONSE_PIXELS=str(int(pixels)))
+         env.update(gtk_env if gtk_env is not None else {"MINGA_GUI_RENDERER": str(APP)})
++        arm = os.environ["METAL_ARM"] if smoke or out.parent.name.startswith("head-") else "base"
++        env.update(METAL_ARM=arm, METAL_EXERCISE=os.environ.get("METAL_EXERCISE", "0"))
+         config = Path(env["XDG_CONFIG_HOME"]) / "minga/config.exs"
+         config.parent.mkdir()
+@@ -127,5 +135,5 @@
+         instance.log = (out / "launcher.log").open("wb")
+         instance.process = subprocess.Popen(["mix", "run", "--no-start", "--no-compile", "bench/visible_response.exs", str(sample)],
+-                                            cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=instance.log,
++                                            cwd=ROOT.parents[1], env=env, stdin=subprocess.DEVNULL, stdout=instance.log,
+                                             stderr=subprocess.STDOUT, start_new_session=True)
+         status = instance.process.wait(timeout=30 + len(actions))
+--- a/macos/Sources/Driver/VisibleResponse.swift
++++ b/macos/Sources/Driver/VisibleResponse.swift
+@@ -19,4 +19,14 @@
+         case display(attempt: UInt64, drawable: Int, presented: Double)
+         case refresh(timestamp: Double)
++        case experiment(arm: String, exercise: Bool)
++        case demand(revision: Int, source: String, input: UInt32)
++        case attempt(attempt: UInt64, revision: Int, route: String, inFlight: Int, held: Int, firstTick: Bool)
++        case request(attempt: UInt64)
++        case acquire(attempt: UInt64, start: Double, available: Bool)
++        case link(revision: Int, drawable: Int, reference: Double, target: Double)
++        case outcome(revision: Int, submission: String)
++        case failure(phase: String, reason: String)
++        case injected(name: String, revision: Int)
++        case checkpoint(phase: String, inFlight: Int, held: Int, cpu: UInt64)
+         case pixels(status: Int, time: Double, width: Int, height: Int, stride: Int, idle: Bool)
+     }
+@@ -143,4 +153,6 @@
+         if !focused { lostFocus = true }
+         VisibleTrace.record(.refresh(timestamp: link.timestamp), always: true)
++        MetalProbe.ticked = true
++        MetalProbe.earlyAvailable = true
+     }
+ 
+@@ -152,4 +164,5 @@
+         guard let window = editor.window else { throw Failure("No editor window") }
+         self.window = window
++        VisibleTrace.record(.experiment(arm: MetalProbe.arm.rawValue, exercise: MetalProbe.exercise))
+         window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 960, height: 680)), display: true)
+         window.center()
+@@ -182,5 +195,5 @@
+         guard let actions = try JSONSerialization.jsonObject(with: plan) as? [[String: Any]] else { throw Failure("Invalid plan") }
+         let link = window.displayLink(target: self, selector: #selector(tick))
+-        link.add(to: .main, forMode: .common)
++        if !MetalProbe.exercise { link.add(to: .main, forMode: .common) }
+         defer { link.invalidate() }
+         let samples = try WindowSamples(output.appending(path: "window.bgra"))
+@@ -192,4 +205,5 @@
+                 throw Failure("Interrupted at action \(index): foreground=\(focused), prior focus loss=\(lostFocus), editor responder=\(window.firstResponder === editor), size=\(window.frame.size)")
+             }
++            if MetalProbe.exercise { MetalProbe.armFault(action["fault"] as? String, editor: editor) }
+             let number = window.windowNumber
+             let time = ProcessInfo.processInfo.systemUptime
+@@ -238,4 +252,11 @@
+             }
+             try await Task.sleep(for: .milliseconds(action["pause"] as? Int ?? 180))
++            if MetalProbe.exercise {
++                if index == 0 {
++                    link.add(to: .main, forMode: .common)
++                    try await MetalProbe.idle(editor)
++                }
++                try await MetalProbe.checkRecovery(action["fault"] as? String, editor: editor)
++            }
+         }
+         try await stream?.stopCapture()
+--- a/macos/Sources/Renderer/CoreTextMetalRenderer.swift
++++ b/macos/Sources/Renderer/CoreTextMetalRenderer.swift
+@@ -469,4 +469,5 @@
+         }
+         let generation = reservation.generation
++        MetalProbe.attempt(generation, inFlight: presentationGeneration.inFlightCount, held: unpresentedDrawableCount)
+         let nativeFrameSlot = reservation.slot
+         var submitted = false
+@@ -1130,5 +1131,28 @@
+             return .failed
+         }
+-        if renderTargetSlots[nativeFrameSlot] == nil || renderTargetSlotSizes[nativeFrameSlot].width != targetDemand.width || renderTargetSlotSizes[nativeFrameSlot].height != targetDemand.height {
++        let directDrawable: CAMetalDrawable?
++        if MetalProbe.arm == .direct {
++            guard unpresentedDrawableCount < Self.unpresentedDrawableLimit, !MetalProbe.inject("busy") else {
++                drawableDeferralCount += 1
++                return .deferredCapacity
++            }
++            guard let drawable = MetalProbe.acquire(generation, drawableProvider),
++                  drawable.texture.width == targetWidth, drawable.texture.height == targetHeight,
++                  drawable.texture.pixelFormat == .bgra8Unorm_srgb else {
++                recordNativeFailure(NativePresentationFailure(
++                    phase: .drawable, dimension: .drawable,
++                    frameSequence: presentationInputSeq, reason: .unavailable
++                ), latencyRecorder: latencyRecorder, presentationFrame: presentationFrame)
++                return .failed
++            }
++            directDrawable = drawable
++            unpresentedDrawableCount += 1
++        } else {
++            directDrawable = nil
++        }
++        defer {
++            if directDrawable != nil, !submitted { releaseUnpresentedDrawable() }
++        }
++        if directDrawable == nil, renderTargetSlots[nativeFrameSlot] == nil || renderTargetSlotSizes[nativeFrameSlot].width != targetDemand.width || renderTargetSlotSizes[nativeFrameSlot].height != targetDemand.height {
+             let targetDescriptor = MTLTextureDescriptor.texture2DDescriptor(
+                 pixelFormat: .bgra8Unorm_srgb,
+@@ -1150,5 +1174,5 @@
+             renderTargetSlotSizes[nativeFrameSlot] = (targetDemand.width, targetDemand.height)
+         }
+-        guard let candidateRenderTarget = renderTargetSlots[nativeFrameSlot] else {
++        guard let candidateRenderTarget = directDrawable?.texture ?? renderTargetSlots[nativeFrameSlot] else {
+             recordNativeFailure(NativePresentationFailure(
+                 phase: .drawable, dimension: .renderTarget,
+@@ -1345,4 +1369,5 @@
+         encoder.endEncoding()
+         do {
++            if MetalProbe.inject("submission") { throw MetalProbe.Refused() }
+             try factories.preSubmit(cmdBuf)
+         } catch {
+@@ -1361,4 +1386,5 @@
+             defer {
+                 if !presentationSubmitted {
++                    if directDrawable != nil { self?.releaseUnpresentedDrawable() }
+                     self?.retirePresentationGeneration(generation)
+                     onAttemptFinished()
+@@ -1387,5 +1413,5 @@
+                 return
+             }
+-            guard self.unpresentedDrawableCount < Self.unpresentedDrawableLimit else {
++            guard directDrawable != nil || (self.unpresentedDrawableCount < Self.unpresentedDrawableLimit && !MetalProbe.inject("busy")) else {
+                 // A newer redraw replaces this candidate once a held drawable is presented.
+                 self.drawableDeferralCount += 1
+@@ -1400,5 +1426,5 @@
+                 return
+             }
+-            guard let drawable = drawableProvider() else {
++            guard let drawable = directDrawable ?? MetalProbe.acquire(generation, drawableProvider) else {
+                 self.recordNativeFailure(NativePresentationFailure(
+                     phase: .drawable, dimension: .drawable,
+@@ -1407,7 +1433,7 @@
+                 return
+             }
+-            self.unpresentedDrawableCount += 1
++            if directDrawable == nil { self.unpresentedDrawableCount += 1 }
+             defer {
+-                if !presentationSubmitted { self.releaseUnpresentedDrawable() }
++                if directDrawable == nil, !presentationSubmitted { self.releaseUnpresentedDrawable() }
+             }
+             guard drawable.texture.width == candidateRenderTarget.width else {
+@@ -1434,4 +1460,8 @@
+                 return
+             }
++            let copy: MTLCommandBuffer?
++            if directDrawable != nil {
++                copy = nil
++            } else {
+             guard let presentationBuffer = self.factories.makeCommandBuffer(self.commandQueue) else {
+                 self.recordNativeFailure(NativePresentationFailure(
+@@ -1469,5 +1499,8 @@
+             }
+ 
+-            self.factories.observeCompletion(presentationBuffer) { [weak self] copied, _ in
++            copy = presentationBuffer
++            }
++
++            let finish: @MainActor @Sendable (Bool, Int) -> Void = { [weak self] copied, _ in
+                 defer {
+                     // Every path through this completion has presented the drawable or dropped it.
+@@ -1526,4 +1559,5 @@
+ 
+                 do {
++                    VisibleTrace.record(.request(attempt: generation))
+                     try self.factories.present(drawable)
+ #if MINGA_VISIBLE_RESPONSE
+@@ -1562,4 +1596,9 @@
+             }
+             presentationSubmitted = true
++            guard let presentationBuffer = copy else {
++                finish(completed, status)
++                return
++            }
++            self.factories.observeCompletion(presentationBuffer, finish)
+ #if MINGA_VISIBLE_RESPONSE
+             VisibleTrace.observe(presentationBuffer, attempt: generation, copy: true)
+@@ -1576,4 +1615,5 @@
+ #endif
+         cmdBuf.commit()
++        if directDrawable != nil { presentationMetrics?.recordMetalSubmission(presentationFrame: presentationFrame) }
+         latencyRecorder?.markSubmitted(seq: presentationInputSeq)
+         os_signpost(.event, log: renderLog, name: "MetalSubmit", signpostID: renderSignpostID,
+@@ -1638,4 +1678,5 @@
+         )
+         lastNativePresentationFailure = recorded
++        VisibleTrace.record(.failure(phase: recorded.phase.rawValue, reason: recorded.reason.rawValue))
+         factories.reportFailure(recorded)
+         if discardLatency {
+--- a/macos/Sources/Views/Editor/EditorNSView.swift
++++ b/macos/Sources/Views/Editor/EditorNSView.swift
+@@ -430,4 +430,7 @@
+     /// Cleans up window-bound observers and monitors.
+     private func cleanupWindowResources() {
++        benchLink?.invalidate()
++        benchLink = nil
++        pendingRevision = nil
+         invalidatePresentationAvailability()
+         cancelPendingCapacityRedraw()
+@@ -854,6 +857,72 @@
+     var lastAccessibilityCursorCol: UInt16 = 0
+ 
+-    /// Called by MTKView's display link at vsync when needsDisplay is true.
++    private var benchLink: CAMetalDisplayLink?
++    private var pendingRevision: Int?
++    private var drawing = false
++
++    package func benchCommit() {
++        guard !isScreenAsleep else { return }
++        let seq = dispatcher.capturePresentationInputSeq()
++        let input = seq != 0 && seq == MetalProbe.key
++        if input { MetalProbe.key = 0 }
++        requestDraw(input ? "echo" : "commit", input: input ? seq : 0)
++    }
++
++    package override var needsDisplay: Bool {
++        get { super.needsDisplay }
++        set {
++            if newValue { requestDraw("invalidate") }
++            else { super.needsDisplay = false }
++        }
++    }
++
++    private func requestDraw(_ source: String, input: UInt32 = 0) {
++        pendingRevision = MetalProbe.demand(source, input)
++        if MetalProbe.arm == .link, window != nil, let layer = layer as? CAMetalLayer {
++            if benchLink == nil {
++                let link = CAMetalDisplayLink(metalLayer: layer)
++                link.delegate = self
++                link.add(to: .main, forMode: .common)
++                benchLink = link
++            }
++            benchLink?.isPaused = false
++        } else if MetalProbe.arm == .early, input != 0, MetalProbe.earlyAvailable,
++                  !drawing, !inLiveResize, !hasPendingCapacityRedraw, presentationPreflightDiscardReason() == nil {
++            MetalProbe.earlyAvailable = false
++            super.needsDisplay = false
++            consume("early", drawable: nil)
++        } else {
++            super.needsDisplay = true
++        }
++    }
++
+     package override func draw(_ dirtyRect: NSRect) {
++        if pendingRevision == nil { pendingRevision = MetalProbe.demand("appkit", 0) }
++        if MetalProbe.arm == .link, window != nil {
++            if benchLink == nil { requestDraw("attach") }
++            else { benchLink?.isPaused = false }
++            return
++        }
++        consume("appkit", drawable: nil)
++    }
++
++    package func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
++        link.isPaused = true
++        VisibleTrace.record(.link(revision: pendingRevision ?? -1, drawable: update.drawable.drawableID,
++                                  reference: update.targetTimestamp, target: update.targetPresentationTimestamp))
++        consume("link", drawable: update.drawable)
++    }
++
++    private func consume(_ route: String, drawable: CAMetalDrawable?) {
++        guard let revision = pendingRevision else { return }
++        guard !drawing else {
++            if let benchLink { benchLink.isPaused = false } else { super.needsDisplay = true }
++            return
++        }
++        pendingRevision = nil
++        drawing = true
++        defer { drawing = false }
++        MetalProbe.current = revision
++        MetalProbe.route = route
+         // Reject known non-presentable states before claiming an input sequence.
+         // The renderer acquires a drawable only after its offscreen candidate completes.
+@@ -908,4 +977,5 @@
+             gutterHoverRowIndex: validGutterHoverRowIndex,
+             drawableProvider: { [weak self] in
++                if let drawable { return drawable }
+                 guard let self else { return nil }
+                 if let drawableProvider = self.drawableProvider {
+@@ -953,4 +1023,6 @@
+         )
+         handleSubmissionOutcome(submissionOutcome, presentationInputSeq: presentationInputSeq)
++        VisibleTrace.record(.outcome(revision: revision, submission: String(describing: submissionOutcome)))
++        if MetalProbe.exercise, submissionOutcome == .submitted { MetalProbe.afterSubmission(self) }
+         if coreTextRenderer.cursorAnimationGeneration != cursorAnimationGeneration {
+             resetCursorBlink()
+--- a/macos/Sources/Views/Editor/EditorNSView+Keyboard.swift
++++ b/macos/Sources/Views/Editor/EditorNSView+Keyboard.swift
+@@ -401,4 +401,5 @@
+ #endif
+         let receipt = encoder.send(.keyPress(codepoint: codepoint, modifiers: modifiers, sequence: seq, composerOffer: composerOffer))
++        if receipt.wasAccepted { MetalProbe.key = seq }
+         if receipt.wasAccepted, focusOwner?.ownsPicker == true {
+             dispatcher.previewPickerNavigation(codepoint: codepoint, modifiers: modifiers, sequence: seq)
+--- a/macos/Sources/MingaApp.swift
++++ b/macos/Sources/MingaApp.swift
+@@ -936,5 +936,5 @@
+         }
+         disp.onFrameReady = { [weak nsView] in
+-            nsView?.renderFrame()
++            nsView?.benchCommit()
+         }
+         // The ready event is deferred: EditorNSView.setFrameSize sends it
