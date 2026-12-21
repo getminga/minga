@@ -572,9 +572,8 @@ enum StoryboardCapture {
         while clock.now < deadline {
             host.layoutSubtreeIfNeeded()
             host.display()
-            view.renderFrame()
-            if let visible = dispatcher.visibleEditorPresentation,
-               visible.snapshot.frameSeq == dispatcher.lastCommittedFrameSeq {
+            if let visible = dispatcher.visibleEditorPresentation, let committed = dispatcher.committedEditorSnapshot,
+               visible.snapshot.generation == committed.generation, visible.snapshot.frameSeq == committed.frameSeq {
                 let clip = visible.textLayout?.promptTransform?.clip
                 if !requiresPrompt || (clip != nil && clip == view.agentPromptPlacement?.rect) {
                     return visible
@@ -583,7 +582,7 @@ enum StoryboardCapture {
             try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(16))))
         }
         let requirement = requiresPrompt ? " in the current composer aperture" : ""
-        throw Failure.notPresented("\(scenario): the editor did not present frame \(dispatcher.lastCommittedFrameSeq)\(requirement) within 10 s")
+        throw Failure.notPresented("\(scenario): the editor did not present frame \(dispatcher.committedEditorSnapshot?.frameSeq ?? 0)\(requirement) within 10 s")
     }
 
     /// Requires three identical compositor frames, so a capture never catches a half-laid-out window.

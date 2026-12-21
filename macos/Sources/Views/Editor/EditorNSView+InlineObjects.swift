@@ -378,7 +378,7 @@ extension EditorNSView {
             inlineObjectState.handCursorPushed = hover != nil
             if hover != nil { NSCursor.pointingHand.push() } else { NSCursor.pop() }
         }
-        renderFrame()
+        invalidateLocalPresentation()
     }
 
     /// A left press on a capsule, without Shift (Shift extends a selection through it as text). Returns whether it took the press.

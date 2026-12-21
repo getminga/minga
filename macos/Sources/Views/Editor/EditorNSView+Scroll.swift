@@ -9,11 +9,13 @@ import MingaRustCore
 
 @MainActor
 extension EditorNSView {
-    func prepareLocalScrollPresentationForDraw(committedSnapshot: CommittedEditorSnapshot) -> LocalScrollPresentation? {
+    func prepareLocalScrollPresentationForDraw(
+        committedSnapshot: CommittedEditorSnapshot
+    ) -> (LocalScrollPresentation?, needsNextStep: Bool) {
         clearSmoothScrollStateIfTargetWindowMissing(in: committedSnapshot)
-        advancePresentationScrollAnimation(snapshot: committedSnapshot)
-        advanceThumbDragPresentation(committedSnapshot: committedSnapshot)
-        return localScrollPresentation
+        let scrolling = advancePresentationScrollAnimation(snapshot: committedSnapshot)
+        let thumbDragging = advanceThumbDragPresentation(committedSnapshot: committedSnapshot)
+        return (localScrollPresentation, scrolling || thumbDragging)
     }
 
     /// Starts, continues or ends the fold transition against the snapshot this draw renders, and returns the frame to draw.
@@ -82,6 +84,7 @@ extension EditorNSView {
             if let intent = session.takeIntent() { sendScrollIndicatorIntent(intent) }
             thumbDragSession = session
             applyThumbDragOffset(target: target, windowId: windowID)
+            invalidateLocalPresentation()
         } else {
             sendScrollIndicatorIntent(target)
         }
@@ -104,7 +107,7 @@ extension EditorNSView {
         if let windowId = thumbDragSession?.windowId {
             thumbDragSession?.updateTarget(position)
             applyThumbDragOffset(target: position, windowId: windowId)
-            needsDisplay = true
+            invalidateLocalPresentation()
         } else {
             sendScrollIndicatorIntent(position)
         }
@@ -123,7 +126,7 @@ extension EditorNSView {
             sendScrollIndicatorIntent(intent)
         }
         thumbDragSession = session
-        needsDisplay = true
+        invalidateLocalPresentation()
     }
 
     /// Forced discard of an in-flight thumb drag that never silently drops the dragged position:
@@ -136,11 +139,11 @@ extension EditorNSView {
         discardThumbDragPresentation()
     }
 
-    private func discardThumbDragPresentation() {
+    private func discardThumbDragPresentation(requestDraw: Bool = true) {
         guard thumbDragSession != nil else { return }
         thumbDragSession = nil
         scrollPixelOffset = CGPoint(x: scrollPixelOffset.x, y: 0)
-        needsDisplay = true
+        if requestDraw { invalidateLocalPresentation() }
     }
 
     /// Shifts resident rows from the committed top to the dragged line or visual rank.
@@ -191,8 +194,8 @@ extension EditorNSView {
     /// throttled intent (AC4), tracks the offset against the committed anchor, and finishes the
     /// session when the reconcile lands, an authoritative event interrupts it, the presentation
     /// vanishes, the button is released without a mouseUp, or the reconcile watchdog expires.
-    private func advanceThumbDragPresentation(committedSnapshot: CommittedEditorSnapshot) {
-        guard var session = thumbDragSession else { return }
+    private func advanceThumbDragPresentation(committedSnapshot: CommittedEditorSnapshot) -> Bool {
+        guard var session = thumbDragSession else { return false }
         let committed = committedThumbDrag(for: session.windowId, in: committedSnapshot)
         // The button check catches a lost mouseUp (system modal / Mission Control / Cmd-Tab mid-drag)
         // so a gesture cannot stay stuck in the dragging phase with the gate held open.
@@ -202,7 +205,7 @@ extension EditorNSView {
         if let intent = outcome.intent, committed != nil { sendScrollIndicatorIntent(intent) }
         if outcome.finished {
             if committed == nil || !buttonHeld { scrollIndicatorTarget = nil }
-            discardThumbDragPresentation()
+            discardThumbDragPresentation(requestDraw: false)
         } else {
             thumbDragSession = session
             let rowPitch = cellHeight * CGFloat(committedSnapshot.frameState.lineSpacing)
@@ -210,7 +213,7 @@ extension EditorNSView {
                 scrollPixelOffset = CGPoint(x: scrollPixelOffset.x, y: CGFloat(outcome.offsetLines) * rowPitch)
             }
         }
-        if outcome.needsRedraw { needsDisplay = true }
+        return outcome.needsRedraw
     }
 
     func scrollIndicatorSurface(for target: ScrollIndicatorTarget, in snapshot: CommittedEditorSnapshot) -> PresentedWindowSurface? {
@@ -252,9 +255,8 @@ extension EditorNSView {
 
     /// Shows the scroll indicator and starts a fade timer.
     /// Called on scroll events and when viewport position changes.
-    package func flashScrollIndicator() {
-        coreTextRenderer.scrollIndicatorAlpha = 1.0
-        setNeedsDisplay(bounds)
+    package func flashScrollIndicator(requestDraw: Bool = true) {
+        setScrollIndicatorAlpha(1, requestDraw: requestDraw)
 
         // Cancel any pending fade (both the idle delay and any in-progress steps).
         scrollFadeTask?.cancel()
@@ -289,13 +291,17 @@ extension EditorNSView {
     /// scroller became always visible, which restores full opacity instead.
     private func applyScrollFadeStep(_ step: Int) -> Bool {
         if alwaysShowScrollbar {
-            coreTextRenderer.scrollIndicatorAlpha = 1.0
-            setNeedsDisplay(bounds)
+            setScrollIndicatorAlpha(1)
             return false
         }
-        coreTextRenderer.scrollIndicatorAlpha = Float(step) / 6.0
-        setNeedsDisplay(bounds)
+        setScrollIndicatorAlpha(Float(step) / 6)
         return true
+    }
+
+    private func setScrollIndicatorAlpha(_ alpha: Float, requestDraw: Bool = true) {
+        guard coreTextRenderer.scrollIndicatorAlpha != alpha else { return }
+        coreTextRenderer.scrollIndicatorAlpha = alpha
+        if requestDraw { invalidateLocalPresentation() }
     }
 
     /// Call once during setup to observe the system scroller style preference.
@@ -321,8 +327,7 @@ extension EditorNSView {
         if alwaysShowsScrollbar {
             scrollFadeTask?.cancel()
             scrollFadeTask = nil
-            coreTextRenderer.scrollIndicatorAlpha = 1.0
-            setNeedsDisplay(bounds)
+            setScrollIndicatorAlpha(1)
         } else {
             flashScrollIndicator()
         }
@@ -378,10 +383,15 @@ extension EditorNSView {
         // Flash the scroll indicator on any scroll activity.
         flashScrollIndicator()
 
+        let prior = localScrollPresentation
         if event.hasPreciseScrollingDeltas {
             handleTrackpadScroll(event: event, startsGesture: startsGesture, row: row, col: col, mods: mods)
         } else {
             handleDiscreteScroll(event: event, row: row, col: col, mods: mods)
+        }
+        if localScrollPresentation != prior || scrollSettleAnimator.isActive ||
+            scrollElasticAnimator.isActive || scrollHorizontalAnimator.isActive {
+            invalidateLocalPresentation()
         }
     }
     /// Wheel input targets the same displayed TextPresentation as pointer input.
@@ -478,7 +488,7 @@ extension EditorNSView {
     }
 
     package func prepareLocalScrollPresentationForTesting(committedSnapshot: CommittedEditorSnapshot) -> ScrollDrawSnapshot {
-        let presentation = prepareLocalScrollPresentationForDraw(committedSnapshot: committedSnapshot)
+        let (presentation, _) = prepareLocalScrollPresentationForDraw(committedSnapshot: committedSnapshot)
         let activeWindowId = presentation?.windowId ?? scrollTargetWindowId ?? scrollSettleWindowId ?? pendingVerticalScrolls.keys.first
         let content = activeWindowId.flatMap { committedSnapshot.content(for: $0) }
         let unconfirmed = activeWindowId.map { pendingVerticalLineOffset(for: $0, in: content) } ?? 0
@@ -567,7 +577,6 @@ extension EditorNSView {
         }
         trackpadGesture = event.phase == .cancelled || event.momentumPhase == .ended || event.momentumPhase == .cancelled
             ? nil : gesture
-        needsDisplay = true
     }
 
     private func applyHorizontalWheelDelta(_ deltaX: CGFloat, content: CommittedWindow, scroll: GUIScrollPresentation) {
@@ -729,7 +738,6 @@ extension EditorNSView {
             scrollSettleWindowId = nil
             scrollElasticWindowId = nil
         }
-        needsDisplay = true
     }
 
     /// Instantly resets all smooth-scroll and animation state to the grid (Reduce Motion / cleanup).
@@ -774,7 +782,6 @@ extension EditorNSView {
             x: scrollPixelOffset.x,
             y: boundedScrollOffset(residual + CGFloat(pendingLines) * effectiveCellHeight, content: content)
         )
-        needsDisplay = true
     }
 
     private func allocateVerticalScrollSeq() -> UInt32 {
@@ -986,10 +993,8 @@ extension EditorNSView {
 
     /// Advances the settle and rubber-band spring-back animations one frame.
     ///
-    /// The MTKView is paused, so this self-retriggers `needsDisplay` while an animation runs,
-    /// mirroring the cursor animation's draw-loop self-retrigger. Discards always win: the state
-    /// is cleared out from under this by `resetSmoothScrollState()` before it runs.
-    private func advancePresentationScrollAnimation(snapshot: CommittedEditorSnapshot) {
+    /// Returns whether this presentation needs another step after submission.
+    private func advancePresentationScrollAnimation(snapshot: CommittedEditorSnapshot) -> Bool {
         if let windowId = scrollTargetWindowId, let content = snapshot.content(for: windowId), content.scrollPresentation != nil {
             reconcilePendingVerticalScroll(against: content)
             let pendingLines = pendingVerticalLineOffset(for: windowId, in: content)
@@ -1047,9 +1052,7 @@ extension EditorNSView {
             }
         }
 
-        if keepAnimating {
-            needsDisplay = true
-        }
+        return keepAnimating
     }
 
     /// Projects a reconciled offset without repeating an input event's elastic pull.
@@ -1115,6 +1118,7 @@ extension EditorNSView {
     /// Discards local prediction when its pane receives an authoritative reset.
     /// Keeps any live `trackpadGesture` alive so fingers still on the trackpad keep scrolling cleanly.
     package func resetScrollPresentation(windowId: UInt16) {
+        let prior = localScrollPresentation
         pendingHorizontalPans.removeValue(forKey: windowId)
         resetScrollReconciliation(for: windowId)
         if trackpadGesture?.windowId == windowId, trackpadGesture?.fingersLifted == true {
@@ -1140,13 +1144,14 @@ extension EditorNSView {
         scrollSettleAnimator.cancel()
         scrollElasticAnimator.cancel()
         scrollPixelOffset.y = 0
-        needsDisplay = true
+        if localScrollPresentation != prior { invalidateLocalPresentation() }
     }
 
     /// Resets the trackpad smooth-scroll state (offset, target, animations). It deliberately does
     /// NOT clear an in-flight thumb drag. Reset paths that must discard a held thumb drag
     /// call `cancelThumbDragWithFlush()` instead so its position is never dropped.
-    func resetSmoothScrollState() {
+    func resetSmoothScrollState(requestDraw: Bool = true) {
+        let redraw = requestDraw && localScrollPresentation != nil
         scrollAccumulator.reset()
         scrollPixelOffset = .zero
         scrollElasticOffsetY = 0
@@ -1155,19 +1160,19 @@ extension EditorNSView {
         resetHorizontalScrollPresentation()
         cancelScrollAnimations()
         resetScrollReconciliation()
-        needsDisplay = true
+        if redraw { invalidateLocalPresentation() }
     }
 
     func clearSmoothScrollStateIfTargetWindowMissing() {
         guard let availableWindowIds = dispatcher.visibleEditorSnapshot?.windowIds else { return }
-        clearSmoothScrollStateIfTargetWindowMissing(availableWindowIds: availableWindowIds)
+        clearSmoothScrollStateIfTargetWindowMissing(availableWindowIds: availableWindowIds, requestDraw: true)
     }
 
     func clearSmoothScrollStateIfTargetWindowMissing(in snapshot: CommittedEditorSnapshot) {
-        clearSmoothScrollStateIfTargetWindowMissing(availableWindowIds: snapshot.windowIds)
+        clearSmoothScrollStateIfTargetWindowMissing(availableWindowIds: snapshot.windowIds, requestDraw: false)
     }
 
-    private func clearSmoothScrollStateIfTargetWindowMissing(availableWindowIds: Set<UInt16>) {
+    private func clearSmoothScrollStateIfTargetWindowMissing(availableWindowIds: Set<UInt16>, requestDraw: Bool) {
         // Covers the live gesture target, the thumb-drag pane, and the settle / elastic windows that
         // outlive it: if any pane owning presentation state has closed, drop the offset and cancel
         // its animation so a stale whole-cell offset can't linger after the animator finishes on a
@@ -1181,8 +1186,8 @@ extension EditorNSView {
             if let target = scrollIndicatorTarget, !availableWindowIds.contains(target.windowID) {
                 scrollIndicatorTarget = nil
             }
+            resetSmoothScrollState(requestDraw: requestDraw)
             thumbDragSession = nil
-            resetSmoothScrollState()
         }
     }
 

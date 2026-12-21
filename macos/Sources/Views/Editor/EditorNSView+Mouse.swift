@@ -199,7 +199,7 @@ extension EditorNSView {
         }
         leftMouseDownPoint = nil
         leftMouseDragStarted = false
-        if scrollHorizontalWindowId != nil { needsDisplay = true }
+        if scrollHorizontalWindowId != nil { invalidateLocalPresentation() }
         if dividerDragState != .none {
             dividerDragState = .none
             setDividerCursorState(dividerHitState(at: point))
@@ -524,18 +524,18 @@ extension EditorNSView {
         isMouseInGutter = nextInGutter
         gutterHoverWindowId = nextWindowId
         gutterHoverRowIndex = nextRowIndex
-        needsDisplay = true
+        invalidateLocalPresentation()
     }
 
     /// Hovers `capsule`, or no capsule: the next frame tints it and the pointer shows a pointing hand over it.
-    func setFoldCapsuleHover(_ capsule: CGRect?) {
+    func setFoldCapsuleHover(_ capsule: CGRect?, requestDraw: Bool = true) {
         guard capsule != hoveredFoldCapsule else { return }
         hoveredFoldCapsule = capsule
         if (capsule != nil) != foldCapsuleCursorActive {
             foldCapsuleCursorActive = capsule != nil
             if foldCapsuleCursorActive { NSCursor.pointingHand.push() } else { NSCursor.pop() }
         }
-        needsDisplay = true
+        if requestDraw { invalidateLocalPresentation() }
     }
 
     func clearGutterHover() {
@@ -547,7 +547,7 @@ extension EditorNSView {
         isMouseInGutter = false
         gutterHoverWindowId = nil
         gutterHoverRowIndex = nil
-        needsDisplay = true
+        invalidateLocalPresentation()
     }
 
     private func resolvedGutterHit(at point: NSPoint) -> (gutter: CommittedGutter, rowIndex: Int, entry: Wire.GutterEntry)? {

@@ -224,7 +224,7 @@ final class PreviewHostDelegate: NSObject, NSApplicationDelegate {
                     "size": CTFontGetSize(face),
                     "scale": editor.fontManager.scale,
                 ]
-                metadata["editor_frame"] = editor.dispatcher.lastCommittedFrameSeq
+                metadata["editor_frame"] = editor.dispatcher.committedEditorSnapshot?.frameSeq ?? 0
                 metadata["editor_visibility"] = viewName == "AgentChromeView" ? "hidden-by-production-chat" : "visible"
             }
             let metadataData = try JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys])
@@ -240,11 +240,10 @@ final class PreviewHostDelegate: NSObject, NSApplicationDelegate {
 
     /// Layout schedules asynchronous offscreen rendering and drawable-copy completion.
     /// Observe the same strict postcondition until it is published, not for a fixed delay.
-    /// Each poll asks for another draw, because the fixture's single frame has no successor to repair a presentation Core Animation never reported.
+    /// The view handles any lost draw opportunity through its normal redraw policy.
     private func waitForCanonicalAgentPromptPresentation(_ state: AppState) async -> Bool {
         await PreviewSnapshotPolicy.waitForPresentation(
             timeout: .seconds(5),
-            requestFrame: { state.editorNSView?.renderFrame() },
             isPresented: {
                 guard let editor = state.editorNSView,
                       editor.agentPromptPlacement != nil,

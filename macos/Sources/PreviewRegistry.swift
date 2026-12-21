@@ -398,7 +398,6 @@ enum PreviewRegistry {
         nsView.setCursorBlinkEnabled(false)
         nsView.editorInput = appState.gui.editorInput
         nsView.statusBarState = appState.gui.statusBarState
-        nsView.renderFrame()
         return nsView
     }
 
@@ -678,7 +677,6 @@ enum PreviewRegistry {
         let nsView = EditorNSView(encoder: encoder, dispatcher: dispatcher, coreTextRenderer: renderer, fontManager: fontManager)
         nsView.editorInput = appState.gui.editorInput
         nsView.statusBarState = appState.gui.statusBarState
-        nsView.renderFrame()
         return nsView
     }
 

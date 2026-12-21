@@ -5,7 +5,7 @@ import QuartzCore
 ///
 /// The editor's MTKView is paused (`enableSetNeedsDisplay`), so nothing redraws on its own.
 /// This animator decays a pixel offset toward the line grid (0) over a short duration and the
-/// owner self-retriggers `setNeedsDisplay` while `isActive` is true, mirroring the ~35ms cursor
+/// owner requests another presentation step while `isActive` is true, mirroring the ~35ms cursor
 /// animation in `CoreTextMetalRenderer`. It is intentionally free of AppKit/NSView dependencies
 /// so the easing and rubber-band math can be unit tested.
 ///

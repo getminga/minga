@@ -1,3 +1,4 @@
+import AppKit
 import MingaCore
 import CoreText
 import Metal
@@ -1139,7 +1140,6 @@ struct NativeRenderResourcesTests {
         let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
         renderer.setupRenderers(fontManager: fontManager)
         renderer.onPresentationCapacityAvailable = { capacityAvailableCalls += 1 }
-        renderer.onDrawableCapacityDeferred = { deferrals += 1 }
         // Like CAMetalLayer.nextDrawable(): a new drawable per call, which the caller holds until it presents.
         let provider: @MainActor () -> CAMetalDrawable? = {
             guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
@@ -1150,9 +1150,9 @@ struct NativeRenderResourcesTests {
         }
         func render(_ sequence: UInt32) -> NativeRenderSubmissionOutcome {
             renderer.render(
-                frameState: FrameState(cols: 4, rows: 4), fontManager: fontManager,
-                drawableProvider: provider, viewportSize: CGSize(width: 64, height: 64),
-                contentScale: 1, presentationInputSeq: sequence
+                snapshot: rendererSnapshot(frameSeq: sequence, frameState: FrameState(cols: 4, rows: 4), windowContents: [:]),
+                fontManager: fontManager, drawableProvider: provider, viewportSize: CGSize(width: 64, height: 64),
+                contentScale: 1, presentationInputSeq: sequence, onPresentationFailed: { deferrals += 1 }
             )
         }
 
@@ -1252,8 +1252,8 @@ struct NativeRenderResourcesTests {
         #expect(renderer.lastCompletedPresentationGeneration == 1)
     }
 
-    @Test("late older renderer completion cannot replace newer resources")
-    @MainActor func rendererCompletionOrdering() {
+    @Test("late older renderer completion releases its slot without replacing newer resources")
+    @MainActor func rendererCompletionOrdering() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm_srgb, width: 64, height: 64, mipmapped: false
@@ -1271,29 +1271,34 @@ struct NativeRenderResourcesTests {
         let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
         renderer.setupRenderers(fontManager: fontManager)
         let drawable = NativeTestDrawable(texture: texture)
+        var olderDrawableRequests = 0
 
         renderer.render(
             frameState: FrameState(cols: 4, rows: 4), fontManager: fontManager,
-            drawableProvider: { drawable }, viewportSize: CGSize(width: 64, height: 64),
-            contentScale: 1, presentationInputSeq: 320
+            drawableProvider: {
+                olderDrawableRequests += 1
+                return drawable
+            },
+            viewportSize: CGSize(width: 64, height: 64), contentScale: 1, presentationInputSeq: 320
         )
         renderer.render(
             frameState: FrameState(cols: 5, rows: 4), fontManager: fontManager,
             drawableProvider: { drawable }, viewportSize: CGSize(width: 64, height: 64),
             contentScale: 1, presentationInputSeq: 321
         )
-        #expect(completions.count == 2)
+        try #require(completions.count == 2)
 
         completions[1](true, Int(MTLCommandBufferStatus.completed.rawValue))
-        #expect(completions.count == 3)
+        try #require(completions.count == 3)
         completions[2](true, Int(MTLCommandBufferStatus.completed.rawValue))
         let newer = renderer.activeResourceSnapshot()
         #expect(renderer.lastCompletedPresentationGeneration == 2)
         #expect(presentCalls == 1)
 
         completions[0](true, Int(MTLCommandBufferStatus.completed.rawValue))
-        #expect(completions.count == 4)
-        completions[3](true, Int(MTLCommandBufferStatus.completed.rawValue))
+        #expect(olderDrawableRequests == 0)
+        #expect(completions.count == 3, "The older offscreen completion must not queue a copy")
+        #expect(renderer.inFlightPresentationCount == 0)
         #expect(renderer.activeResourceSnapshot() == newer)
         #expect(renderer.lastCompletedPresentationGeneration == 2)
         #expect(presentCalls == 1)
@@ -1472,5 +1477,408 @@ struct NativeRenderResourcesTests {
                 deviceTextureHeight: 128, deviceMaxBufferLength: 8_192
             )
         }
+    }
+}
+
+// Use the view's real AppKit draw override and production admission, with explicit display ticks
+// and a controlled Metal completion order. These traces do not require a foreground window.
+extension ContentViewTests {
+    @Test("commits coalesce at draw, and duplicate callbacks cannot redraw an owned revision")
+    func coalescedSnapshotAndDuplicateCallbacks() throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11)
+        fixture.view.draw(fixture.view.bounds) // Eligible before the first boundary.
+        fixture.view.draw(fixture.view.bounds)
+        try #require(fixture.completions.completions.count == 1)
+        try fixture.completions.completePresentation(0)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+
+        for _ in 0..<3 { drawAtNextPresentationBoundary(fixture.view) }
+        #expect(fixture.completions.completions.count == 2)
+        #expect(fixture.completions.presentationCount == 1)
+    }
+
+    enum ViewRefusal: CaseIterable {
+        case submission, offscreen, drawable, copy, handoff
+    }
+
+    @Test("a refused attempt restores demand without another commit and survives an early retry callback",
+          arguments: ViewRefusal.allCases)
+    func redrawAfterRefusal(_ refusal: ViewRefusal) async throws {
+        var refuse = false
+        let fixture = try makeNativeViewFixture { factories in
+            let present = factories.present
+            factories.preSubmit = { _ in
+                if refuse && refusal == .submission { throw InjectedSubmissionFailure.failed }
+            }
+            factories.present = { drawable in
+                if refuse && refusal == .handoff { throw InjectedSubmissionFailure.failed }
+                try present(drawable)
+            }
+        }
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11)
+        let provider = view.drawableProvider
+        if refusal == .drawable { view.drawableProvider = { nil } }
+        refuse = true
+        drawAtNextPresentationBoundary(view)
+        if refusal != .submission { try #require(fixture.completions.completions.count == 3) }
+        switch refusal {
+        case .submission:
+            #expect(fixture.completions.completions.count == 2)
+        case .offscreen:
+            fixture.completions.fail(2)
+        case .drawable:
+            fixture.completions.complete(2)
+            view.drawableProvider = provider
+        case .copy, .handoff:
+            fixture.completions.complete(2)
+            try #require(fixture.completions.completions.count == 4)
+            if refusal == .copy { fixture.completions.fail(3) }
+            else { fixture.completions.complete(3) }
+        }
+        refuse = false
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 1)
+        try await #require(view.pendingRedrawRetryForTesting).value
+
+        let next = fixture.completions.completions.count
+        view.draw(view.bounds) // Delivery spends the AppKit invalidation, not the pending work.
+        #expect(fixture.completions.completions.count == next)
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == next + 1)
+        try fixture.completions.completePresentation(next)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == next + 2)
+    }
+
+    @Test("native pressure retains the latest revision, not one draw per queued input")
+    func viewResolvesNativePressure() async throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+
+        for frame in UInt32(1)...3 {
+            _ = try commitScrollFrame(fixture.dispatcher, frameSeq: frame, anchorTop: 10)
+            drawAtNextPresentationBoundary(view)
+        }
+        try #require(fixture.completions.completions.count == 3)
+        try #require(view.inFlightNativePresentationCountForTesting == 3)
+
+        for frame in UInt32(4)...6 {
+            let input = fixture.dispatcher.latency.stamp()
+            _ = try commitScrollFrame(fixture.dispatcher, frameSeq: frame, anchorTop: frame + 7, inputSeq: input)
+            drawAtNextPresentationBoundary(view)
+            #expect(fixture.completions.completions.count == 3)
+            #expect(fixture.dispatcher.capturePresentationInputSeq() == input)
+        }
+
+        fixture.completions.fail(0)
+        try await #require(view.pendingRedrawRetryForTesting).value
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == 4)
+        #expect(fixture.dispatcher.capturePresentationInputSeq() == 0)
+        try fixture.completions.completePresentation(3)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 6)
+
+        fixture.completions.fail(1)
+        fixture.completions.fail(2)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 5)
+        #expect(view.inFlightNativePresentationCountForTesting == 0)
+    }
+
+    @Test("drawable credit refusal restores the newest demand without waiting for fresh input")
+    func drawablePressureRedrawsLatest() async throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        for frame in UInt32(1)...3 {
+            _ = try commitScrollFrame(fixture.dispatcher, frameSeq: frame, anchorTop: 10)
+            drawAtNextPresentationBoundary(view)
+        }
+        try #require(fixture.completions.completions.count == 3)
+
+        fixture.completions.complete(0)
+        fixture.completions.complete(1)
+        try #require(fixture.completions.completions.count == 5)
+        fixture.completions.complete(2)
+        #expect(fixture.completions.completions.count == 5, "No third drawable credit is available")
+        fixture.completions.complete(3)
+        try await #require(view.pendingRedrawRetryForTesting).value
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == 6)
+        try fixture.completions.completePresentation(5)
+        fixture.completions.complete(4)
+
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 3)
+        #expect(view.inFlightNativePresentationCountForTesting == 0)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 7)
+    }
+
+    @Test("persistent refusal parks after one retry and a later real change can recover")
+    func permanentRefusalDoesNotSpin() async throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        let provider = view.drawableProvider
+        view.drawableProvider = { nil }
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try #require(fixture.completions.completions.count == 1)
+        fixture.completions.complete(0)
+        try await #require(view.pendingRedrawRetryForTesting).value
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == 2)
+        fixture.completions.complete(1)
+
+        #expect(view.pendingRedrawRetryForTesting == nil)
+        for _ in 0..<3 { drawAtNextPresentationBoundary(view) }
+        #expect(fixture.completions.completions.count == 2)
+
+        view.drawableProvider = provider
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11)
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(2)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+    }
+
+    @Test("a refused superseded attempt cannot rearm an already presented revision")
+    func supersededRefusalIsInert() throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        fixture.view.draw(fixture.view.bounds)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11)
+        drawAtNextPresentationBoundary(fixture.view)
+        try fixture.completions.completePresentation(1)
+
+        fixture.completions.fail(0)
+        #expect(fixture.view.pendingRedrawRetryForTesting == nil)
+        drawAtNextPresentationBoundary(fixture.view)
+        #expect(fixture.completions.completions.count == 3)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+    }
+
+    enum ExposureTransition: CaseIterable {
+        case hidden, occluded, detached, sleep
+    }
+
+    @Test("suspension fences a queued copy and exposure presents the latest snapshot once",
+          arguments: ExposureTransition.allCases)
+    func exposureRetiresOldCopy(_ transition: ExposureTransition) throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        func occlude(_ occluded: Bool) {
+            fixture.window.controlledOcclusionState = occluded ? [] : .visible
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: fixture.window)
+        }
+
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11)
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == 3)
+        fixture.completions.complete(2)
+        try #require(fixture.completions.completions.count == 4)
+
+        switch transition {
+        case .hidden: view.isHidden = true
+        case .occluded: occlude(true)
+        case .detached: fixture.window.contentView = nil
+        case .sleep: view.pauseForScreenSleep()
+        }
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 3, anchorTop: 12)
+        drawAtNextPresentationBoundary(view)
+        fixture.completions.complete(3)
+        #expect(fixture.completions.completions.count == 4)
+        #expect(fixture.completions.presentationCount == 1)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 1)
+
+        switch transition {
+        case .hidden: view.isHidden = false
+        case .occluded: occlude(false)
+        case .detached: fixture.window.contentView = view
+        case .sleep: view.resumeAfterScreenWake()
+        }
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 3)
+
+        occlude(false) // A repeated availability callback isn't a second exposure.
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 6)
+
+        // A genuine exposure alone repaints even though the same snapshot is already visible.
+        view.isHidden = true
+        view.isHidden = false
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(6)
+        #expect(fixture.completions.presentationCount == 3)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 3)
+    }
+
+    @Test("a cancelled retry cannot consume its replacement across reconnect")
+    func cancelledRetryCannotEraseReplacement() async throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try #require(fixture.completions.completions.count == 1)
+        fixture.completions.complete(0) // Leave a copy outstanding on the retired connection.
+        try #require(fixture.completions.completions.count == 2)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11)
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == 3)
+        fixture.completions.fail(2)
+        let retiredRetry = try #require(view.pendingRedrawRetryForTesting)
+
+        view.invalidateConnection()
+        fixture.dispatcher.replaceConnection(with: 2)
+        view.installConnectionEncoder(ClosureOutboundActionEncoder { _ in .accepted })
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 33)
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == 4)
+        fixture.completions.fail(3)
+        let activeRetry = try #require(view.pendingRedrawRetryForTesting)
+        fixture.completions.complete(1)
+        #expect(fixture.completions.presentationCount == 0)
+
+        await retiredRetry.value
+        await activeRetry.value
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.activeSurface?.content.scrollPresentation?.anchorTop == 33)
+    }
+
+    @Test("a real geometry change fences old pixels and repaints the same committed revision",
+          arguments: [false, true])
+    func geometryRepaintsWithoutEditorCommit(scaleChange: Bool) throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try #require(fixture.completions.completions.count == 1)
+        fixture.completions.complete(0)
+        try #require(fixture.completions.completions.count == 2)
+
+        if scaleChange {
+            view.displayConfigurationChanged(newScale: fixture.window.backingScaleFactor + 1, sendDimensions: false)
+        } else {
+            view.setFrameSize(NSSize(width: view.frame.width - 1, height: view.frame.height))
+            view.drawableSize = CGSize(width: view.drawableSize.width - 1, height: view.drawableSize.height)
+        }
+        fixture.completions.complete(1)
+        #expect(fixture.completions.presentationCount == 0)
+
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(2)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 1)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 4)
+    }
+
+    @Test("ordinary insert callbacks are inert until commit, while marked updates and clears draw locally",
+          arguments: [false, true])
+    func imeRedrawIsMarkedOnly(searchClosed: Bool) throws {
+        let spy = SpyEncoder()
+        let fixture = try makeNativeViewFixture(encoder: spy)
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        let gui = fixture.dispatcher.guiState
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+        // Search keeps the editor responder. Supply its committed focus owner as the app does;
+        // a composition with no owner is correctly rejected even while search chrome is visible.
+        view.focusPolicy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+        gui.minibufferState.mode = .searchForward
+        gui.minibufferState.visible = true
+
+        let replacement = NSRange(location: NSNotFound, length: 0)
+        view.insertText("a", replacementRange: replacement)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 2)
+        #expect(spy.keyPressCalls.last?.codepoint == 0x61)
+
+        func markAccent() {
+            view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: replacement)
+        }
+        markAccent()
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(2)
+        #expect(view.hasMarkedText())
+
+        markAccent()
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 4)
+
+        if searchClosed { gui.minibufferState.visible = false }
+        view.insertText("é", replacementRange: replacement)
+        #expect(!view.hasMarkedText())
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 1)
+        #expect(spy.keyPressCalls.map(\.codepoint) == (searchClosed ? [0x61] : [0x61, 0xE9]))
+    }
+
+    @Test("duplicate Agent visibility changes cannot retire the replacement during its drawable copy")
+    func duplicateAgentVisibilityIsInert() throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        view.setAgentChatVisible(true)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try #require(fixture.completions.completions.count == 1)
+
+        view.setAgentChatVisible(false)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11)
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == 2)
+        view.setAgentChatVisible(false)
+        fixture.completions.complete(1)
+        try #require(fixture.completions.completions.count == 3)
+        view.setAgentChatVisible(false)
+        fixture.completions.complete(2)
+
+        fixture.completions.complete(0)
+        #expect(fixture.completions.presentationCount == 1)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 3)
+    }
+
+    @Test("a local trackpad change presents before the BEAM echoes it")
+    func trackpadRedrawsWithoutCommit() throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+
+        let point = view.convert(NSPoint(x: view.cellWidth * 8, y: view.cellHeight * 6), to: nil)
+        view.scrollWheel(with: preciseScrollEvent(window: fixture.window, locationInWindow: point,
+                                                 deltaY: -view.cellHeight / 2, phase: .began))
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(2)
+        let presented = try #require(fixture.dispatcher.visibleEditorPresentation)
+        #expect(presented.snapshot.frameSeq == 1)
+        #expect((presented.localTransform?.offset.y ?? 0) > 0)
     }
 }

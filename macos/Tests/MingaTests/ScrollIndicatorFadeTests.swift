@@ -146,13 +146,14 @@ struct ScrollIndicatorFadeTests {
         #expect(renderer.scrollIndicatorAlpha == Self.fadeSteps[0])
     }
 
-    @Test("removing the view from its window cancels a pending or running fade", arguments: [false, true])
+    @Test("detaching cancels a pending or running fade and reattaching drops its stale opacity",
+          arguments: [false, true])
     func detachCancelsFade(duringFading: Bool) async throws {
         _ = NSApplication.shared
         let clock = ManualClock()
         let (view, renderer) = try makeView(clock: clock)
         view.savesFrameInApplicationPreferences = false
-        let window = NSWindow(
+        let window = ControlledPresentationWindow(
             contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
             styleMask: [.borderless], backing: .buffered, defer: true
         )
@@ -177,6 +178,11 @@ struct ScrollIndicatorFadeTests {
         #expect(clock.sleeperCount == 0)
         clock.advance(by: .seconds(5))
         #expect(renderer.scrollIndicatorAlpha == alphaAtDetach)
+
+        container.addSubview(view)
+        let expectedAlpha: Float = NSScroller.preferredScrollerStyle == .legacy ? 1 : 0
+        #expect(renderer.scrollIndicatorAlpha == expectedAlpha)
+        #expect(view.scrollFadeTaskForTesting == nil)
     }
 
     @Test("an editor view without a fade deallocates when released")

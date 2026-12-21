@@ -112,8 +112,10 @@ extension EditorNSView {
         imeCommitTarget = nil
         focusPolicy.nativeTextEditingDidEnd()
         textInputCallbacksSuppressed = true
-        if hadMarkedText { inputContext?.discardMarkedText() }
-        needsDisplay = true
+        if hadMarkedText {
+            inputContext?.discardMarkedText()
+            invalidateLocalPresentation()
+        }
     }
 
 }
@@ -141,7 +143,7 @@ extension EditorNSView: @MainActor NSTextInputClient {
         focusPolicy.nativeTextEditingDidEnd()
         // Only marked text changes locally. Clear it even if the commit is rejected.
         if wasComposing {
-            needsDisplay = true
+            invalidateLocalPresentation()
             if !targetIsCurrent { textInputCallbacksSuppressed = true }
         }
 
@@ -169,14 +171,16 @@ extension EditorNSView: @MainActor NSTextInputClient {
             cancelIMEComposition()
             return
         }
+        let previous = imeComposition
         imeComposition.setMarked(text: text, selectedRange: selectedRange,
                                  replacementRange: replacementRange)
         if !imeComposition.hasMarkedText { imeCommitTarget = nil }
-        needsDisplay = true
+        if previous != imeComposition { invalidateLocalPresentation() }
     }
 
     /// Called to finalize/clear the composition.
     package func unmarkText() {
+        let hadMarkedText = imeComposition.hasMarkedText
         let targetIsCurrent = imeCommitTargetIsCurrent
         if !textInputCallbacksSuppressed, targetIsCurrent,
            let text = imeComposition.unmark()
@@ -188,7 +192,7 @@ extension EditorNSView: @MainActor NSTextInputClient {
         }
         imeCommitTarget = nil
         focusPolicy.nativeTextEditingDidEnd()
-        needsDisplay = true
+        if hadMarkedText { invalidateLocalPresentation() }
     }
 
     /// Returns the range of the current composition text.

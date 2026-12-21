@@ -176,9 +176,6 @@ package final class CoreTextMetalRenderer {
     package var onPresentationCapacityAvailable: (@MainActor () -> Void)?
     /// Number of nonblocking submissions deferred because all native slots were occupied.
     package private(set) var capacityDeferralCount = 0
-    /// Notifies the view that a completed candidate was set aside because no drawable could be taken
-    /// without waiting. The view keeps a capacity redraw pending; `onPresentationCapacityAvailable` runs it.
-    package var onDrawableCapacityDeferred: (@MainActor () -> Void)?
     /// Number of completed candidates set aside because the drawable limit was reached.
     package private(set) var drawableDeferralCount = 0
     /// Drawables taken from the provider whose copy has not reached `present()` yet.
@@ -439,6 +436,9 @@ package final class CoreTextMetalRenderer {
     /// Render the editor from one complete committed snapshot.
     ///
     /// Buffer windows with semantic content are rendered via their already-paired snapshot surfaces. The renderer must not accept independently read `FrameState` and window-content dictionaries from production call sites.
+    ///
+    /// `onPresentationFailed` reports a refused asynchronous presentation after its credits
+    /// and text lease have been released. Immediate refusals use the return value instead.
     @discardableResult
     package func render(snapshot: CommittedEditorSnapshot, fontManager: FontManager,
                 cursorBlinkVisible: Bool = true,
@@ -457,6 +457,7 @@ package final class CoreTextMetalRenderer {
                 latencyRecorder: LatencyRecorder? = nil,
                 connectionID: UInt64 = 0,
                 isPresentationCurrent: @escaping @MainActor () -> Bool = { true },
+                onPresentationFailed: @escaping @MainActor () -> Void = {},
                 onAttemptFinished: @escaping @MainActor () -> Void = {},
                 onPresented: @escaping @MainActor (CommittedEditorSnapshot) -> Void = { _ in },
                 onInteractionPresented: @escaping @MainActor (CommittedEditorSnapshot, PresentedTextLayout, PresentedEditorGeometry) -> Void = { _, _, _ in }) -> NativeRenderSubmissionOutcome {
@@ -472,7 +473,7 @@ package final class CoreTextMetalRenderer {
         var submitted = false
         defer {
             if !submitted {
-                retirePresentationGeneration(generation)
+                releasePresentationResources(generation)
                 onAttemptFinished()
             }
         }
@@ -1364,19 +1365,43 @@ package final class CoreTextMetalRenderer {
             return .failed
         }
 
+        let canContinuePresentation: @MainActor @Sendable (CoreTextMetalRenderer) -> Bool = { renderer in
+            guard isPresentationCurrent() else { return false }
+            guard renderer.configurationEpoch == candidateConfigurationEpoch,
+                  generation > renderer.presentationGeneration.completed else {
+                latencyRecorder?.discard(seq: presentationInputSeq, reason: .superseded)
+                renderer.presentationMetrics?.discard(
+                    domain: .editor, outcome: .superseded, frame: presentationFrame
+                )
+                return false
+            }
+            return true
+        }
+
+        let notifyPresentationFailed: @MainActor @Sendable (CoreTextMetalRenderer?) -> Void = { renderer in
+            // Recheck after release and lease callbacks, which may retire this presentation.
+            guard let renderer, isPresentationCurrent(),
+                  renderer.configurationEpoch == candidateConfigurationEpoch,
+                  generation > renderer.presentationGeneration.completed else { return }
+            onPresentationFailed()
+        }
+
         let commitTime = CACurrentMediaTime()
         let candidateInstanceSlots = lineInstances.count
         let candidateQuadCapacity = bufferDemand.quadBytesPerBuffer / MemoryLayout<QuadGPU>.stride
         factories.observeCompletion(cmdBuf) { [weak self] completed, status in
             var presentationSubmitted = false
+            var refused = false
+            var holdsDrawable = false
             defer {
                 if !presentationSubmitted {
-                    self?.retirePresentationGeneration(generation)
+                    self?.releasePresentationResources(generation, returningDrawable: holdsDrawable)
                     onAttemptFinished()
+                    if refused { notifyPresentationFailed(self) }
                 }
             }
-            guard let self else { return }
-            guard isPresentationCurrent() else { return }
+            guard let self, canContinuePresentation(self) else { return }
+            refused = true
             let completionLatencyMs = (CACurrentMediaTime() - commitTime) * 1000.0
             os_signpost(.event, log: renderLog, name: "GPU Timing", signpostID: renderSignpostID,
                         "commit_to_complete_ms=%{public}.3f", completionLatencyMs)
@@ -1390,15 +1415,8 @@ package final class CoreTextMetalRenderer {
                             "input=%{public}u status=%{public}d", presentationInputSeq, status)
                 return
             }
-            guard self.configurationEpoch == candidateConfigurationEpoch else {
-                latencyRecorder?.discard(seq: presentationInputSeq, reason: .superseded)
-                self.presentationMetrics?.discard(
-                    domain: .editor, outcome: .superseded, frame: presentationFrame
-                )
-                return
-            }
             guard self.unpresentedDrawableCount < Self.unpresentedDrawableLimit else {
-                // A newer redraw replaces this candidate once a held drawable is presented.
+                // Refuse the candidate without waiting for a drawable on the main actor.
                 self.drawableDeferralCount += 1
                 latencyRecorder?.discard(seq: presentationInputSeq, reason: .superseded)
                 self.presentationMetrics?.discard(
@@ -1407,7 +1425,6 @@ package final class CoreTextMetalRenderer {
                 os_signpost(.event, log: renderLog, name: "DrawableLimitDeferral",
                             "input=%{public}u unpresented=%{public}d", presentationInputSeq,
                             self.unpresentedDrawableCount)
-                self.onDrawableCapacityDeferred?()
                 return
             }
             guard let drawable = drawableProvider() else {
@@ -1418,9 +1435,7 @@ package final class CoreTextMetalRenderer {
                 return
             }
             self.unpresentedDrawableCount += 1
-            defer {
-                if !presentationSubmitted { self.releaseUnpresentedDrawable() }
-            }
+            holdsDrawable = true
             guard drawable.texture.width == candidateRenderTarget.width else {
                 self.recordNativeFailure(NativePresentationFailure(
                     phase: .drawable, dimension: .textureWidth,
@@ -1480,28 +1495,23 @@ package final class CoreTextMetalRenderer {
             }
 
             self.factories.observeCompletion(presentationBuffer) { [weak self] copied, _ in
+                var handedOff = false
+                var refused = false
                 defer {
-                    // Every path through this completion has presented the drawable or dropped it.
-                    self?.releaseUnpresentedDrawable()
-                    self?.retirePresentationGeneration(generation)
+                    if !handedOff {
+                        self?.releasePresentationResources(generation, returningDrawable: true)
+                    }
                     onAttemptFinished()
+                    if refused { notifyPresentationFailed(self) }
                 }
-                guard let self else { return }
-                guard isPresentationCurrent() else { return }
+                guard let self, canContinuePresentation(self) else { return }
                 guard copied else {
+                    refused = true
                     self.recordNativeFailure(NativePresentationFailure(
                         phase: .completion, dimension: .presentationCopy,
                         frameSequence: presentationInputSeq, reason: .completion
                     ), discardLatency: false, latencyRecorder: latencyRecorder, presentationFrame: presentationFrame)
                     latencyRecorder?.discard(seq: presentationInputSeq, reason: .gpuFailure)
-                    return
-                }
-                guard self.configurationEpoch == candidateConfigurationEpoch,
-                      generation > self.presentationGeneration.completed else {
-                    latencyRecorder?.discard(seq: presentationInputSeq, reason: .superseded)
-                    self.presentationMetrics?.discard(
-                        domain: .editor, outcome: .superseded, frame: presentationFrame
-                    )
                     return
                 }
                 let presentedTextLayout = if let promptTransform {
@@ -1541,13 +1551,15 @@ package final class CoreTextMetalRenderer {
                     VisibleTrace.record(.present(attempt: generation, drawable: drawable.drawableID))
 #endif
                 } catch {
+                    refused = true
                     self.recordNativeFailure(NativePresentationFailure(
                         phase: .submission, dimension: .drawable,
                         frameSequence: presentationInputSeq, reason: .submission
                     ), latencyRecorder: latencyRecorder, presentationFrame: presentationFrame)
                     return
                 }
-                guard self.completePresentationGeneration(generation) else {
+                handedOff = true
+                guard self.releasePresentationResources(generation, returningDrawable: true, handedOff: true) else {
                     latencyRecorder?.discard(seq: presentationInputSeq, reason: .superseded)
                     self.presentationMetrics?.discard(
                         domain: .editor, outcome: .superseded, frame: presentationFrame
@@ -1606,32 +1618,27 @@ package final class CoreTextMetalRenderer {
 
     package var inFlightPresentationCount: Int { presentationGeneration.inFlightCount }
 
-    private func retirePresentationGeneration(_ generation: UInt64) {
-        let priorCount = presentationGeneration.inFlightCount
-        presentationGeneration.retire(generation)
-        notifyCapacityAvailableIfNeeded(priorCount: priorCount)
-    }
+    @discardableResult
+    private func releasePresentationResources(
+        _ generation: UInt64, returningDrawable: Bool = false, handedOff: Bool = false
+    ) -> Bool {
+        let nativeWasFull = presentationGeneration.inFlightCount == Self.nativeFrameSlotCount
+        let drawableCreditReturned = returningDrawable && unpresentedDrawableCount == Self.unpresentedDrawableLimit
+        if returningDrawable { unpresentedDrawableCount -= 1 }
 
-    private func completePresentationGeneration(_ generation: UInt64) -> Bool {
-        let priorCount = presentationGeneration.inFlightCount
-        let completed = presentationGeneration.complete(generation)
-        notifyCapacityAvailableIfNeeded(priorCount: priorCount)
-        return completed
-    }
-
-    private func releaseUnpresentedDrawable() {
-        let priorCount = unpresentedDrawableCount
-        unpresentedDrawableCount -= 1
-        if priorCount == Self.unpresentedDrawableLimit {
+        let promoted: Bool
+        if handedOff {
+            promoted = presentationGeneration.complete(generation)
+        } else {
+            presentationGeneration.retire(generation)
+            promoted = false
+        }
+        if drawableCreditReturned || (nativeWasFull && presentationGeneration.inFlightCount < Self.nativeFrameSlotCount) {
             onPresentationCapacityAvailable?()
         }
+        return promoted
     }
 
-    private func notifyCapacityAvailableIfNeeded(priorCount: Int) {
-        guard priorCount == Self.nativeFrameSlotCount,
-              presentationGeneration.inFlightCount < priorCount else { return }
-        onPresentationCapacityAvailable?()
-    }
     private func recordNativeFailure(
         _ failure: NativePresentationFailure,
         frameSequence: UInt32? = nil,

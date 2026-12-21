@@ -934,9 +934,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.presentStartupFailure("The editor’s first frame exceeds the macOS frontend’s resource limits.", canRetry: false)
             }
         }
-        disp.onFrameReady = { [weak nsView] in
-            nsView?.renderFrame()
-        }
         // The ready event is deferred: EditorNSView.setFrameSize sends it
         // once SwiftUI assigns the real frame dimensions. This avoids
         // the BEAM rendering at hardcoded 800x600 defaults.
@@ -1072,8 +1069,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .gutterMarginsChanged:
             editorNSView?.gutterMarginsChanged()
         case .cursorAnimationChanged(let enabled):
-            editorNSView?.coreTextRenderer.setCursorAnimateConfigEnabled(enabled)
-            editorNSView?.renderFrame()
+            editorNSView?.setCursorAnimationEnabled(enabled)
         case .focusOwnerChanged(let owner):
             editorNSView?.focusPolicy.focusOwnerDidChange(owner)
         case .accessibilityModeChanged(let modeName):
@@ -1693,7 +1689,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         protocolConnection = nil
         appState.encoder = nil
         appState.gui.settingsState.sendAction = nil
-        editorNSView?.encoder = ClosureOutboundActionEncoder { _ in .rejected(.disconnected) }
+        editorNSView?.invalidateConnection()
     }
 
     func keepWaitingForStartup() {
