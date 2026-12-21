@@ -8,10 +8,13 @@
 {"action":"waitFrame","quietMs":1500}
 {"action":"click","target":"window/button:This turn"}
 {"action":"waitFrame","quietMs":1000}
+{"action":"capture","name":"edit-rail-default-folded"}
+{"action":"click","target":"window/button:Read 3 files, edited 3 files"}
+{"action":"waitFrame","quietMs":300}
 {"action":"capture","name":"edit-rail-open"}
 {"action":"click","target":"window/button:Read retained output#1"}
 {"action":"waitFrame","quietMs":300}
-{"action":"assert","that":"focus.committedResponder","value":"pickerQuery","message":"the finished edit rail exposes retained output by default"}
+{"action":"assert","that":"focus.committedResponder","value":"pickerQuery","message":"the manually opened edit rail exposes retained output"}
 {"action":"key","keys":"<Esc>"}
 {"action":"waitFrame","quietMs":300}
 {"action":"click","target":"window/button:Read 3 files, edited 3 files"}

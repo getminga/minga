@@ -707,6 +707,10 @@ fn child() {
                 .is_some()
     })
     .expect("completed edit rail toggle button exists");
+    assert!(
+        edit_rail_toggle.is_focusable(),
+        "activity rail disclosure button must be keyboard-focusable"
+    );
     edit_rail_toggle.emit_clicked();
     settle(&window);
 
@@ -867,6 +871,10 @@ fn child() {
             .is_some()
     })
     .expect("collapsed live thinking rail toggle button exists");
+    assert!(
+        live_thinking_toggle.is_focusable(),
+        "active working rail disclosure button must be keyboard-focusable"
+    );
     live_thinking_toggle.emit_clicked();
     settle(&window);
     let mut expanded_thinking_labels = Vec::new();
@@ -1567,11 +1575,205 @@ fn child() {
         sent.borrow_mut().clear();
     }
 
+    // ── 5c. Active rail reopens on new unacknowledged failure after manual fold and preserves scroll ──
+    {
+        let make_rail_msgs = |extra: Vec<TranscriptMessage>| {
+            let mut msgs = vec![TranscriptMessage {
+                id: 400,
+                body: MessageBody::User {
+                    text: b"Run many steps.".to_vec(),
+                },
+            }];
+            for i in 1..=14u32 {
+                msgs.push(tool_call(
+                    400 + i,
+                    "read_file",
+                    &format!("Read lib/step_{i}.ex"),
+                    ToolStatus::Complete,
+                    20,
+                    "ok",
+                    vec![],
+                ));
+            }
+            msgs.extend(extra);
+            msgs
+        };
+
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            10,
+            &frappe.roles,
+            vec![
+                Command::GuiAgentChat(GuiAgentChat {
+                    sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 1,
+                    })],
+                }),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 5,
+                    truncated: false,
+                    update: TranscriptUpdate::FullReplace,
+                    messages: make_rail_msgs(vec![]),
+                }),
+            ],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        // Open then manually refold the healthy working rail.
+        let open_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-rail-toggle-btn")
+        })
+        .expect("working rail toggle exists");
+        assert!(open_btn.is_focusable());
+        open_btn.emit_clicked();
+        settle(&window);
+
+        // Scroll up away from the tail inside the expanded rail scroller and verify ordinary updates keep it.
+        let rail_root: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+            b.css_classes().iter().any(|c| c == "minga-agent-rail")
+        })
+        .expect("expanded rail root exists");
+        let rail_scroller: gtk::ScrolledWindow =
+            find_descendant(rail_root.upcast_ref(), |s: &gtk::ScrolledWindow| {
+                s.max_content_height() == 240
+            })
+            .expect("expanded rail scroller exists");
+        rail_scroller.vadjustment().set_value(0.0);
+        settle(&window);
+
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            11,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 5,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: make_rail_msgs(vec![tool_call(
+                    421,
+                    "read_file",
+                    "Reading lib/step_21.ex",
+                    ToolStatus::Running,
+                    0,
+                    "",
+                    vec![],
+                )]),
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+        let rail_root_after: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+            b.css_classes().iter().any(|c| c == "minga-agent-rail")
+        })
+        .expect("expanded rail root after ordinary step exists");
+        let rail_scroller_after: gtk::ScrolledWindow =
+            find_descendant(rail_root_after.upcast_ref(), |s: &gtk::ScrolledWindow| {
+                s.max_content_height() == 240
+            })
+            .expect("expanded rail scroller after ordinary step exists");
+        assert!(
+            rail_scroller_after.vadjustment().value() < 1.0,
+            "ordinary step update must preserve reader scroll offset near top, got {}",
+            rail_scroller_after.vadjustment().value()
+        );
+
+        // Manually refold the healthy rail.
+        let refold_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-rail-toggle-btn")
+        })
+        .expect("refold toggle exists");
+        refold_btn.emit_clicked();
+        settle(&window);
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "lib/step_1.ex"
+            })
+            .is_none(),
+            "refolded healthy rail hides steps"
+        );
+
+        // A new unacknowledged failure arrives -> overrides manual fold and reopens immediately.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            12,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 5,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: make_rail_msgs(vec![
+                    tool_call(
+                        421,
+                        "read_file",
+                        "Read lib/step_21.ex",
+                        ToolStatus::Complete,
+                        20,
+                        "ok",
+                        vec![],
+                    ),
+                    tool_call(
+                        422,
+                        "shell",
+                        "Ran mix test",
+                        ToolStatus::Error,
+                        300,
+                        "boom",
+                        vec![],
+                    ),
+                ]),
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "mix test"
+            })
+            .is_some(),
+            "new unacknowledged failure must reopen a manually folded rail"
+        );
+
+        // Refolding acknowledges failure 412 so the rail stays closed until another attention entry arrives.
+        let ack_fold_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-rail-toggle-btn")
+        })
+        .expect("ack fold toggle exists");
+        ack_fold_btn.emit_clicked();
+        settle(&window);
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "mix test"
+            })
+            .is_none(),
+            "acknowledging failure 412 keeps rail folded"
+        );
+    }
+
     // ── 6. Hide surface cleanly ───────────────────────────────────────────────────────────
     publish_frame(
         &mut model,
         &mut chrome,
-        10,
+        13,
         &frappe.roles,
         vec![Command::GuiAgentChat(GuiAgentChat {
             sections: vec![AgentChatSection::Header(GuiAgentChatHeader {

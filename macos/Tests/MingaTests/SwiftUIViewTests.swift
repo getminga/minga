@@ -2626,6 +2626,95 @@ struct AgentChatViewTests {
         }
     }
 
+    @Test("A manual fold hides a healthy rail until a new unacknowledged attention entry arrives, then scrolls to that entry")
+    @MainActor func manualFoldReopensOnNewAttentionAndTargetsIt() throws {
+        let healthyEntries: [ChatMessageEntry] = [
+            .toolCall(
+                id: 1, name: "read_file", summary: "a.ex", status: 1, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 80, result: "ok", previewKind: 0, previewLines: [],
+                step: .init(text: "Read a.ex", state: 6)
+            )
+        ]
+        let state = chatState(messages: healthyEntries)
+        state.status = .executingTool
+        state.setRailFolded(true, firstMessageID: 1, isWorking: true)
+
+        let healthyState = AgentActivityRailView.resolveFoldState(
+            entries: healthyEntries,
+            choices: state.railChoices(firstMessageID: 1)
+        )
+        #expect(healthyState.folded)
+        #expect(healthyState.unacknowledgedAttentionID == nil)
+
+        // New failure arrives mid-turn after the manual fold -> reopens and targets entry 2, not trailing entry 3.
+        let withFirstFailure: [ChatMessageEntry] = healthyEntries + [
+            .toolCall(
+                id: 2, name: "run_command", summary: "mix test", status: 2, isError: true,
+                collapsed: false, autoApprovedScope: 1, durationMs: 300, result: "boom", previewKind: 0, previewLines: [],
+                step: .init(text: "Ran `mix test` · 1 failure", state: 5)
+            ),
+            .toolCall(
+                id: 3, name: "read_file", summary: "b.ex", status: 0, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 0, result: "", previewKind: 0, previewLines: [],
+                step: .init(text: "Reading b.ex", state: 1)
+            )
+        ]
+        state.seed(messages: withFirstFailure)
+        let segmentation = AgentTranscriptSegmentation.build(state.messages, peekState: nil, showWorkingTail: true)
+        state.reconcileRailChoices(in: segmentation.segments, messages: state.messages)
+
+        let reopenedState = AgentActivityRailView.resolveFoldState(
+            entries: withFirstFailure,
+            choices: state.railChoices(firstMessageID: 1)
+        )
+        #expect(!reopenedState.folded)
+        #expect(reopenedState.unacknowledgedAttentionID == 2)
+        let target = AgentActivityRailView.scrollTarget(
+            entries: withFirstFailure,
+            isWorking: true,
+            liveThinkingID: nil,
+            unacknowledgedAttentionID: reopenedState.unacknowledgedAttentionID
+        )
+        #expect(target?.id == "entry-2")
+        #expect(target?.anchor == .center)
+
+        // Refolding acknowledges failure 2 so the rail stays closed.
+        state.setRailFolded(
+            true,
+            firstMessageID: 1,
+            isWorking: true,
+            acknowledgedAttentionIDs: AgentActivityRailView.attentionEntryIDs(in: withFirstFailure)
+        )
+        let ackedState = AgentActivityRailView.resolveFoldState(
+            entries: withFirstFailure,
+            choices: state.railChoices(firstMessageID: 1)
+        )
+        #expect(ackedState.folded)
+        #expect(ackedState.unacknowledgedAttentionID == nil)
+
+        // A newer attention entry (entry 4) reopens again and targets entry 4.
+        let withSecondAttention: [ChatMessageEntry] = withFirstFailure + [
+            .toolCall(
+                id: 4, name: "run_command", summary: "lint", status: 1, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 200, result: "", previewKind: 0, previewLines: [],
+                step: .init(text: "Stopped while running lint", state: 4)
+            )
+        ]
+        let reopenedAgain = AgentActivityRailView.resolveFoldState(
+            entries: withSecondAttention,
+            choices: state.railChoices(firstMessageID: 1)
+        )
+        #expect(!reopenedAgain.folded)
+        #expect(reopenedAgain.unacknowledgedAttentionID == 4)
+        let secondTarget = AgentActivityRailView.scrollTarget(
+            entries: withSecondAttention,
+            isWorking: true,
+            liveThinkingID: nil,
+            unacknowledgedAttentionID: reopenedAgain.unacknowledgedAttentionID
+        )
+        #expect(secondTarget?.id == "entry-4")
+    }
+
     @Test("Working rail row keeps 0 pt horizontal text padding and offsets only its background pill")
     @MainActor func workingRailRowAlignment() throws {
         let card = AgentToolCallCard(

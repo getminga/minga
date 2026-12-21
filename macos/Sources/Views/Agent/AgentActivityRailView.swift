@@ -70,9 +70,58 @@ struct AgentActivityRailView: View {
         return state.railChoices(firstMessageID: firstMessageID)
     }
 
+    static func resolveFoldState(
+        entries: [ChatMessageEntry],
+        choices: AgentChatState.RailChoices
+    ) -> (folded: Bool, unacknowledgedAttentionID: Int?) {
+        if entries.isEmpty { return (true, nil) }
+        let attentionID = unacknowledgedAttentionID(in: entries, acknowledged: choices.acknowledgedAttentionIDs)
+        if attentionID != nil {
+            return (false, attentionID)
+        }
+        return (choices.foldOverride ?? !keepsOpenWhenFinished(entries), nil)
+    }
+
+    static func attentionEntryIDs(in entries: some Sequence<ChatMessageEntry>) -> [Int] {
+        entries.compactMap { entry in
+            let state = spineState(of: entry)
+            if state == .failed || state == .stopped || toolStep(of: entry)?.folderRecovery != nil {
+                return entry.id
+            }
+            return nil
+        }
+    }
+
+    static func unacknowledgedAttentionID(
+        in entries: some Sequence<ChatMessageEntry>,
+        acknowledged: Set<Int>
+    ) -> Int? {
+        attentionEntryIDs(in: entries).last { !acknowledged.contains($0) }
+    }
+
+    static func scrollTarget(
+        entries: [ChatMessageEntry],
+        isWorking: Bool,
+        liveThinkingID: Int?,
+        unacknowledgedAttentionID: Int?
+    ) -> (id: String, anchor: UnitPoint)? {
+        if let attentionID = unacknowledgedAttentionID {
+            return ("entry-\(attentionID)", .center)
+        }
+        guard isWorking else { return nil }
+        if let liveThinkingID {
+            return ("entry-\(liveThinkingID)", .bottom)
+        }
+        if let last = entries.last {
+            return ("entry-\(last.id)", .bottom)
+        }
+        return nil
+    }
+
     var body: some View {
         let choices = choices
-        let folded = choices.foldOverride ?? defaultFolded
+        let foldState = Self.resolveFoldState(entries: entries, choices: choices)
+        let folded = foldState.folded
         let info = AgentActivityRailSummary.compute(
             entries: entries,
             toolEntries: toolEntries,
@@ -92,7 +141,7 @@ struct AgentActivityRailView: View {
             headerBar(info: info, folded: folded)
 
             if !folded && !entries.isEmpty {
-                expandedBody
+                expandedBody(unacknowledgedAttentionID: foldState.unacknowledgedAttentionID)
                     .animation(animation, value: movingSteps)
                     .animation(animation, value: liveThinkingEntry?.id)
             }
@@ -108,7 +157,13 @@ struct AgentActivityRailView: View {
         HStack(spacing: Spacing.sm) {
             Button {
                 guard let firstMessageID = entries.first?.id else { return }
-                state.setRailFolded(!folded, firstMessageID: firstMessageID, isWorking: isWorking)
+                let attentionIDs = Self.attentionEntryIDs(in: entries)
+                state.setRailFolded(
+                    !folded,
+                    firstMessageID: firstMessageID,
+                    isWorking: isWorking,
+                    acknowledgedAttentionIDs: attentionIDs
+                )
             } label: {
                 HStack(spacing: ConversationMetrics.stepMarkGap) {
                     headerMark(state: info.state)
@@ -188,13 +243,13 @@ struct AgentActivityRailView: View {
 
     // MARK: - Body
 
-    private var expandedBody: some View {
-        let scrollTailID: String? = {
-            guard isWorking else { return nil }
-            if let live = liveThinkingEntry { return "entry-\(live.id)" }
-            if let last = entries.last { return "entry-\(last.id)" }
-            return nil
-        }()
+    private func expandedBody(unacknowledgedAttentionID: Int?) -> some View {
+        let target = Self.scrollTarget(
+            entries: entries,
+            isWorking: isWorking,
+            liveThinkingID: liveThinkingEntry?.id,
+            unacknowledgedAttentionID: unacknowledgedAttentionID
+        )
 
         return ScrollViewReader { proxy in
             ScrollView(.vertical) {
@@ -219,10 +274,10 @@ struct AgentActivityRailView: View {
                     .frame(width: ConversationMetrics.railRuleWidth)
                     .padding(.leading, ConversationMetrics.thinkingRuleLeadingOffset)
             }
-            .onChange(of: scrollTailID, initial: true) { previous, id in
-                guard let id else { return }
+            .onChange(of: target?.id, initial: true) { previous, id in
+                guard let id, let target else { return }
                 withAnimation(previous == id ? nil : activityAnimation) {
-                    proxy.scrollTo(id, anchor: .bottom)
+                    proxy.scrollTo(id, anchor: target.anchor)
                 }
             }
         }
