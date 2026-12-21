@@ -1217,7 +1217,7 @@ button.minga-question-hint:hover {{ background-color: alpha(@minga_text, 0.08); 
 }}
 button.minga-question-submit {{
   min-height: 0;
-  padding: {hairline}px {md}px;
+  padding: {pixel}px {md}px;
   border-radius: {pill_r}px;
   background-image: none;
   box-shadow: none;
@@ -3529,7 +3529,7 @@ mod tests {
             !rec_body.contains("@minga_focus") && !rec_body.contains("@minga_needs_you"),
             "recommended pill must be neutral: {rec_body}"
         );
-        // Submit pill shares the hint buttons' vertical sizing and small font step.
+        // Submit pill shares the hint buttons' vertical height (1px padding + 1px border = 2px per side) and small font step.
         let (_, submit_after) = rules
             .split_once("button.minga-question-submit {")
             .expect("submit rule exists");
@@ -3539,6 +3539,11 @@ mod tests {
             .expect("submit rule closes");
         assert!(
             submit_body.contains("min-height: 0;")
+                && submit_body.contains(&format!(
+                    "padding: {}px {}px;",
+                    spacing::PIXEL,
+                    spacing::MD
+                ))
                 && submit_body.contains(&format!("font-size: {}px;", TypeStep::Small.px()))
                 && submit_body.contains("font-weight: 600;"),
             "submit pill must match hint height and small font step while keeping semibold weight: {submit_body}"
