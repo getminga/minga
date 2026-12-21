@@ -75,6 +75,61 @@ defmodule Minga.Config.LoaderTest do
   end
 
   describe "loading valid config" do
+    test "model_gateway declarations are installed, rejected on duplicate, and retired on reload" do
+      {_, config_home, cleanup} =
+        make_config_dir("""
+        use Minga.Config
+
+        model_gateway :work, base_url: "https://gateway.example/v1/"
+        """)
+
+      on_exit(cleanup)
+
+      registry =
+        start_supervised!(
+          {MingaAgent.InferenceRouteRegistry,
+           name: :"gateway_routes_#{System.unique_integer([:positive])}"}
+        )
+
+      loader =
+        start_supervised_loader(
+          name: :"loader_gateway_#{System.unique_integer([:positive])}",
+          config_home: config_home,
+          gateway_registry: registry
+        )
+
+      assert {:ok, entry} = MingaAgent.InferenceRouteRegistry.lookup(registry, "gateway-work")
+      assert entry.spec.display_name == "work"
+      assert entry.spec.setup_action.label == "Connect work"
+      assert entry.config[:model_gateway].base_url == "https://gateway.example/v1"
+
+      path = Loader.config_path(loader)
+
+      File.write!(path, """
+      use Minga.Config
+
+      model_gateway :work, base_url: "https://gateway.example/v1"
+      model_gateway "work", base_url: "https://different.example/v1"
+      """)
+
+      assert {:error, message} = Loader.reload(loader)
+      assert message =~ "each gateway name can be declared only once"
+
+      assert {:error, :not_found} =
+               MingaAgent.InferenceRouteRegistry.lookup(registry, "gateway-work")
+
+      File.write!(path, """
+      use Minga.Config
+
+      model_gateway :lab, base_url: "https://lab.example/v1"
+      """)
+
+      assert :ok = Loader.reload(loader)
+
+      assert {:ok, %{spec: %{display_name: "lab"}}} =
+               MingaAgent.InferenceRouteRegistry.lookup(registry, "gateway-lab")
+    end
+
     test "applies set options from config file" do
       {_dir, config_home, cleanup} =
         make_config_dir("""

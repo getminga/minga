@@ -44,7 +44,7 @@ defmodule MingaAgent.InferenceRoute.Spec do
 
   def new(attrs) when is_map(attrs) do
     with {:ok, source} <- validate_source(Map.get(attrs, :source)),
-         {:ok, id} <- validate_id(Map.get(attrs, :id)),
+         {:ok, id} <- validate_id(Map.get(attrs, :id), source),
          {:ok, module} <- validate_module(Map.get(attrs, :module)),
          {:ok, display_name} <- validate_display_name(Map.get(attrs, :display_name)),
          {:ok, short_name} <- validate_short_name(Map.get(attrs, :short_name)),
@@ -79,16 +79,17 @@ defmodule MingaAgent.InferenceRoute.Spec do
 
   defp validate_source(_source), do: {:error, :invalid_source}
 
-  @spec validate_id(term()) :: {:ok, String.t()} | {:error, :invalid_id | :reserved_id}
-  defp validate_id(id) when is_binary(id) do
-    cond do
-      id in @reserved_ids -> {:error, :reserved_id}
-      Regex.match?(@id_pattern, id) -> {:ok, id}
-      true -> {:error, :invalid_id}
-    end
-  end
+  @spec validate_id(term(), source()) :: {:ok, String.t()} | {:error, :invalid_id | :reserved_id}
+  defp validate_id("gateway-" <> _ = id, {:bundle, :model_gateways}), do: validate_route_id(id)
+  defp validate_id("gateway-" <> _, _source), do: {:error, :reserved_id}
+  defp validate_id(id, _source) when id in @reserved_ids, do: {:error, :reserved_id}
+  defp validate_id(id, _source) when is_binary(id), do: validate_route_id(id)
+  defp validate_id(_id, _source), do: {:error, :invalid_id}
 
-  defp validate_id(_id), do: {:error, :invalid_id}
+  @spec validate_route_id(String.t()) :: {:ok, String.t()} | {:error, :invalid_id}
+  defp validate_route_id(id) do
+    if Regex.match?(@id_pattern, id), do: {:ok, id}, else: {:error, :invalid_id}
+  end
 
   @spec validate_module(term()) :: {:ok, module()} | {:error, :invalid_module}
   defp validate_module(module) when is_atom(module) and module not in [nil, true, false],

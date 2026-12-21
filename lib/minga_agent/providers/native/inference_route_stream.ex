@@ -38,7 +38,12 @@ defmodule MingaAgent.Providers.Native.InferenceRouteStream do
   def start(registry, route_id, model_id, llm_model, messages, opts) do
     with {:ok, entry} <- fetch_route(registry, route_id),
          {:ok, model} <- route_model(entry, model_id),
-         {:ok, request} <- InferenceRouteRequest.build(model, messages, opts),
+         {:ok, request} <-
+           InferenceRouteRequest.build(
+             model,
+             messages,
+             Keyword.put(opts, :route_config, entry.config)
+           ),
          :ok <- admit_contributed(request, model, opts),
          {:ok, lease} <- lease(entry) do
       entry

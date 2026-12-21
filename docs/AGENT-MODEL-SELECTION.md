@@ -47,7 +47,7 @@ Minga supports these named hosted providers:
 | Mistral | API key from the environment or credential file |
 | DeepSeek | API key from the environment or credential file |
 
-Custom inference servers, custom endpoints, and hosted provider endpoint overrides are not supported.
+If your team serves models through an HTTPS gateway, add it as a separate [OpenAI-compatible gateway](CONFIGURATION.md#connect-an-openai-compatible-gateway). It appears under its configured name in `/model` and does not change any built-in provider's endpoint.
 
 ## Configure a model
 

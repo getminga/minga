@@ -15,6 +15,7 @@ defmodule MingaAgent.ModelResolver do
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.InferenceRouteRegistry.Entry, as: RouteEntry
   alias MingaAgent.ModelCandidate
+  alias MingaAgent.ModelGateway
   alias MingaAgent.ModelSelection
   alias MingaAgent.ModelSelection.Credential.{ApiKey, OAuth, RouteOwned}
   alias MingaAgent.ModelSelection.{Evidence, Policy, Route, Stored, TextExecution}
@@ -64,6 +65,21 @@ defmodule MingaAgent.ModelResolver do
       resolve_with_context(intent, context)
     end
   end
+
+  @doc "Names a saved default exactly, with a route hint for loading a gateway's deferred catalog."
+  @spec default_reference(ModelSelection.t()) :: String.t()
+  def default_reference(
+        %ModelSelection{route: %{origin: {:contributed, route_id, _}}} = selection
+      ) do
+    id = ModelSelection.id(selection)
+
+    case ModelGateway.name_from_route_id(route_id) do
+      {:ok, _name} -> "#{id}:#{route_id}"
+      :error -> id
+    end
+  end
+
+  def default_reference(%ModelSelection{} = selection), do: ModelSelection.id(selection)
 
   @doc """
   Checks that the credential a selection names can be used now: its API key is still configured from the same source, its OAuth account is still signed in, or its contributed route still reports the same account.
@@ -275,7 +291,7 @@ defmodule MingaAgent.ModelResolver do
     case value do
       "" -> default_selection(context)
       ^unconfigured_model -> default_selection(context)
-      "ms2_" <> _rest -> resolve_stable_id(value, context)
+      "ms2_" <> _rest -> resolve_selection_reference(value, context)
       _model -> resolve_raw_intent(%{"model" => value}, context)
     end
   end
@@ -284,6 +300,44 @@ defmodule MingaAgent.ModelResolver do
     {:error,
      {:invalid_model_selection,
       "Model selection must be an exact route id, model id, or versioned selection."}}
+  end
+
+  @spec resolve_selection_reference(String.t(), context()) ::
+          {:ok, ModelSelection.t()} | {:error, resolution_error()}
+  defp resolve_selection_reference(reference, context) do
+    case String.split(reference, ":", parts: 2) do
+      [id] ->
+        resolve_stable_id(id, context)
+
+      [id, route_id] ->
+        case ModelGateway.name_from_route_id(route_id) do
+          {:ok, _name} -> resolve_gateway_default(route_id, id, context)
+          :error -> saved_default_missing()
+        end
+    end
+  end
+
+  @spec resolve_gateway_default(String.t(), String.t(), context()) ::
+          {:ok, ModelSelection.t()} | {:error, resolution_error()}
+  defp resolve_gateway_default(route_id, id, context) do
+    with :ok <- contributed_backend(context.spec),
+         {:ok, entry} <- fetch_route(route_id, context.opts),
+         {:ok, loaded} <- load_route_catalog(entry, context.opts) do
+      resolve_gateway_identity(loaded, id, context)
+    end
+  end
+
+  @spec resolve_gateway_identity(RouteEntry.t(), String.t(), context()) ::
+          {:ok, ModelSelection.t()} | {:error, resolution_error()}
+  defp resolve_gateway_identity(entry, id, context) do
+    with :ok <- contributed_status_permits_selection(entry.status) do
+      account = RouteStatus.account_label(entry.status)
+
+      case gateway_identity_model(entry.spec, entry.models, account, id, context.spec.id) do
+        nil -> saved_default_missing()
+        model -> build_contributed_selection(entry, model, %{}, context)
+      end
+    end
   end
 
   @spec resolve_stable_id(String.t(), context()) ::
@@ -314,18 +368,147 @@ defmodule MingaAgent.ModelResolver do
 
     case matches do
       [%ModelCandidate{selection: selection}] ->
-        with :ok <- credential_available(selection.credential, context.snapshot, context.opts) do
-          {:ok, selection}
-        end
+        resolve_matched_stable_id(selection, id, context)
 
       [] ->
-        correction(
-          "The exact saved route is no longer available. Open /model and choose it again."
-        )
+        resolve_legacy_gateway_default(id, context)
 
       _ambiguous ->
         correction("The exact route id is ambiguous. Open /model and choose a route again.")
     end
+  end
+
+  @spec resolve_matched_stable_id(ModelSelection.t(), String.t(), context()) ::
+          {:ok, ModelSelection.t()} | {:error, resolution_error()}
+  defp resolve_matched_stable_id(
+         %ModelSelection{route: %{origin: {:contributed, route_id, _}}} = selection,
+         id,
+         context
+       ) do
+    case ModelGateway.name_from_route_id(route_id) do
+      {:ok, _name} -> resolve_gateway_default(route_id, id, context)
+      :error -> authorize_matched_selection(selection, context)
+    end
+  end
+
+  defp resolve_matched_stable_id(selection, _id, context),
+    do: authorize_matched_selection(selection, context)
+
+  @spec authorize_matched_selection(ModelSelection.t(), context()) ::
+          {:ok, ModelSelection.t()} | {:error, resolution_error()}
+  defp authorize_matched_selection(selection, context) do
+    with :ok <- credential_available(selection.credential, context.snapshot, context.opts),
+         do: {:ok, selection}
+  end
+
+  # The first candidate scan may have seen a pending or older catalog. Consider both loaded and
+  # pending gateways from the same later registry observation, preferring a match already in memory.
+  @spec resolve_legacy_gateway_default(String.t(), context()) ::
+          {:ok, ModelSelection.t()} | {:error, resolution_error()}
+  defp resolve_legacy_gateway_default(id, context) do
+    case contributed_backend(context.spec) do
+      :ok ->
+        entries = registered_routes(context.opts)
+
+        case Enum.find(entries, &matching_loaded_gateway?(&1, id, context.spec.id)) do
+          %RouteEntry{} = entry -> resolve_loaded_gateway_default(entry, id, context)
+          nil -> resolve_pending_gateway_default(entries, id, context)
+        end
+
+      {:error, _reason} ->
+        saved_default_missing()
+    end
+  end
+
+  @spec resolve_loaded_gateway_default(RouteEntry.t(), String.t(), context()) ::
+          {:ok, ModelSelection.t()} | {:error, resolution_error()}
+  defp resolve_loaded_gateway_default(
+         %RouteEntry{spec: spec, registration: registration},
+         id,
+         context
+       ) do
+    case fetch_route(spec.id, context.opts) do
+      {:ok, %RouteEntry{registration: ^registration} = current} ->
+        resolve_gateway_identity(current, id, context)
+
+      {:ok, _replaced} ->
+        saved_default_missing()
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec matching_loaded_gateway?(RouteEntry.t(), String.t(), String.t()) :: boolean()
+  defp matching_loaded_gateway?(
+         %RouteEntry{
+           models_pending?: false,
+           spec: %{id: "gateway-" <> _} = spec,
+           models: models,
+           status: %RouteStatus{availability: {:ready, account}}
+         },
+         id,
+         backend_id
+       ),
+       do: not is_nil(gateway_identity_model(spec, models, account, id, backend_id))
+
+  defp matching_loaded_gateway?(_entry, _id, _backend_id), do: false
+
+  @spec resolve_pending_gateway_default([RouteEntry.t()], String.t(), context()) ::
+          {:ok, ModelSelection.t()} | {:error, resolution_error()}
+  defp resolve_pending_gateway_default(entries, id, context) do
+    with {entry, catalog} <- Enum.find_value(entries, &matching_saved_gateway(&1, id, context)),
+         {:ok, loaded} <- install_route_catalog(entry, catalog, context.opts) do
+      resolve_gateway_identity(loaded, id, context)
+    else
+      nil -> saved_default_missing()
+      {:error, {:route_unavailable, _reason}} -> saved_default_missing()
+    end
+  end
+
+  @spec matching_saved_gateway(RouteEntry.t(), String.t(), context()) ::
+          {RouteEntry.t(), InferenceRouteRegistry.initial_catalog()} | nil
+  defp matching_saved_gateway(
+         %RouteEntry{
+           models_pending?: true,
+           spec: %{id: "gateway-" <> _} = spec,
+           status: %RouteStatus{availability: :unknown}
+         } = entry,
+         id,
+         context
+       ) do
+    with {:ok, {%RouteStatus{availability: {:ready, account}}, models} = catalog} <-
+           InferenceRouteRegistry.read_initial_catalog(entry),
+         %RouteModel{} <- gateway_identity_model(spec, models, account, id, context.spec.id) do
+      {entry, catalog}
+    else
+      _no_match -> nil
+    end
+  end
+
+  defp matching_saved_gateway(_entry, _id, _context), do: nil
+
+  @spec gateway_identity_model(
+          MingaAgent.InferenceRoute.Spec.t(),
+          [RouteModel.t()],
+          String.t() | nil,
+          String.t(),
+          String.t()
+        ) :: RouteModel.t() | nil
+  defp gateway_identity_model(spec, models, account, id, backend_id) do
+    credential = RouteOwned.new(spec.id, account)
+
+    Enum.find(models, fn model ->
+      case contributed_route(spec, model) do
+        {:ok, route} -> ModelSelection.id(backend_id, route, credential) == id
+        {:error, _reason} -> false
+      end
+    end)
+  end
+
+  @spec saved_default_missing() :: {:error, resolution_error()}
+  defp saved_default_missing do
+    correction("The exact saved route is no longer available. Open /model and choose it again.")
   end
 
   @spec restore_stored(Stored.t(), keyword()) ::
@@ -416,6 +599,8 @@ defmodule MingaAgent.ModelResolver do
        ) do
     with :ok <- contributed_backend(spec),
          {:ok, entry} <- fetch_route(route_id, opts),
+         {:ok, entry} <- load_route_catalog(entry, opts),
+         :ok <- route_owned_available(stored.credential, entry),
          {:ok, model} <- RouteEntry.model(entry, model_id),
          {:ok, expected} <- contributed_route(entry.spec, model),
          :ok <- contributed_declaration_unchanged(stored, expected, model) do
@@ -579,10 +764,10 @@ defmodule MingaAgent.ModelResolver do
   defp resolve_raw_intent(intent, context) do
     requested_model = Map.get(intent, "model")
 
-    if is_binary(requested_model) and requested_model != "" do
-      do_resolve_raw_intent(requested_model, intent, context)
-    else
-      default_selection(context)
+    case requested_model do
+      "ms2_" <> _ -> resolve_selection_reference(requested_model, context)
+      model when is_binary(model) and model != "" -> do_resolve_raw_intent(model, intent, context)
+      _unconfigured -> default_selection(context)
     end
   end
 
@@ -615,8 +800,9 @@ defmodule MingaAgent.ModelResolver do
           {:ok, ModelSelection.t()} | {:error, resolution_error()}
   defp resolve_contributed(entry, model_id, intent, context) do
     with :ok <- contributed_backend(context.spec),
-         {:ok, model} <- contributed_model(entry, model_id),
-         :ok <- contributed_status_permits_selection(entry.status) do
+         {:ok, entry} <- load_route_catalog(entry, context.opts),
+         :ok <- contributed_status_permits_selection(entry.status),
+         {:ok, model} <- contributed_model(entry, model_id) do
       build_contributed_selection(entry, model, intent, context)
     end
   end
@@ -769,6 +955,37 @@ defmodule MingaAgent.ModelResolver do
     end
   catch
     :exit, _reason -> route_not_registered(route_id)
+  end
+
+  @spec load_route_catalog(RouteEntry.t(), keyword()) ::
+          {:ok, RouteEntry.t()} | {:error, resolution_error()}
+  defp load_route_catalog(
+         %RouteEntry{status: %RouteStatus{availability: {:unavailable, _, _}}} = entry,
+         _opts
+       ),
+       do: {:ok, entry}
+
+  defp load_route_catalog(%RouteEntry{models_pending?: true} = entry, opts) do
+    case InferenceRouteRegistry.read_initial_catalog(entry) do
+      {:ok, catalog} ->
+        install_route_catalog(entry, catalog, opts)
+
+      {:error, _invalid} ->
+        route_error("Could not read the saved #{entry.spec.display_name} models.")
+    end
+  end
+
+  defp load_route_catalog(%RouteEntry{} = entry, _opts), do: {:ok, entry}
+
+  @spec install_route_catalog(RouteEntry.t(), InferenceRouteRegistry.initial_catalog(), keyword()) ::
+          {:ok, RouteEntry.t()} | {:error, resolution_error()}
+  defp install_route_catalog(entry, catalog, opts) do
+    case InferenceRouteRegistry.install_initial_catalog(route_registry(opts), entry, catalog) do
+      {:ok, installed} -> {:ok, installed}
+      {:error, :not_found} -> route_not_registered(entry.spec.id)
+    end
+  catch
+    :exit, _reason -> route_not_registered(entry.spec.id)
   end
 
   @spec route_not_registered(String.t()) :: {:error, resolution_error()}
@@ -1026,8 +1243,9 @@ defmodule MingaAgent.ModelResolver do
   defp credential_available(:none, _snapshot, _opts), do: :ok
 
   defp credential_available(%RouteOwned{route_id: route_id} = credential, _snapshot, opts) do
-    with {:ok, entry} <- fetch_route(route_id, opts) do
-      route_owned_available(credential, entry)
+    with {:ok, entry} <- fetch_route(route_id, opts),
+         {:ok, loaded} <- load_route_catalog(entry, opts) do
+      route_owned_available(credential, loaded)
     end
   end
 

@@ -15,6 +15,7 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
   alias MingaAgent.ModelSelection
   alias MingaAgent.ModelSelection.Credential.OAuth
   alias MingaAgent.Providers.Native.ReqLLMAdapter.TurnResult
+  alias MingaAgent.Session.PortableHistory
   alias MingaAgent.Tool.Spec, as: ToolSpec
   alias MingaAgent.Tool.Output
   alias ReqLLM.Message
@@ -263,7 +264,7 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
     llm_client.(model, messages, opts)
   end
 
-  @doc "Projects host-private tool metadata out of one transient SDK message."
+  @doc "Projects host-private metadata out of one transient SDK message."
   @spec request_message(Message.t()) :: Message.t()
   def request_message(%Message{role: :tool, metadata: metadata} = message) do
     private_keys =
@@ -290,7 +291,8 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
     end
   end
 
-  def request_message(%Message{} = message), do: message
+  def request_message(%Message{} = message),
+    do: PortableHistory.without_gateway_provenance(message)
 
   @doc "Processes a ReqLLM stream response into a neutral turn result."
   @spec process_stream(StreamResponse.t(), stream_callbacks()) ::

@@ -951,6 +951,36 @@ defmodule Minga.Config do
     end
   end
 
+  @doc """
+  Declares a named HTTPS gateway that you can connect from `/model`.
+
+      model_gateway :work, base_url: "https://gateway.example.com/v1"
+
+  The gateway discovers model IDs. Use `:models` only for IDs it omits or models that need explicit limits or tool support.
+  """
+  @spec model_gateway(atom() | String.t(), keyword()) :: :ok
+  def model_gateway(name, opts) when (is_atom(name) or is_binary(name)) and is_list(opts) do
+    case Process.get(:minga_config_model_gateways) do
+      gateways when is_map(gateways) ->
+        case MingaAgent.ModelGateway.new(name, opts) do
+          {:ok, %{name: id}} when is_map_key(gateways, id) ->
+            raise ArgumentError,
+                  "model_gateway #{id}: each gateway name can be declared only once"
+
+          {:ok, gateway} ->
+            Process.put(:minga_config_model_gateways, Map.put(gateways, gateway.name, gateway))
+            :ok
+
+          {:error, message} ->
+            raise ArgumentError, "model_gateway: #{message}"
+        end
+
+      nil ->
+        raise ArgumentError,
+              "Declare model_gateway in your main config.exs, not in a project config."
+    end
+  end
+
   @spec put_lsp_settings(atom(), lsp_settings()) :: :ok
   defp put_lsp_settings(server_name, settings) do
     existing = Process.get(:minga_config_lsp_settings, %{})

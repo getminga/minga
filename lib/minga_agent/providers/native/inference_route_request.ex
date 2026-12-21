@@ -38,7 +38,8 @@ defmodule MingaAgent.Providers.Native.InferenceRouteRequest do
            reasoning: Keyword.get(opts, :minga_reasoning)
          },
          conversation: conversation,
-         credential: credential(Keyword.get(opts, :route_credential))
+         credential: credential(Keyword.get(opts, :route_credential)),
+         config: Keyword.get(opts, :route_config, [])
        }}
     end
   end

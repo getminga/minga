@@ -23,6 +23,8 @@ defmodule MingaAgent.Credentials do
   @type key_source :: :env | :file | :oauth | nil
 
   alias MingaAgent.Credentials.Snapshot
+  alias MingaAgent.ModelGateway
+  alias MingaAgent.ModelGateway.Catalog, as: GatewayCatalog
   alias MingaAgent.ModelSelection
   alias MingaAgent.ModelSelection.Credential.{ApiKey, OAuth, RouteOwned}
   alias MingaAgent.Credentials.Binding
@@ -48,6 +50,8 @@ defmodule MingaAgent.Credentials do
   @type provider_status :: ProviderStatus.t()
 
   @credentials_filename "credentials.json"
+  # Allow previously saved two-MiB HTTP catalogs plus the cache envelope.
+  @gateway_catalog_file_limit 2 * 1024 * 1024 + 4_096
 
   # Maps provider names to their environment variable.
   @env_vars %{
@@ -119,9 +123,11 @@ defmodule MingaAgent.Credentials do
     end
   end
 
-  def request_options(%RouteOwned{route_id: route_id}, opts) do
+  def request_options(%RouteOwned{route_id: route_id, account_ref: endpoint}, opts) do
     with {:ok, credential} <- route_credential(route_id, opts),
-         do: {:ok, [route_credential: credential]}
+         :ok <- ModelGateway.pin_credential(route_id, endpoint, credential) do
+      {:ok, [route_credential: credential]}
+    end
   end
 
   def request_options(%OAuth{} = credential, opts) do
@@ -153,8 +159,17 @@ defmodule MingaAgent.Credentials do
   end
 
   def bind_request(%RouteOwned{} = credential, _previous, opts) do
-    with {:ok, material} <- request_options(credential, opts),
-         do: {:ok, Binding.route(material, credential.route_id, credential.account_ref)}
+    with {:ok, material} <- request_options(credential, opts) do
+      installed = Keyword.fetch!(material, :route_credential)
+
+      binding =
+        case ModelGateway.connection_revision(credential.route_id, installed) do
+          nil -> Binding.route(material, credential.route_id, credential.account_ref)
+          connection_id -> Binding.gateway(material, connection_id)
+        end
+
+      {:ok, binding}
+    end
   end
 
   def bind_request(%OAuth{} = credential, _previous, opts) do
@@ -255,7 +270,7 @@ defmodule MingaAgent.Credentials do
     configured_path = credentials_path(opts)
 
     with :ok <- ensure_directory(Path.dirname(configured_path)),
-         :ok <- update_api_keys(configured_path, &Map.put(&1, provider, key)) do
+         :ok <- update_credentials(configured_path, &Map.put(&1, provider, key)) do
       # A guarded connection save installs the runtime key before waking discovery.
       # Explicit environment snapshots never mutate the real process environment.
       if Keyword.get(opts, :activate_runtime?, false) and not Keyword.has_key?(opts, :env),
@@ -279,9 +294,130 @@ defmodule MingaAgent.Credentials do
   def revoke(provider, opts) when is_binary(provider) do
     path = credentials_path(opts)
 
-    with :ok <- update_api_keys(path, &Map.delete(&1, provider)) do
+    with :ok <- update_credentials(path, &Map.delete(&1, provider)) do
       notify_discovery(path)
     end
+  end
+
+  @doc "Stores the authenticated gateway token, its exact endpoint, and the last model IDs together."
+  @spec store_gateway(ModelGateway.t(), String.t(), [String.t()], keyword()) ::
+          :ok | {:error, term()}
+  def store_gateway(gateway, token, ids, opts) do
+    path = credentials_path(opts)
+    id = ModelGateway.route_id(gateway)
+
+    env = %{
+      "MINGA_GATEWAY_URL" => gateway.base_url,
+      "MINGA_GATEWAY_TOKEN" => token,
+      "MINGA_GATEWAY_MODELS" => JSON.encode!(ids),
+      "MINGA_GATEWAY_CONNECTION" =>
+        Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false),
+      "MINGA_GATEWAY_CHECKED_AT" => Integer.to_string(System.system_time(:second))
+    }
+
+    with :ok <- ensure_directory(Path.dirname(path)),
+         :ok <- update_credentials(path, &put_gateway_env(&1, id, env)) do
+      notify_discovery(path)
+    end
+  end
+
+  @doc "Reads the latest catalog for the exact connected credential, including its verification time."
+  @spec gateway_catalog(ModelGateway.t(), RouteCredential.t(), keyword()) ::
+          {[String.t()], integer()}
+  def gateway_catalog(
+        gateway,
+        %RouteCredential{
+          env: %{"MINGA_GATEWAY_CONNECTION" => connection, "MINGA_GATEWAY_TOKEN" => token} = env
+        },
+        opts
+      )
+      when is_binary(connection) and is_binary(token) do
+    case read_gateway_catalog_file(gateway_catalog_path(gateway, opts)) do
+      {:ok, %{"connection" => ^connection, "ids" => ids, "checked_at" => checked_at}}
+      when is_list(ids) and is_integer(checked_at) ->
+        {GatewayCatalog.ids(ids, token), checked_at}
+
+      _absent_or_replaced ->
+        initial_gateway_catalog(env, token)
+    end
+  end
+
+  def gateway_catalog(_gateway, %RouteCredential{}, _opts), do: {[], 0}
+
+  @spec read_gateway_catalog_file(String.t()) :: {:ok, map()} | {:error, term()}
+  defp read_gateway_catalog_file(path) do
+    case File.open(path, [:read, :binary, :raw], &:file.read(&1, @gateway_catalog_file_limit + 1)) do
+      {:ok, {:ok, body}} when byte_size(body) <= @gateway_catalog_file_limit ->
+        decode_credentials_file(body)
+
+      {:error, reason} ->
+        {:error, reason}
+
+      _invalid ->
+        {:error, :invalid_catalog}
+    end
+  end
+
+  @spec initial_gateway_catalog(map(), String.t()) :: {[String.t()], integer()}
+  defp initial_gateway_catalog(
+         %{"MINGA_GATEWAY_MODELS" => models, "MINGA_GATEWAY_CHECKED_AT" => checked_at},
+         token
+       )
+       when is_binary(models) and byte_size(models) <= @gateway_catalog_file_limit and
+              is_binary(checked_at) do
+    with {:ok, ids} when is_list(ids) <- JSON.decode(models),
+         {second, ""} <- Integer.parse(checked_at) do
+      {GatewayCatalog.ids(ids, token), second}
+    else
+      _invalid -> {[], 0}
+    end
+  end
+
+  defp initial_gateway_catalog(_env, _token), do: {[], 0}
+
+  @doc "Caches a refreshed catalog without changing the file whose credential revision was checked."
+  @spec remember_gateway_catalog(ModelGateway.t(), RouteCredential.t(), [String.t()], keyword()) ::
+          :ok | {:error, term()}
+  def remember_gateway_catalog(gateway, %RouteCredential{env: env}, ids, opts) do
+    id = ModelGateway.route_id(gateway)
+    credential_path = credentials_path(opts)
+
+    with_credentials_lock(fn ->
+      with {:ok, data} <- read_credentials_file(credential_path),
+           %{"env" => %{"MINGA_GATEWAY_CONNECTION" => connection}} when is_binary(connection) <-
+             route_entry(Map.get(data, "routes"), id),
+           ^connection <- Map.get(env, "MINGA_GATEWAY_CONNECTION") do
+        path = gateway_catalog_path(gateway, opts)
+
+        cached =
+          JSON.encode!(%{
+            connection: connection,
+            ids: ids,
+            checked_at: System.system_time(:second)
+          })
+
+        replace_credentials_file(path, cached)
+      else
+        {:error, _reason} = error -> error
+        _replaced -> :ok
+      end
+    end)
+  end
+
+  @spec gateway_catalog_path(ModelGateway.t(), keyword()) :: String.t()
+  defp gateway_catalog_path(gateway, opts) do
+    Path.join(
+      Path.dirname(credentials_path(opts)),
+      ModelGateway.route_id(gateway) <> ".catalog.json"
+    )
+  end
+
+  @spec put_gateway_env(map(), String.t(), map()) :: map()
+  defp put_gateway_env(existing, id, env) do
+    Map.update(existing, "routes", %{id => %{"env" => env}}, fn
+      routes when is_map(routes) -> Map.put(routes, id, %{"env" => env})
+      _invalid -> %{id => %{"env" => env}}
+    end)
   end
 
   @spec notify_discovery(String.t()) :: :ok
@@ -606,14 +742,13 @@ defmodule MingaAgent.Credentials do
     if Path.type(link) == :absolute, do: link, else: Path.dirname(path) <> "/" <> link
   end
 
-  @spec update_api_keys(String.t(), (map() -> map())) :: :ok | {:error, term()}
-  defp update_api_keys(configured_path, update) do
-    :global.trans(
-      {{__MODULE__, :api_key_updates}, self()},
-      fn -> merge_api_keys(configured_path, update) end,
-      [node()],
-      :infinity
-    )
+  @spec update_credentials(String.t(), (map() -> map())) :: :ok | {:error, term()}
+  defp update_credentials(configured_path, update),
+    do: with_credentials_lock(fn -> merge_credentials(configured_path, update) end)
+
+  @spec with_credentials_lock((-> :ok | {:error, term()})) :: :ok | {:error, term()}
+  defp with_credentials_lock(write) do
+    :global.trans({{__MODULE__, :credential_updates}, self()}, write, [node()], :infinity)
     |> lock_result()
   end
 
@@ -621,8 +756,8 @@ defmodule MingaAgent.Credentials do
   defp lock_result(:aborted), do: {:error, :credential_file_lock_aborted}
   defp lock_result(result), do: result
 
-  @spec merge_api_keys(String.t(), (map() -> map())) :: :ok | {:error, term()}
-  defp merge_api_keys(configured_path, update) do
+  @spec merge_credentials(String.t(), (map() -> map())) :: :ok | {:error, term()}
+  defp merge_credentials(configured_path, update) do
     with {:ok, path} <- credential_write_target(configured_path, 0),
          {:ok, existing} <- read_credentials_file(path) do
       replace_credentials_file(path, :json.format(update.(existing)))

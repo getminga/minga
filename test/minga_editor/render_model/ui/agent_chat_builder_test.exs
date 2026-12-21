@@ -19,6 +19,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
   alias MingaAgent.ToolCall
   alias Minga.Config.Options
   alias Minga.Editing.Scroll
+  alias Minga.Frontend.Adapter.GUI.AgentChatEncoder
   alias Minga.Frontend.Adapter.GUI.AgentChatMessageCodec
   alias Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder
   alias Minga.Frontend.Adapter.GUI.Caches
@@ -497,6 +498,64 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       assert Enum.count(moved.candidates) == 8
       assert Enum.at(moved.candidates, moved.selected).id == "lib/dir_13/file_13.ex"
       assert moved.selected == 7
+    end
+
+    test "the inline model chooser encodes eight fully highlighted gateway IDs" do
+      alias MingaAgent.{ModelCandidate, ModelSelection}
+      alias MingaAgent.ModelSelection.Route
+      alias MingaEditor.Agent.SlashCommand
+
+      id = String.duplicate("x", 255)
+
+      models =
+        for gateway <- 1..9 do
+          name = "gateway-#{gateway}"
+
+          selection =
+            ModelSelectionFixture.selection(
+              request_provider: :contributed,
+              origin: {:contributed, name, id},
+              model_provider: name,
+              model_id: id,
+              route_id: Route.contributed_id(name, id)
+            )
+
+          ModelCandidate.new(selection, [], nil, %{
+            display_name: name,
+            status: MingaAgent.InferenceRoute.Status.unknown()
+          })
+        end
+
+      rows =
+        SlashCommand.model_completion_candidates(
+          "model " <> id,
+          SlashCommand.model_entries(models)
+        )
+
+      expected = "model " <> ModelSelection.id(Enum.fetch!(models, 8).selection)
+
+      panel = %{
+        synced_panel([])
+        | mention_completion: %{
+            candidates: Enum.map(rows, & &1.insert),
+            slash_candidates: Enum.map(rows, &{&1.label, &1.description}),
+            slash_presentation: Enum.map(rows, &Map.take(&1, [:tag, :group, :matches])),
+            selected: 8,
+            anchor_col: 0,
+            anchor_line: 0,
+            total: 9
+          }
+      }
+
+      model = context(fake_session_pid(), panel) |> AgentChatBuilder.build()
+      assert %{candidates: candidates, selected: index, note: "+1 more"} = model.prompt_completion
+      assert [_, _, _, _, _, _, _, _] = candidates
+      assert %{id: ^expected, name: ^id, matches: positions} = Enum.at(candidates, index)
+      assert positions == Enum.to_list(0..254)
+
+      {packet, _caches} = AgentChatEncoder.encode(model, Caches.new())
+      assert :binary.match(packet, expected) != :nomatch
+      assert byte_size(packet) < 10_000
     end
 
     test "a file row leads with the file name and follows with its directory" do
