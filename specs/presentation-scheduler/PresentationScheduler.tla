@@ -241,7 +241,11 @@ OrdinaryCausePreserved == dirty \in {"clean", "ordinary", "ordinaryRetry"}
 
 (* Refresh may stutter when idle. While work is owed, every interval admits
  * only finitely many actions and cannot deadlock waiting for another input. *)
-Spec == Init /\ [][Next]_vars /\ WF_vars(SchedulerStep)
+\* Only the macOS refinement below uses the callback state. The original
+\* contract and its Next overrides keep a constant, unobserved component.
+VARIABLE owner
+allVars == <<vars, owner>>
+Spec == Init /\ owner = FALSE /\ [][Next /\ UNCHANGED owner]_allVars /\ WF_vars(SchedulerStep)
 SchedulerCanAdvance == ENABLED SchedulerStep
 
 States == [frame : 0..committed, local : 0..local]
@@ -284,4 +288,174 @@ ModelineNotAhead == modeline <= visible.frame
 WithinRefreshBound == waited < RefreshLimit
 EventualCoverage == (committed >= watched) ~> (visible.frame >= watched)
 LocalProgress == <>[](visible.local = local)
+
+(***************************************************************************
+ * macOS redraw owner (#5861). Proposed transitions for #5862, NOT a claim
+ * that today's callbacks recover from failure or viewDidHide. The decision
+ * in #6001 keeps AppKit and the offscreen copy. EarlyKey is a separate
+ * experiment: the isolated-key gain did not qualify the other workloads.
+ *
+ * Event                 | Owner / change relative to the table above
+ * ----------------------+--------------------------------------------------
+ * Commit, EchoCommit    | MingaApp.onFrameReady -> EditorNSView.renderFrame.
+ *                       | Only a new snapshot echoing the latest accepted
+ *                       | EditorNSView+Keyboard key sequence can open early.
+ * Invalidate            | EditorNSView+Scroll local transform, +IME clear,
+ *                       | blink, resize or exposure advances local, not frame.
+ * Callback, EarlyDraw   | EditorNSView.draw and proposed synchronous key
+ *                       | offer share one take. Never capture pixels in a
+ *                       | queued closure. A repeated notification is not an
+ *                       | exposure. A draw reserves before any next update.
+ * Complete, Refuse      | CoreTextMetalRenderer.render, offscreen and copy
+ *                       | completions, nextDrawable and preSubmit failure.
+ *                       | On failure #5862 must re-arm the current request;
+ *                       | a superseded attempt can release capacity only.
+ * Retry, Cancelled      | onPresentationCapacityAvailable -> EditorNSView
+ *                       | schedulePendingCapacityRedraw. Check task identity
+ *                       | BEFORE clearing the slot, including after yield.
+ * Suspend, Return       | viewDidHide/cleanupWindowResources and proposed
+ *                       | viewDidUnhide/reattach: invalidate availability,
+ *                       | preserve demand and request one fresh exposure.
+ * Boundary, Display     | Shared Refresh and Show. As in CompositorTiming,
+ *                       | handoff and observed display are distinct. Use
+ *                       | its ordered service, not an inferred CA cutoff.
+ *
+ * One pending pair, not a queue. posted is an AppKit invalidation; task is
+ * a deferred main-actor turn and cancelled is a witness for arbitrarily
+ * late delivery of any invalidated token. They never own a snapshot.
+ * A busy draw waits for a credit. Release queues one task. A new revision
+ * may supersede that task before it runs. A retry does not mint a revision.
+ * Render/copy may complete in any order across suspension. Already handed
+ * off layer contents can drain; no stale completion can hand off again.
+ *
+ * A refresh here is an eligible interval while attached. Assume eventual
+ * return, one transient failed attempt at most, and the shared GPU and
+ * layer service envelope. A queued task and AppKit service together take
+ * at most the shared callback turn. No assumption of further user input.
+ * age counts boundaries of continuous uncovered demand, NOT reset by
+ * supersession, retry or suspension. This stronger bound depends on the
+ * finite burst sizes. Neither this clock nor WF predicts AppKit latency,
+ * drawable availability under persistent faults or physical scanout.
+ ***************************************************************************)
+
+\* Configs select an independent slice, never a second production scheduler.
+EarlyKey == FALSE
+AllowSuspend == TRUE
+Defect == "none"
+
+RedrawInit ==
+    /\ Init /\ Mac /\ MarkedOnly
+    /\ owner = [view |-> "live", posted |-> FALSE, task |-> FALSE,
+                cancelled |-> FALSE, echo |-> FALSE, age |-> 0]
+
+Awake == owner.view # "hidden"
+CancelTask == owner.cancelled \/ owner.task
+Arm(key) ==
+    [owner EXCEPT !.posted = Awake, !.task = FALSE, !.cancelled = CancelTask,
+                   !.echo = key /\ Awake /\ ~drew]
+
+Commit == Publish /\ owner' = Arm(FALSE)
+EchoCommit == EarlyKey /\ Publish /\ owner' = Arm(TRUE)
+Invalidate == LocalChange /\ owner' = Arm(FALSE)
+
+\* The exposure revision is reserved at hide so a return needs no input
+\* budget. Old native slots remain occupied until their completions arrive.
+Suspend ==
+    /\ AllowSuspend /\ owner.view = "live" /\ inputs < MaxInputs
+    /\ inputs' = inputs + 1 /\ local' = local + 1 /\ dirty' = "request"
+    /\ native' = [i \in Indices(native) |-> [native[i] EXCEPT !.obsolete = TRUE]]
+    /\ owner' = [Arm(FALSE) EXCEPT !.view = "hidden", !.posted = FALSE]
+    /\ UNCHANGED <<committed, marked, layer, offered, visible, modeline, failed, clock>>
+
+Return ==
+    /\ ~Awake
+    /\ owner' = [owner EXCEPT !.view = "returned", !.posted = TRUE]
+    /\ UNCHANGED vars
+
+\* One permission exists before the first tick. Refresh replenishes it,
+\* never another key echo or a return within the same interval. A tick
+\* racing the synchronous offer expires the offer, not the AppKit request.
+Take(early) ==
+    /\ Awake /\ Requested
+    /\ MacDraw \/ NativeBusy
+    \* A second AppKit callback may already be queued. One stale callback
+    \* represents any number of identical deliveries without another change.
+    /\ \E queued \in BOOLEAN :
+           owner' = [owner EXCEPT !.posted = early \/ queued, !.echo = FALSE,
+                                  !.cancelled = CancelTask, !.task = FALSE]
+
+EarlyDraw == owner.echo /\ Take(TRUE)
+Callback ==
+    /\ owner.posted /\ Awake
+    /\ IF Requested THEN Take(FALSE)
+       ELSE /\ owner' = [owner EXCEPT !.posted = (Defect = "duplicate")]
+            /\ dirty' = IF Defect = "duplicate" THEN "request" ELSE dirty
+            /\ UNCHANGED <<source, native, layer, offered, visible, modeline, failed, clock>>
+
+Retry ==
+    /\ owner.task /\ Awake
+    /\ owner' = [owner EXCEPT !.task = FALSE, !.posted = TRUE]
+    /\ UNCHANGED vars
+
+Cancelled ==
+    /\ owner.cancelled
+    /\ owner' = [owner EXCEPT !.cancelled = FALSE,
+                             !.posted = IF Defect = "cancelNew" THEN FALSE ELSE @]
+    /\ UNCHANGED vars
+
+\* Delegate successful acquisition and handoff to the shared scheduler.
+\* Only a still-current, unhanded attempt can create new retry demand.
+Retire(i) ==
+    /\ native' = Remove(native, i)
+    /\ dirty' = IF native[i].pick = Current /\ ~native[i].obsolete
+                THEN IF Defect = "lose" THEN "clean" ELSE "request"
+                ELSE Released
+    /\ UNCHANGED <<source, layer, offered, visible, modeline, clock>>
+
+Finish(i) ==
+    /\ UNCHANGED failed
+    /\ IF native[i].obsolete \/ (native[i].stage = "render" /\ Held = LayerSlots)
+       THEN Retire(i)
+       ELSE FinishRender(i) \/ FinishCopy(i)
+
+Refuse(i) ==
+    /\ Failure = "recover" /\ ~failed /\ failed' = TRUE
+    /\ Retire(i)
+
+Complete ==
+    /\ \E i \in Indices(native) : Finish(i) \/ Refuse(i)
+    /\ owner' = IF dirty # "request" /\ dirty' = "request" /\ Awake
+                THEN [owner EXCEPT !.task = TRUE] ELSE owner
+
+Boundary ==
+    /\ Awake /\ Refresh
+    /\ owner' = [owner EXCEPT !.echo = FALSE,
+                 !.age = IF visible # Current /\ @ < RefreshLimit THEN @ + 1 ELSE @]
+
+Display ==
+    /\ Present
+    /\ owner' = IF visible' = Current THEN [owner EXCEPT !.age = 0] ELSE owner
+
+RedrawService == Callback \/ EarlyDraw \/ Retry \/ Cancelled \/ Complete \/ Display \/ Boundary \/ Return
+RedrawNext == RedrawService \/ Commit \/ EchoCommit \/ Invalidate \/ Suspend
+RedrawSpec == RedrawInit /\ [][RedrawNext]_allVars /\ WF_allVars(RedrawService)
+
+RedrawCanAdvance == ENABLED RedrawService
+CallbackBound ==
+    /\ (owner.task => Awake /\ Requested)
+    /\ (owner.echo => EarlyKey /\ Awake /\ ~drew /\ owner.posted /\ Requested)
+    /\ (Awake /\ Requested => owner.posted \/ owner.task)
+    /\ (~Awake => ~owner.task /\ ~owner.posted /\ ~owner.echo)
+    /\ (dirty = "retry" => Len(native) = NativeSlots)
+
+RedrawWithinBound == owner.age < RefreshLimit
+
+\* A failed or capacity-deferred attempt may be retried, but not while a
+\* reservation or an accepted handoff for that exact pair still exists.
+NoDuplicateDraw ==
+    [][DrawStarted => (offered # Current /\ \A i \in Indices(native) : native[i].pick # Current)]_allVars
+Idle ==
+    /\ Awake /\ visible = Current /\ dirty = "clean" /\ native = <<>> /\ layer = <<>>
+    /\ ~owner.posted /\ ~owner.task /\ ~owner.cancelled
+EventuallyIdle == <>[]Idle
 =============================================================================

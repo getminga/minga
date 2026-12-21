@@ -6,6 +6,8 @@ macos/Sources/Renderer/LineTextureAtlas.swift
 macos/Sources/Renderer/NativeRenderResources.swift
 macos/Sources/Views/Editor/EditorNSView.swift
 macos/Sources/Views/Editor/EditorNSView+IME.swift
+macos/Sources/Views/Editor/EditorNSView+Keyboard.swift
+macos/Sources/Views/Editor/EditorNSView+Scroll.swift
 macos/Sources/Views/Editor/IMEComposition.swift
 macos/Sources/Views/EditorChrome/StatusBarView.swift
 rust/minga-gtk/src/app.rs
