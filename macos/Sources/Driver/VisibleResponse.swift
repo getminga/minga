@@ -8,6 +8,7 @@ import Synchronization
 /// An attempt identifies a render, not a commit. A local scroll can draw the same commit many times.
 enum VisibleTrace {
     enum Event: Encodable, Sendable {
+        case scheduled(action: Int, target: Double)
         case input(action: Int, step: Int)
         case dispatched(action: Int, step: Int)
         case key(input: UInt32)
@@ -272,13 +273,37 @@ private struct Failure: Error {
         let link = window.displayLink(target: self, selector: #selector(tick))
         link.add(to: .main, forMode: .common)
         defer { link.invalidate() }
-        let clock = VisibleTrace.continuous ? try beacon(in: window, editor: editor) : nil
+        // A coalesced sleep can shift a sparse first input by a millisecond. Use one strict timer for paired replays.
+        let phaseTimer = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+        phaseTimer.activate()
+        defer { phaseTimer.cancel() }
+        func waitUntil(_ target: CFTimeInterval) async {
+            let delay = target - CACurrentMediaTime()
+            guard delay > 0 else { return }
+            await withCheckedContinuation { continuation in
+                phaseTimer.setEventHandler { continuation.resume() }
+                phaseTimer.schedule(deadline: .now() + delay, leeway: .nanoseconds(0))
+            }
+        }
+        let paired = actions.first?["phase"] != nil
+        let clock = VisibleTrace.continuous || (paired && window.backingScaleFactor == 2) ? try beacon(in: window, editor: editor) : nil
         defer { clock?.removeFromSuperview() }
         let samples = try WindowSamples(output.appending(path: "window.bgra"))
         let pixels = ProcessInfo.processInfo.environment["MINGA_RESPONSE_PIXELS"] == "1"
         let stream = pixels ? try await samples.start(id: CGWindowID(window.windowNumber), width: Int(size.width), height: Int(size.height)) : nil
         try await Task.sleep(for: .milliseconds(300))
         for (index, action) in actions.enumerated() {
+            // Pointer latency starts at the first movement, not the press or the zero-delta begin.
+            var movementTarget: CFTimeInterval?
+            if let phase = action["phase"] as? Double {
+                let period = link.targetTimestamp - link.timestamp
+                guard period > 0 else { throw Failure("No active display clock for paired input") }
+                let lead = Double(action["intervalMs"] as? Int ?? 0) / 1000
+                let target = link.targetTimestamp + (phase + ceil(lead / period)) * period
+                VisibleTrace.record(.scheduled(action: index, target: target), always: true)
+                if lead > 0 { movementTarget = target }
+                await waitUntil(target - lead)
+            }
             guard focused, !lostFocus, window.firstResponder === editor, window.frame.size == size else {
                 throw Failure("Interrupted at action \(index): foreground=\(focused), prior focus loss=\(lostFocus), editor responder=\(window.firstResponder === editor), size=\(window.frame.size)")
             }
@@ -315,12 +340,14 @@ private struct Failure: Error {
                     to: point(Double(endRow) + 0.5, Double(endCol) + 0.2), steps: drag.steps)
                 guard let events = DriverEvents.dragEvents(drag, locations: path, windowNumber: number, timestamp: time) else { throw Failure("Cannot construct drag") }
                 for (i, event) in events.enumerated() {
-                    if i > 0 { try await Task.sleep(for: .milliseconds(drag.intervalMilliseconds)) }
+                    if i == 1, let movementTarget { await waitUntil(movementTarget) }
+                    else if i > 0 { try await Task.sleep(for: .milliseconds(drag.intervalMilliseconds)) }
                     send(event, step: i)
                 }
             case .scroll(let gesture):
                 for (i, wheel) in DriverEvents.gesture(gesture, rowHeight: rh).enumerated() {
-                    if i > 0 { try await Task.sleep(for: .milliseconds(gesture.intervalMilliseconds)) }
+                    if i == 1, let movementTarget { await waitUntil(movementTarget) }
+                    else if i > 0 { try await Task.sleep(for: .milliseconds(gesture.intervalMilliseconds)) }
                     guard let event = DriverEvents.wheelEvent(wheel, location: point(5, 10), windowNumber: number,
                                                              timestamp: ProcessInfo.processInfo.systemUptime) else { throw Failure("Cannot construct wheel") }
                     send(event, step: i)

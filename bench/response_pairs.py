@@ -110,7 +110,7 @@ def focus_interruption(message):
 
 
 def collect(root, folder, since):
-    command = [sys.executable, "bench/visible_response.py", "--primary-only", "--no-build", "--out", str(folder)]
+    command = [sys.executable, "bench/visible_response.py", "--pair", folder.name.split("-")[1], "--no-build", "--out", str(folder)]
     with subprocess.Popen(command, cwd=root) as process:
         try:
             while True:
