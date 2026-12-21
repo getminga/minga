@@ -399,6 +399,52 @@ exits = [
 notes = "The same editing facts stay present, but a persistent checker failure replaces the diagnostic counts."
 
 [[scenario]]
+id = "edit.modeline.lsp_starting"
+journey = "edit"
+title = "Editing while a language server starts"
+surfaces = ["editor", "modeline"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "V41Edit.dc.html", tui = "Mouse_ModelineChips.dc.html" }
+home = true
+reached_by = "a language server begins to start, after Start LSP or with automatic startup enabled"
+exits = [
+  { key = "SPC c l i", click = "modeline LSP starting segment", to = "code.lsp_info" },
+]
+notes = "The modeline says LSP starting without showing an error or a clean diagnostic count."
+
+[[scenario]]
+id = "edit.modeline.lsp_running"
+journey = "edit"
+title = "Editing with a running language server"
+surfaces = ["editor", "modeline"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "V41Edit.dc.html", tui = "Mouse_ModelineChips.dc.html" }
+home = true
+reached_by = "a language server finishes starting"
+exits = [
+  { key = "SPC c l i", click = "modeline LSP running segment", to = "code.lsp_info" },
+]
+notes = "LSP running reports the server's readiness, not a diagnostic result."
+
+[[scenario]]
+id = "edit.modeline.lsp_stopped"
+journey = "edit"
+title = "Editing after the language server stops"
+surfaces = ["editor", "modeline", "echo"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "V41Edit.dc.html", tui = "Mouse_ModelineChips.dc.html" }
+home = true
+reached_by = "the last server stopping after SPC c l s or mode pill › Code › LSP › Stop LSP"
+exits = []
+notes = "The modeline no longer shows an LSP segment. The stop command briefly confirms which server it stopped."
+
+[[scenario]]
 id = "edit.modeline.extensions_installing"
 journey = "edit"
 title = "Editing while extensions install in the background"

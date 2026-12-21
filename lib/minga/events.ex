@@ -537,6 +537,7 @@ defmodule Minga.Events do
           | :git_head_changed
           | :diagnostics_updated
           | :lsp_status_changed
+          | :lsp_visibility_requested
           | :lsp_document_synced
           | :tool_install_started
           | :tool_install_progress
@@ -740,6 +741,7 @@ defmodule Minga.Events do
   @spec broadcast(:git_head_changed, GitHeadEvent.t()) :: :ok
   @spec broadcast(:diagnostics_updated, DiagnosticsUpdatedEvent.t()) :: :ok
   @spec broadcast(:lsp_status_changed, LspStatusEvent.t()) :: :ok
+  @spec broadcast(:lsp_visibility_requested, %{coordinator: pid()}) :: :ok
   @spec broadcast(:lsp_document_synced, Minga.LSP.DocumentSyncedEvent.t()) :: :ok
   @spec broadcast(:supervisor_restarted, SupervisorRestartedEvent.t()) :: :ok
   @spec broadcast(:log_message, LogMessageEvent.t()) :: :ok

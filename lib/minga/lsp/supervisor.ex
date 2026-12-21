@@ -23,6 +23,7 @@ defmodule Minga.LSP.Supervisor do
 
   alias Minga.Events
   alias Minga.LSP.Client
+  alias Minga.LSP.Client.Metadata
   alias Minga.LSP.ServerRegistry
 
   # ── Client API ─────────────────────────────────────────────────────────────
@@ -67,17 +68,9 @@ defmodule Minga.LSP.Supervisor do
   @spec find_client(GenServer.server(), {atom(), String.t()}) :: {:ok, pid()} | :not_found
   def find_client(supervisor \\ __MODULE__, {_server_name, _root_path} = key) do
     supervisor
-    |> DynamicSupervisor.which_children()
-    |> Enum.find_value(:not_found, fn
-      {_, pid, _, _} when is_pid(pid) ->
-        try do
-          if Client.server_key(pid) == key, do: {:ok, pid}
-        catch
-          :exit, _ -> nil
-        end
-
-      _ ->
-        nil
+    |> all_clients()
+    |> Enum.find_value(:not_found, fn pid ->
+      if Metadata.server_key(Metadata.lifecycle(pid)) == key, do: {:ok, pid}
     end)
   end
 
@@ -134,59 +127,19 @@ defmodule Minga.LSP.Supervisor do
     end
   end
 
-  @doc """
-  Restarts an LSP client: stops the existing one and starts a fresh one.
-
-  Returns `{:ok, new_pid}` on success, `{:error, reason}` on failure.
-  """
-  @spec restart_client(GenServer.server(), {atom(), String.t()}) ::
-          {:ok, pid()} | {:error, term()}
-  def restart_client(supervisor \\ __MODULE__, {server_name, root_path} = key) do
-    # Find the server config from the existing client before stopping it
-    config =
-      case find_client(supervisor, key) do
-        {:ok, pid} ->
-          try do
-            GenServer.call(pid, :server_config)
-          catch
-            :exit, _ -> nil
-          end
-
-        :not_found ->
-          nil
-      end
-
-    # Stop the existing client
-    stop_client(supervisor, key)
-
-    case config do
-      nil ->
-        # No existing client found, try to find config from registry
-        case ServerRegistry.find_config(server_name) do
-          nil -> {:error, :no_config}
-          cfg -> ensure_client(supervisor, cfg, root_path)
-        end
-
-      cfg ->
-        ensure_client(supervisor, cfg, root_path)
+  @doc "Replaces a running client and returns the new and retired PIDs. An already-stopped client is not restarted."
+  @spec restart_client(GenServer.server(), {atom(), String.t()}, keyword()) ::
+          {:ok, pid(), pid()} | {:error, term()}
+  def restart_client(supervisor, {_server_name, root_path} = key, opts) do
+    with {:ok, old} <- find_client(supervisor, key),
+         {:ok, config} <- restart_config(old),
+         :ok <- DynamicSupervisor.terminate_child(supervisor, old),
+         {:ok, replacement} <- ensure_client(supervisor, config, root_path, opts) do
+      {:ok, replacement, old}
+    else
+      :not_found -> {:error, :not_found}
+      {:error, _reason} = error -> error
     end
-  end
-
-  @doc """
-  Restarts every running LSP client managed by this supervisor.
-
-  The client keys are captured before any process is stopped, so restarting one
-  client cannot hide the remaining clients from the sweep.
-  """
-  @spec restart_all_clients(GenServer.server()) :: [
-          {{atom(), String.t()}, {:ok, pid()} | {:error, term()}}
-        ]
-  def restart_all_clients(supervisor \\ __MODULE__) do
-    supervisor
-    |> all_clients()
-    |> Enum.flat_map(&client_key/1)
-    |> Enum.uniq()
-    |> Enum.map(fn key -> {key, restart_client(supervisor, key)} end)
   end
 
   # ── Supervisor Callbacks ───────────────────────────────────────────────────
@@ -199,11 +152,11 @@ defmodule Minga.LSP.Supervisor do
 
   # ── Private ────────────────────────────────────────────────────────────────
 
-  @spec client_key(pid()) :: [{atom(), String.t()}]
-  defp client_key(pid) do
-    [Client.server_key(pid)]
+  @spec restart_config(pid()) :: {:ok, ServerRegistry.server_config()} | {:error, :not_found}
+  defp restart_config(client) do
+    {:ok, GenServer.call(client, :server_config)}
   catch
-    :exit, _ -> []
+    :exit, _ -> {:error, :not_found}
   end
 
   @spec start_client(

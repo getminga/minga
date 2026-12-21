@@ -377,9 +377,51 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
             assert_rich(model, "expert failed", false)
           end)
         ]
+      ),
+      Entry.built("edit.modeline.lsp_starting",
+        start: [lsp_phase: :starting],
+        reach: "1",
+        recognize: &(home?(&1) and match?(%{text: "LSP starting"}, lsp_segment(&1))),
+        checks: [
+          Check.new("startup has an accessible link to LSP info", fn model ->
+            assert %{label: "Language server starting", target: :lsp_info} = lsp_segment(model)
+            model
+          end)
+        ]
+      ),
+      Entry.built("edit.modeline.lsp_running",
+        start: [lsp_phase: :ready],
+        reach: "1",
+        recognize: &(home?(&1) and match?(%{text: "LSP running"}, lsp_segment(&1))),
+        checks: [
+          Check.new("the running server has an accessible link to LSP info", fn model ->
+            assert %{label: "Language server running", target: :lsp_info} = lsp_segment(model)
+            model
+          end)
+        ]
+      ),
+      Entry.built("edit.modeline.lsp_stopped",
+        start: [lsp_phase: :ready],
+        reach: "1 SPC c l s",
+        recognize: fn model ->
+          home?(model) and
+            match?(
+              %{data: %{language: %{lsp_status: :none}, message: "Stopping expert"}},
+              model.ui.status_bar
+            )
+        end,
+        checks: [
+          Check.new("stopping the last server removes its modeline segment", fn model ->
+            refute lsp_segment(model)
+            model
+          end)
+        ]
       )
     ]
   end
+
+  @spec lsp_segment(Model.t()) :: Minga.RenderModel.UI.StatusBar.Segment.t() | nil
+  defp lsp_segment(model), do: Enum.find(Model.modeline_segments(model), &(&1.id == :lsp))
 
   @spec rich_start(:config | :lsp, String.t()) :: keyword()
   defp rich_start(problem, file \\ @rich_file) do

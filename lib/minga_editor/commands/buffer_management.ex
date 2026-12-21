@@ -909,6 +909,9 @@ defmodule MingaEditor.Commands.BufferManagement do
       # set :autopair, true
       # set :scroll_margin, 5
 
+      # Enable LSP to start when opening a buffer
+      # set :lsp_auto_start, true
+
       # Font (GUI backend only; no effect in TUI mode)
       # set :font_family, "JetBrains Mono"
       # set :font_size, 14

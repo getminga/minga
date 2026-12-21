@@ -57,6 +57,7 @@ defmodule Minga.Config.Options do
           | :format_on_save
           | :auto_save_delay_ms
           | :lsp_auto_start
+          | :lsp_idle_timeout_ms
           | :formatter
           | :title_format
           | :modeline_left_segments
@@ -276,8 +277,10 @@ defmodule Minga.Config.Options do
     {:format_on_save, :boolean, false, "Whether the configured formatter runs before saving."},
     {:auto_save_delay_ms, :non_neg_integer, 1000,
      "Delay before automatic save work runs; zero disables the timer."},
-    {:lsp_auto_start, :boolean, Application.compile_env(:minga, :lsp_auto_start_default, true),
-     "Whether buffer-open events automatically start configured language servers."},
+    {:lsp_auto_start, :boolean, false,
+     "Whether opening a file automatically starts its configured language servers."},
+    {:lsp_idle_timeout_ms, :non_neg_integer, 300_000,
+     "Milliseconds before stopping an unused language server; zero disables idle shutdown."},
     {:formatter, :string_or_nil, nil, "External formatter command for the current buffer."},
     {:title_format, :string, "{filename} {dirty}({directory}) - Minga",
      "Window title template with placeholder tokens."},

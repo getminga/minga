@@ -125,6 +125,10 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end
   end
 
+  def dispatch(state, :lsp_visibility_requested, %{coordinator: coordinator}, _msg) do
+    Renderer.resync_lsp_visibility(state, coordinator)
+  end
+
   # A language server's copy of a buffer's document advanced: its semantic tokens can be requested for that text.
   # Dropped tokens need a frame; a request does not.
   def dispatch(state, :lsp_document_synced, %DocumentSyncedEvent{} = event, _msg) do

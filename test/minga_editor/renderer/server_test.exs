@@ -2922,9 +2922,11 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert result.render.render_correlation.latest_intent_revision ==
                state.render.render_correlation.latest_intent_revision + 1
 
-      # The submission also tells the parser pool which buffers are shown; nothing else in the Editor state changes.
-      assert result.parser.visible_sent == MapSet.new([state.workspace.buffers.active])
-      assert %{result | render: state.render, parser: state.parser} == state
+      # The submission also tells the parser pool and language server coordinator which buffers are shown.
+      visible = MapSet.new([state.workspace.buffers.active])
+      assert result.parser.visible_sent == visible
+      assert result.lsp == %{state.lsp | visible_buffers: visible}
+      assert %{result | render: state.render, parser: state.parser, lsp: state.lsp} == state
 
       assert_receive {:render_done, %RenderReceipt{}}
     end
@@ -3138,7 +3140,9 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       result = MingaEditor.Renderer.render_or_async(state)
 
-      assert %{result | parser: state.parser} == state
+      visible = MapSet.new([state.workspace.buffers.active])
+      assert result.lsp == %{state.lsp | visible_buffers: visible}
+      assert %{result | parser: state.parser, lsp: state.lsp} == state
       refute_receive {:render_done, _writeback}, 50
     end
   end

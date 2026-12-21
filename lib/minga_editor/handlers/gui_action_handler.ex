@@ -24,7 +24,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias Minga.FileWatcher
   alias Minga.Git
-  alias Minga.LSP.Supervisor, as: LspSupervisor
   alias Minga.LSP.SyncServer, as: LspSyncServer
 
   alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
@@ -62,10 +61,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.State.Feedback
   alias MingaEditor.State.Operation
   alias MingaEditor.State.OperationFeedback
-  alias MingaEditor.State.Buffers
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.Search, as: SearchData
-  alias MingaEditor.State.Tab.Context, as: TabContext
   alias MingaEditor.State.Windows
 
   alias MingaAgent.Session, as: AgentSession
@@ -357,8 +354,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     Minga.Log.info(:editor, "System did wake; refreshing files, LSP, and git")
     FileWatcher.check_all()
     refresh_current_git_repo()
-    LspSupervisor.restart_all_clients()
-    LspSyncServer.resync_buffers(buffers_for_lsp_resync(state))
+    LspSyncServer.restart_running_clients()
 
     Layout.invalidate(state)
   end
@@ -1592,31 +1588,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
     %{state | workspace: workspace}
   end
-
-  # ── LSP resync helpers ─────────────────────────────────────────────
-
-  @spec buffers_for_lsp_resync(state()) :: [pid()]
-  defp buffers_for_lsp_resync(state) do
-    active_buffers = Enum.filter(state.workspace.buffers.list, &is_pid/1)
-
-    tab_buffers =
-      case MingaEditor.Shell.Runtime.traditional_tab_bar(state.shell_runtime) do
-        %MingaEditor.State.TabBar{tabs: tabs} -> Enum.flat_map(tabs, &tab_buffer_list/1)
-        _ -> []
-      end
-
-    Enum.uniq(active_buffers ++ tab_buffers)
-  end
-
-  @spec tab_buffer_list(MingaEditor.State.Tab.t() | term()) :: [pid()]
-  defp tab_buffer_list(%MingaEditor.State.Tab{context: context}) when is_map(context) do
-    case TabContext.to_workspace_map(context) do
-      %{buffers: %Buffers{list: buffers}} -> Enum.filter(buffers, &is_pid/1)
-      _ -> []
-    end
-  end
-
-  defp tab_buffer_list(_tab), do: []
 
   # ── Volume unmount helpers ─────────────────────────────────────────
 

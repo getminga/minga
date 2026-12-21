@@ -59,12 +59,13 @@ defmodule MingaAgent.Tools.LspBridge do
   @doc """
   Like `document_for_path/1`, for a diagnostics request: a buffer opened only for Minga's edits gets its document now.
 
-  Such a buffer has no LSP document until Minga asks for diagnostics on its file (ADR-0012, decision 8), so this opens it with its language servers first. A buffer that already has a document is used as it is.
+  Such a buffer has no LSP document until Minga asks for diagnostics on its file (ADR-0012, decision 8), so this opens it with its language servers first. Pass `false` for automatic feedback that may attach to a running server but should not launch one. An existing document is used as it is.
   """
-  @spec diagnostics_document_for_path(String.t()) :: document_result()
-  def diagnostics_document_for_path(path) when is_binary(path) do
+  @spec diagnostics_document_for_path(String.t(), boolean()) :: document_result()
+  def diagnostics_document_for_path(path, start? \\ true) when is_binary(path) do
     with {:ok, buffer} <- open_buffer(path) do
-      if SyncServer.clients_for_buffer(buffer) == [], do: SyncServer.open_document(buffer)
+      if SyncServer.clients_for_buffer(buffer) == [],
+        do: SyncServer.open_document(buffer, SyncServer, start?)
     end
 
     document_for_path(path)

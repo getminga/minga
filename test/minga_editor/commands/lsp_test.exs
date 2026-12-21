@@ -1,6 +1,6 @@
 defmodule MingaEditor.Commands.LspTest do
   # Uses the global LSP supervisor and buffer-to-client registry.
-  use ExUnit.Case, async: false
+  use Minga.Test.EditorCase, async: false, rendering: :disabled
 
   @moduletag timeout: 60_000
 
@@ -158,6 +158,56 @@ defmodule MingaEditor.Commands.LspTest do
   end
 
   describe "execute/2 :lsp_stop" do
+    @tag :tmp_dir
+    test "chat stops its project's server and clears the modeline without stopping a sibling project's server",
+         %{tmp_dir: dir} do
+      root = Path.join(dir, "project")
+      nested_root = Path.join(root, "nested")
+      sibling_root = Path.join(dir, "project-sibling")
+      File.mkdir_p!(nested_root)
+      File.mkdir_p!(sibling_root)
+
+      events = :"lsp_chat_events_#{System.unique_integer([:positive])}"
+      start_supervised!(Minga.Events.child_spec(name: events))
+
+      editor =
+        start_editor("source",
+          project_root: root,
+          events_registry: events,
+          agent_provider_module: Minga.Test.StubProvider
+        )
+
+      config = MockLSPServer.server_config()
+
+      {:ok, client} =
+        LSPSupervisor.ensure_client(LSPSupervisor, config, nested_root, events_registry: events)
+
+      {:ok, sibling} = LSPSupervisor.ensure_client(config, sibling_root)
+      monitor = Process.monitor(client)
+
+      wait_until(editor, &(&1.lsp.status == :ready))
+      assert modeline(editor) =~ "LSP running"
+
+      state = send_keys_sync(editor, "<SPC>av<Esc>")
+
+      assert %Window{content: {:agent_chat, _}} =
+               SessionState.active_window_struct(state.workspace)
+
+      assert modeline(editor) =~ "LSP running"
+
+      send_ex_sync(editor, "LspStop")
+
+      assert_receive {:DOWN, ^monitor, :process, ^client, _reason}
+
+      wait_until(editor, fn state ->
+        state.lsp.status == :none and
+          match?(%{message: "Stopped mock_lsp"}, state.shell_runtime.state.notice)
+      end)
+
+      refute modeline(editor) =~ "LSP running"
+      assert LSPSupervisor.find_client({:mock_lsp, sibling_root}) == {:ok, sibling}
+    end
+
     test "shows 'no active buffer' when buffer is nil" do
       state = base_state()
 

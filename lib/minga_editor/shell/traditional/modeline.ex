@@ -896,6 +896,15 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     [%{problem_segment(ctx, text, :lsp_info) | compact: "LSP failed"}]
   end
 
+  defp lsp_segment(%{data: %{lsp_status: :ready}} = ctx) do
+    [optional_segment(ctx, :lsp, "LSP running", :lsp_info, "Language server running")]
+  end
+
+  defp lsp_segment(%{data: %{lsp_status: status}} = ctx)
+       when status in [:starting, :initializing] do
+    [optional_segment(ctx, :lsp, "LSP starting", :lsp_info, "Language server starting")]
+  end
+
   defp lsp_segment(_ctx), do: []
 
   # A config that did not load leaves the editor on its defaults until a load succeeds: a persistent problem.

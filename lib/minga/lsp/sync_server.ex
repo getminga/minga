@@ -23,6 +23,8 @@ defmodule Minga.LSP.SyncServer do
   The ETS table, client monitors, and debounce timers are derived from them and from the running clients, so a restarted SyncServer rebuilds all three in `init/1`.
   A client that already holds a document reconciles the reopen itself and does not send a second didOpen.
 
+  Visible source panes keep their servers active. The Client owns the final idle deadline and checks its own pending requests. This server remembers only instances stopped for idleness, so a matching pane can resume one without undoing an explicit stop.
+
   ## Event subscriptions
 
   | Event              | Action                                           |
@@ -43,7 +45,9 @@ defmodule Minga.LSP.SyncServer do
   alias Minga.Events
   alias Minga.Events.ToolMissingEvent
   alias Minga.LSP.Client
+  alias Minga.LSP.Client.Metadata
   alias Minga.LSP.DocumentContext
+  alias Minga.LSP.DocumentSyncedEvent
   alias Minga.LSP.RootDetector
   alias Minga.LSP.ServerRegistry
   alias Minga.LSP.Supervisor, as: LSPSupervisor
@@ -72,6 +76,9 @@ defmodule Minga.LSP.SyncServer do
           pending_tool_buffers: %{String.t() => [pid()]},
           pending_changes: %{pid() => pending_change()},
           pending_sequences: %{pid() => ChangeLog.sequence()},
+          visible_buffers: MapSet.t(pid()) | nil,
+          idle_monitors: %{pid() => {reference(), client_key()}},
+          idle_stopped: MapSet.t(client_key()),
           events_registry: Events.registry(),
           table: atom(),
           buffer_registry: atom(),
@@ -122,19 +129,6 @@ defmodule Minga.LSP.SyncServer do
     :ets.delete(table, buffer_pid)
   end
 
-  @doc """
-  Reattaches open buffers to their language servers after client restart.
-
-  This clears stale client monitors and ETS entries for the given buffers, then
-  runs the same document-open path used for `:buffer_opened` events. It is used
-  after system wake, when LSP clients may have been restarted while buffers stay
-  open in the editor.
-  """
-  @spec resync_buffers([pid()], GenServer.server()) :: :ok
-  def resync_buffers(buffer_pids, server \\ __MODULE__) when is_list(buffer_pids) do
-    GenServer.cast(server, {:resync_buffers, buffer_pids})
-  end
-
   @doc "Retries one captured server and reattaches its open local documents."
   @spec retry_client(client_key(), GenServer.server()) :: :ok
   def retry_client({_name, _root} = key, server \\ __MODULE__),
@@ -150,6 +144,21 @@ defmodule Minga.LSP.SyncServer do
   def stop_clients(keys, events_registry, server \\ __MODULE__) when is_list(keys) do
     GenServer.cast(server, {:stop_clients, keys, events_registry})
   end
+
+  @doc "Publishes the source buffers shown by the current editor workspace."
+  @spec set_visible_buffers(MapSet.t(pid()), GenServer.server()) :: :ok
+  def set_visible_buffers(%MapSet{} = buffers, server \\ __MODULE__),
+    do: GenServer.cast(server, {:visible_buffers, buffers})
+
+  @doc "Stops a project's running servers, forgets its idle-stopped ones, and replies to the caller with the stopped keys."
+  @spec stop_project(String.t(), Events.registry(), GenServer.server()) :: :ok
+  def stop_project(root, events_registry, server \\ __MODULE__) when is_binary(root),
+    do: GenServer.cast(server, {:stop_project, root, events_registry, self()})
+
+  @doc "Restarts only the servers that were running when the system woke."
+  @spec restart_running_clients(GenServer.server()) :: :ok
+  def restart_running_clients(server \\ __MODULE__),
+    do: GenServer.cast(server, :restart_running_clients)
 
   @doc "Confirms a failed instance's recovery only after reattaching its open documents."
   @spec reconcile_recovery(client_key(), reference(), GenServer.server()) :: :ok
@@ -303,11 +312,12 @@ defmodule Minga.LSP.SyncServer do
   @doc """
   Opens `buffer`'s document with its language servers if it has none yet, and returns once they are attached.
 
-  A buffer opened only for Minga's edits gets no document when it opens (ADR-0012, decision 8). Minga calls this when it asks for diagnostics on that file. A buffer that already has a document is left as it is.
+  A buffer opened only for Minga's edits gets no document when it opens (ADR-0012, decision 8). Explicit diagnostics can launch a server; automatic feedback passes `false` to use only already-running servers. A buffer that already has a document is left as it is.
   """
-  @spec open_document(pid(), GenServer.server()) :: :ok
-  def open_document(buffer, server \\ __MODULE__) when is_pid(buffer),
-    do: GenServer.call(server, {:open_document, buffer})
+  @spec open_document(pid(), GenServer.server(), boolean()) :: :ok
+  def open_document(buffer, server \\ __MODULE__, start? \\ true)
+      when is_pid(buffer) and is_boolean(start?),
+      do: GenServer.call(server, {:open_document, buffer, start?})
 
   # ── GenServer callbacks ────────────────────────────────────────────────
 
@@ -331,6 +341,9 @@ defmodule Minga.LSP.SyncServer do
     Events.subscribe(:buffer_changed, events_registry)
     Events.subscribe(:tool_install_complete, events_registry)
     Events.subscribe(:file_written, events_registry)
+    Events.subscribe(:lsp_status_changed, events_registry)
+    Events.subscribe(:lsp_document_synced, events_registry)
+    Events.subscribe(:option_changed, events_registry)
 
     state = %{
       debounce_timers: %{},
@@ -338,6 +351,9 @@ defmodule Minga.LSP.SyncServer do
       pending_tool_buffers: %{},
       pending_changes: %{},
       pending_sequences: %{},
+      visible_buffers: nil,
+      idle_monitors: %{},
+      idle_stopped: MapSet.new(),
       events_registry: events_registry,
       table: table,
       buffer_registry: Keyword.get(opts, :buffer_registry, Minga.Buffer.Registry),
@@ -347,29 +363,26 @@ defmodule Minga.LSP.SyncServer do
     }
 
     state = reconstruct_attachments(state)
+    Events.broadcast(:lsp_visibility_requested, %{coordinator: self()}, events_registry)
 
     {:ok, state}
   end
 
-  # Enumerates all open buffers from the Buffer.Registry and re-runs the
-  # document-open path for each one, rebuilding the ETS projection with
-  # current client identities and monitors. Called during init so a restarted
-  # SyncServer reconnects LSP features without the user reopening files.
+  # Reattach only documents the surviving clients already hold. Their published state is the authority even if auto-start is off.
   @spec reconstruct_attachments(state()) :: state()
   defp reconstruct_attachments(state) do
-    state =
-      state.buffer_registry
-      |> Registry.select([{{:_, :"$1", :_}, [], [:"$1"]}])
-      |> Enum.filter(&attachable_after_restart?/1)
-      |> Enum.reduce(state, &do_buffer_open(&2, &1))
-
-    count = :ets.info(state.table, :size)
-
-    if count > 0 do
-      Minga.Log.info(:lsp, "SyncServer reconstructed #{count} buffer attachment(s) after restart")
-    end
-
-    state
+    Enum.reduce(LSPSupervisor.all_clients(state.lsp_supervisor), state, fn client, acc ->
+      with %Metadata{open_documents: documents} = metadata <- Metadata.lifecycle(client),
+           key when not is_nil(key) <- Metadata.server_key(metadata) do
+        Enum.reduce(documents, acc, fn {_uri, doc}, next ->
+          if is_pid(doc.buffer) and Process.alive?(doc.buffer),
+            do: attach_recovered_document(next, doc.buffer, client, key),
+            else: next
+        end)
+      else
+        _unavailable -> acc
+      end
+    end)
   end
 
   # A buffer opened only for Minga's edits had no document before the restart unless Minga asked for diagnostics,
@@ -383,9 +396,9 @@ defmodule Minga.LSP.SyncServer do
 
   @impl true
   @spec handle_call(term(), GenServer.from(), state()) :: {:reply, term(), state()}
-  def handle_call({:open_document, buffer}, _from, state) do
+  def handle_call({:open_document, buffer, start?}, _from, state) do
     if clients_for_buffer(buffer, state.table) == [] do
-      {:reply, :ok, do_buffer_open(state, buffer)}
+      {:reply, :ok, do_buffer_open(state, buffer, start?)}
     else
       {:reply, :ok, state}
     end
@@ -463,57 +476,42 @@ defmodule Minga.LSP.SyncServer do
 
   @impl true
   @spec handle_cast(term(), state()) :: {:noreply, state()}
-  def handle_cast({:resync_buffers, buffer_pids}, state) when is_list(buffer_pids) do
-    state =
-      buffer_pids
-      |> Enum.uniq()
-      |> Enum.reduce(state, fn buffer_pid, acc -> resync_buffer(acc, buffer_pid) end)
-
-    {:noreply, state}
+  def handle_cast({:retry_client, key}, state) do
+    state = %{state | idle_stopped: MapSet.delete(state.idle_stopped, key)}
+    {:noreply, retry_client_with_documents(state, key, recovery_documents(state, key))}
   end
 
-  def handle_cast({:retry_client, {name, root} = key}, state) do
-    documents = recovery_documents(state, key)
+  def handle_cast({:restart_client, key}, state),
+    do: {:noreply, restart_attached_client(state, key)}
 
-    state =
-      with %Minga.LSP.ServerConfig{} = config <- recovery_config(documents, name),
-           {:ok, client} <-
-             LSPSupervisor.ensure_client(state.lsp_supervisor, config, root,
-               events_registry: state.events_registry
-             ) do
-        attach_recovered_documents(state, documents, client, key)
-      else
-        nil -> report_retry_failure(state, key, :no_config)
-        {:error, :not_available} -> report_retry_failure(state, key, :not_available)
-        {:error, _reported} -> state
-      end
-
-    {:noreply, state}
-  end
-
-  def handle_cast({:restart_client, key}, state) do
-    state =
-      case LSPSupervisor.restart_client(state.lsp_supervisor, key) do
-        {:ok, client} ->
-          attach_recovered_documents(state, recovery_documents(state, key), client, key)
-
-        {:error, reason} ->
-          report_retry_failure(state, key, reason)
-      end
-
-    {:noreply, state}
+  def handle_cast(:restart_running_clients, state) do
+    running = LSPSupervisor.all_clients(state.lsp_supervisor)
+    prune_stale_attachments(state.table, MapSet.new(running))
+    keys = for client <- running, key = lifecycle_key(client), do: key
+    state = Enum.reduce(keys, state, &restart_attached_client(&2, &1))
+    {:noreply, refresh_idle_clients(state)}
   end
 
   def handle_cast({:stop_clients, keys, events_registry}, state) do
-    Enum.each(keys, fn key ->
-      case LSPSupervisor.stop_client(state.lsp_supervisor, key) do
-        result when result in [:ok, {:error, :not_found}] ->
-          Events.LspStatusEvent.publish(key, :stopped, events_registry)
-      end
-    end)
-
+    {state, _stopped} = stop_client_keys(state, keys, events_registry)
     {:noreply, state}
   end
+
+  def handle_cast({:stop_project, root, events_registry, caller}, state) do
+    tracked = for {_pid, {_ref, key}} <- state.idle_monitors, do: key
+
+    keys =
+      (running_client_keys(state.lsp_supervisor) ++ tracked ++ MapSet.to_list(state.idle_stopped))
+      |> Enum.filter(&key_in_project?(&1, root))
+      |> Enum.uniq()
+
+    {state, stopped} = stop_client_keys(state, keys, events_registry)
+    send(caller, {:lsp_project_stopped, stopped})
+    {:noreply, state}
+  end
+
+  def handle_cast({:visible_buffers, buffers}, state),
+    do: {:noreply, refresh_idle_clients(%{state | visible_buffers: buffers})}
 
   def handle_cast({:reconcile_recovery, key, ref}, state) do
     case LSPSupervisor.find_client(state.lsp_supervisor, key) do
@@ -557,8 +555,8 @@ defmodule Minga.LSP.SyncServer do
         {:minga_event, :buffer_opened, %Events.BufferEvent{buffer: buf, path: _path}},
         state
       ) do
-    state = do_buffer_open(state, buf)
-    {:noreply, state}
+    {:noreply,
+     state |> do_buffer_open(buf, lsp_auto_start?(state.options_server)) |> refresh_idle_clients()}
   end
 
   def handle_info({:minga_event, :buffer_saved, %Events.BufferEvent{buffer: buf}}, state) do
@@ -592,52 +590,74 @@ defmodule Minga.LSP.SyncServer do
     {:noreply, state}
   end
 
-  def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
-    state = handle_client_down(state, ref, pid)
-    {:noreply, state}
+  def handle_info(
+        {:minga_event, :lsp_status_changed, %Events.LspStatusEvent{status: :ready}},
+        state
+      ),
+      do: {:noreply, refresh_idle_clients(state)}
+
+  # A surviving client can finish an open that was queued before SyncServer restarted.
+  def handle_info(
+        {:minga_event, :lsp_document_synced,
+         %DocumentSyncedEvent{context: %{client: client, buffer: buffer}}},
+        state
+      ) do
+    clients = clients_for_buffer(buffer, state.table)
+
+    if client in clients do
+      {:noreply, state}
+    else
+      case lifecycle_key(client) do
+        nil ->
+          {:noreply, state}
+
+        key ->
+          put_clients(buffer, clients ++ [client], state.table)
+          {:noreply, monitor_clients(state, buffer, [{client, key}])}
+      end
+    end
+  end
+
+  def handle_info(
+        {:minga_event, :option_changed, %Events.OptionChangedEvent{name: :lsp_idle_timeout_ms}},
+        state
+      ),
+      do: {:noreply, refresh_idle_clients(state)}
+
+  def handle_info({:DOWN, ref, :process, pid, reason}, state) do
+    case Map.get(state.idle_monitors, pid) do
+      {^ref, key} ->
+        state = %{state | idle_monitors: Map.delete(state.idle_monitors, pid)}
+
+        if reason == {:shutdown, :idle} do
+          state = retire_client_attachments(state, pid)
+
+          {:noreply,
+           refresh_idle_clients(%{state | idle_stopped: MapSet.put(state.idle_stopped, key)})}
+        else
+          {:noreply, state}
+        end
+
+      _other ->
+        {:noreply, handle_client_down(state, ref, pid)}
+    end
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
 
   # ── Private: buffer lifecycle ──────────────────────────────────────────
 
-  @spec do_buffer_open(state(), pid()) :: state()
-  @spec resync_buffer(state(), pid() | term()) :: state()
-  defp resync_buffer(state, buffer_pid) when is_pid(buffer_pid) do
-    state = demonitor_clients_for_buffer(state, buffer_pid)
-    state = cancel_debounce(state, buffer_pid)
-
-    state = %{
-      state
-      | pending_changes: Map.delete(state.pending_changes, buffer_pid),
-        pending_sequences: Map.delete(state.pending_sequences, buffer_pid)
-    }
-
-    :ets.delete(state.table, buffer_pid)
-    do_buffer_open(state, buffer_pid)
-  end
-
-  defp resync_buffer(state, _buffer_pid), do: state
-
-  defp do_buffer_open(state, buffer_pid) do
+  @spec do_buffer_open(state(), pid(), boolean()) :: state()
+  defp do_buffer_open(state, buffer_pid, start?) do
     if remote_buffer?(buffer_pid) do
       state
     else
-      open_local_buffer(state, buffer_pid)
+      open_local_buffer(state, buffer_pid, start?)
     end
   end
 
-  @spec open_local_buffer(state(), pid()) :: state()
-  defp open_local_buffer(state, buffer_pid) do
-    if lsp_auto_start?(state.options_server) do
-      do_open_local_buffer(state, buffer_pid)
-    else
-      state
-    end
-  end
-
-  @spec do_open_local_buffer(state(), pid()) :: state()
-  defp do_open_local_buffer(state, buffer_pid) do
+  @spec open_local_buffer(state(), pid(), boolean()) :: state()
+  defp open_local_buffer(state, buffer_pid, start?) do
     filetype = Buffer.filetype(buffer_pid)
     file_path = Buffer.file_path(buffer_pid)
 
@@ -647,7 +667,7 @@ defmodule Minga.LSP.SyncServer do
 
       path ->
         configs = state.servers_for.(filetype)
-        open_configured_buffer(state, buffer_pid, path, filetype, configs)
+        open_configured_buffer(state, buffer_pid, path, filetype, configs, start?)
     end
   rescue
     exception ->
@@ -663,28 +683,37 @@ defmodule Minga.LSP.SyncServer do
       state
   end
 
-  @spec open_configured_buffer(state(), pid(), String.t(), atom(), [
-          ServerRegistry.server_config()
-        ]) ::
+  @spec open_configured_buffer(
+          state(),
+          pid(),
+          String.t(),
+          atom(),
+          [
+            ServerRegistry.server_config()
+          ],
+          boolean()
+        ) ::
           state()
-  defp open_configured_buffer(state, _buffer_pid, _path, _filetype, []), do: state
+  defp open_configured_buffer(state, _buffer_pid, _path, _filetype, [], _start?), do: state
 
-  defp open_configured_buffer(state, buffer_pid, path, filetype, configs) do
-    uri = path_to_uri(path)
-    snapshot = Buffer.text_snapshot(buffer_pid)
-    language_id = to_string(filetype)
-
-    client_opts = [events_registry: state.events_registry]
-
+  defp open_configured_buffer(state, buffer_pid, path, filetype, configs, start?) do
     results =
       Enum.map(configs, fn config ->
         root = RootDetector.find_root(path, config.root_markers)
 
-        {config, root,
-         LSPSupervisor.ensure_client(state.lsp_supervisor, config, root, client_opts)}
+        result =
+          if start? do
+            LSPSupervisor.ensure_client(state.lsp_supervisor, config, root,
+              events_registry: state.events_registry
+            )
+          else
+            LSPSupervisor.find_client(state.lsp_supervisor, {config.name, root})
+          end
+
+        {config, root, result}
       end)
 
-    state = track_missing_tools(state, results, buffer_pid)
+    state = if start?, do: track_missing_tools(state, results, buffer_pid), else: state
 
     clients =
       for {config, root, {:ok, pid}} <- results, do: {pid, {config.name, root}}
@@ -694,6 +723,9 @@ defmodule Minga.LSP.SyncServer do
         state
 
       [_ | _] ->
+        uri = path_to_uri(path)
+        snapshot = Buffer.text_snapshot(buffer_pid)
+        language_id = to_string(filetype)
         # The clients are registered before they open the document.
         # A client publishes each synced document.
         # A subscriber looks up the buffer's clients when that event arrives.
@@ -713,7 +745,7 @@ defmodule Minga.LSP.SyncServer do
   defp lsp_auto_start?(options_server) do
     Options.get(options_server, :lsp_auto_start)
   catch
-    :exit, _ -> true
+    :exit, _ -> false
   end
 
   @spec remote_buffer?(pid()) :: boolean()
@@ -807,11 +839,162 @@ defmodule Minga.LSP.SyncServer do
       buffer_pids
       |> Enum.uniq()
       |> Enum.reduce(state, fn buf_pid, acc ->
-        do_buffer_open(acc, buf_pid)
+        do_buffer_open(acc, buf_pid, true)
       end)
     else
       state
     end
+  end
+
+  @spec refresh_idle_clients(state()) :: state()
+  defp refresh_idle_clients(%{visible_buffers: nil} = state), do: state
+
+  defp refresh_idle_clients(state) do
+    visible_keys =
+      for buffer <- state.visible_buffers,
+          key <- visible_buffer_keys(state, buffer),
+          into: MapSet.new(),
+          do: key
+
+    {resume, idle_stopped} =
+      MapSet.split_with(state.idle_stopped, &MapSet.member?(visible_keys, &1))
+
+    state =
+      Enum.reduce(resume, %{state | idle_stopped: idle_stopped}, fn key, acc ->
+        documents =
+          Enum.filter(recovery_documents(acc, key), fn {buffer, _} ->
+            attachable_after_restart?(buffer)
+          end)
+
+        retry_client_with_documents(acc, key, documents)
+      end)
+
+    timeout = Options.get(state.options_server, :lsp_idle_timeout_ms)
+
+    Enum.reduce(LSPSupervisor.all_clients(state.lsp_supervisor), state, fn pid, acc ->
+      case lifecycle_key(pid) do
+        nil ->
+          acc
+
+        key ->
+          acc =
+            if timeout > 0 and not Map.has_key?(acc.idle_monitors, pid) do
+              %{acc | idle_monitors: Map.put(acc.idle_monitors, pid, {Process.monitor(pid), key})}
+            else
+              acc
+            end
+
+          Client.set_idle_timeout(
+            pid,
+            if(MapSet.member?(visible_keys, key), do: 0, else: timeout)
+          )
+
+          acc
+      end
+    end)
+  end
+
+  @spec visible_buffer_keys(state(), pid()) :: [client_key()]
+  defp visible_buffer_keys(state, buffer) do
+    with path when is_binary(path) <- safe_file_path(buffer),
+         false <- remote_buffer?(buffer) do
+      for config <- state.servers_for.(Buffer.filetype(buffer)),
+          do: {config.name, RootDetector.find_root(path, config.root_markers)}
+    else
+      _not_local -> []
+    end
+  catch
+    :exit, _ -> []
+  end
+
+  @spec lifecycle_key(pid()) :: client_key() | nil
+  defp lifecycle_key(pid) do
+    case Metadata.lifecycle(pid) do
+      %Metadata{} = meta -> Metadata.server_key(meta)
+      nil -> nil
+    end
+  end
+
+  @spec running_client_keys(GenServer.server()) :: [client_key()]
+  defp running_client_keys(supervisor) do
+    for client <- LSPSupervisor.all_clients(supervisor), key = lifecycle_key(client), do: key
+  end
+
+  @spec key_in_project?(client_key(), String.t()) :: boolean()
+  defp key_in_project?({_name, client_root}, root),
+    do: Path.type(Path.relative_to(client_root, root)) == :relative
+
+  @spec stop_client_keys(state(), [client_key()], Events.registry()) :: {state(), [client_key()]}
+  defp stop_client_keys(state, keys, events_registry) do
+    {removed, monitors} =
+      Map.split_with(state.idle_monitors, fn {_pid, {_ref, key}} -> key in keys end)
+
+    Enum.each(removed, fn {_pid, {ref, _key}} -> Process.demonitor(ref, [:flush]) end)
+
+    stopped =
+      Enum.filter(keys, fn key ->
+        case LSPSupervisor.stop_client(state.lsp_supervisor, key) do
+          :ok ->
+            Events.LspStatusEvent.publish(key, :stopped, events_registry)
+            true
+
+          {:error, :not_found} ->
+            Events.LspStatusEvent.publish(key, :stopped, events_registry)
+            false
+        end
+      end)
+
+    state = %{
+      state
+      | idle_monitors: monitors,
+        idle_stopped: Enum.reduce(keys, state.idle_stopped, &MapSet.delete(&2, &1))
+    }
+
+    {state, stopped}
+  end
+
+  @spec retry_client_with_documents(state(), client_key(), [
+          {pid(), ServerRegistry.server_config()}
+        ]) :: state()
+  defp retry_client_with_documents(state, {name, root} = key, documents) do
+    with %Minga.LSP.ServerConfig{} = config <- recovery_config(documents, name),
+         {:ok, client} <-
+           LSPSupervisor.ensure_client(state.lsp_supervisor, config, root,
+             events_registry: state.events_registry
+           ) do
+      attach_recovered_documents(state, documents, client, key)
+    else
+      nil -> report_retry_failure(state, key, :no_config)
+      {:error, :not_available} -> report_retry_failure(state, key, :not_available)
+      {:error, _reported} -> state
+    end
+  end
+
+  @spec restart_attached_client(state(), client_key()) :: state()
+  defp restart_attached_client(state, key) do
+    case LSPSupervisor.restart_client(state.lsp_supervisor, key,
+           events_registry: state.events_registry
+         ) do
+      {:ok, client, old} ->
+        buffers = for {_ref, {buffer, ^old, _key}} <- state.client_monitors, do: buffer
+        state = retire_client_attachments(state, old)
+        Enum.reduce(buffers, state, &attach_recovered_document(&2, &1, client, key))
+
+      {:error, :not_found} ->
+        state
+
+      {:error, reason} ->
+        report_retry_failure(state, key, reason)
+    end
+  end
+
+  @spec prune_stale_attachments(atom(), MapSet.t(pid())) :: :ok
+  defp prune_stale_attachments(table, running) do
+    Enum.each(:ets.tab2list(table), fn {buffer, clients} ->
+      for client <- clients,
+          not MapSet.member?(running, client),
+          do: remove_client_from_buffer(table, buffer, client)
+    end)
   end
 
   # ── Private: client monitoring ─────────────────────────────────────────
@@ -856,6 +1039,21 @@ defmodule Minga.LSP.SyncServer do
         # ref found but pid mismatch; shouldn't happen, but don't crash
         state
     end
+  end
+
+  @spec retire_client_attachments(state(), pid()) :: state()
+  defp retire_client_attachments(state, pid) do
+    {retired, remaining} =
+      Map.split_with(state.client_monitors, fn {_ref, {_buffer, client, _key}} ->
+        client == pid
+      end)
+
+    Enum.each(retired, fn {ref, {buffer, _client, _key}} ->
+      Process.demonitor(ref, [:flush])
+      remove_client_from_buffer(state.table, buffer, pid)
+    end)
+
+    %{state | client_monitors: remaining}
   end
 
   # The client supervisor restarts a client that stopped abnormally, for example on a framing-limit failure.

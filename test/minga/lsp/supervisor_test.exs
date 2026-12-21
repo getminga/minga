@@ -164,7 +164,6 @@ defmodule Minga.LSP.SupervisorTest do
     start_supervised!(Minga.Events.child_spec(name: events))
     start_supervised!({Registry, keys: :unique, name: buffers})
     options = start_supervised!({Minga.Config.Options, name: nil, events_registry: events})
-    assert {:ok, false} = Minga.Config.Options.set(options, :lsp_auto_start, false)
     Minga.Events.subscribe(:lsp_document_synced, events)
     Minga.Events.subscribe(:lsp_status_changed, events)
 
@@ -236,35 +235,141 @@ defmodule Minga.LSP.SupervisorTest do
     assert LSPSupervisor.find_client(sup, key) == :not_found
   end
 
+  test "idle shutdown waits for requests, resumes a visible source, and respects an explicit project stop",
+       %{supervisor: sup} do
+    root = Minga.Test.TempDir.create!()
+    path = Path.join(root, "sample.ex")
+    File.write!(path, "IO.puts(:ok)")
+    id = System.unique_integer([:positive])
+    events = :"lsp_idle_events_#{id}"
+    buffers = :"lsp_idle_buffers_#{id}"
+    sync = :"lsp_idle_sync_#{id}"
+    table = :"lsp_idle_table_#{id}"
+
+    start_supervised!(Minga.Events.child_spec(name: events))
+    start_supervised!({Registry, keys: :unique, name: buffers})
+    options = start_supervised!({Minga.Config.Options, name: nil, events_registry: events})
+    assert {:ok, 80} = Minga.Config.Options.set(options, :lsp_idle_timeout_ms, 80)
+    Minga.Events.subscribe(:lsp_document_synced, events)
+    Minga.Events.subscribe(:lsp_visibility_requested, events)
+
+    config = MockLSPServer.server_config()
+
+    child =
+      {Minga.LSP.SyncServer,
+       name: sync,
+       table: table,
+       options_server: options,
+       lsp_supervisor: sup,
+       buffer_registry: buffers,
+       events_registry: events,
+       servers_for: fn :elixir -> [config] end}
+
+    coordinator = start_supervised!(child)
+    assert_receive {:minga_event, :lsp_visibility_requested, %{coordinator: ^coordinator}}
+
+    buffer =
+      start_supervised!(
+        {Minga.Buffer.Process,
+         name: {:via, Registry, {buffers, path}}, file_path: path, events_registry: events}
+      )
+
+    visible = MapSet.new([buffer])
+    hidden = MapSet.new()
+    key = {:mock_lsp, root}
+    Minga.LSP.SyncServer.set_visible_buffers(visible, sync)
+    :ok = Minga.LSP.SyncServer.open_document(buffer, sync, false)
+    assert LSPSupervisor.find_client(sup, key) == :not_found
+
+    :ok = Minga.LSP.SyncServer.open_document(buffer, sync)
+
+    assert_receive {:minga_event, :lsp_document_synced,
+                    %{context: %{buffer: ^buffer, client: client}}}
+
+    other_path = Path.join(root, "another.ex")
+    File.write!(other_path, "IO.puts(:other)")
+
+    other =
+      start_supervised!(
+        {Minga.Buffer.Process,
+         name: {:via, Registry, {buffers, other_path}},
+         file_path: other_path,
+         events_registry: events},
+        id: :other_source
+      )
+
+    Minga.Events.broadcast(
+      :buffer_opened,
+      %Minga.Events.BufferEvent{buffer: other, path: other_path},
+      events
+    )
+
+    assert_receive {:minga_event, :lsp_document_synced,
+                    %{context: %{buffer: ^other, client: ^client}}}
+
+    :ok = stop_supervised(Minga.LSP.SyncServer)
+    replacement = start_supervised!(child)
+    assert_receive {:minga_event, :lsp_visibility_requested, %{coordinator: ^replacement}}
+    Minga.LSP.SyncServer.set_visible_buffers(visible, sync)
+    Call.state(sync)
+    assert Minga.LSP.SyncServer.clients_for_buffer(buffer, table) == [client]
+    assert Minga.LSP.SyncServer.clients_for_buffer(other, table) == [client]
+
+    monitor = Process.monitor(client)
+    refute_receive {:DOWN, ^monitor, :process, ^client, _reason}, 160
+
+    ref = Client.request(client, "mock/stall", %{})
+    assert {:ok, _} = Client.request_sync(client, "mock/transcript", %{})
+    Minga.LSP.SyncServer.set_visible_buffers(hidden, sync)
+    refute_receive {:DOWN, ^monitor, :process, ^client, _reason}, 160
+
+    Client.cancel_request(client, ref)
+    assert_receive {:DOWN, ^monitor, :process, ^client, {:shutdown, :idle}}, 1_500
+    assert Client.request_sync(client, "mock/transcript", %{}) == {:error, :client_exited}
+
+    Minga.LSP.SyncServer.set_visible_buffers(visible, sync)
+
+    assert_receive {:minga_event, :lsp_document_synced,
+                    %{context: %{buffer: ^buffer, client: resumed}}}
+
+    refute resumed == client
+    assert Minga.LSP.SyncServer.clients_for_buffer(buffer, table) == [resumed]
+
+    untouched_path = Path.join(root, "untouched.ex")
+    File.write!(untouched_path, "IO.puts(:untouched)")
+
+    untouched =
+      start_supervised!(
+        {Minga.Buffer.Process,
+         name: {:via, Registry, {buffers, untouched_path}},
+         file_path: untouched_path,
+         events_registry: events},
+        id: :untouched_source
+      )
+
+    Minga.LSP.SyncServer.restart_running_clients(sync)
+
+    assert_receive {:minga_event, :lsp_document_synced,
+                    %{context: %{buffer: ^buffer, client: after_wake}}}
+
+    refute after_wake == resumed
+    assert Minga.LSP.SyncServer.clients_for_buffer(buffer, table) == [after_wake]
+    assert Minga.LSP.SyncServer.clients_for_buffer(untouched, table) == []
+    after_wake_monitor = Process.monitor(after_wake)
+    Minga.LSP.SyncServer.set_visible_buffers(hidden, sync)
+    assert_receive {:DOWN, ^after_wake_monitor, :process, ^after_wake, {:shutdown, :idle}}, 1_500
+
+    Minga.LSP.SyncServer.stop_project(root, events, sync)
+    assert_receive {:lsp_project_stopped, []}
+    Minga.LSP.SyncServer.set_visible_buffers(visible, sync)
+    Minga.LSP.SyncServer.restart_running_clients(sync)
+    Call.state(sync)
+    assert LSPSupervisor.find_client(sup, key) == :not_found
+  end
+
   describe "all_clients/1" do
     test "returns empty list when no clients", %{supervisor: sup} do
       assert LSPSupervisor.all_clients(sup) == []
-    end
-  end
-
-  describe "restart_all_clients/1" do
-    test "restarts each running server root pair", %{supervisor: sup} do
-      config = MockLSPServer.server_config()
-      root1 = Minga.Test.TempDir.root!()
-      root2 = Minga.Test.TempDir.create!()
-
-      {:ok, pid1} = LSPSupervisor.ensure_client(sup, config, root1)
-      {:ok, pid2} = LSPSupervisor.ensure_client(sup, config, root2)
-      await_ready(pid1)
-      await_ready(pid2)
-
-      results = LSPSupervisor.restart_all_clients(sup)
-
-      assert {{:mock_lsp, ^root1}, {:ok, new_pid1}} =
-               Enum.find(results, fn {key, _result} -> key == {:mock_lsp, root1} end)
-
-      assert {{:mock_lsp, ^root2}, {:ok, new_pid2}} =
-               Enum.find(results, fn {key, _result} -> key == {:mock_lsp, root2} end)
-
-      assert new_pid1 != pid1
-      assert new_pid2 != pid2
-      assert is_pid(new_pid1)
-      assert is_pid(new_pid2)
     end
   end
 end

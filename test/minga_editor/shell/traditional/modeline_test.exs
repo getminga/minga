@@ -403,6 +403,18 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       refute :errors in ids(Map.put(@base_data, :diagnostic_counts, nil))
     end
 
+    test "the language server segment shows startup until ready and disappears when stopped" do
+      for phase <- [:starting, :initializing] do
+        assert %Segment{text: "LSP starting", target: :lsp_info} =
+                 segment(Map.put(@base_data, :lsp_status, phase), :lsp)
+      end
+
+      assert %Segment{text: "LSP running", target: :lsp_info} =
+               segment(Map.put(@base_data, :lsp_status, :ready), :lsp)
+
+      refute :lsp in ids(Map.put(@base_data, :lsp_status, :none))
+    end
+
     test "a failed language server or parser is a persistent problem in the failure role" do
       lsp =
         Map.merge(@base_data, %{

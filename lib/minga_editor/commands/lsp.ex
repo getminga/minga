@@ -2,8 +2,7 @@ defmodule MingaEditor.Commands.Lsp do
   @moduledoc """
   LSP management commands: info, restart, stop, start.
 
-  Provides user-facing commands for inspecting and controlling
-  language server instances attached to the current buffer.
+  Provides user-facing commands for inspecting and controlling language server instances. Stop targets the current buffer's servers in the editor and the current project's servers in chat.
   """
 
   use MingaEditor.Commands.Provider
@@ -12,6 +11,7 @@ defmodule MingaEditor.Commands.Lsp do
   alias MingaEditor.HoverPopup
   alias MingaEditor.LspActions
   alias MingaEditor.PickerUI
+  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
@@ -32,9 +32,17 @@ defmodule MingaEditor.Commands.Lsp do
   @command_specs [
     {:lsp_info, "Show LSP server status", false},
     {:lsp_restart, "Restart LSP server", false},
-    {:lsp_stop, "Stop LSP server", true},
+    {:lsp_stop, "Stop LSP server", false},
     {:lsp_start, "Start LSP server", true}
   ]
+
+  @doc "Reports confirmed stops after the coordinator finishes stopping a project."
+  @spec project_stopped(state(), [SyncServer.client_key()]) :: state()
+  def project_stopped(state, []),
+    do: NoticeWorkflow.publish(state, "No language servers running for this project")
+
+  def project_stopped(state, keys),
+    do: NoticeWorkflow.publish(state, "Stopped #{server_names(keys)}")
 
   @doc "Shows LSP server status in the minibuffer."
   @spec execute(state(), :lsp_info | :lsp_restart | :lsp_stop | :lsp_start) :: state()
@@ -63,8 +71,19 @@ defmodule MingaEditor.Commands.Lsp do
     end
   end
 
+  def execute(%{workspace: %{keymap_scope: :agent} = workspace} = state, :lsp_stop) do
+    case SessionState.project_root(workspace) do
+      nil ->
+        NoticeWorkflow.publish(state, "No project open")
+
+      root ->
+        SyncServer.stop_project(root, state.extension_surfaces.events_registry)
+        state
+    end
+  end
+
   def execute(%{workspace: %{buffers: %{active: nil}}} = state, :lsp_stop) do
-    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "No active buffer")
+    NoticeWorkflow.publish(state, "No active buffer")
   end
 
   def execute(state, :lsp_stop) do
@@ -73,17 +92,7 @@ defmodule MingaEditor.Commands.Lsp do
         client_keys_for_buffer(state.workspace.buffers.active) ++ configured_active_keys(state)
       )
 
-    case keys do
-      [] ->
-        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
-          state,
-          "No LSP server for this buffer"
-        )
-
-      client_keys ->
-        SyncServer.stop_clients(client_keys, state.extension_surfaces.events_registry)
-        NoticeWorkflow.publish(state, "Stopping #{server_names(client_keys)}")
-    end
+    stop_clients(state, keys, "No LSP server for this buffer")
   end
 
   def execute(%{workspace: %{buffers: %{active: nil}}} = state, :lsp_start) do
@@ -199,6 +208,18 @@ defmodule MingaEditor.Commands.Lsp do
         NoticeWorkflow.publish(state, "Starting #{server_names(keys)}")
     end
   end
+
+  @spec stop_clients(state(), [{atom(), String.t()}], String.t()) :: state()
+  defp stop_clients(state, keys, empty_message) do
+    if keys != [], do: SyncServer.stop_clients(keys, state.extension_surfaces.events_registry)
+    stop_notice(state, keys, empty_message)
+  end
+
+  @spec stop_notice(state(), [{atom(), String.t()}], String.t()) :: state()
+  defp stop_notice(state, [], empty_message), do: NoticeWorkflow.publish(state, empty_message)
+
+  defp stop_notice(state, keys, _empty_message),
+    do: NoticeWorkflow.publish(state, "Stopping #{server_names(keys)}")
 
   @spec client_keys_for_buffer(pid()) :: [{atom(), String.t()}]
   defp client_keys_for_buffer(buffer) do
