@@ -413,7 +413,6 @@ pub fn build_turns<'a>(
 struct ItemSnapshot {
     item: DisplayItem,
     rail_folded: bool,
-    rail_show_all: bool,
     actions_enabled: bool,
     peek_step: Option<(u16, SubagentPeekStep)>,
     theme_generation: u64,
@@ -422,7 +421,6 @@ struct ItemSnapshot {
 impl ItemSnapshot {
     fn same_content(&self, other: &ItemSnapshot) -> bool {
         if self.rail_folded != other.rail_folded
-            || self.rail_show_all != other.rail_show_all
             || self.actions_enabled != other.actions_enabled
             || self.peek_step != other.peek_step
             || self.theme_generation != other.theme_generation
@@ -1339,7 +1337,7 @@ impl TranscriptView {
         let mut rendered = self.rendered_turns.borrow_mut();
 
         let mut make_snapshot = |item: DisplayItem| -> ItemSnapshot {
-            let (rail_folded, rail_show_all) = match &item {
+            let rail_folded = match &item {
                 DisplayItem::ActivityRail {
                     id,
                     entries,
@@ -1350,27 +1348,19 @@ impl TranscriptView {
                         RailAnalysis::inspect(entries, *is_active_phase, *followed_by_prose);
                     let st = rail_states.entry(*id).or_insert_with(|| RailState {
                         user_fold_override: None,
-                        show_all_steps: false,
                         was_working: analysis.is_working,
                     });
                     if st.was_working && !analysis.is_working {
                         // Turn/phase finished: clear manual overrides when no failure/stop/recovery remains.
-                        if !analysis.has_failure
-                            && !analysis.has_stopped
-                            && !analysis.has_folder_recovery
-                        {
+                        if !analysis.keeps_open_when_finished() {
                             st.user_fold_override = None;
-                            st.show_all_steps = false;
                         }
                     }
                     st.was_working = analysis.is_working;
-                    (
-                        st.user_fold_override.unwrap_or(analysis.default_folded),
-                        st.show_all_steps,
-                    )
+                    st.user_fold_override.unwrap_or(analysis.default_folded)
                 }
-                DisplayItem::WorkingPlaceholder => (true, false),
-                DisplayItem::Single { .. } | DisplayItem::MilestoneGroup { .. } => (false, false),
+                DisplayItem::WorkingPlaceholder => true,
+                DisplayItem::Single { .. } | DisplayItem::MilestoneGroup { .. } => false,
             };
             let peek_step = match (&item, peek_steps.as_ref()) {
                 (DisplayItem::Single { msg, .. }, Some(state)) => state
@@ -1382,7 +1372,6 @@ impl TranscriptView {
             ItemSnapshot {
                 item,
                 rail_folded,
-                rail_show_all,
                 actions_enabled,
                 peek_step,
                 theme_generation,
@@ -1618,7 +1607,6 @@ impl TranscriptView {
                     *is_active_phase,
                     *followed_by_prose,
                     snap.rail_folded,
-                    snap.rail_show_all,
                     snap.actions_enabled,
                     &self.sink,
                     on_ui_action,
@@ -1633,7 +1621,6 @@ impl TranscriptView {
                     true,
                     false,
                     true,
-                    false,
                     snap.actions_enabled,
                     &self.sink,
                     noop,
@@ -1655,15 +1642,8 @@ impl TranscriptView {
         {
             let mut states = self.rail_states.borrow_mut();
             let entry = states.entry(rail_id).or_default();
-            match action {
-                RailUiAction::ToggleFold(folded) => {
-                    entry.user_fold_override = Some(folded);
-                }
-                RailUiAction::ToggleShowAll => {
-                    entry.show_all_steps = !entry.show_all_steps;
-                    entry.user_fold_override = Some(false);
-                }
-            }
+            let RailUiAction::ToggleFold(folded) = action;
+            entry.user_fold_override = Some(folded);
         }
         if let Some(transcript) = self.last_transcript.borrow().clone() {
             self.reconcile_turns(

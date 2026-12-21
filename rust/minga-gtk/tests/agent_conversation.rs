@@ -809,7 +809,7 @@ fn child() {
     );
 
     // Verify active rail failure summary + split verb/target rows inside expanded rail,
-    // toggle rail fold/unfold, and verify live thinking + UserSentNow.
+    // verify live thinking starts collapsed and expands on click without Show all, and verify UserSentNow.
     let mut all_labels = Vec::new();
     collect_descendants::<gtk::Label>(&widget, &mut all_labels);
     assert!(
@@ -823,10 +823,44 @@ fn child() {
         "failed activity rail must default-open showing target retry.ex"
     );
     assert!(
-        all_labels
+        !all_labels.iter().any(|l| l.text().starts_with("Show all")),
+        "activity rail must not show a Show all pill"
+    );
+    assert!(
+        all_labels.iter().any(|l| l.text() == "Thinking\u{2026}"),
+        "live thinking rail must start collapsed to Thinking…"
+    );
+    assert!(
+        !all_labels
             .iter()
             .any(|l| l.text() == "Line two\nLine three\nChecking final jitter bounds."),
-        "live thinking must display newest 3 lines"
+        "live thinking body must stay hidden while its working rail is collapsed"
+    );
+    let live_thinking_toggle: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-rail-toggle-btn")
+            && find_descendant(b.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "Thinking\u{2026}"
+            })
+            .is_some()
+    })
+    .expect("collapsed live thinking rail toggle button exists");
+    live_thinking_toggle.emit_clicked();
+    settle(&window);
+    let mut expanded_thinking_labels = Vec::new();
+    collect_descendants::<gtk::Label>(&widget, &mut expanded_thinking_labels);
+    assert!(
+        expanded_thinking_labels
+            .iter()
+            .any(|l| l.text() == "Line two\nLine three\nChecking final jitter bounds."),
+        "expanding live thinking rail must display newest 3 lines"
+    );
+    assert!(
+        expanded_thinking_labels
+            .iter()
+            .any(|l| l.text() == "Working\u{2026}"),
+        "expanded live thinking rail header must stay a quiet Working… summary"
     );
     assert!(
         all_labels.iter().any(|l| l.text() == "\u{2191} sent now"),

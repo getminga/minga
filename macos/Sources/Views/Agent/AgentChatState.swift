@@ -244,7 +244,6 @@ public final class AgentChatState {
 
     struct RailChoices {
         fileprivate(set) var foldOverride: Bool?
-        fileprivate(set) var showAllSteps = false
         fileprivate var wasWorking = false
     }
 
@@ -259,13 +258,6 @@ public final class AgentChatState {
     func setRailFolded(_ folded: Bool, firstMessageID: Int, isWorking: Bool) {
         var choices = railChoices(firstMessageID: firstMessageID)
         choices.foldOverride = folded
-        choices.wasWorking = isWorking
-        railChoicesByID[firstMessageID] = choices
-    }
-
-    func setRailShowsAllSteps(_ showAllSteps: Bool, firstMessageID: Int, isWorking: Bool) {
-        var choices = railChoices(firstMessageID: firstMessageID)
-        choices.showAllSteps = showAllSteps
         choices.wasWorking = isWorking
         railChoicesByID[firstMessageID] = choices
     }

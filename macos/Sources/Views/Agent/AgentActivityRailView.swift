@@ -1,8 +1,9 @@
 import MingaProtocol
 import SwiftUI
 
-/// Groups consecutive non-prose `Thought` and `Tool` steps into one recessed, single-fold rail
-/// with a dynamic header, a 5-step rolling active window, and smooth incremental step motion.
+/// Groups consecutive non-prose `Thought` and `Tool` steps into one quiet, borderless disclosure
+/// line that stays collapsed while working and opens cleanly under a subtle left rule on demand
+/// or when a step fails, is stopped, or offers folder recovery.
 struct AgentActivityRailView: View {
     let entries: [ChatMessageEntry]
     let state: AgentChatState
@@ -44,30 +45,6 @@ struct AgentActivityRailView: View {
         toolEntries.contains { Self.spineState(of: $0) == .stopped }
     }
 
-    private var hasSourceOffer: Bool {
-        toolEntries.contains {
-            switch $0 {
-            case .toolCall(_, _, _, _, _, _, _, _, _, _, _, _, let sourceOffer, _),
-                 .styledToolCall(_, _, _, _, _, _, _, _, _, _, _, _, let sourceOffer, _):
-                return sourceOffer != nil
-            default:
-                return false
-            }
-        }
-    }
-
-    private var hasExpandedToolOutput: Bool {
-        toolEntries.contains {
-            switch $0 {
-            case .toolCall(_, _, _, _, _, let collapsed, _, _, _, _, _, _, _, _),
-                 .styledToolCall(_, _, _, _, _, let collapsed, _, _, _, _, _, _, _, _):
-                return !collapsed
-            default:
-                return false
-            }
-        }
-    }
-
     private var liveThinkingEntry: ChatMessageEntry? {
         guard isActivePhase, case .thinking(_, _, let collapsed, let durationMs) = entries.last, !collapsed, durationMs == 0 else {
             return nil
@@ -79,39 +56,13 @@ struct AgentActivityRailView: View {
         toolEntries.last { Self.spineState(of: $0) == .working }
     }
 
-    private var showsWorkingFooter: Bool {
-        isActivePhase && liveThinkingEntry == nil && !toolEntries.contains {
-            let state = Self.spineState(of: $0)
-            return state == .waiting || state == .working
-        }
-    }
-
     private var isWorking: Bool {
         entries.isEmpty || isActivePhase || runningToolEntry != nil || liveThinkingEntry != nil
     }
 
-    private var tuckedThoughtCount: Int {
-        entries.reduce(0) { count, entry in
-            guard case .thinking(let id, _, _, _) = entry else { return count }
-            if liveThinkingEntry?.id == id { return count }
-            return count + 1
-        }
-    }
-
-    private var hiddenToolCount: Int {
-        max(0, toolEntries.count - ConversationMetrics.railRollingStepLimit)
-    }
-
-    private var canToggleRolling: Bool {
-        !entries.isEmpty && (hiddenToolCount > 0 || tuckedThoughtCount > 0)
-    }
-
     private var defaultFolded: Bool {
-        if entries.isEmpty { return true }
-        if isWorking { return false }
-        if Self.keepsOpenWhenFinished(entries) { return false }
-        if !followedByProse && (hasSourceOffer || hasExpandedToolOutput) { return false }
-        return true
+        if entries.isEmpty || isWorking { return true }
+        return !Self.keepsOpenWhenFinished(entries)
     }
 
     private var choices: AgentChatState.RailChoices {
@@ -119,66 +70,40 @@ struct AgentActivityRailView: View {
         return state.railChoices(firstMessageID: firstMessageID)
     }
 
-    private var headerInfo: AgentActivityRailSummary.Header {
-        AgentActivityRailSummary.compute(
+    var body: some View {
+        let choices = choices
+        let folded = choices.foldOverride ?? defaultFolded
+        let info = AgentActivityRailSummary.compute(
             entries: entries,
             toolEntries: toolEntries,
             isWorking: isWorking,
             liveThinking: liveThinkingEntry != nil,
             runningTool: runningToolEntry,
             hasFailure: hasFailure,
-            hasStopped: hasStopped
+            hasStopped: hasStopped,
+            folded: folded
         )
-    }
-
-    var body: some View {
-        let info = headerInfo
-        let choices = choices
-        let folded = choices.foldOverride ?? defaultFolded
-        let showAllSteps = choices.showAllSteps
-        let visibleTools: ArraySlice<ChatMessageEntry> = folded || showAllSteps
-            ? [] : toolEntries.suffix(ConversationMetrics.railRollingStepLimit)
-        let shape = RoundedRectangle(cornerRadius: ConversationMetrics.railCornerRadius)
         let animation = activityAnimation
         let movingSteps = if animation != nil && !folded {
-            (showAllSteps ? toolEntries[...] : visibleTools).map {
-                StepMotion(id: $0.id, state: Self.spineState(of: $0))
-            }
+            toolEntries.map { StepMotion(id: $0.id, state: Self.spineState(of: $0)) }
         } else { [StepMotion]() }
 
         VStack(alignment: .leading, spacing: 0) {
-            headerBar(info: info, folded: folded, showAllSteps: showAllSteps, visibleTools: visibleTools)
+            headerBar(info: info, folded: folded)
 
             if !folded && !entries.isEmpty {
-                Rectangle()
-                    .fill(theme.agentTextFg.opacity(0.11))
-                    .frame(height: Spacing.pixel)
-
-                if showAllSteps {
-                    expandedBody
-                } else {
-                    rollingBody(visibleTools: visibleTools)
-                }
+                expandedBody
+                    .animation(animation, value: movingSteps)
+                    .animation(animation, value: liveThinkingEntry?.id)
             }
         }
-        .background(shape.fill(theme.agentCodeBg.opacity(0.58)))
-        .overlay(
-            shape.strokeBorder(theme.agentTextFg.opacity(0.11), lineWidth: Spacing.pixel)
-                .allowsHitTesting(false)
-        )
-        .clipShape(shape)
-        .animation(animation, value: movingSteps)
-        .animation(animation, value: liveThinkingEntry?.id)
-        .animation(animation, value: showsWorkingFooter)
     }
 
     // MARK: - Header
 
     private func headerBar(
         info: AgentActivityRailSummary.Header,
-        folded: Bool,
-        showAllSteps: Bool,
-        visibleTools: ArraySlice<ChatMessageEntry>
+        folded: Bool
     ) -> some View {
         HStack(spacing: Spacing.sm) {
             Button {
@@ -188,15 +113,17 @@ struct AgentActivityRailView: View {
                 HStack(spacing: ConversationMetrics.stepMarkGap) {
                     headerMark(state: info.state)
                     Text(info.title)
-                        .font(Typography.font(.emphasis, weight: .medium))
+                        .font(Typography.font(.body, weight: .medium))
                         .foregroundStyle(headerTitleColor(state: info.state))
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .contentTransition(.identity)
+                        .transaction { $0.animation = nil }
                     if !entries.isEmpty {
                         Image(systemName: folded ? "chevron.right" : "chevron.down")
-                            .font(Typography.font(.small, weight: .medium))
+                            .font(Typography.font(.caption, weight: .medium))
                             .foregroundStyle(info.state == .working ? theme.roleColor(.minga) : theme.agentMutedFg)
-                            .opacity(0.8)
+                            .opacity(0.75)
                     }
                     Spacer(minLength: 0)
                 }
@@ -208,40 +135,24 @@ struct AgentActivityRailView: View {
             .accessibilityLabel(info.title)
             .accessibilityHint(entries.isEmpty ? "" : (folded ? "Expands activity steps" : "Folds activity steps"))
 
-            let hasHiddenRollingTools = !folded && !showAllSteps && hiddenToolCount > 0
-            if info.state == .working, liveThinkingEntry == nil, let runningToolEntry,
-               folded || (hasHiddenRollingTools && !visibleTools.contains(where: { $0.id == runningToolEntry.id })),
+            if folded, info.state == .working, liveThinkingEntry == nil, let runningToolEntry,
                let step = Self.toolStep(of: runningToolEntry),
                step.startedAtUnixMs != nil || (canStop && step.stopKey != nil) {
-                AgentToolRunningMetadata(startedAtUnixMs: step.startedAtUnixMs, stopKey: canStop ? step.stopKey : nil)
-            } else if !info.trailing.isEmpty && !(isWorking && hasHiddenRollingTools) {
+                AgentToolRunningMetadata(
+                    startedAtUnixMs: step.startedAtUnixMs,
+                    stopKey: canStop ? step.stopKey : nil,
+                    insideRail: true
+                )
+                .transaction { $0.animation = nil }
+            } else if !info.trailing.isEmpty {
                 Text(info.trailing)
-                    .font(Typography.font(.small).monospacedDigit())
+                    .font(Typography.font(.small, design: .monospaced).monospacedDigit())
                     .foregroundStyle(theme.agentMutedFg)
                     .fixedSize()
-            }
-
-            if !folded && canToggleRolling, let firstMessageID = entries.first?.id {
-                Button {
-                    state.setRailShowsAllSteps(!showAllSteps, firstMessageID: firstMessageID, isWorking: isWorking)
-                } label: {
-                    Text(showAllSteps ? "Pin to \(ConversationMetrics.railRollingStepLimit)" : (hiddenToolCount > 0 ? "Show all \(toolEntries.count)" : "Show all"))
-                        .font(Typography.font(.small, weight: .medium))
-                        .foregroundStyle(theme.agentSecondaryFg)
-                        .padding(.horizontal, Spacing.sm)
-                        .padding(.vertical, Spacing.hairline)
-                        .background(RoundedRectangle(cornerRadius: Radius.sm).fill(theme.agentTextFg.opacity(0.05)))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Radius.sm)
-                                .strokeBorder(theme.agentTextFg.opacity(0.14), lineWidth: Spacing.pixel)
-                        )
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .pointingHandCursor()
+                    .contentTransition(.identity)
+                    .transaction { $0.animation = nil }
             }
         }
-        .padding(.horizontal, ConversationMetrics.railPaddingH)
         .padding(.vertical, ConversationMetrics.railHeaderPaddingV)
     }
 
@@ -258,7 +169,7 @@ struct AgentActivityRailView: View {
             }
         }
         .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: state)
+        .transaction { $0.animation = nil }
     }
 
     private func headerTitleColor(state: SpineState) -> Color {
@@ -269,43 +180,45 @@ struct AgentActivityRailView: View {
         }
     }
 
-    // MARK: - Bodies
+    private var ruleColor: Color {
+        if hasFailure { return theme.roleColor(.failure).opacity(0.32) }
+        if isWorking { return theme.roleColor(.minga).opacity(0.35) }
+        return theme.agentTextFg.opacity(0.14)
+    }
 
-    private func rollingBody(visibleTools: ArraySlice<ChatMessageEntry>) -> some View {
-        let showWaitingRow = showsWorkingFooter
+    // MARK: - Body
+
+    private var expandedBody: some View {
         let scrollTailID: String? = {
-            if showWaitingRow { return "rail-working-tail" }
+            guard isWorking else { return nil }
             if let live = liveThinkingEntry { return "entry-\(live.id)" }
-            if let last = visibleTools.last { return "entry-\(last.id)" }
+            if let last = entries.last { return "entry-\(last.id)" }
             return nil
         }()
 
         return ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
-                    ForEach(visibleTools) { entry in
-                        railEntryView(entry, liveThinking: false)
+                    ForEach(entries) { entry in
+                        let isLive = liveThinkingEntry?.id == entry.id
+                        railEntryView(entry, liveThinking: isLive)
                             .id("entry-\(entry.id)")
                             .transition(rowTransition)
                     }
-                    if let live = liveThinkingEntry {
-                        railEntryView(live, liveThinking: true)
-                            .id("entry-\(live.id)")
-                            .transition(rowTransition)
-                    }
-                    if showWaitingRow {
-                        workingFooterRow
-                            .id("rail-working-tail")
-                            .transition(rowTransition)
-                    }
                 }
-                .padding(.horizontal, ConversationMetrics.railPaddingH)
                 .padding(.top, ConversationMetrics.railBodyPaddingTop)
                 .padding(.bottom, ConversationMetrics.railBodyPaddingBottom)
+                .padding(.leading, ConversationMetrics.outerInset)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: ConversationMetrics.railRollingMaxHeight)
+            .frame(maxHeight: ConversationMetrics.railMaxHeight)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(ruleColor)
+                    .frame(width: ConversationMetrics.railRuleWidth)
+                    .padding(.leading, ConversationMetrics.thinkingRuleLeadingOffset)
+            }
             .onChange(of: scrollTailID, initial: true) { previous, id in
                 guard let id else { return }
                 withAnimation(previous == id ? nil : activityAnimation) {
@@ -313,25 +226,6 @@ struct AgentActivityRailView: View {
                 }
             }
         }
-    }
-
-    private var expandedBody: some View {
-        let showWaitingRow = showsWorkingFooter
-        return VStack(alignment: .leading, spacing: Spacing.xs) {
-            ForEach(entries) { entry in
-                let isLive = liveThinkingEntry?.id == entry.id
-                railEntryView(entry, liveThinking: isLive)
-                    .transition(rowTransition)
-            }
-            if showWaitingRow {
-                workingFooterRow
-                    .transition(rowTransition)
-            }
-        }
-        .padding(.horizontal, ConversationMetrics.railPaddingH)
-        .padding(.top, ConversationMetrics.railBodyPaddingTop)
-        .padding(.bottom, ConversationMetrics.railBodyPaddingBottom)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var rowTransition: AnyTransition {
@@ -374,18 +268,18 @@ struct AgentActivityRailView: View {
                         .frame(width: AgentToolCallCard.markSize, height: AgentToolCallCard.markSize)
                         .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
                     Text("Thinking…")
-                        .font(Typography.font(.emphasis, weight: .medium))
+                        .font(Typography.font(.body, weight: .medium))
                         .foregroundStyle(theme.roleColor(.minga))
                     Spacer(minLength: 0)
                 }
-                .frame(minHeight: ConversationMetrics.thinkingHeaderMinHeight)
+                .frame(minHeight: ConversationMetrics.railRowMinHeight)
 
                 if !text.isEmpty {
                     Text(AgentConversationList.lastLines(of: text, count: AgentConversationList.liveThinkingLines))
-                        .font(Typography.font(.emphasis))
+                        .font(Typography.font(.body))
                         .foregroundStyle(theme.roleColor(.textMuted))
                         .textSelection(.enabled)
-                        .lineSpacing(ConversationMetrics.thinkingLineSpacing)
+                        .lineSpacing(ConversationMetrics.monoOutputLineSpacing)
                         .lineLimit(AgentConversationList.liveThinkingLines)
                         .truncationMode(.head)
                         .padding(.vertical, Spacing.hairline)
@@ -433,25 +327,11 @@ struct AgentActivityRailView: View {
         return Text(result)
     }
 
-    private var workingFooterRow: some View {
-        HStack(spacing: ConversationMetrics.stepMarkGap) {
-            StateMark(state: .working)
-                .frame(width: AgentToolCallCard.markSize, height: AgentToolCallCard.markSize)
-                .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
-            Text("\(SpineState.working.word)…")
-                .font(Typography.font(.emphasis, weight: .medium))
-                .foregroundStyle(theme.roleColor(.minga))
-            Spacer(minLength: 0)
-        }
-        .frame(minHeight: ConversationMetrics.railRowMinHeight)
-    }
-
     static func keepsOpenWhenFinished(_ entries: some Sequence<ChatMessageEntry>) -> Bool {
         entries.contains { entry in
             let state = spineState(of: entry)
             if state == .failed || state == .stopped { return true }
-            guard let step = toolStep(of: entry) else { return false }
-            return step.folderRecovery != nil || (state == .done && step.diffCounts != nil)
+            return toolStep(of: entry)?.folderRecovery != nil
         }
     }
 
@@ -491,7 +371,8 @@ enum AgentActivityRailSummary {
         liveThinking: Bool,
         runningTool: ChatMessageEntry?,
         hasFailure: Bool,
-        hasStopped: Bool
+        hasStopped: Bool,
+        folded: Bool = true
     ) -> Header {
         if entries.isEmpty {
             return Header(title: "\(SpineState.working.word)…", trailing: "", state: .working)
@@ -499,15 +380,21 @@ enum AgentActivityRailSummary {
 
         if isWorking {
             let stepCount = toolEntries.count
-            let trailing = stepCount > 0 ? "\(stepCount) \(stepCount == 1 ? "step" : "steps")" : ""
+            let countLabel = stepCount > 0 ? "\(stepCount) \(stepCount == 1 ? "step" : "steps")" : ""
+            if !folded {
+                let title = stepCount > 0
+                    ? "\(SpineState.working.word) · \(countLabel)"
+                    : "\(SpineState.working.word)…"
+                return Header(title: title, trailing: "", state: .working)
+            }
             if liveThinking {
-                return Header(title: "Thinking…", trailing: trailing, state: .working)
+                return Header(title: "Thinking…", trailing: countLabel, state: .working)
             }
             if let runningTool {
                 let sentence = activePhrase(for: runningTool)
-                return Header(title: sentence, trailing: trailing, state: .working)
+                return Header(title: sentence, trailing: countLabel, state: .working)
             }
-            return Header(title: "\(SpineState.working.word)…", trailing: trailing, state: .working)
+            return Header(title: "\(SpineState.working.word)…", trailing: countLabel, state: .working)
         }
 
         let thinkingDurationMs = totalThinkingDurationMs(in: entries)

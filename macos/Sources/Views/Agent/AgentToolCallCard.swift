@@ -94,7 +94,7 @@ public struct AgentToolCallCard: View {
                         }
                         Spacer(minLength: 0)
                     }
-                    .frame(minHeight: ConversationMetrics.toolStepMinHeight)
+                    .frame(minHeight: insideRail ? ConversationMetrics.railRowMinHeight : ConversationMetrics.toolStepMinHeight)
                     .contentShape(Rectangle())
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("\(state.word): \(sentence)")
@@ -158,15 +158,16 @@ public struct AgentToolCallCard: View {
     }
 
     private var stepText: some View {
-        Text(Self.styledSentence(sentence, state: state, theme: theme))
-            .contentTransition(insideRail && !reduceMotion ? .opacity : .identity)
+        Text(Self.styledSentence(sentence, state: state, theme: theme, insideRail: insideRail))
+            .contentTransition(.identity)
+            .transaction { $0.animation = nil }
             .lineLimit(step.folderRecovery == nil ? 1 : nil)
             .truncationMode(.middle)
             .fixedSize(horizontal: false, vertical: step.folderRecovery != nil)
             .layoutPriority(1)
     }
 
-    static func styledSentence(_ sentence: String, state: SpineState, theme: ThemeColors) -> AttributedString {
+    static func styledSentence(_ sentence: String, state: SpineState, theme: ThemeColors, insideRail: Bool = false) -> AttributedString {
         let (verb, target) = Self.splitSentence(sentence)
         let verbWeight: Font.Weight = (state == .working || state == .failed) ? .medium : .regular
         let verbColor: Color
@@ -185,12 +186,12 @@ public struct AgentToolCallCard: View {
         }
 
         var result = AttributedString(verb)
-        result.font = Typography.font(.emphasis, weight: verbWeight)
+        result.font = Typography.font(insideRail ? .body : .emphasis, weight: verbWeight)
         result.foregroundColor = verbColor
 
         if !target.isEmpty {
             var targetAttr = AttributedString(" " + target)
-            targetAttr.font = Typography.font(.body, design: .monospaced)
+            targetAttr.font = Typography.font(insideRail ? .small : .body, design: .monospaced)
             targetAttr.foregroundColor = targetColor
             result += targetAttr
         }
@@ -338,7 +339,7 @@ public struct AgentToolCallCard: View {
             } label: {
                 Text(offer.label)
                     .underline()
-                    .font(Typography.font(.emphasis))
+                    .font(Typography.font(insideRail ? .body : .emphasis))
                     .foregroundStyle(theme.accent)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -357,7 +358,7 @@ public struct AgentToolCallCard: View {
             Spacer(minLength: 0)
             rowTrailing
         }
-        .frame(minHeight: ConversationMetrics.toolStepMinHeight)
+        .frame(minHeight: insideRail ? ConversationMetrics.railRowMinHeight : ConversationMetrics.toolStepMinHeight)
     }
 
     /// Both the plain and source-linked rows reserve the trailing edge for status and line counts.
@@ -366,7 +367,7 @@ public struct AgentToolCallCard: View {
         if let offer = retainedOutputOffer, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
             Button { sendAction(.readRetainedOutput(messageID: id, offer: offer)) } label: {
                 Image(systemName: "doc.text.magnifyingglass")
-                    .font(Typography.font(.body))
+                    .font(Typography.font(insideRail ? .small : .body))
                     .foregroundStyle(theme.agentSecondaryFg)
                     .padding(.horizontal, Spacing.sm)
                     .frame(height: ConversationMetrics.toolActionChipHeight)
@@ -379,16 +380,16 @@ public struct AgentToolCallCard: View {
             .accessibilityLabel("Read retained output")
         }
         if state == .working {
-            AgentToolRunningMetadata(startedAtUnixMs: step.startedAtUnixMs, stopKey: canStop ? step.stopKey : nil)
+            AgentToolRunningMetadata(startedAtUnixMs: step.startedAtUnixMs, stopKey: canStop ? step.stopKey : nil, insideRail: insideRail)
         } else if let duration = Self.durationLabel(durationMs) {
             Text(duration)
-                .font(Typography.font(.body).monospacedDigit())
+                .font(Typography.font(insideRail ? .small : .body).monospacedDigit())
                 .foregroundStyle(theme.agentMutedFg)
                 .fixedSize()
                 .accessibilityLabel("took \(duration)")
         }
         if state == .done, let counts = step.diffCounts {
-            AgentLineDiffCountLabel(counts: counts)
+            AgentLineDiffCountLabel(counts: counts, insideRail: insideRail)
         }
     }
 
@@ -489,6 +490,7 @@ public struct AgentToolCallCard: View {
 /// The transcript's shared add/remove label. Unlike a preview, this shows the complete diff's counts.
 struct AgentLineDiffCountLabel: View {
     let counts: Wire.LineDiffCounts
+    var insideRail: Bool = false
     @Environment(\.themeColors) private var theme
 
     var body: some View {
@@ -496,7 +498,7 @@ struct AgentLineDiffCountLabel: View {
             Text("+\(counts.added)").foregroundStyle(theme.roleColor(.done))
             Text("−\(counts.removed)").foregroundStyle(theme.roleColor(.failure))
         }
-        .font(Typography.font(.body).monospacedDigit())
+        .font(Typography.font(insideRail ? .small : .body, design: insideRail ? .monospaced : .default).monospacedDigit())
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(counts.added) lines added, \(counts.removed) lines removed")
@@ -507,9 +509,11 @@ struct AgentLineDiffCountLabel: View {
 struct AgentToolRunningMetadata: View {
     let startedAtUnixMs: UInt64?
     let stopKey: String?
+    var insideRail: Bool = false
     @Environment(\.themeColors) private var theme
 
     var body: some View {
+        let step: Typography.Step = insideRail ? .small : .body
         if startedAtUnixMs != nil || stopKey != nil {
             HStack(spacing: Spacing.xs) {
                 if let startedAtUnixMs {
@@ -526,12 +530,12 @@ struct AgentToolRunningMetadata: View {
                         Text("·").accessibilityHidden(true)
                     }
                     Text(stopKey)
-                        .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+                        .font(Typography.font(step, weight: .semibold, design: .monospaced))
                         .foregroundStyle(theme.accent)
                     Text("stop")
                 }
             }
-            .font(Typography.font(.body))
+            .font(Typography.font(step))
             .foregroundStyle(theme.agentMutedFg)
             .fixedSize()
             .accessibilityElement(children: .combine)
