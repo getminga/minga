@@ -4933,9 +4933,9 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec retire_provider_question_on_end(state()) :: state()
-  defp retire_provider_question_on_end(%{continuation: %{tool_checkpoint: nil}} = state) do
-    case TurnExecution.record_provider_end(state.turn_execution) do
+  @spec retire_provider_question_on_end(state(), Event.agent_end()) :: state()
+  defp retire_provider_question_on_end(%{continuation: %{tool_checkpoint: nil}} = state, ended) do
+    case TurnExecution.record_provider_end(state.turn_execution, ended) do
       {:interrupted, pending, execution} ->
         Process.demonitor(pending.monitor, [:flush])
         reply_pending_question(pending.reply_to, {:error, :question_interrupted})
@@ -4948,7 +4948,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp retire_provider_question_on_end(state), do: state
+  defp retire_provider_question_on_end(state, _ended), do: state
 
   @spec handle_question_worker_down(state(), pid(), reference(), term()) :: state()
   defp handle_question_worker_down(state, worker, ref, reason) do
@@ -7271,7 +7271,7 @@ defmodule MingaAgent.Session do
        when is_registered_external_provider(provider) do
     source_request = state.continuation.active_request
 
-    case begin_completion_for_turn(state) do
+    case begin_completion_for_turn(state, usage, nil) do
       {:ok, completing, state} ->
         state
         |> collapse_transcript_thinking()
@@ -7286,7 +7286,7 @@ defmodule MingaAgent.Session do
   defp finish_or_complete_turn(state, usage, outcome) do
     source_request = state.continuation.active_request
 
-    case begin_completion_for_turn(state) do
+    case begin_completion_for_turn(state, usage, outcome) do
       {:ok, completing, state} ->
         state =
           state
@@ -7345,9 +7345,9 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec begin_completion_for_turn(state()) ::
+  @spec begin_completion_for_turn(state(), Event.token_usage() | nil, Outcome.t() | nil) ::
           {:ok, TurnExecution.t(), state()} | {:error, state()}
-  defp begin_completion_for_turn(state) do
+  defp begin_completion_for_turn(state, usage, outcome) do
     if TurnExecution.can_begin_completion_retiring_interactions?(state.turn_execution) do
       state =
         state
@@ -7359,7 +7359,8 @@ defmodule MingaAgent.Session do
         {:error, :invalid_phase} -> {:error, state}
       end
     else
-      {:error, retire_provider_question_on_end(state)}
+      {:error,
+       retire_provider_question_on_end(state, %Event.AgentEnd{usage: usage, outcome: outcome})}
     end
   end
 
@@ -10361,11 +10362,10 @@ defmodule MingaAgent.Session do
 
       case TurnExecution.tool_completed(state.turn_execution, settled_event) do
         {:ok, execution} ->
-          state =
-            state |> retain_task_tool_result(settled_event) |> finish_tool(settled_event, tool)
-
-          state = announce_display_status(state, execution)
-          %{state | turn_execution: execution}
+          state
+          |> retain_task_tool_result(settled_event)
+          |> finish_tool(settled_event, tool)
+          |> settle_completed_provider_tool(execution)
 
         {:error, :tool_not_active} ->
           state
@@ -10376,6 +10376,20 @@ defmodule MingaAgent.Session do
   end
 
   defp complete_provider_tool(state, _conflicting_event, _unchanged_tool), do: state
+
+  @spec settle_completed_provider_tool(state(), TurnExecution.t()) :: state()
+  defp settle_completed_provider_tool(state, execution) do
+    case TurnExecution.take_provider_end(execution) do
+      {:ok, %Event.AgentEnd{usage: usage, outcome: outcome}, ready_execution} ->
+        state
+        |> Map.put(:turn_execution, ready_execution)
+        |> complete_provider_turn(usage, outcome)
+
+      :none ->
+        state = announce_display_status(state, execution)
+        %{state | turn_execution: execution}
+    end
+  end
 
   @spec matching_tool_result?(String.t(), String.t()) :: boolean()
   defp matching_tool_result?(result, result), do: true

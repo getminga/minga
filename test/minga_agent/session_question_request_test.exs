@@ -379,11 +379,39 @@ defmodule MingaAgent.SessionQuestionRequestTest do
     send(
       provider,
       {:emit_event, request.request_id,
-       %Event.ToolStart{tool_call_id: "t-unsettled", name: "shell", args: %{}}}
+       %Event.ToolStart{tool_call_id: "t-unsettled-1", name: "shell", args: %{}}}
     )
 
     assert_receive {:agent_event, ^session, {:status_changed, :tool_executing}}
-    send(provider, {:emit_event, request.request_id, %Event.AgentEnd{}})
+
+    send(
+      provider,
+      {:emit_event, request.request_id,
+       %Event.ToolStart{tool_call_id: "t-unsettled-2", name: "read_file", args: %{}}}
+    )
+
+    assert_receive {:agent_event, ^session,
+                    {:tool_started,
+                     %Event.ToolStart{tool_call_id: "t-unsettled-2", name: "read_file"}}}
+
+    usage = %MingaAgent.TurnUsage{input: 120, output: 45}
+
+    outcome =
+      MingaAgent.Session.Outcome.new(
+        request,
+        Enum.concat(request.messages, [ReqLLM.Context.assistant("Preserved reply")])
+      )
+
+    duplicate_outcome =
+      MingaAgent.Session.Outcome.new(
+        request,
+        Enum.concat(request.messages, [ReqLLM.Context.assistant("Duplicate reply")])
+      )
+
+    send(
+      provider,
+      {:emit_event, request.request_id, %Event.AgentEnd{usage: usage, outcome: outcome}}
+    )
 
     assert_receive {:question_error, "q-before-end", :question_interrupted}
     assert_receive {:agent_event, ^session, {:question_interrupted, ^target}}
@@ -395,20 +423,63 @@ defmodule MingaAgent.SessionQuestionRequestTest do
     send(
       provider,
       {:emit_event, request.request_id,
+       %Event.AgentEnd{
+         usage: %MingaAgent.TurnUsage{input: 999, output: 999},
+         outcome: duplicate_outcome
+       }}
+    )
+
+    send(
+      provider,
+      {:emit_event, request.request_id,
        %Event.ToolEnd{
-         tool_call_id: "t-unsettled",
+         tool_call_id: "t-unsettled-1",
          name: "shell",
          outcome: :complete,
-         result: "done"
+         result: "done-1"
        }}
     )
 
     assert_receive {:agent_event, ^session,
-                    {:tool_ended, %Event.ToolEnd{tool_call_id: "t-unsettled"}}}
+                    {:tool_ended, %Event.ToolEnd{tool_call_id: "t-unsettled-1"}}}
+
+    assert Session.status(session) == :tool_executing
+
+    emit_question(provider, request.request_id, "q-late-mid", @structured_args)
+    assert_receive {:question_error, "q-late-mid", :turn_not_active}
+
+    send(
+      provider,
+      {:emit_event, request.request_id,
+       %Event.ToolEnd{
+         tool_call_id: "t-unsettled-2",
+         name: "read_file",
+         outcome: :complete,
+         result: "done-2"
+       }}
+    )
+
+    assert_receive {:agent_event, ^session,
+                    {:tool_ended, %Event.ToolEnd{tool_call_id: "t-unsettled-2"}}}
+
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+    assert Session.status(session) == :idle
+    assert %{input: 120, output: 45} = Session.usage(session)
 
     emit_question(provider, request.request_id, "q-late-2", @structured_args)
-    assert_receive {:question_error, "q-late-2", :turn_not_active}
+    assert_receive {:question_error, "q-late-2", :stale_request}
     assert Session.pending_question(session) == nil
+
+    assert :ok = Session.send_prompt(session, "Follow up")
+    assert_receive {:provider_started, ^provider, next_request}
+
+    assert Enum.any?(next_request.messages, fn
+             %ReqLLM.Message{role: :assistant, content: parts} ->
+               Enum.any?(parts, &match?(%{text: "Preserved reply"}, &1))
+
+             _other ->
+               false
+           end)
   end
 
   test "AgentEnd with unsettled tool and no prior card fences late QuestionRequest" do
@@ -421,10 +492,36 @@ defmodule MingaAgent.SessionQuestionRequestTest do
     )
 
     assert_receive {:agent_event, ^session, {:status_changed, :tool_executing}}
-    send(provider, {:emit_event, request.request_id, %Event.AgentEnd{}})
+
+    outcome =
+      MingaAgent.Session.Outcome.new(
+        request,
+        Enum.concat(request.messages, [ReqLLM.Context.assistant("Tool-only reply")])
+      )
+
+    send(provider, {:emit_event, request.request_id, %Event.AgentEnd{outcome: outcome}})
 
     emit_question(provider, request.request_id, "q-after-end", @structured_args)
     assert_receive {:question_error, "q-after-end", :turn_not_active}
+    assert Session.pending_question(session) == nil
+
+    send(
+      provider,
+      {:emit_event, request.request_id,
+       %Event.ToolEnd{
+         tool_call_id: "t-only",
+         name: "shell",
+         outcome: :complete,
+         result: "done"
+       }}
+    )
+
+    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{tool_call_id: "t-only"}}}
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+    assert Session.status(session) == :idle
+
+    emit_question(provider, request.request_id, "q-after-idle", @structured_args)
+    assert_receive {:question_error, "q-after-idle", :stale_request}
     assert Session.pending_question(session) == nil
   end
 

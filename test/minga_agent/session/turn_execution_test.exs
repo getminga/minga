@@ -308,20 +308,52 @@ defmodule MingaAgent.Session.TurnExecutionTest do
       queue_from: 1
     }
 
-    {:ok, with_tool} =
-      TurnExecution.tool_started(state(:exec, :thinking), tool_start("t-1", "shell"))
+    ended_event = %Event.AgentEnd{usage: %MingaAgent.TurnUsage{input: 10, output: 5}}
+    other_end = %Event.AgentEnd{usage: %MingaAgent.TurnUsage{input: 99, output: 99}}
+
+    {:ok, with_tools} =
+      state(:exec, :thinking)
+      |> TurnExecution.tool_started(tool_start("t-1", "shell"))
+      |> then(fn {:ok, nil, ex} -> TurnExecution.tool_started(ex, tool_start("t-2", "read")) end)
       |> then(fn {:ok, nil, ex} -> TurnExecution.request_question(ex, provider_pending) end)
 
-    assert {:interrupted, ^provider_pending, ended} = TurnExecution.record_provider_end(with_tool)
+    assert {:interrupted, ^provider_pending, ended} =
+             TurnExecution.record_provider_end(with_tools, ended_event)
+
     assert TurnExecution.provider_ended?(ended)
     assert TurnExecution.pending_question(ended) == nil
     assert {:error, :turn_not_active} = TurnExecution.request_question(ended, provider_pending)
-    assert {:error, :invalid_phase} = TurnExecution.tool_started(ended, tool_start("t-2", "read"))
+    assert {:error, :invalid_phase} = TurnExecution.tool_started(ended, tool_start("t-3", "grep"))
+    assert {:ok, ^ended} = TurnExecution.record_provider_end(ended, other_end)
+    assert :none = TurnExecution.take_provider_end(ended)
+
+    {:ok, one_left} =
+      TurnExecution.tool_completed(ended, %Event.ToolEnd{
+        tool_call_id: "t-1",
+        name: "shell",
+        outcome: :complete,
+        result: "ok"
+      })
+
+    assert TurnExecution.provider_ended?(one_left)
+    assert :none = TurnExecution.take_provider_end(one_left)
+
+    {:ok, all_done} =
+      TurnExecution.tool_completed(one_left, %Event.ToolEnd{
+        tool_call_id: "t-2",
+        name: "read",
+        outcome: :complete,
+        result: "ok"
+      })
+
+    assert {:ok, ^ended_event, ready} = TurnExecution.take_provider_end(all_done)
+    refute TurnExecution.provider_ended?(ready)
+    assert :none = TurnExecution.take_provider_end(ready)
 
     {:ok, nil, tool_only} =
       TurnExecution.tool_started(state(:exec, :thinking), tool_start("t-only", "shell"))
 
-    assert {:ok, tool_ended} = TurnExecution.record_provider_end(tool_only)
+    assert {:ok, tool_ended} = TurnExecution.record_provider_end(tool_only, ended_event)
     assert TurnExecution.provider_ended?(tool_ended)
 
     assert {:error, :turn_not_active} =
@@ -333,7 +365,7 @@ defmodule MingaAgent.Session.TurnExecutionTest do
       TurnExecution.tool_started(state(:exec, :thinking), tool_start("t-native", "ask_user"))
 
     {:ok, native_wait} = TurnExecution.request_question(native_tool, native_pending)
-    assert {:ok, ^native_wait} = TurnExecution.record_provider_end(native_wait)
+    assert {:ok, ^native_wait} = TurnExecution.record_provider_end(native_wait, ended_event)
     refute TurnExecution.provider_ended?(native_wait)
 
     refute TurnExecution.provider_ended?(TurnExecution.abort(ended))
@@ -344,9 +376,16 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     refute TurnExecution.provider_ended?(restarted)
 
     {:ok, completing} = TurnExecution.begin_completion(state(:exec, :thinking))
-    ended_completing = %{completing | provider_ended?: true}
+    ended_completing = %{completing | provider_end: ended_event}
     {:idle, finished} = TurnExecution.finish_completion(ended_completing)
     refute TurnExecution.provider_ended?(finished)
+
+    {:ok, held} = TurnExecution.hold_completion(ended_completing)
+    refute TurnExecution.provider_ended?(held)
+
+    {:ok, starting} = TurnExecution.begin_turn(state(:exec, :idle))
+    {:ok, send_failed} = TurnExecution.queued_send_failed(%{starting | provider_end: ended_event})
+    refute TurnExecution.provider_ended?(send_failed)
   end
 
   test "approval resolution rejects stale identity and returns the approved transition" do
