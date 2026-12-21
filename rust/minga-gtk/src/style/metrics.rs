@@ -183,7 +183,7 @@ pub mod task_review {
 
 /// Conversation rail, sticky prompt bar, and milestone metrics (`ConversationMetrics` in `ChromeTokens.swift`).
 pub mod conversation {
-    use super::{radius, spacing};
+    use super::spacing;
 
     /// `ConversationMetrics.cardRadius`: 10 px corner radius for popup panels, cards, and modals.
     pub const CARD_RADIUS_PX: u32 = spacing::MD + spacing::HAIRLINE;
