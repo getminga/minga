@@ -28,6 +28,7 @@ PERIOD_TOLERANCE = .02
 TAIL_MIN = 100
 MAX_INTERVAL_PERIODS = 1.5  # Nearest refresh count: jitter is allowed, an unresolved second refresh isn't.
 TIMING_GAP = "gap before first matching window sample"
+PHASE_TOLERANCE = .025  # Opposite errors can spend at most half of the 0.1-period margin.
 WRONG = {"wrong", "wrong final pixels", "regressed", "superseded"}
 BAD_EVIDENCE = (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration)
 
@@ -148,7 +149,6 @@ def observations(action, rows, group, period, captures):
 def actions(plan, samples, groups, inputs, period, captures, ticks):
     cells = defaultdict(list)
     steps = Counter()
-    phase_errors = []
     for index, action in enumerate(plan):
         case, run = action["case"], action["run"]
         if case == "reset":
@@ -164,18 +164,17 @@ def actions(plan, samples, groups, inputs, period, captures, ticks):
             steps[record["status"]] += 1
         require((group["action"], group["case"], group["run"]) == (index, case, run), f"Missing {key} action {index}")
         endpoints = observations(action, rows, group, period, captures)
-        start = inputs[index, 0]
+        start = rows[0]["sent"]
         tick = bisect_right(ticks, start) - 1
         require(tick >= 0, "No display tick before paired input")
         phase = (start - ticks[tick]) * 1000 / period
         error = abs(phase - action["phase"])
-        phase_errors.append(error)
         if group["status"] != "matched" and all(x["status"] == "matched" for x in endpoints.values()):
             raise ValueError(f"Inconsistent {case} outcome at {index}")
         for endpoint, obs in endpoints.items():
             cells[f"{key}/{endpoint}"].append(dict(action=index, phase_error_periods=error, **obs))
     require(next(samples, None) is None and next(groups, None) is None, "Unexpected actions or observations")
-    return cells, steps, probe.stats(phase_errors)
+    return cells, steps
 
 
 def dispatch_count(action):
@@ -226,12 +225,12 @@ def read_run(folder, settings, previous, periods):
                 dispatched == [(i, step) for i, action in enumerate(plan) for step in range(dispatch_count(action))],
                 f"Incomplete dispatches in {directory}")
         with (directory / "samples.jsonl").open() as samples, (directory / "actions.jsonl").open() as groups:
-            cells, steps, phase_error = actions(plan, map(json.loads, samples), map(json.loads, groups), inputs, period, probe.capture_timeline(events), ticks)
+            cells, steps = actions(plan, map(json.loads, samples), map(json.loads, groups), inputs, period, probe.capture_timeline(events), ticks)
         measurements.update({f"{name}/{key}": values for key, values in cells.items()})
         duration = previous - events[0]["t"]
         require(duration > 0, "Missing observation interval")
         ledger = work(events)
-        counters[name] = dict(**ledger, steps=steps, phase_error_periods=phase_error, missing_captures=summary[name]["missing_captures"],
+        counters[name] = dict(**ledger, steps=steps, missing_captures=summary[name]["missing_captures"],
                               no_presented_time=summary[name]["no_presented_time"], refresh_ms=period,
                               trace_seconds=duration, draws_per_second=ledger["draws"] / duration)
     return build, measurements, counters, previous
@@ -263,8 +262,15 @@ def read_pairs(path, controls):
 
 def describe(values):
     result = dict(planned=len(values), failures=[v for v in values if v["status"] != "matched"])
-    if any(v["status"] == TIMING_GAP and "earliest_ms" in v for v in values):
-        result["earliest_ms"] = probe.stats(v.get("earliest_ms", v.get("ms")) for v in values)
+    # For an off-phase input the matching-phase time is unknown. Keep its full rank in the sample, from zero to unbounded.
+    misses = {v["action"] for v in values if v.get("phase_error_periods", 0) > PHASE_TOLERANCE}
+    if misses:
+        result["off_phase_actions"] = sorted(misses)
+    if misses or any("earliest_ms" in v for v in values):
+        early = probe.stats(0 if v["action"] in misses else v.get("earliest_ms", v.get("ms")) for v in values)
+        late = probe.stats(math.inf if v["action"] in misses else v.get("ms") for v in values)
+        result["bounds_ms"] = {key: [early[key], late[key] if math.isfinite(late[key]) else None]
+                               for key in ("median", "p95") if key in early and key in late}
     for field in ("ms", "refreshes", "missed", "skew_refreshes", "beyond_delay_ms", "widest_interval_ms", "phase_error_periods"):
         if any(field in v for v in values):
             result[field] = probe.stats(v.get(field) for v in values)
@@ -274,14 +280,20 @@ def describe(values):
 def metric(rows, key, period, candidates):
     """Bound the paired statistic across every possible exchange of unchanged sides."""
     def bounds(run):
-        return run.get("earliest_ms", run["ms"])[key], run["ms"][key]
+        if "bounds_ms" in run:
+            return run["bounds_ms"][key]
+        return run["ms"][key], run["ms"][key]
 
     def numbers(data):
         return [(bounds(data[f"base-{i}"]), bounds(data[f"head-{i}"])) for i in range(1, len(data) // 2 + 1)]
 
+    for series in (rows, candidates or {}):
+        if any(bounds(run)[1] is None for run in series.values()):
+            return dict(verdict=INSUFFICIENT, reason="unbounded timing at the requested refresh phase")
+
     # Order statistics are monotone. Evaluate each run at both extremes, never omit a slow or ambiguous observation.
     pairs = numbers(rows)
-    center = median(upper for pair in pairs for _, upper in pair)
+    center = median(run["ms"][key] for run in rows.values())
     low = median(min(a, b) for (a, _), (b, _) in pairs)
     high = median(max(a, b) for (_, a), (_, b) in pairs)
     noise = median(max(a - y, b - x) for (x, a), (y, b) in pairs)
@@ -294,11 +306,13 @@ def metric(rows, key, period, candidates):
                   absolute_ms=absolute, relative_ms=relative, relative_pct_of_control=100 * relative / center if center else None)
     if candidates:
         trial = numbers(candidates)
-        base = median(a for (_, a), _ in trial)
-        head = median(b for _, (_, b) in trial)
-        difference = median(b - a for (_, a), (_, b) in trial)
+        observed = [(candidates[f"base-{i}"]["ms"][key], candidates[f"head-{i}"]["ms"][key]) for i in range(1, len(trial) + 1)]
+        base, head = (median(side) for side in zip(*observed))
+        difference = median(b - a for a, b in observed)
+        worst_base = median(a for (_, a), _ in trial)
+        worst_head = median(b for _, (_, b) in trial)
         worst_delta = median(b - x for (x, _), (_, b) in trial)
-        limits["worst_paired_delta_ms"] = worst_delta
+        limits.update(worst_paired_delta_ms=worst_delta, worst_head_ms=worst_head, worst_base_ms=worst_base)
         limits.update(base_ms=base, head_ms=head, paired_delta_ms=difference,
                       paired_delta_refreshes=difference / period, paired_delta_pct_of_control=100 * difference / center if center else None)
     if key == "p95" and any(r["planned"] < TAIL_MIN for r in rows.values()):
@@ -310,9 +324,9 @@ def metric(rows, key, period, candidates):
         best_delta = median(y - a for (_, a), (y, _) in trial)
         if best_head > high + margin or best_delta > noise + margin:
             return dict(**limits, verdict=REGRESSION, reason="absolute or paired latency limit exceeded")
-        if head > absolute or worst_delta > relative or head - best_head >= period or worst_delta - best_delta >= period:
-            return dict(**limits, verdict=INSUFFICIENT, reason="capture gap could change the latency verdict")
-        if base > absolute:
+        if worst_head > absolute or worst_delta > relative or worst_head - best_head >= period or worst_delta - best_delta >= period:
+            return dict(**limits, verdict=INSUFFICIENT, reason="timing uncertainty could change the latency verdict")
+        if worst_base > absolute:
             return dict(**limits, verdict=INSUFFICIENT, reason="paired base outside original absolute limit")
     return dict(**limits, verdict=PASS, reason="within limits" if candidates else "one refresh clears the unchanged envelope")
 
@@ -327,7 +341,7 @@ def decide(controls, pairs=None):
     require(all(math.isclose(p, period, rel_tol=PERIOD_TOLERANCE) for p in periods), "Incompatible measured refresh periods")
     report = dict(reference=controls["builds"]["base"], settings=controls["settings"], refresh_ms=period,
                   minimum_pairs=response_pairs.MIN_PAIRS, minimum_tail_per_run=TAIL_MIN, refresh_tolerance=PERIOD_TOLERANCE,
-                  first_response_interval_must_be_below_periods=MAX_INTERVAL_PERIODS,
+                  capture_gap_periods=MAX_INTERVAL_PERIODS, phase_tolerance_periods=PHASE_TOLERANCE,
                   maximum_outstanding_gpu={name: max(run[name]["peak_outstanding_gpu"] for run in controls["work"].values())
                                            for name in next(iter(controls["work"].values()))},
                   correctness="Every planned action, first matching window sample, stable final pixels and requested mode; zero stale draws or unfinished GPU commands",
@@ -359,9 +373,6 @@ def decide(controls, pairs=None):
         if batch:
             for name, fixtures in batch["work"].items():
                 for fixture, counters in fixtures.items():
-                    if "phase_error_periods" in counters and counters["phase_error_periods"]["p95"] >= 1 / 6:
-                        work_issues.append(dict(source=source, run=name, fixture=fixture, field="phase_error_periods",
-                                                p95=counters["phase_error_periods"]["p95"], verdict=INSUFFICIENT))
                     if counters["peak_outstanding_gpu"] > report["maximum_outstanding_gpu"][fixture]:
                         work_issues.append(dict(source=source, run=name, fixture=fixture, field="peak_outstanding_gpu",
                                                 count=counters["peak_outstanding_gpu"], verdict=REGRESSION))

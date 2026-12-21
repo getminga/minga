@@ -105,9 +105,23 @@ class ResponseBudgetTest(unittest.TestCase):
                     phases = [a["phase"] for a in plan if a["case"] == case and a["run"]]
                     self.assertEqual([phases.count(p) for p in (1/6, 1/2, 5/6)], [len(phases) // 3] * 3)
 
-    def test_a_missed_phase_schedule_cannot_certify_the_trial(self):
-        self.pairs["work"]["head-1"]["numbered"]["phase_error_periods"] = {"p95": .2}
-        self.assertEqual(budgets.decide(self.controls, self.pairs)["verdict"], budgets.INSUFFICIENT)
+    def test_many_on_time_keys_cannot_hide_a_cold_insert_on_opposite_sides_of_a_refresh_boundary(self):
+        path = "numbered/cold/insert/editor"
+        for name, cells in self.pairs["runs"].items():
+            obs = cells[path][0]
+            obs.update(phase_error_periods=.04, ms=obs["ms"] + (1.28 if name.startswith("head") else 0))
+        report = budgets.decide(self.controls, self.pairs)
+        self.assertEqual(report["metrics"][path]["verdict"], budgets.INSUFFICIENT)
+        self.assertEqual(report["surfaces"]["navigation"], budgets.PASS)
+
+    def test_off_phase_inputs_keep_their_rank_at_both_extremes_of_a_qualified_tail(self):
+        path = "numbered/warm/isolated/editor"
+        for obs in self.pairs["runs"]["head-1"][path][:6]:
+            obs["phase_error_periods"] = .2
+        entry = budgets.decide(self.controls, self.pairs)["metrics"][path]
+        self.assertEqual(entry["p50"]["verdict"], budgets.PASS)
+        self.assertEqual(entry["p95"]["verdict"], budgets.INSUFFICIENT)
+        self.assertEqual(entry["paired"]["head-1"]["off_phase_actions"], list(range(6)))
 
     def test_a_bounded_gap_cannot_hide_a_delay_or_inflate_the_reference(self):
         path = "numbered/warm/isolated/editor"
@@ -332,8 +346,7 @@ class SampleEvidenceTest(unittest.TestCase):
         rows = list(probe.sample_action(0, action, events, frames, PERIOD, lambda *_: {}))
         group = probe.interaction(action, rows, frames, events, PERIOD)
         del rows[0]["modeline"]
-        cells, _, phase = budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992, 1.008])
-        self.assertAlmostEqual(phase["median"], 0)
+        cells, _ = budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992, 1.008])
         self.assertEqual(cells["warm/escape/editor"][0]["ms"], 16)
         self.assertEqual(cells["warm/escape/modeline"][0]["status"], "missing")
 
@@ -374,8 +387,7 @@ class SampleEvidenceTest(unittest.TestCase):
         events = {0: dict(sent=1)}
         rows = list(probe.sample_action(0, action, events, frames, PERIOD, lambda *_: {}))
         group = probe.interaction(action, rows, frames, events, PERIOD)
-        cells, _, phase = budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992, 1.008])
-        self.assertAlmostEqual(phase["median"], 0)
+        cells, _ = budgets.actions([action], iter(rows), iter([group]), {(0, 0): 1}, PERIOD, frames, [.992, 1.008])
         self.assertEqual(cells["warm/escape/editor"][0]["ms"], 32)
         self.assertEqual(cells["warm/escape/modeline"][0]["skew_refreshes"], -1)
         with self.assertRaises(StopIteration):

@@ -56,9 +56,10 @@ def write_profile(folder, start, delay):
     for index, action in enumerate(plan):
         case = action["case"]
         sent = start + index
+        movement = case in ("scroll", "drag")
         dispatches = {}
         for step in range(budgets.dispatch_count(action)):
-            t = sent + step * PERIOD
+            t = sent - .010 if movement and step == 0 else sent + step * PERIOD
             dispatches[step] = dict(sent=t)
             emit("input", t, action=index, step=step)
             emit("dispatched", t + .001, action=index, step=step)
@@ -136,6 +137,10 @@ class PinnedComparisonTest(unittest.TestCase):
             data = json.loads(report.read_text())
             self.assertEqual(data["surfaces"]["typing"], "regression")
             self.assertEqual(data["surfaces"]["selection"], "pass")
+            self.assertEqual(data["surfaces"]["scrolling"], "pass")
+            for case in ("scroll", "drag"):
+                endpoint = data["metrics"][f"numbered/cold/{case}/editor"]
+                self.assertAlmostEqual(endpoint["paired"]["head-1"]["phase_error_periods"]["worst"], 0)
             self.assertEqual(data["metrics"]["numbered/warm/insert/editor"]["p50"]["paired_delta_ms"], 16)
             self.assertAlmostEqual(data["work"]["base-1"]["numbered"]["draws_per_second"],
                                    data["work"]["head-1"]["numbered"]["draws_per_second"])
