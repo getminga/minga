@@ -1376,6 +1376,16 @@ struct AgentChatViewTests {
         #expect(!strings.contains { $0.contains("571,654") })
         #expect(!strings.contains { $0.contains("2,458") })
         #expect(!strings.contains { $0.contains("$0.045") })
+
+        // Accessibility values expose exact local time on prompts and time + tokens + cost on closing replies even unhovered.
+        let expectedUserMeta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: t0, usage: nil).joined(separator: " · ")
+        let expectedReplyMeta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: t2 + 5_000, usage: usage).joined(separator: " · ")
+        let youCards = body.findAll(ViewType.VStack.self) { (try? $0.accessibilityLabel().string()) == "You" }
+        #expect(youCards.contains { (try? $0.accessibilityValue().string()) == expectedUserMeta })
+        let mingaTurns = body.findAll(ViewType.VStack.self) { (try? $0.accessibilityLabel().string()) == "Minga" }
+        #expect(mingaTurns.contains { (try? $0.accessibilityValue().string()) == expectedReplyMeta })
+        #expect(expectedReplyMeta.contains("↑ 571,654 ↓ 2,458"))
+        #expect(expectedReplyMeta.contains("$0.045"))
     }
 
     @Test("The needs-you footer stays below later steps in the same tool batch")

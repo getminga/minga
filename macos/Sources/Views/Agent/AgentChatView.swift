@@ -589,6 +589,10 @@ struct AgentConversationList: View {
                 .padding(.top, placement.gap.height)
         } else if placement.speaker == .you {
             let shape = RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+            let hoverMetaText = AgentConversationTime.hoverMetadataParts(
+                occurredAtUnixMs: segment.occurredAtUnixMs,
+                usage: nil
+            ).joined(separator: " · ")
             let baseRow = VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
                 switch segment.kind {
                 case .message(let offset):
@@ -623,6 +627,7 @@ struct AgentConversationList: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("You")
+            .accessibilityValueIfPresent(hoverMetaText)
             .accessibilityAddTraits(.isHeader)
             .padding(.top, placement.gap.height)
 
@@ -646,6 +651,10 @@ struct AgentConversationList: View {
                 baseRow
             }
         } else {
+            let hoverMetaText = AgentConversationTime.hoverMetadataParts(
+                occurredAtUnixMs: segment.occurredAtUnixMs,
+                usage: segment.usage
+            ).joined(separator: " · ")
             VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
                 switch segment.kind {
                 case .message(let offset):
@@ -700,6 +709,7 @@ struct AgentConversationList: View {
                     hoveredReplySegments.removeValue(forKey: segment.id)
                 }
             }
+            .mingaTurnAccessibility(closes: placement.closes, value: hoverMetaText)
         }
     }
 
@@ -1288,6 +1298,29 @@ private struct AgentTimeDividerView: View {
             .fill(theme.agentTextFg.opacity(ConversationMetrics.dividerRuleOpacity))
             .frame(height: Spacing.pixel)
             .frame(minWidth: Spacing.lg, maxWidth: .infinity)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func accessibilityValueIfPresent(_ value: String) -> some View {
+        if value.isEmpty {
+            self
+        } else {
+            self.accessibilityValue(value)
+        }
+    }
+
+    @ViewBuilder
+    func mingaTurnAccessibility(closes: Bool, value: String) -> some View {
+        if closes, !value.isEmpty {
+            self
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Minga")
+                .accessibilityValue(value)
+        } else {
+            self
+        }
     }
 }
 

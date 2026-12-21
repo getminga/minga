@@ -6,6 +6,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -196,6 +197,24 @@ fn add_usage(lhs: Usage, rhs: Usage) -> Usage {
         cache_write: lhs.cache_write.saturating_add(rhs.cache_write),
         cost_micros: lhs.cost_micros.saturating_add(rhs.cost_micros),
     }
+}
+
+static STORYBOARD_MODE: AtomicBool = AtomicBool::new(false);
+
+/// Disables live background timers (such as relative-time divider refreshes) during Storyboard captures.
+pub fn set_storyboard_mode(enabled: bool) {
+    STORYBOARD_MODE.store(enabled, Ordering::Relaxed);
+}
+
+/// Returns whether a time divider should schedule a 60-second live refresh timer.
+/// Text timestamp updates are not motion, so `reduce_motion` does not gate them;
+/// only Storyboard captures and injected test clocks suppress the timer.
+#[must_use]
+pub fn should_schedule_divider_refresh(
+    storyboard_mode: bool,
+    reference_now_unix_ms: Option<u64>,
+) -> bool {
+    !storyboard_mode && reference_now_unix_ms.is_none()
 }
 
 fn current_unix_ms() -> u64 {
@@ -1040,6 +1059,9 @@ struct RenderedTurn {
     usage: Option<Usage>,
     wrapper: gtk::Widget,
     container: gtk::Box,
+    hover_pill: Option<gtk::Label>,
+    hover_meta_text: Rc<RefCell<String>>,
+    hover_active: Rc<Cell<bool>>,
     header_widget: Option<gtk::Widget>,
     items: Vec<RenderedItem>,
 }
@@ -1091,6 +1113,7 @@ pub struct TranscriptView {
     follow: Rc<RefCell<FollowState>>,
     pending_catch_up: Rc<Cell<bool>>,
     pill_hide_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    reference_now_unix_ms: Rc<Cell<Option<u64>>>,
 }
 
 impl TranscriptView {
@@ -1259,6 +1282,7 @@ impl TranscriptView {
             })),
             pending_catch_up: Rc::new(Cell::new(false)),
             pill_hide_timer: Rc::new(RefCell::new(None)),
+            reference_now_unix_ms: Rc::new(Cell::new(None)),
         });
 
         let _ = view.self_weak.set(Rc::downgrade(&view));
@@ -1273,6 +1297,12 @@ impl TranscriptView {
 
     pub fn set_approval_hook(&self, hook: ApprovalCardHook) {
         *self.approval_hook.borrow_mut() = Some(hook);
+    }
+
+    /// Injects a fixed clock for relative-time dividers (for deterministic tests and snapshots),
+    /// disabling the 60-second live refresh timer while set.
+    pub fn set_reference_now_unix_ms(&self, now_ms: Option<u64>) {
+        self.reference_now_unix_ms.set(now_ms);
     }
 
     /// Updates role colors for inline code spans across transcript messages and the sticky bar.
@@ -1915,18 +1945,42 @@ impl TranscriptView {
         }
 
         // Update or replace turns from `prefix_turns` onwards.
+        // Keep structural reuse keyed on speaker, gap, and user entry identity so
+        // timestamp/usage updates mutate the hover pill and accessible description in place
+        // without rebuilding live child widgets.
         for (turn_idx, new_turn) in new_snapshots.into_iter().enumerate().skip(prefix_turns) {
             if turn_idx < rendered.len()
                 && rendered[turn_idx].speaker == new_turn.speaker
                 && rendered[turn_idx].top_gap == new_turn.top_gap
                 && rendered[turn_idx].user_entry_id == new_turn.user_entry_id
-                && rendered[turn_idx].occurred_at_unix_ms == new_turn.occurred_at_unix_ms
-                && rendered[turn_idx].usage == new_turn.usage
             {
                 let turn = &mut rendered[turn_idx];
+                if turn.occurred_at_unix_ms != new_turn.occurred_at_unix_ms
+                    || turn.usage != new_turn.usage
+                {
+                    turn.occurred_at_unix_ms = new_turn.occurred_at_unix_ms;
+                    turn.usage = new_turn.usage;
+                    if turn.speaker != Speaker::System {
+                        let hover_usage = if turn.speaker == Speaker::Minga {
+                            turn.usage
+                        } else {
+                            None
+                        };
+                        let next_text =
+                            format_hover_metadata(turn.occurred_at_unix_ms, hover_usage)
+                                .unwrap_or_default();
+                        *turn.hover_meta_text.borrow_mut() = next_text.clone();
+                        if let Some(ref pill) = turn.hover_pill {
+                            pill.set_label(&next_text);
+                            pill.set_visible(turn.hover_active.get() && !next_text.is_empty());
+                        }
+                        turn.container
+                            .update_property(&[gtk::accessible::Property::Description(&next_text)]);
+                    }
+                }
                 self.reconcile_turn_items(turn, new_turn.items);
             } else {
-                // Remove old turn from `turn_idx` onwards if speaker/gap/metadata changed.
+                // Remove old turn from `turn_idx` onwards if speaker/gap/user identity changed.
                 while rendered.len() > turn_idx {
                     if let Some(removed) = rendered.pop() {
                         self.list_box.remove(&removed.wrapper);
@@ -2035,6 +2089,9 @@ impl TranscriptView {
                 usage: None,
                 wrapper: container.clone().upcast(),
                 container,
+                hover_pill: None,
+                hover_meta_text: Rc::new(RefCell::new(String::new())),
+                hover_active: Rc::new(Cell::new(false)),
                 header_widget: None,
                 items: rendered_items,
             };
@@ -2051,7 +2108,6 @@ impl TranscriptView {
             .css_classes([turn_class])
             .build();
         container.set_accessible_role(gtk::AccessibleRole::Group);
-        container.update_property(&[gtk::accessible::Property::Label(a11y_label)]);
 
         let mut rendered_items = Vec::with_capacity(items.len());
         for snap in items {
@@ -2068,39 +2124,50 @@ impl TranscriptView {
         } else {
             None
         };
-        let wrapper: gtk::Widget =
-            if let Some(meta_text) = format_hover_metadata(occurred_at_unix_ms, hover_usage) {
-                let overlay = gtk::Overlay::builder()
-                    .hexpand(true)
-                    .margin_top(top_gap)
-                    .build();
-                overlay.set_child(Some(&container));
+        let meta_text = format_hover_metadata(occurred_at_unix_ms, hover_usage).unwrap_or_default();
+        container.update_property(&[
+            gtk::accessible::Property::Label(a11y_label),
+            gtk::accessible::Property::Description(&meta_text),
+        ]);
 
-                let pill = gtk::Label::builder()
-                    .label(&meta_text)
-                    .halign(gtk::Align::End)
-                    .valign(gtk::Align::End)
-                    .can_target(false)
-                    .visible(false)
-                    .css_classes(["minga-agent-hover-meta"])
-                    .build();
-                overlay.add_overlay(&pill);
+        let overlay = gtk::Overlay::builder()
+            .hexpand(true)
+            .margin_top(top_gap)
+            .build();
+        overlay.set_child(Some(&container));
 
-                let motion = gtk::EventControllerMotion::new();
-                let pill_enter = pill.clone();
-                motion.connect_enter(move |_, _, _| {
-                    pill_enter.set_visible(true);
-                });
-                let pill_leave = pill.clone();
-                motion.connect_leave(move |_| {
-                    pill_leave.set_visible(false);
-                });
-                overlay.add_controller(motion);
-                overlay.upcast()
-            } else {
-                container.set_margin_top(top_gap);
-                container.clone().upcast()
-            };
+        let pill = gtk::Label::builder()
+            .label(&meta_text)
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::End)
+            .can_target(false)
+            .visible(false)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .css_classes(["minga-agent-hover-meta"])
+            .build();
+        overlay.add_overlay(&pill);
+
+        let hover_meta_text = Rc::new(RefCell::new(meta_text));
+        let hover_active = Rc::new(Cell::new(false));
+        let motion = gtk::EventControllerMotion::new();
+        {
+            let pill_enter = pill.clone();
+            let meta_enter = Rc::clone(&hover_meta_text);
+            let active_enter = Rc::clone(&hover_active);
+            motion.connect_enter(move |_, _, _| {
+                active_enter.set(true);
+                pill_enter.set_visible(!meta_enter.borrow().is_empty());
+            });
+        }
+        {
+            let pill_leave = pill.clone();
+            let active_leave = Rc::clone(&hover_active);
+            motion.connect_leave(move |_| {
+                active_leave.set(false);
+                pill_leave.set_visible(false);
+            });
+        }
+        overlay.add_controller(motion);
 
         RenderedTurn {
             speaker,
@@ -2108,8 +2175,11 @@ impl TranscriptView {
             user_entry_id,
             occurred_at_unix_ms,
             usage,
-            wrapper,
+            wrapper: overlay.upcast(),
             container,
+            hover_pill: Some(pill),
+            hover_meta_text,
+            hover_active,
             header_widget: None,
             items: rendered_items,
         }
@@ -2164,7 +2234,9 @@ impl TranscriptView {
             DisplayItem::TimeDivider {
                 occurred_at_unix_ms,
                 ..
-            } => build_time_divider(*occurred_at_unix_ms).upcast(),
+            } => {
+                build_time_divider(*occurred_at_unix_ms, self.reference_now_unix_ms.get()).upcast()
+            }
             DisplayItem::Single { msg, .. } => {
                 if let Some((window_id, step)) = &snap.peek_step {
                     build_started_step_row(*window_id, step, msg, snap.actions_enabled, &self.sink)
@@ -2356,7 +2428,7 @@ fn build_milestone_group(labels: &[String]) -> gtk::Box {
     row
 }
 
-fn build_time_divider(occurred_at_unix_ms: u64) -> gtk::Box {
+fn build_time_divider(occurred_at_unix_ms: u64, reference_now_unix_ms: Option<u64>) -> gtk::Box {
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(metrics::spacing::MD as i32)
@@ -2373,8 +2445,8 @@ fn build_time_divider(occurred_at_unix_ms: u64) -> gtk::Box {
         .build();
     row.append(&left_rule);
 
-    let text =
-        format_relative_time_label(occurred_at_unix_ms, current_unix_ms()).unwrap_or_default();
+    let now_ms = reference_now_unix_ms.unwrap_or_else(current_unix_ms);
+    let text = format_relative_time_label(occurred_at_unix_ms, now_ms).unwrap_or_default();
     let lbl = gtk::Label::builder()
         .label(&text)
         .single_line_mode(true)
@@ -2390,15 +2462,15 @@ fn build_time_divider(occurred_at_unix_ms: u64) -> gtk::Box {
         .build();
     row.append(&right_rule);
 
-    if !style::motion::reduce_motion() {
+    if should_schedule_divider_refresh(
+        STORYBOARD_MODE.load(Ordering::Relaxed),
+        reference_now_unix_ms,
+    ) {
         let weak_lbl = lbl.downgrade();
         glib::timeout_add_seconds_local(60, move || {
             let Some(lbl) = weak_lbl.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            if style::motion::reduce_motion() {
-                return glib::ControlFlow::Continue;
-            }
             if let Some(updated) =
                 format_relative_time_label(occurred_at_unix_ms, current_unix_ms())
             {
@@ -3081,5 +3153,13 @@ mod tests {
                 if *occurred_at_unix_ms == base + 18 * 60 * 1_000
         ));
         assert_eq!(seg.turns[3].speaker, Speaker::You);
+    }
+
+    #[test]
+    fn divider_refresh_ignores_reduce_motion_and_respects_storyboard_or_clock() {
+        assert!(should_schedule_divider_refresh(false, None));
+        assert!(!should_schedule_divider_refresh(true, None));
+        assert!(!should_schedule_divider_refresh(false, Some(1_000)));
+        assert!(!should_schedule_divider_refresh(true, Some(1_000)));
     }
 }

@@ -36,8 +36,9 @@ use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
 use minga_wire::generated::enums::AgentApprovalDecision;
 use minga_wire::generated::messages::{
-    GuiAgentChatContinueTarget, GuiAgentChatConversationTitle, GuiAgentChatHeader,
-    GuiAgentChatPaneLabel, GuiSurfaceLayout, Rect, SurfacePlacement,
+    AgentTranscriptEntryDetails, GuiAgentChatContinueTarget, GuiAgentChatConversationTitle,
+    GuiAgentChatHeader, GuiAgentChatPaneLabel, GuiAgentTranscriptDetails, GuiSurfaceLayout, Rect,
+    SurfacePlacement,
 };
 use minga_wire::hand::agent_conversation::{
     ApprovalAction, ApprovalCard, AutoApproval, MarkdownBlock, MarkdownContent, MessageBody,
@@ -1815,11 +1816,202 @@ fn child() {
         );
     }
 
-    // ── 6. Hide surface cleanly ───────────────────────────────────────────────────────────
+    // ── 6. Live turn reuse & in-place hover metadata updates ──────────────────────────────
+    {
+        let t1: u64 = 1_766_260_800_000;
+        let t2: u64 = t1 + 30_000;
+        let detail_entry = |id: u32, occurred_at_unix_ms: u64| AgentTranscriptEntryDetails {
+            id,
+            occurred_at_unix_ms,
+            ..AgentTranscriptEntryDetails::default()
+        };
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            13,
+            &frappe.roles,
+            vec![
+                Command::GuiAgentTranscriptDetails(GuiAgentTranscriptDetails {
+                    epoch: 6,
+                    entries: vec![
+                        detail_entry(501, t1),
+                        detail_entry(502, t1 + 1_000),
+                        detail_entry(503, t1 + 2_000),
+                    ],
+                }),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 6,
+                    truncated: false,
+                    update: TranscriptUpdate::FullReplace,
+                    messages: vec![
+                        TranscriptMessage {
+                            id: 501,
+                            body: MessageBody::User {
+                                text: b"Check live metadata updates".to_vec(),
+                            },
+                        },
+                        TranscriptMessage {
+                            id: 502,
+                            body: MessageBody::Assistant {
+                                text: b"First step".to_vec(),
+                            },
+                        },
+                        TranscriptMessage {
+                            id: 503,
+                            body: MessageBody::Assistant {
+                                text: b"Second step".to_vec(),
+                            },
+                        },
+                    ],
+                }),
+            ],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let you_turn: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+            b.css_classes().iter().any(|c| c == "minga-agent-turn-you")
+        })
+        .expect("you turn container exists");
+        assert_eq!(
+            you_turn.accessible_role(),
+            gtk::AccessibleRole::Group,
+            "you turn container must expose Group role"
+        );
+        let you_overlay = you_turn
+            .parent()
+            .expect("you turn is wrapped in hover overlay");
+        let you_pill: gtk::Label = find_descendant(&you_overlay, |l: &gtk::Label| {
+            l.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-hover-meta")
+        })
+        .expect("you hover metadata pill exists");
+        assert_eq!(
+            you_pill.accessible_role(),
+            gtk::AccessibleRole::Presentation,
+            "you hover metadata pill must use Presentation role"
+        );
+        assert!(!you_pill.is_visible());
+
+        let minga_turn_before: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-turn-minga")
+        })
+        .expect("minga turn container exists");
+        assert_eq!(
+            minga_turn_before.accessible_role(),
+            gtk::AccessibleRole::Group,
+            "minga turn container must expose Group role"
+        );
+        let first_item_before = minga_turn_before
+            .first_child()
+            .expect("first item widget exists inside minga turn");
+        let minga_overlay = minga_turn_before
+            .parent()
+            .expect("minga turn is wrapped in hover overlay");
+        let pill_before: gtk::Label = find_descendant(&minga_overlay, |l: &gtk::Label| {
+            l.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-hover-meta")
+        })
+        .expect("minga hover metadata pill exists");
+        assert_eq!(
+            pill_before.accessible_role(),
+            gtk::AccessibleRole::Presentation,
+            "minga hover metadata pill must use Presentation role"
+        );
+        assert!(
+            !pill_before.is_visible(),
+            "hover metadata pill must stay hidden when unhovered"
+        );
+        let initial_meta =
+            minga_gtk::surface::agent::transcript::format_hover_metadata(t1 + 2_000, None)
+                .expect("initial metadata text");
+        assert_eq!(pill_before.label().as_str(), initial_meta.as_str());
+
+        let usage = Usage {
+            input: 571_654,
+            output: 2_458,
+            cache_read: 0,
+            cache_write: 0,
+            cost_micros: 45_000,
+        };
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            14,
+            &frappe.roles,
+            vec![
+                Command::GuiAgentTranscriptDetails(GuiAgentTranscriptDetails {
+                    epoch: 6,
+                    entries: vec![detail_entry(504, t2)],
+                }),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 6,
+                    truncated: false,
+                    update: TranscriptUpdate::Append {
+                        trim_front: 0,
+                        base_count: 3,
+                    },
+                    messages: vec![
+                        TranscriptMessage {
+                            id: 504,
+                            body: MessageBody::Assistant {
+                                text: b"Final step".to_vec(),
+                            },
+                        },
+                        TranscriptMessage {
+                            id: 505,
+                            body: MessageBody::Usage(usage),
+                        },
+                    ],
+                }),
+            ],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let minga_turn_after: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-turn-minga")
+        })
+        .expect("minga turn container still exists");
+        assert_eq!(
+            minga_turn_before, minga_turn_after,
+            "later-stamped step and usage must reuse the live minga turn container"
+        );
+        let first_item_after = minga_turn_after
+            .first_child()
+            .expect("first item widget still exists inside minga turn");
+        assert_eq!(
+            first_item_before, first_item_after,
+            "later-stamped step and usage must preserve existing item widgets inside the live turn"
+        );
+        let expected_meta =
+            minga_gtk::surface::agent::transcript::format_hover_metadata(t2, Some(usage))
+                .expect("updated metadata text");
+        assert_eq!(pill_before.label().as_str(), expected_meta.as_str());
+        assert!(expected_meta.contains("\u{2191} 571,654 \u{2193} 2,458 \u{00b7} $0.045"));
+        assert!(
+            !pill_before.is_visible(),
+            "updated hover metadata pill stays hidden when unhovered"
+        );
+    }
+
+    // ── 7. Hide surface cleanly ───────────────────────────────────────────────────────────
     publish_frame(
         &mut model,
         &mut chrome,
-        13,
+        15,
         &frappe.roles,
         vec![Command::GuiAgentChat(GuiAgentChat {
             sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
