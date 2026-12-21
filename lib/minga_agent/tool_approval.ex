@@ -272,11 +272,25 @@ defmodule MingaAgent.ToolApproval do
   end
 
   # A finished edit's card samples its batch without reading the file, so its lines carry no file line numbers.
-  defp do_build_transcript_preview("edit_file", %{"path" => path} = args) do
-    path = stringify_value(path)
+  defp do_build_transcript_preview("edit_file", args) do
+    case edit_path(args) do
+      nil ->
+        "edit_file"
+        |> simple_preview(args)
+        |> transcript_safe_preview()
 
-    changes = args |> Map.get("edits") |> edit_pairs() |> requested_edit_diff()
-    path |> diff_preview(changes, @sample_diff_lines) |> sample_preview()
+      path ->
+        path = stringify_value(path)
+
+        case extract_edit_pairs(args) do
+          [] ->
+            Preview.new(:target, path, [])
+
+          pairs ->
+            changes = requested_edit_diff(pairs)
+            path |> diff_preview(changes, @sample_diff_lines) |> sample_preview()
+        end
+    end
   end
 
   defp do_build_transcript_preview(name, args) do
@@ -412,17 +426,69 @@ defmodule MingaAgent.ToolApproval do
     |> elem(0)
   end
 
-  @spec edit_pairs(term()) :: [{String.t(), String.t()}]
-  defp edit_pairs(edits) when is_list(edits) do
-    for edit <- edits, is_map(edit) do
-      edit = stringify_keys(edit)
+  @spec edit_path(map()) :: term()
+  defp edit_path(args) do
+    Enum.find_value(["path", "Path", "TargetFile"], fn key ->
+      case Map.get(args, key) do
+        nil -> nil
+        "" -> nil
+        value -> value
+      end
+    end)
+  end
 
-      {stringify_value(Map.get(edit, "old_text", "")),
-       stringify_value(Map.get(edit, "new_text", ""))}
+  @spec extract_edit_pairs(map()) :: [{String.t(), String.t()}]
+  defp extract_edit_pairs(args) do
+    case Map.get(args, "edits") || Map.get(args, "Edits") do
+      edits when is_list(edits) ->
+        edit_pairs(edits)
+
+      _other ->
+        case edit_pair(args) do
+          {:ok, pair} -> [pair]
+          :error -> []
+        end
     end
   end
 
-  defp edit_pairs(_edits), do: []
+  @spec edit_pairs([term()]) :: [{String.t(), String.t()}]
+  defp edit_pairs(edits) when is_list(edits) do
+    Enum.flat_map(edits, fn
+      edit when is_map(edit) ->
+        case edit |> stringify_keys() |> edit_pair() do
+          {:ok, pair} -> [pair]
+          :error -> []
+        end
+
+      _other ->
+        []
+    end)
+  end
+
+  @spec edit_pair(map()) :: {:ok, {String.t(), String.t()}} | :error
+  defp edit_pair(map) do
+    cond do
+      Map.has_key?(map, "old_text") or Map.has_key?(map, "new_text") ->
+        {:ok, {edit_text(map, "old_text"), edit_text(map, "new_text")}}
+
+      Map.has_key?(map, "Target") or Map.has_key?(map, "Replacement") ->
+        {:ok, {edit_text(map, "Target"), edit_text(map, "Replacement")}}
+
+      Map.has_key?(map, "old_string") or Map.has_key?(map, "new_string") ->
+        {:ok, {edit_text(map, "old_string"), edit_text(map, "new_string")}}
+
+      true ->
+        :error
+    end
+  end
+
+  @spec edit_text(map(), String.t()) :: String.t()
+  defp edit_text(map, key) do
+    case Map.get(map, key) do
+      nil -> ""
+      value -> stringify_value(value)
+    end
+  end
 
   # Historical cards can sample requested replacements without claiming placement or exact counts.
   @spec requested_edit_diff([{String.t(), String.t()}]) :: [numbered()]

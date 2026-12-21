@@ -685,6 +685,105 @@ defmodule MingaAgent.ToolApprovalTest do
       assert preview.lines == ["file: /nonexistent/file.ex", "-old", "+new"]
     end
 
+    test "completed edit cards build diff previews for external provider argument shapes" do
+      single_target =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/protocol.ex",
+          "Target" => "other -> inspect(other)",
+          "Replacement" => "other when is_map(other) and map_size(other) == 0 -> \"\""
+        })
+
+      assert single_target.kind == :diff
+
+      assert single_target.lines == [
+               "file: lib/protocol.ex",
+               "-other -> inspect(other)",
+               "+other when is_map(other) and map_size(other) == 0 -> \"\""
+             ]
+
+      multi_edits =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/provider.ex",
+          "Edits" => [
+            %{"Target" => "old_one", "Replacement" => "new_one"},
+            %{"Target" => "old_two", "Replacement" => "new_two"}
+          ]
+        })
+
+      assert multi_edits.kind == :diff
+
+      assert multi_edits.lines == [
+               "file: lib/provider.ex",
+               "-old_one",
+               "+new_one",
+               "-old_two",
+               "+new_two"
+             ]
+
+      old_new_string =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "TargetFile" => "lib/app.ex",
+          "old_string" => "before",
+          "new_string" => "after"
+        })
+
+      assert old_new_string.kind == :diff
+      assert old_new_string.lines == ["file: lib/app.ex", "-before", "+after"]
+
+      delete_with_nil_replacement =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/app.ex",
+          "Target" => "removed",
+          "Replacement" => nil
+        })
+
+      assert delete_with_nil_replacement.kind == :diff
+      assert delete_with_nil_replacement.lines == ["file: lib/app.ex", "-removed"]
+
+      without_path =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Target" => "before",
+          "Replacement" => "after"
+        })
+
+      assert without_path.kind == :args
+      assert without_path.lines == []
+
+      empty_path_fallback =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "path" => "",
+          "Path" => "lib/fallback.ex",
+          "Target" => "a",
+          "Replacement" => "b"
+        })
+
+      assert empty_path_fallback.kind == :diff
+      assert empty_path_fallback.lines == ["file: lib/fallback.ex", "-a", "+b"]
+
+      path_only = ToolApproval.build_transcript_preview("edit_file", %{"Path" => "lib/app.ex"})
+      assert path_only.kind == :target
+      assert path_only.summary == "lib/app.ex"
+      assert path_only.lines == []
+
+      unrecognized_edits =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/app.ex",
+          "Edits" => [%{"unknown" => "shape"}]
+        })
+
+      assert unrecognized_edits.kind == :target
+      assert unrecognized_edits.lines == []
+
+      noop_edit =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "path" => "lib/app.ex",
+          "edits" => [%{"old_text" => "same", "new_text" => "same"}]
+        })
+
+      assert noop_edit.kind == :diff
+      assert noop_edit.lines == ["file: lib/app.ex", "No textual changes detected"]
+    end
+
     test "removed tool names have no special diff preview" do
       for name <- ["multi_edit_file", "apply_diff"] do
         assert ToolApproval.build_preview(name, %{"path" => "lib/a.ex"}).kind == :args

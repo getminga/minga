@@ -994,6 +994,32 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     assert "+new" in view.preview_lines
   end
 
+  test "build/1 gives completed external edit_file calls a diff preview even with empty result" do
+    session = fake_session_pid()
+
+    tool_call =
+      ToolCall.new("tc-ext-edit", "edit_file", %{
+        "Path" => "lib/protocol.ex",
+        "Target" => "old_line",
+        "Replacement" => "new_line"
+      })
+      |> ToolCall.complete("")
+
+    panel = synced_panel([{:tool_call, tool_call}], styled_messages: [nil])
+
+    model =
+      context(session, panel)
+      |> AgentChatBuilder.build()
+
+    assert {1, {:tool_call, view}} = List.first(model.resident_messages)
+    assert view.name == "edit_file"
+    assert view.summary == "lib/protocol.ex"
+    assert {view.state, view.step} == {:done, "Edited lib/protocol.ex"}
+    assert view.result == ""
+    assert view.preview_kind == :diff
+    assert view.preview_lines == ["file: lib/protocol.ex", "-old_line", "+new_line"]
+  end
+
   test "build/1 omits raw inspected preview lines for completed read-only tool calls" do
     session = fake_session_pid()
 

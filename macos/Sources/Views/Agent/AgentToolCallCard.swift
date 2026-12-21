@@ -76,6 +76,7 @@ public struct AgentToolCallCard: View {
     }
 
     private var hasResult: Bool { result?.isEmpty == false || resultLines?.isEmpty == false }
+    private var hasExpandableDetail: Bool { hasResult || !previewLines.isEmpty }
 
     /// The mark is a shape, which takes all the room it is offered, so the step gives it the modeline mark's size.
     static let markSize: CGFloat = Typography.Step.caption.rawValue
@@ -89,7 +90,7 @@ public struct AgentToolCallCard: View {
                     HStack(alignment: .center, spacing: ConversationMetrics.stepMarkGap) {
                         stepMark
                         stepText
-                        if hasResult && !collapsed && sendAction != nil {
+                        if hasExpandableDetail && !collapsed && sendAction != nil {
                             resultChevron
                         }
                         Spacer(minLength: 0)
@@ -349,7 +350,7 @@ public struct AgentToolCallCard: View {
             .accessibilityIdentifier("agent-transcript-source-\(messageID)")
             .layoutPriority(1)
 
-            if hasResult && sendAction != nil {
+            if hasExpandableDetail && sendAction != nil {
                 Button { toggleResult() } label: { resultChevron }
                     .buttonStyle(.plain)
                     .accessibilityLabel(collapsed ? "Expand result" : "Collapse result")
@@ -403,7 +404,7 @@ public struct AgentToolCallCard: View {
     }
 
     private func toggleResult() {
-        if hasResult, let id = UInt32(exactly: messageID), id != 0 {
+        if hasExpandableDetail, let id = UInt32(exactly: messageID), id != 0 {
             sendAction?(.toggle(messageID: id))
         }
     }
