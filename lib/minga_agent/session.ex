@@ -240,6 +240,7 @@ defmodule MingaAgent.Session do
           credential_readiness: Credentials.readiness(),
           connection: Connection.t(),
           turn_execution: TurnExecution.t(),
+          next_question_id: pos_integer(),
           cursor_turn: Admission.cursor_turn() | nil,
           request_authored_text: {String.t(), String.t()} | nil,
           reply_facts: reply_facts() | nil,
@@ -2208,6 +2209,7 @@ defmodule MingaAgent.Session do
       credential_readiness: credential_readiness,
       connection: Connection.new(resolution_problem),
       turn_execution: TurnExecution.new(),
+      next_question_id: 1,
       cursor_turn: nil,
       request_authored_text: nil,
       reply_facts: nil,
@@ -4799,11 +4801,14 @@ defmodule MingaAgent.Session do
            SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle) or
              {:error, :no_question_driver},
          {:ok, question} <- Question.from_arguments(invocation.arguments) do
+      {question_id, state} = allocate_question_id(state)
+
       target = %QuestionTarget{
         session_id: state.session_id,
         request_id: invocation.request_id,
         checkpoint_id: invocation.checkpoint_id,
-        tool_call_id: invocation.call_id
+        tool_call_id: invocation.call_id,
+        question_id: question_id
       }
 
       {next_input, _, _, _} = TurnExecution.pending_inputs(state.turn_execution)
@@ -4885,6 +4890,10 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec allocate_question_id(state()) :: {pos_integer(), state()}
+  defp allocate_question_id(%{next_question_id: id} = state),
+    do: {id, %{state | next_question_id: id + 1}}
+
   @spec pending_question_pid(PendingQuestion.reply_target()) :: pid()
   defp pending_question_pid({worker, _ref}) when is_pid(worker), do: worker
   defp pending_question_pid({:provider, pid, _tool_call_id}) when is_pid(pid), do: pid
@@ -4910,6 +4919,21 @@ defmodule MingaAgent.Session do
   @spec interrupt_question(state()) :: state()
   defp interrupt_question(state) do
     case TurnExecution.interrupt_question(state.turn_execution) do
+      {:interrupted, pending, execution} ->
+        Process.demonitor(pending.monitor, [:flush])
+        reply_pending_question(pending.reply_to, {:error, :question_interrupted})
+
+        %{state | turn_execution: execution}
+        |> broadcast({:question_interrupted, pending.target})
+
+      :no_question ->
+        state
+    end
+  end
+
+  @spec interrupt_provider_question(state()) :: state()
+  defp interrupt_provider_question(state) do
+    case TurnExecution.interrupt_provider_question(state.turn_execution) do
       {:interrupted, pending, execution} ->
         Process.demonitor(pending.monitor, [:flush])
         reply_pending_question(pending.reply_to, {:error, :question_interrupted})
@@ -7250,7 +7274,7 @@ defmodule MingaAgent.Session do
         |> apply_turn_usage(usage)
         |> finish_external_turn(completing, source_request)
 
-      :error ->
+      {:error, state} ->
         state
     end
   end
@@ -7312,12 +7336,13 @@ defmodule MingaAgent.Session do
             |> fail_completed_turn(completing, message)
         end
 
-      :error ->
+      {:error, state} ->
         state
     end
   end
 
-  @spec begin_completion_for_turn(state()) :: {:ok, TurnExecution.t(), state()} | :error
+  @spec begin_completion_for_turn(state()) ::
+          {:ok, TurnExecution.t(), state()} | {:error, state()}
   defp begin_completion_for_turn(state) do
     if TurnExecution.can_begin_completion_retiring_interactions?(state.turn_execution) do
       state =
@@ -7327,10 +7352,10 @@ defmodule MingaAgent.Session do
 
       case TurnExecution.begin_completion(state.turn_execution) do
         {:ok, completing} -> {:ok, completing, state}
-        {:error, :invalid_phase} -> :error
+        {:error, :invalid_phase} -> {:error, state}
       end
     else
-      :error
+      {:error, interrupt_provider_question(state)}
     end
   end
 
@@ -10179,11 +10204,14 @@ defmodule MingaAgent.Session do
          :ok <- ensure_question_phase(state.turn_execution),
          request_id when is_binary(request_id) <-
            active_turn_request_id(state) || {:error, :turn_not_active} do
+      {question_id, state} = allocate_question_id(state)
+
       target = %QuestionTarget{
         session_id: state.session_id,
         request_id: request_id,
         checkpoint_id: "provider",
-        tool_call_id: event.tool_call_id
+        tool_call_id: event.tool_call_id,
+        question_id: question_id
       }
 
       {next_input, _, _, _} = TurnExecution.pending_inputs(state.turn_execution)
@@ -10399,17 +10427,12 @@ defmodule MingaAgent.Session do
 
   @spec validate_provider_question(term()) ::
           {:ok, Question.t()} | {:error, {:invalid_question, String.t()}}
-  defp validate_provider_question(%Question{} = question), do: {:ok, question}
-
-  defp validate_provider_question(arguments) when is_map(arguments) do
-    case Question.from_arguments(arguments) do
-      {:ok, question} -> {:ok, question}
+  defp validate_provider_question(question) do
+    case Question.validate(question) do
+      {:ok, validated} -> {:ok, validated}
       {:error, reason} -> {:error, {:invalid_question, reason}}
     end
   end
-
-  defp validate_provider_question(_other),
-    do: {:error, {:invalid_question, "Question must be a MingaAgent.Question struct or map"}}
 
   @spec handle_tool_file_changed(Event.ToolFileChanged.t(), String.t(), state()) :: state()
   defp handle_tool_file_changed(event, tool_name, state) do
@@ -17739,6 +17762,7 @@ defmodule MingaAgent.Session do
     state = %{state | children: Children.teardown(state.children)}
     reap_job_owner(state.job_owner)
     retire_connection_dependencies(state.connection, :cancel)
+    state = interrupt_question(state)
     state = release_subscriber_lifecycle(state)
     _stopped_state = stop_provider_lifecycle(state)
 

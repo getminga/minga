@@ -214,6 +214,81 @@ defmodule MingaAgent.Session.TurnExecutionTest do
              TurnExecution.resolve_question(wait, target, :cancel)
   end
 
+  test "provider question allows independent tool reporting and targeted interruption" do
+    assert {:ok, question} = Question.new("Continue?", ["Yes", "No"])
+
+    target = %QuestionTarget{
+      session_id: "s",
+      request_id: "r",
+      checkpoint_id: "provider",
+      tool_call_id: "q-prov",
+      question_id: 1
+    }
+
+    provider_pending = %PendingQuestion{
+      target: target,
+      question: question,
+      reply_to: {:provider, self(), "q-prov"},
+      monitor: make_ref(),
+      queue_from: 1
+    }
+
+    for phase <- [:starting, :admitting, :completion] do
+      assert {:error, :turn_not_active} =
+               TurnExecution.request_question(state(:exec, phase), provider_pending)
+    end
+
+    assert {:ok, from_thinking} =
+             TurnExecution.request_question(state(:exec, :thinking), provider_pending)
+
+    assert {:ok, nil, with_tool} =
+             TurnExecution.tool_started(from_thinking, tool_start("tool-1", "shell"))
+
+    assert TurnExecution.active_tools(with_tool) == [{"tool-1", "shell"}]
+    assert TurnExecution.pending_question(with_tool) == provider_pending
+
+    assert {:ok, nil, with_two_tools} =
+             TurnExecution.tool_started(with_tool, tool_start("tool-2", "read_file"))
+
+    assert TurnExecution.active_tools(with_two_tools) == [
+             {"tool-1", "shell"},
+             {"tool-2", "read_file"}
+           ]
+
+    assert TurnExecution.pending_question(with_two_tools) == provider_pending
+
+    assert {:ok, one_left} =
+             TurnExecution.tool_completed(with_two_tools, tool_end("tool-1", "shell"))
+
+    assert {:ok, zero_tools} =
+             TurnExecution.tool_completed(one_left, tool_end("tool-2", "read_file"))
+
+    assert TurnExecution.active_tools(zero_tools) == []
+    assert TurnExecution.pending_question(zero_tools) == provider_pending
+
+    native_pending = %{provider_pending | reply_to: {self(), make_ref()}}
+
+    assert {:ok, native_wait} =
+             TurnExecution.request_question(state(:exec, :thinking), native_pending)
+
+    assert {:error, :invalid_phase} =
+             TurnExecution.tool_started(native_wait, tool_start("tool-native", "shell"))
+
+    assert {:error, :invalid_phase} =
+             TurnExecution.tool_started(
+               state(:exec, :approval_waiting),
+               tool_start("tool-app", "shell")
+             )
+
+    assert :no_question = TurnExecution.interrupt_provider_question(native_wait)
+
+    assert {:interrupted, ^provider_pending, cleared} =
+             TurnExecution.interrupt_provider_question(with_tool)
+
+    assert TurnExecution.pending_question(cleared) == nil
+    assert TurnExecution.active_tools(cleared) == [{"tool-1", "shell"}]
+  end
+
   test "approval resolution rejects stale identity and returns the approved transition" do
     waiting = state(:exec, :approval_waiting)
 

@@ -30,6 +30,8 @@ defmodule MingaAgent.SessionQuestionRequestTest do
 
     @impl GenServer
     def init(opts) do
+      Process.flag(:trap_exit, true)
+
       {:ok,
        %{
          subscriber: Keyword.fetch!(opts, :subscriber),
@@ -58,6 +60,12 @@ defmodule MingaAgent.SessionQuestionRequestTest do
     def handle_info({:emit_event, request_id, event}, state) do
       send(state.subscriber, {:agent_provider_event, request_id, event})
       {:noreply, state}
+    end
+
+    @impl GenServer
+    def terminate(reason, state) do
+      send(state.test_pid, {:provider_terminated, reason})
+      :ok
     end
   end
 
@@ -248,5 +256,136 @@ defmodule MingaAgent.SessionQuestionRequestTest do
     emit_question(provider, request.request_id, "q-second", @structured_args)
     assert_receive {:question_error, "q-second", :interaction_pending}
     assert {_target, _q} = Session.pending_question(session)
+  end
+
+  test "sequential questions reusing tool_call_id get distinct question_id values and reject stale answers" do
+    {session, provider, request} = start_provider_session()
+
+    emit_question(provider, request.request_id, "q-reuse", @legacy_args)
+    assert_receive {:agent_event, ^session, {:question_requested, target1, _q1}}
+    assert is_integer(target1.question_id)
+    assert :ok = Session.respond_to_question_as(session, self(), target1, {:text, "First"})
+    assert_receive {:question_response, "q-reuse", {:answered, "First"}}
+
+    emit_question(provider, request.request_id, "q-reuse", @legacy_args)
+    assert_receive {:agent_event, ^session, {:question_requested, target2, _q2}}
+    assert is_integer(target2.question_id)
+    assert target2.question_id > target1.question_id
+    assert target2 != target1
+
+    assert {:error, :question_not_found} =
+             Session.respond_to_question_as(session, self(), target1, {:text, "Stale"})
+
+    assert {^target2, _} = Session.pending_question(session)
+    assert :ok = Session.respond_to_question_as(session, self(), target2, {:text, "Second"})
+    assert_receive {:question_response, "q-reuse", {:answered, "Second"}}
+    assert Session.pending_question(session) == nil
+  end
+
+  test "valid Question struct is accepted and invalid Question struct is rejected" do
+    {session, provider, request} = start_provider_session()
+
+    invalid_struct = %Question{prompt: "Bad choices", choices: ["Dup", "Dup"]}
+    emit_question(provider, request.request_id, "q-bad-struct", invalid_struct)
+    assert_receive {:question_error, "q-bad-struct", {:invalid_question, reason}}
+    assert reason =~ "duplicate labels"
+    assert Session.pending_question(session) == nil
+
+    {:ok, valid_struct} = Question.new("Good?", ["Yes", "No"])
+    emit_question(provider, request.request_id, "q-good-struct", valid_struct)
+    assert_receive {:agent_event, ^session, {:question_requested, target, ^valid_struct}}
+    assert :ok = Session.respond_to_question_as(session, self(), target, {:choice, 0})
+    assert_receive {:question_response, "q-good-struct", {:answered, "Yes"}}
+  end
+
+  test "provider ToolStart and ToolEnd continue independently while a provider question is pending" do
+    {session, provider, request} = start_provider_session()
+    emit_question(provider, request.request_id, "q-with-tool", @structured_args)
+    assert_receive {:agent_event, ^session, {:question_requested, target, _q}}
+
+    send(
+      provider,
+      {:emit_event, request.request_id,
+       %Event.ToolStart{tool_call_id: "t-1", name: "read_file", args: %{}}}
+    )
+
+    assert_receive {:agent_event, ^session, {:status_changed, :tool_executing}}
+    assert Session.editor_snapshot(session).active_tool_name == "read_file"
+    assert {^target, _q} = Session.pending_question(session)
+
+    send(
+      provider,
+      {:emit_event, request.request_id,
+       %Event.ToolEnd{
+         tool_call_id: "t-1",
+         name: "read_file",
+         outcome: :complete,
+         result: "contents"
+       }}
+    )
+
+    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{tool_call_id: "t-1"}}}
+    assert Session.editor_snapshot(session).active_tool_name == nil
+    assert {^target, _q} = Session.pending_question(session)
+    assert :ok = Session.respond_to_question_as(session, self(), target, :cancel)
+    assert_receive {:question_response, "q-with-tool", :declined}
+  end
+
+  test "AgentEnd retires a pending provider question even when an active tool has not settled" do
+    {session, provider, request} = start_provider_session()
+    emit_question(provider, request.request_id, "q-end-tool", @structured_args)
+    assert_receive {:agent_event, ^session, {:question_requested, target, _q}}
+
+    send(
+      provider,
+      {:emit_event, request.request_id,
+       %Event.ToolStart{tool_call_id: "t-stuck", name: "shell", args: %{}}}
+    )
+
+    assert_receive {:agent_event, ^session, {:status_changed, :tool_executing}}
+    assert Session.editor_snapshot(session).active_tool_name == "shell"
+
+    send(provider, {:emit_event, request.request_id, %Event.AgentEnd{}})
+
+    assert_receive {:question_error, "q-end-tool", :question_interrupted}
+    assert_receive {:agent_event, ^session, {:question_interrupted, ^target}}
+    assert Session.pending_question(session) == nil
+
+    assert {:error, :question_not_found} =
+             Session.respond_to_question_as(session, self(), target, :cancel)
+  end
+
+  test "orderly Session shutdown notifies live reply_to before stopping the provider" do
+    {session, provider, request} = start_provider_session()
+    emit_question(provider, request.request_id, "q-shutdown", @structured_args)
+    assert_receive {:agent_event, ^session, {:question_requested, target, _q}}
+
+    assert :ok = GenServer.stop(session, :normal)
+
+    events = collect_shutdown_events(target, [])
+
+    assert events == [
+             {:question_error, "q-shutdown", :question_interrupted},
+             {:question_interrupted, target},
+             :provider_terminated
+           ]
+  end
+
+  defp collect_shutdown_events(_target, [_, _, _] = acc), do: Enum.reverse(acc)
+
+  defp collect_shutdown_events(target, acc) do
+    receive do
+      {:question_error, "q-shutdown", :question_interrupted} = msg ->
+        collect_shutdown_events(target, [msg | acc])
+
+      {:agent_event, _session, {:question_interrupted, ^target}} ->
+        collect_shutdown_events(target, [{:question_interrupted, target} | acc])
+
+      {:provider_terminated, _reason} ->
+        collect_shutdown_events(target, [:provider_terminated | acc])
+    after
+      1_000 ->
+        Enum.reverse(acc)
+    end
   end
 end

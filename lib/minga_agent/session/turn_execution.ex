@@ -342,10 +342,12 @@ defmodule MingaAgent.Session.TurnExecution do
   def request_question(
         %__MODULE__{phase: {:active, activity, nil, error}} = execution,
         %PendingQuestion{} = wait
-      ),
+      )
+      when activity == :thinking or
+             (is_tuple(activity) and elem(activity, 0) == :tool_execution),
       do: {:ok, %{execution | phase: {:active, activity, wait, error}}}
 
-  def request_question(%__MODULE__{phase: {:active, _, _, _}}, %PendingQuestion{}),
+  def request_question(%__MODULE__{phase: {:active, _, %_{}, _}}, %PendingQuestion{}),
     do: {:error, :interaction_pending}
 
   def request_question(%__MODULE__{}, %PendingQuestion{}), do: {:error, :turn_not_active}
@@ -375,6 +377,18 @@ defmodule MingaAgent.Session.TurnExecution do
       do: {:interrupted, wait, %{execution | phase: {:active, activity, nil, error}}}
 
   def interrupt_question(%__MODULE__{}), do: :no_question
+
+  @doc "Withdraws only an external provider question without touching a native `ask_user` wait."
+  @spec interrupt_provider_question(t()) ::
+          {:interrupted, PendingQuestion.t(), t()} | :no_question
+  def interrupt_provider_question(
+        %__MODULE__{
+          phase: {:active, activity, %PendingQuestion{reply_to: {:provider, _, _}} = wait, error}
+        } = execution
+      ),
+      do: {:interrupted, wait, %{execution | phase: {:active, activity, nil, error}}}
+
+  def interrupt_provider_question(%__MODULE__{}), do: :no_question
 
   @doc "Withdraws a pending approval without resolving or trusting it."
   @spec interrupt_approval(t()) :: {:interrupted, ToolApproval.t(), t()} | :no_approval
@@ -464,6 +478,25 @@ defmodule MingaAgent.Session.TurnExecution do
       )
       when activity in [:thinking, :completion],
       do: start_tool(execution, [], nil, error, event)
+
+  def tool_started(
+        %__MODULE__{
+          phase:
+            {:active, {:tool_execution, tools},
+             %PendingQuestion{reply_to: {:provider, _, _}} = question, error}
+        } = execution,
+        %Event.ToolStart{} = event
+      ),
+      do: start_tool(execution, tools, question, error, event)
+
+  def tool_started(
+        %__MODULE__{
+          phase:
+            {:active, :thinking, %PendingQuestion{reply_to: {:provider, _, _}} = question, error}
+        } = execution,
+        %Event.ToolStart{} = event
+      ),
+      do: start_tool(execution, [], question, error, event)
 
   def tool_started(%__MODULE__{}, %Event.ToolStart{}),
     do: {:error, :invalid_phase}
@@ -784,7 +817,7 @@ defmodule MingaAgent.Session.TurnExecution do
           {:ok, t()} | {:error, queue_place_error()}
   defp insert_placed(execution, kind, entry, :end) do
     field = queue_field(kind)
-    {:ok, %{execution | field => Map.fetch!(execution, field) ++ [entry]}}
+    {:ok, %{execution | field => List.insert_at(Map.fetch!(execution, field), -1, entry)}}
   end
 
   defp insert_placed(execution, kind, entry, {side, {anchor_id, revision}})
