@@ -85,7 +85,7 @@ pub fn styled_line_markup_with_softening(
         }
         if should_soften {
             let alpha_pct = (metrics::conversation::PROSE_OPACITY * 100.0).round() as u32;
-            span.push_str(&format!(" foreground_alpha=\"{alpha_pct}%\""));
+            span.push_str(&format!(" fgalpha=\"{alpha_pct}%\""));
         }
         if run.bg != 0 {
             let r = (run.bg >> 16) & 0xFF;
@@ -586,8 +586,9 @@ mod tests {
             },
         ];
         let (markup, _) = styled_line_markup_with_softening(&runs, false, true);
-        assert!(markup.contains("<span foreground_alpha=\"85%\">plain </span>"));
+        assert!(markup.contains("<span fgalpha=\"85%\">plain </span>"));
         assert!(markup.contains("<span weight=\"bold\">bold</span>"));
         assert!(markup.contains("<span font_family=\"monospace\">code</span>"));
+        gtk::pango::parse_markup(&markup, '\0').expect("valid Pango markup");
     }
 }

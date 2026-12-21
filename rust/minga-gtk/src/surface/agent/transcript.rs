@@ -633,6 +633,9 @@ mod reading_column_imp {
             let Some(child) = self.obj().first_child() else {
                 return (0, 0, -1, -1);
             };
+            if !child.should_layout() {
+                return (0, 0, -1, -1);
+            }
             if !self.clamped.get() {
                 return child.measure(orientation, for_size);
             }
@@ -641,7 +644,7 @@ mod reading_column_imp {
             match orientation {
                 gtk::Orientation::Horizontal => {
                     let (c_min, c_nat, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
-                    let min_w = c_min.min(max_w).saturating_add(pad);
+                    let min_w = c_min.saturating_add(pad);
                     let nat_w = c_nat.min(max_w).saturating_add(pad).max(min_w);
                     (min_w, nat_w, -1, -1)
                 }
@@ -661,6 +664,9 @@ mod reading_column_imp {
             let Some(child) = self.obj().first_child() else {
                 return;
             };
+            if !child.should_layout() {
+                return;
+            }
             if !self.clamped.get() {
                 let _ = child.measure(gtk::Orientation::Vertical, width.max(0));
                 child.size_allocate(&gtk::Allocation::new(0, 0, width, height), baseline);
@@ -668,7 +674,8 @@ mod reading_column_imp {
             }
             let pad = self.inset.get().saturating_mul(2);
             let max_w = self.max_width.get().max(1);
-            let inner_w = (width - pad).clamp(0, max_w);
+            let (c_min, _, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
+            let inner_w = (width - pad).clamp(0, max_w.max(c_min));
             let x = (width - inner_w) / 2;
             let _ = child.measure(gtk::Orientation::Vertical, inner_w);
             child.size_allocate(&gtk::Allocation::new(x, 0, inner_w, height), baseline);
