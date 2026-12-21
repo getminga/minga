@@ -105,6 +105,29 @@ defmodule Minga.LSP.SyncServerRestartTest do
              ]
     end
 
+    test "a queued sync event cannot reopen a buffer after its close event", ctx do
+      %{sync: sync, client: client, buffer: buffer, uri: uri} = ctx
+      assert_receive {:minga_event, :lsp_document_synced, %{context: %{buffer: ^buffer}} = synced}
+      :ok = :sys.suspend(client)
+
+      try do
+        # The publisher can still be stopping the buffer while the client has yet to process didClose.
+        Events.broadcast(
+          :buffer_closed,
+          %Events.BufferClosedEvent{buffer: buffer, path: BufferProcess.file_path(buffer)},
+          sync.events
+        )
+
+        Events.broadcast(:lsp_document_synced, synced, sync.events)
+        sync_server(sync)
+        assert SyncServer.clients_for_buffer(buffer, sync.table) == []
+      after
+        :ok = :sys.resume(client)
+      end
+
+      refute Map.has_key?(transcript(client)["documents"], uri)
+    end
+
     test "reattaches open buffers without reopening, catches up edits, and monitors the client",
          ctx do
       %{sync: sync, client: client, buffer: buffer, uri: uri} = ctx

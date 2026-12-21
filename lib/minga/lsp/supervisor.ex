@@ -70,7 +70,8 @@ defmodule Minga.LSP.Supervisor do
     supervisor
     |> all_clients()
     |> Enum.find_value(:not_found, fn pid ->
-      if Metadata.server_key(Metadata.lifecycle(pid)) == key, do: {:ok, pid}
+      if Metadata.server_key(Metadata.lifecycle(pid)) == key and Process.alive?(pid),
+        do: {:ok, pid}
     end)
   end
 

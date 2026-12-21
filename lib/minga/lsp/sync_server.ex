@@ -73,6 +73,7 @@ defmodule Minga.LSP.SyncServer do
           client_monitors: %{
             reference() => {buffer_pid :: pid(), client_pid :: pid(), client_key()}
           },
+          closing_buffers: %{pid() => reference()},
           pending_tool_buffers: %{String.t() => [pid()]},
           pending_changes: %{pid() => pending_change()},
           pending_sequences: %{pid() => ChangeLog.sequence()},
@@ -350,6 +351,7 @@ defmodule Minga.LSP.SyncServer do
     state = %{
       debounce_timers: %{},
       client_monitors: %{},
+      closing_buffers: %{},
       pending_tool_buffers: %{},
       pending_changes: %{},
       pending_sequences: %{},
@@ -575,8 +577,13 @@ defmodule Minga.LSP.SyncServer do
   end
 
   def handle_info({:minga_event, :buffer_closed, %Events.BufferClosedEvent{buffer: buf}}, state) do
-    state = do_buffer_close(state, buf)
-    {:noreply, state}
+    # A close can reach us before the buffer unregisters or the client processes didClose.
+    closing = state.closing_buffers
+
+    closing =
+      if is_map_key(closing, buf), do: closing, else: Map.put(closing, buf, Process.monitor(buf))
+
+    {:noreply, do_buffer_close(%{state | closing_buffers: closing}, buf)}
   end
 
   def handle_info({:flush_did_change, buffer_pid}, state) do
@@ -603,7 +610,8 @@ defmodule Minga.LSP.SyncServer do
          %DocumentSyncedEvent{context: %{client: client, buffer: buffer, uri: uri}}},
         state
       ) do
-    with false <- client in clients_for_buffer(buffer, state.table),
+    with false <- is_map_key(state.closing_buffers, buffer),
+         false <- client in clients_for_buffer(buffer, state.table),
          true <- current_binding?(state, buffer, uri),
          %Metadata{open_documents: %{^uri => %{buffer: ^buffer}}} = metadata <-
            Metadata.lifecycle(client),
@@ -621,17 +629,20 @@ defmodule Minga.LSP.SyncServer do
       do: {:noreply, refresh_idle_clients(state)}
 
   def handle_info({:DOWN, ref, :process, pid, reason}, state) do
-    case Map.get(state.idle_monitors, pid) do
-      ^ref ->
+    cond do
+      Map.get(state.closing_buffers, pid) == ref ->
+        {:noreply, %{state | closing_buffers: Map.delete(state.closing_buffers, pid)}}
+
+      Map.get(state.idle_monitors, pid) == ref ->
         state = %{state | idle_monitors: Map.delete(state.idle_monitors, pid)}
 
-        if reason == {:shutdown, :idle} do
+        if reason == {:shutdown, :idle} or :ets.match_object(state.idle_journal, {:_, pid}) != [] do
           {:noreply, state |> retire_client_attachments(pid) |> refresh_idle_clients()}
         else
           {:noreply, state}
         end
 
-      _other ->
+      true ->
         {:noreply, handle_client_down(state, ref, pid)}
     end
   end
@@ -641,6 +652,10 @@ defmodule Minga.LSP.SyncServer do
   # ── Private: buffer lifecycle ──────────────────────────────────────────
 
   @spec do_buffer_open(state(), pid(), boolean()) :: state()
+  defp do_buffer_open(%{closing_buffers: closing} = state, buffer, _start?)
+       when is_map_key(closing, buffer),
+       do: state
+
   defp do_buffer_open(state, buffer_pid, start?) do
     if remote_buffer?(buffer_pid) do
       state
@@ -851,15 +866,8 @@ defmodule Minga.LSP.SyncServer do
 
     state =
       Enum.reduce(:ets.tab2list(state.idle_journal), state, fn {key, retired}, acc ->
-        if MapSet.member?(visible_keys, key) and not Process.alive?(retired) do
-          :ets.delete(state.idle_journal, key)
-
-          documents =
-            Enum.filter(recovery_documents(acc, key), fn {buffer, _} ->
-              attachable_after_restart?(buffer)
-            end)
-
-          retry_client_with_documents(acc, key, documents)
+        if MapSet.member?(visible_keys, key) do
+          monitor_or_resume(acc, key, retired)
         else
           acc
         end
@@ -874,11 +882,7 @@ defmodule Minga.LSP.SyncServer do
 
         key ->
           acc =
-            if timeout > 0 and not Map.has_key?(acc.idle_monitors, pid) do
-              %{acc | idle_monitors: Map.put(acc.idle_monitors, pid, Process.monitor(pid))}
-            else
-              acc
-            end
+            if timeout > 0, do: monitor_idle_client(acc, pid), else: acc
 
           Client.set_idle_timeout(
             pid,
@@ -890,6 +894,30 @@ defmodule Minga.LSP.SyncServer do
       end
     end)
   end
+
+  @spec monitor_or_resume(state(), client_key(), pid()) :: state()
+  defp monitor_or_resume(state, key, retired) do
+    state = monitor_idle_client(state, retired)
+
+    with false <- Process.alive?(retired),
+         1 <- :ets.select_delete(state.idle_journal, [{{key, retired}, [], [true]}]) do
+      documents =
+        Enum.filter(recovery_documents(state, key), fn {buffer, _} ->
+          attachable_after_restart?(buffer)
+        end)
+
+      retry_client_with_documents(state, key, documents)
+    else
+      _still_retiring_or_replaced -> state
+    end
+  end
+
+  @spec monitor_idle_client(state(), pid()) :: state()
+  defp monitor_idle_client(%{idle_monitors: monitors} = state, pid)
+       when is_map_key(monitors, pid), do: state
+
+  defp monitor_idle_client(state, pid),
+    do: %{state | idle_monitors: Map.put(state.idle_monitors, pid, Process.monitor(pid))}
 
   @spec visible_buffer_keys(state(), pid()) :: [client_key()]
   defp visible_buffer_keys(state, buffer) do
@@ -1146,6 +1174,10 @@ defmodule Minga.LSP.SyncServer do
   end
 
   @spec attach_replacement(state(), pid(), pid(), client_key()) :: state()
+  defp attach_replacement(%{closing_buffers: closing} = state, buffer, _client, _key)
+       when is_map_key(closing, buffer),
+       do: state
+
   defp attach_replacement(state, buffer_pid, replacement, client_key) do
     clients = clients_for_buffer(buffer_pid, state.table)
 

@@ -328,9 +328,28 @@ defmodule Minga.LSP.SupervisorTest do
     assert Client.request_sync(client, "mock/transcript", %{}) == {:error, :client_exited}
 
     :ok = stop_supervised(Minga.LSP.SyncServer)
+    # Hold the retiring journal entry in the gap before DOWN without racing an OS shutdown.
+    journal = Minga.LSP.Client.Metadata.idle_journal(GenServer.whereis(sup))
+    assert :ets.lookup(journal, key) == [{key, client}]
+
+    retiring =
+      start_supervised!(
+        {Task,
+         fn ->
+           receive do
+             :finish_shutdown -> :ok
+           end
+         end}
+      )
+
+    :ets.insert(journal, {key, retiring})
+
     replacement = start_supervised!(child)
     assert_receive {:minga_event, :lsp_visibility_requested, %{coordinator: ^replacement}}
     Minga.LSP.SyncServer.set_visible_buffers(visible, sync)
+    Call.state(sync)
+    assert LSPSupervisor.find_client(sup, key) == :not_found
+    send(retiring, :finish_shutdown)
 
     assert_receive {:minga_event, :lsp_document_synced,
                     %{context: %{buffer: ^buffer, client: resumed}}}
