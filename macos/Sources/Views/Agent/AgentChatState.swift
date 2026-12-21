@@ -244,7 +244,7 @@ public final class AgentChatState {
 
     struct RailChoices {
         fileprivate(set) var foldOverride: Bool?
-        fileprivate(set) var showAllSteps = false
+        fileprivate(set) var acknowledgedAttentionIDs: Set<Int> = []
         fileprivate var wasWorking = false
     }
 
@@ -256,22 +256,22 @@ public final class AgentChatState {
         railChoicesByID[firstMessageID] ?? RailChoices()
     }
 
-    func setRailFolded(_ folded: Bool, firstMessageID: Int, isWorking: Bool) {
+    func setRailFolded(
+        _ folded: Bool,
+        firstMessageID: Int,
+        isWorking: Bool,
+        acknowledgedAttentionIDs: some Sequence<Int> = []
+    ) {
         var choices = railChoices(firstMessageID: firstMessageID)
         choices.foldOverride = folded
-        choices.wasWorking = isWorking
-        railChoicesByID[firstMessageID] = choices
-    }
-
-    func setRailShowsAllSteps(_ showAllSteps: Bool, firstMessageID: Int, isWorking: Bool) {
-        var choices = railChoices(firstMessageID: firstMessageID)
-        choices.showAllSteps = showAllSteps
+        choices.acknowledgedAttentionIDs.formUnion(acknowledgedAttentionIDs)
         choices.wasWorking = isWorking
         railChoicesByID[firstMessageID] = choices
     }
 
     /// Reconcile against all segments, not just rows that are mounted. A
-    /// working rail can finish while the user is reading elsewhere.
+    /// working rail can finish while the user is reading elsewhere, or gain a
+    /// new failed, stopped, or folder-recovery step after a manual fold.
     func reconcileRailChoices(in segments: [AgentTranscriptSegment], messages: AgentTranscriptMessages) {
         guard !railChoicesByID.isEmpty else { return }
         for segment in segments {
@@ -281,6 +281,15 @@ public final class AgentChatState {
 
             let entries = messages[range]
             let isWorking = isActivePhase || entries.contains { AgentActivityRailView.spineState(of: $0) == .working }
+            let unacknowledged = AgentActivityRailView.unacknowledgedAttentionID(
+                in: entries,
+                acknowledged: choices.acknowledgedAttentionIDs
+            )
+            if unacknowledged != nil && choices.foldOverride == true {
+                railChoicesByID[firstMessageID]?.foldOverride = nil
+                railChoicesByID[firstMessageID]?.wasWorking = isWorking
+                continue
+            }
             guard choices.wasWorking != isWorking else { continue }
 
             if !isWorking && !AgentActivityRailView.keepsOpenWhenFinished(entries) {

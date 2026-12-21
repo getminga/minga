@@ -19,7 +19,9 @@ use minga_wire::hand::agent_conversation::{
 };
 use minga_wire::outbound::{GuiAction, SubagentPeekAction};
 
-use super::activity_rail::{RailAnalysis, RailState, RailUiAction, render_activity_rail};
+use super::activity_rail::{
+    RailAnalysis, RailScrollState, RailState, RailUiAction, render_activity_rail,
+};
 use super::inline_code;
 use super::markdown;
 use super::pane_label::{MARK_SIZE_PX, build_state_mark};
@@ -413,7 +415,7 @@ pub fn build_turns<'a>(
 struct ItemSnapshot {
     item: DisplayItem,
     rail_folded: bool,
-    rail_show_all: bool,
+    unacknowledged_attention_id: Option<u32>,
     actions_enabled: bool,
     peek_step: Option<(u16, SubagentPeekStep)>,
     theme_generation: u64,
@@ -422,7 +424,7 @@ struct ItemSnapshot {
 impl ItemSnapshot {
     fn same_content(&self, other: &ItemSnapshot) -> bool {
         if self.rail_folded != other.rail_folded
-            || self.rail_show_all != other.rail_show_all
+            || self.unacknowledged_attention_id != other.unacknowledged_attention_id
             || self.actions_enabled != other.actions_enabled
             || self.peek_step != other.peek_step
             || self.theme_generation != other.theme_generation
@@ -632,6 +634,7 @@ pub struct TranscriptView {
     is_compact: Cell<bool>,
     rendered_turns: RefCell<Vec<RenderedTurn>>,
     rail_states: Rc<RefCell<HashMap<u32, RailState>>>,
+    rail_scroll_states: Rc<RefCell<HashMap<u32, RailScrollState>>>,
     active_user: RefCell<Option<(u32, String)>>,
     approval_hook: RefCell<Option<ApprovalCardHook>>,
     peek_steps: RefCell<Option<PeekStepsState>>,
@@ -791,6 +794,7 @@ impl TranscriptView {
             is_compact: Cell::new(false),
             rendered_turns: RefCell::new(Vec::new()),
             rail_states: Rc::new(RefCell::new(HashMap::new())),
+            rail_scroll_states: Rc::new(RefCell::new(HashMap::new())),
             active_user: RefCell::new(None),
             approval_hook: RefCell::new(None),
             peek_steps: RefCell::new(None),
@@ -1258,6 +1262,7 @@ impl TranscriptView {
 
         if epoch_changed {
             self.rail_states.borrow_mut().clear();
+            self.rail_scroll_states.borrow_mut().clear();
             {
                 let mut state = self.follow.borrow_mut();
                 state.following = true;
@@ -1339,7 +1344,7 @@ impl TranscriptView {
         let mut rendered = self.rendered_turns.borrow_mut();
 
         let mut make_snapshot = |item: DisplayItem| -> ItemSnapshot {
-            let (rail_folded, rail_show_all) = match &item {
+            let (rail_folded, unacknowledged_attention_id) = match &item {
                 DisplayItem::ActivityRail {
                     id,
                     entries,
@@ -1350,27 +1355,25 @@ impl TranscriptView {
                         RailAnalysis::inspect(entries, *is_active_phase, *followed_by_prose);
                     let st = rail_states.entry(*id).or_insert_with(|| RailState {
                         user_fold_override: None,
-                        show_all_steps: false,
+                        acknowledged_attention_ids: std::collections::BTreeSet::new(),
                         was_working: analysis.is_working,
                     });
-                    if st.was_working && !analysis.is_working {
-                        // Turn/phase finished: clear manual overrides when no failure/stop/recovery remains.
-                        if !analysis.has_failure
-                            && !analysis.has_stopped
-                            && !analysis.has_folder_recovery
-                        {
-                            st.user_fold_override = None;
-                            st.show_all_steps = false;
-                        }
+                    if st.was_working
+                        && !analysis.is_working
+                        && !analysis.keeps_open_when_finished()
+                    {
+                        // Turn/phase finished cleanly: clear manual overrides before resolving fold state.
+                        st.user_fold_override = None;
+                    }
+                    let (folded, attn_id) = analysis.resolve_folded(st, !entries.is_empty());
+                    if attn_id.is_some() {
+                        st.user_fold_override = None;
                     }
                     st.was_working = analysis.is_working;
-                    (
-                        st.user_fold_override.unwrap_or(analysis.default_folded),
-                        st.show_all_steps,
-                    )
+                    (folded, attn_id)
                 }
-                DisplayItem::WorkingPlaceholder => (true, false),
-                DisplayItem::Single { .. } | DisplayItem::MilestoneGroup { .. } => (false, false),
+                DisplayItem::WorkingPlaceholder => (true, None),
+                DisplayItem::Single { .. } | DisplayItem::MilestoneGroup { .. } => (false, None),
             };
             let peek_step = match (&item, peek_steps.as_ref()) {
                 (DisplayItem::Single { msg, .. }, Some(state)) => state
@@ -1382,7 +1385,7 @@ impl TranscriptView {
             ItemSnapshot {
                 item,
                 rail_folded,
-                rail_show_all,
+                unacknowledged_attention_id,
                 actions_enabled,
                 peek_step,
                 theme_generation,
@@ -1480,6 +1483,10 @@ impl TranscriptView {
         }
 
         for (idx, snap) in new_items.into_iter().enumerate().skip(prefix) {
+            let restore_rail_focus = idx < turn.items.len()
+                && matches!(snap.item, DisplayItem::ActivityRail { .. })
+                && find_rail_toggle_button(&turn.items[idx].widget)
+                    .is_some_and(|btn| btn.has_focus() || btn.is_focus());
             let new_widget = self.build_item_widget(&snap);
             if idx < turn.items.len() {
                 if idx == 0 {
@@ -1492,6 +1499,9 @@ impl TranscriptView {
                     new_widget.insert_after(&turn.container, Some(&turn.items[idx - 1].widget));
                 }
                 turn.container.remove(&turn.items[idx].widget);
+                if restore_rail_focus && let Some(new_btn) = find_rail_toggle_button(&new_widget) {
+                    new_btn.grab_focus();
+                }
                 turn.items[idx] = RenderedItem {
                     snapshot: snap,
                     widget: new_widget,
@@ -1618,9 +1628,10 @@ impl TranscriptView {
                     *is_active_phase,
                     *followed_by_prose,
                     snap.rail_folded,
-                    snap.rail_show_all,
+                    snap.unacknowledged_attention_id,
                     snap.actions_enabled,
                     &self.sink,
+                    &self.rail_scroll_states,
                     on_ui_action,
                 )
                 .upcast()
@@ -1633,9 +1644,10 @@ impl TranscriptView {
                     true,
                     false,
                     true,
-                    false,
+                    None,
                     snap.actions_enabled,
                     &self.sink,
+                    &self.rail_scroll_states,
                     noop,
                 )
                 .upcast()
@@ -1655,15 +1667,14 @@ impl TranscriptView {
         {
             let mut states = self.rail_states.borrow_mut();
             let entry = states.entry(rail_id).or_default();
-            match action {
-                RailUiAction::ToggleFold(folded) => {
-                    entry.user_fold_override = Some(folded);
-                }
-                RailUiAction::ToggleShowAll => {
-                    entry.show_all_steps = !entry.show_all_steps;
-                    entry.user_fold_override = Some(false);
-                }
-            }
+            let RailUiAction::ToggleFold {
+                folded,
+                acknowledged_attention_ids,
+            } = action;
+            entry.user_fold_override = Some(folded);
+            entry
+                .acknowledged_attention_ids
+                .extend(acknowledged_attention_ids);
         }
         if let Some(transcript) = self.last_transcript.borrow().clone() {
             self.reconcile_turns(
@@ -1738,6 +1749,7 @@ impl TranscriptView {
     pub fn clear(&self) {
         *self.last_transcript.borrow_mut() = None;
         self.rail_states.borrow_mut().clear();
+        self.rail_scroll_states.borrow_mut().clear();
         *self.active_user.borrow_mut() = None;
         self.sticky_wrap.set_visible(false);
         let mut rendered = self.rendered_turns.borrow_mut();
@@ -1763,6 +1775,22 @@ impl TranscriptView {
     pub fn list_box(&self) -> &gtk::Box {
         &self.list_box
     }
+}
+
+fn find_rail_toggle_button(root: &gtk::Widget) -> Option<gtk::Button> {
+    if let Ok(btn) = root.clone().downcast::<gtk::Button>()
+        && btn.has_css_class("minga-agent-rail-toggle-btn")
+    {
+        return Some(btn);
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_rail_toggle_button(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
 }
 
 fn sticky_prompt_preview(text: &str) -> &str {

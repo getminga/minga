@@ -1380,6 +1380,7 @@ struct AgentChatViewTests {
             : .toolCall(id: Int(id), name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, result: output, previewKind: 0, previewLines: [], retainedOutputOffer: retained, sourceOffer: offer, step: step)
         let state = chatState()
         state.seed(messages: [entry])
+        state.setRailFolded(false, firstMessageID: Int(id), isWorking: false)
         let spy = SpyEncoder()
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
             .environment(\.themeColors, ThemeColors())
@@ -1809,7 +1810,7 @@ struct AgentChatViewTests {
         #expect(texts.contains("−2"))
     }
 
-    @Test("An edit retains its line counts beside its finished row after the reply arrives")
+    @Test("A completed edit rail stays folded by default and retains its line counts when expanded")
     @MainActor func completedEditRailShowsCounts() throws {
         let state = chatState(messages: [
             .user(id: 1, text: "Update the backoff"),
@@ -1820,6 +1821,16 @@ struct AgentChatViewTests {
             ),
             .assistant(id: 3, text: "Updated.")
         ])
+        let foldedBody = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let foldedTexts = foldedBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(foldedTexts.contains("Edited 1 file"))
+        #expect(!foldedTexts.contains("Edited retry.ex"))
+
+        try foldedBody.find(ViewType.Button.self) {
+            (try? $0.accessibilityHint().string()) == "Expands activity steps"
+        }.tap()
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
@@ -1830,7 +1841,7 @@ struct AgentChatViewTests {
         #expect(!texts.contains("changed"))
     }
 
-    @Test("A running row shows a Stop hint only when the current keyboard route supplies it",
+    @Test("A running rail shows a Stop hint only when the current keyboard route supplies it",
           arguments: [
               AgentStopTarget?.none,
               .some(.init(sessionID: "session", requestID: "request")),
@@ -1849,10 +1860,22 @@ struct AgentChatViewTests {
             prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
             promptMode: .normal, promptVisibleRows: 1, promptCompletion: nil, stopTarget: target
         )
-        let body = try AgentConversationList(state: state, sendAction: nil)
+        let foldedBody = try AgentConversationList(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
-        let texts = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        let foldedTexts = foldedBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(foldedTexts.contains("Running mix test…"))
+        #expect(foldedTexts.contains("⌘.") == (target?.keyHint != nil))
+        #expect(foldedTexts.contains("stop") == (target?.keyHint != nil))
+
+        try foldedBody.find(ViewType.Button.self) {
+            (try? $0.accessibilityHint().string()) == "Expands activity steps"
+        }.tap()
+        let expandedBody = try AgentConversationList(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let texts = expandedBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Working · 1 step"))
         #expect(texts.contains("Running mix test"))
         #expect(texts.contains("⌘.") == (target?.keyHint != nil))
         #expect(texts.contains("stop") == (target?.keyHint != nil))
@@ -1872,7 +1895,7 @@ struct AgentChatViewTests {
         #expect(elapsed(125) == "2 min 5 s")
     }
 
-    @Test("The verb, command and failure details share their status ink")
+    @Test("The verb, command and failure details share their status ink and use compact rail typography")
     @MainActor func toolSentenceStatusInk() {
         let theme = ThemeColors()
         let running = AgentToolCallCard.styledSentence("Running `mix test`", state: .working, theme: theme)
@@ -1881,6 +1904,13 @@ struct AgentChatViewTests {
         #expect(String(failed.characters) == "Ran mix test · 1 failure")
         #expect(running.runs.allSatisfy { $0.foregroundColor == theme.roleColor(.minga) })
         #expect(failed.runs.allSatisfy { $0.foregroundColor == theme.roleColor(.failure) })
+
+        let railStyled = AgentToolCallCard.styledSentence("Read `retry.ex`", state: .done, theme: theme, insideRail: true)
+        let railRuns = Array(railStyled.runs)
+        #expect(railRuns.count == 2)
+        #expect(railRuns[0].font == Typography.font(.body, weight: .regular))
+        #expect(railRuns[1].font == Typography.font(.small, design: .monospaced))
+        #expect(ConversationMetrics.railRowMinHeight == 24)
     }
 
     @Test("A finished tool call shows how long it took on its own row")
@@ -1904,8 +1934,15 @@ struct AgentChatViewTests {
 
         let live = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "a\nb\nc\nd", collapsed: false, durationMs: 0)])
         live.status = .thinking
+        let liveFoldedStrings = try AgentChatView(state: live, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(liveFoldedStrings.contains("Thinking…"))
+        #expect(!liveFoldedStrings.contains("b\nc\nd"))
+
+        live.setRailFolded(false, firstMessageID: 2, isWorking: true)
         let liveStrings = try AgentChatView(state: live, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(liveStrings.contains("Working…"))
         #expect(liveStrings.contains("Thinking…"))
         #expect(liveStrings.contains("b\nc\nd"))
 
@@ -1934,7 +1971,6 @@ struct AgentChatViewTests {
 
         let railState = chatState()
         railState.setRailFolded(false, firstMessageID: 10, isWorking: false)
-        railState.setRailShowsAllSteps(true, firstMessageID: 10, isWorking: false)
         let rail = AgentActivityRailView(
             entries: [
                 .thinking(id: 10, text: "Checked two edge cases.", collapsed: true, durationMs: 3_100),
@@ -2219,8 +2255,8 @@ struct AgentChatViewTests {
         #expect(!strings.contains("Agent UI registry online"))
     }
 
-    @Test("Activity rail caps active steps to a 5-step rolling window, computes dynamic headers, and folds cleanly on reply")
-    @MainActor func activityRailRollingAndSummary() throws {
+    @Test("Active activity rail starts folded to a quiet status line, expands all steps under a group summary with no Show all pill, and folds on reply")
+    @MainActor func activityRailCollapsedByDefaultAndFullExpand() throws {
         var entries: [ChatMessageEntry] = [.user(id: 1, text: "Audit `AgentChatView`")]
         for index in 1...7 {
             entries.append(.thinking(id: 100 + index, text: "Intermediate thought \(index)", collapsed: true))
@@ -2247,18 +2283,39 @@ struct AgentChatViewTests {
         let activeState = chatState(messages: entries)
         activeState.status = .executingTool
 
-        let activeBody = try AgentChatView(state: activeState, isInsertMode: false, sendAction: nil)
+        let foldedBody = try AgentChatView(state: activeState, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
-        let activeStrings = activeBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        let foldedStrings = foldedBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
 
-        #expect(activeStrings.contains("Editing file_7.ex…"))
-        #expect(activeStrings.contains("Show all 7"))
-        #expect(!activeStrings.contains("Read file_1.ex"))
-        #expect(!activeStrings.contains("Read file_2.ex"))
-        #expect(activeStrings.contains("Read file_3.ex"))
-        #expect(activeStrings.contains("Editing file_7.ex"))
-        #expect(!activeStrings.contains { $0.contains("Intermediate thought") })
+        #expect(foldedStrings.contains("Editing file_7.ex…"))
+        #expect(foldedStrings.contains("7 steps"))
+        #expect(!foldedStrings.contains("Show all 7"))
+        #expect(!foldedStrings.contains("Show all"))
+        #expect(!foldedStrings.contains("Read file_1.ex"))
+        #expect(!foldedStrings.contains("Editing file_7.ex"))
+
+        // Expanding reveals all 7 steps and switches the header to a quiet group summary.
+        let toggle = try foldedBody.find(ViewType.Button.self) {
+            (try? $0.accessibilityHint().string()) == "Expands activity steps"
+        }
+        try toggle.tap()
+
+        let expandedBody = try AgentChatView(state: activeState, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let expandedStrings = expandedBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+
+        #expect(expandedStrings.contains("Working · 7 steps"))
+        #expect(!expandedStrings.contains("Editing file_7.ex…"))
+        #expect(!expandedStrings.contains("Working…"))
+        #expect(!expandedStrings.contains("Show all 7"))
+        #expect(!expandedStrings.contains("Show all"))
+        #expect(expandedStrings.contains("Read file_1.ex"))
+        #expect(expandedStrings.contains("Read file_2.ex"))
+        #expect(expandedStrings.contains("Read file_3.ex"))
+        #expect(expandedStrings.contains("Editing file_7.ex"))
+        #expect(expandedStrings.contains { $0.contains("Intermediate thought 1") })
 
         // Finish the last tool call and append narrative prose: the rail auto-folds with a category summary.
         entries[entries.count - 1] = .toolCall(
@@ -2285,7 +2342,7 @@ struct AgentChatViewTests {
         #expect(!doneStrings.contains("Read file_3.ex"))
     }
 
-    @Test("Manual fold, open, and Show all are restored independently when transcript rails are rebuilt")
+    @Test("Completed successful edits stay folded and manual open choices restore all steps without Show all")
     @MainActor func rebuiltRailsRestoreChoices() throws {
         let state = chatState(messages: [
             .user(id: 1, text: "Edit retry.ex"),
@@ -2313,7 +2370,7 @@ struct AgentChatViewTests {
 
         let original = try conversation()
         let originalCards = try original.findAll(AgentToolCallCard.self).map { try $0.actualView().messageID }
-        #expect(originalCards == [2])
+        #expect(originalCards.isEmpty)
         for label in ["Edited 1 file", "Thought for <1 s, read 1 file"] {
             let header = try original.find(ViewType.Button.self) {
                 (try? $0.accessibilityLabel().string()) == label
@@ -2323,18 +2380,14 @@ struct AgentChatViewTests {
 
         let reopened = try conversation()
         let reopenedCards = try reopened.findAll(AgentToolCallCard.self).map { try $0.actualView().messageID }
-        #expect(reopenedCards == [6])
-        try reopened.find(button: "Show all").tap()
-
-        let rebuilt = try conversation()
-        let rebuiltCards = try rebuilt.findAll(AgentToolCallCard.self).map { try $0.actualView().messageID }
-        #expect(rebuiltCards == [6])
-        let texts = rebuilt.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-        #expect(texts.contains("Pin to 5"))
+        #expect(reopenedCards == [2, 6])
+        let texts = reopened.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(!texts.contains("Show all"))
+        #expect(!texts.contains("Pin to 5"))
         #expect(texts.contains { $0.contains("Look for open questions.") })
     }
 
-    @Test("An unmounted working rail goes back to its default only on clean completion",
+    @Test("An unmounted working rail goes back to folded on clean or successful edit completion and stays open on failure, stop, or folder recovery",
           arguments: ["clean", "edit", "failure", "stop", "folder"])
     @MainActor func completionReconcilesUnmountedRail(outcome: String) throws {
         let entries: [ChatMessageEntry] = [
@@ -2344,7 +2397,6 @@ struct AgentChatViewTests {
         let state = chatState(messages: entries)
         state.status = .thinking
         state.setRailFolded(false, firstMessageID: 2, isWorking: true)
-        state.setRailShowsAllSteps(true, firstMessageID: 2, isWorking: true)
 
         var final = entries
         let step: Wire.ToolStep? = switch outcome {
@@ -2375,9 +2427,10 @@ struct AgentChatViewTests {
         let header = try finished.find(ViewType.Button.self) {
             (try? $0.accessibilityHint().string())?.hasSuffix("activity steps") == true
         }
-        if outcome != "clean" {
+        let staysOpen = outcome == "failure" || outcome == "stop" || outcome == "folder"
+        if staysOpen {
             let texts = finished.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-            #expect(texts.contains("Pin to 5"))
+            #expect(!texts.contains("Pin to 5"))
             #expect(texts.contains { $0.contains("Check the edge case.") })
 
             let untouched = try AgentConversationList(state: chatState(messages: final), sendAction: nil)
@@ -2393,13 +2446,13 @@ struct AgentChatViewTests {
             .environment(\.themeColors, ThemeColors())
             .inspect()
         let texts = reopened.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-        #expect(texts.contains("Show all"))
-        #expect(!texts.contains { $0.contains("Check the edge case.") })
+        #expect(!texts.contains("Show all"))
+        #expect(texts.contains { $0.contains("Check the edge case.") })
     }
 
-    @Test("The rolling rail keeps one clock and route-verified Stop hint when the executing row falls outside its window",
+    @Test("The working rail shows one clock and route-verified Stop hint folded in the header or expanded on the running row",
           arguments: [1, 2], [false, true])
-    @MainActor func rollingRailRunningMetadata(runningIndex: Int, hasStopKey: Bool) throws {
+    @MainActor func workingRailRunningMetadata(runningIndex: Int, hasStopKey: Bool) throws {
         let start: UInt64 = 1_700_000_000_000
         let entries: [ChatMessageEntry] = (1...6).map { index in
             let running = index == runningIndex
@@ -2419,18 +2472,38 @@ struct AgentChatViewTests {
             promptMode: .normal, promptVisibleRows: 1, promptCompletion: nil,
             stopTarget: .init(sessionID: "session", requestID: "request", keyHint: hasStopKey ? "⌘." : nil)
         )
-        let rail = try AgentConversationList(state: state, sendAction: nil)
+
+        // Default folded active rail displays the running status, clock, and Stop hint on the single header line.
+        let foldedRail = try AgentConversationList(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
             .find(AgentActivityRailView.self)
+        let foldedTexts = foldedRail.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(foldedTexts.contains("Running command \(runningIndex)…"))
+        #expect(!foldedTexts.contains("Show all 6"))
+        #expect(foldedRail.findAll(AgentToolCallCard.self).isEmpty)
+        let foldedMetadata = foldedRail.findAll(AgentToolRunningMetadata.self)
+        #expect(foldedMetadata.count == 1)
+        #expect(try #require(foldedMetadata.first).actualView().startedAtUnixMs == start)
+        #expect(foldedTexts.filter { $0 == "⌘." }.count == (hasStopKey ? 1 : 0))
+        #expect(foldedTexts.filter { $0 == "stop" }.count == (hasStopKey ? 1 : 0))
 
-        let texts = rail.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-        #expect(texts.contains("Show all 6"))
-        #expect(rail.findAll(AgentToolCallCard.self).count == 5)
-        #expect(texts.contains("Running command \(runningIndex)…"))
-        #expect(texts.contains("Running command \(runningIndex)") == (runningIndex == 2))
+        // Expanding renders all 6 rows, a quiet group header, and keeps the single clock on the running row.
+        try foldedRail.find(ViewType.Button.self) {
+            (try? $0.accessibilityHint().string()) == "Expands activity steps"
+        }.tap()
+        let expandedRail = try AgentConversationList(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+            .find(AgentActivityRailView.self)
+        let texts = expandedRail.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(!texts.contains("Show all 6"))
+        #expect(expandedRail.findAll(AgentToolCallCard.self).count == 6)
+        #expect(texts.contains("Working · 6 steps"))
+        #expect(!texts.contains("Running command \(runningIndex)…"))
+        #expect(texts.contains("Running command \(runningIndex)"))
 
-        let metadata = rail.findAll(AgentToolRunningMetadata.self)
+        let metadata = expandedRail.findAll(AgentToolRunningMetadata.self)
         #expect(metadata.count == 1)
         let clock = try #require(metadata.first).actualView()
         #expect(clock.startedAtUnixMs == start)
@@ -2438,9 +2511,8 @@ struct AgentChatViewTests {
         #expect(texts.filter { $0 == "stop" }.count == (hasStopKey ? 1 : 0))
     }
 
-    @Test("A waiting tool row replaces the Working footer in both rail layouts",
-          arguments: [false, true])
-    @MainActor func waitingRailDoesNotShowWorkingFooter(showAll: Bool) throws {
+    @Test("An expanded active rail never shows a duplicate Working footer row")
+    @MainActor func expandedActiveRailHasNoWorkingFooter() throws {
         let done = ChatMessageEntry.toolCall(
             id: 1, name: "read_file", summary: "a.ex", status: 1, isError: false,
             collapsed: true, autoApprovedScope: 1, durationMs: 120, result: "ok", previewKind: 0, previewLines: [],
@@ -2454,7 +2526,7 @@ struct AgentChatViewTests {
 
         func strings(_ entries: [ChatMessageEntry]) throws -> [String] {
             let state = AgentChatState()
-            state.setRailShowsAllSteps(showAll, firstMessageID: done.id, isWorking: true)
+            state.setRailFolded(false, firstMessageID: done.id, isWorking: true)
             return try AgentActivityRailView(
                 entries: entries, state: state, isActivePhase: true, followedByProse: false,
                 sendAction: nil
@@ -2464,10 +2536,12 @@ struct AgentChatViewTests {
         }
 
         let gap = try strings([done])
-        #expect(gap.filter { $0 == "Working…" }.count == 2) // Header and footer.
+        #expect(gap.contains("Working · 1 step"))
+        #expect(!gap.contains("Working…"))
 
         let steps = try strings([done, waiting])
-        #expect(steps.filter { $0 == "Working…" }.count == 1) // Header only.
+        #expect(steps.contains("Working · 2 steps"))
+        #expect(!steps.contains("Working…"))
         #expect(steps.firstIndex(of: "Read a.ex") != nil)
         #expect(steps.firstIndex(of: "Waiting to read b.ex") != nil)
         if let first = steps.firstIndex(of: "Read a.ex"), let second = steps.firstIndex(of: "Waiting to read b.ex") {
@@ -2501,14 +2575,144 @@ struct AgentChatViewTests {
         let states = try rail.findAll(StateMark.self).map { try $0.actualView().state }
         #expect(states == [.failed, .failed])
 
-        // Rail body uses asymmetric top (8 pt) and bottom (12 pt) padding for comfortable error box clearance.
-        #expect(ConversationMetrics.railBodyPaddingTop == Spacing.md)
-        #expect(ConversationMetrics.railBodyPaddingBottom == Spacing.lg)
+        // Quiet borderless rail body uses compact symmetric top/bottom padding and a 1.5 pt left rule.
+        #expect(ConversationMetrics.railBodyPaddingTop == Spacing.xs)
+        #expect(ConversationMetrics.railBodyPaddingBottom == Spacing.xs)
+        #expect(ConversationMetrics.railRuleWidth == 1.5)
         let bodyContainer = try? body.find(ViewType.VStack.self) { view in
             (try? view.padding(.bottom)) == ConversationMetrics.railBodyPaddingBottom &&
             (try? view.padding(.top)) == ConversationMetrics.railBodyPaddingTop
         }
         #expect(bodyContainer != nil)
+    }
+
+    @Test("Active working rails auto-open immediately when a step fails, stops, or offers folder recovery",
+          arguments: ["failure", "stop", "folder"])
+    @MainActor func activeRailAutoOpensOnAttention(outcome: String) throws {
+        let step: Wire.ToolStep = switch outcome {
+        case "failure": .init(text: "Ran `mix test` · 1 failure", state: 5)
+        case "stop": .init(text: "Stopped while running `mix test`", state: 4)
+        default: .init(text: "No working folder", state: 6, folderRecovery: .init(
+            high: 27, low: 41, label: "New conversation in folder…", keyHint: "SPC a f"
+        ))
+        }
+        let entries: [ChatMessageEntry] = [
+            .toolCall(
+                id: 1, name: "run_command", summary: "mix test", status: outcome == "failure" ? 2 : 1,
+                isError: outcome == "failure", collapsed: outcome != "failure", autoApprovedScope: 1,
+                durationMs: 250, result: outcome == "failure" ? "exit status 1" : "", previewKind: 0, previewLines: [],
+                step: step
+            ),
+            .toolCall(
+                id: 2, name: "read_file", summary: "retry.ex", status: 0, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 0, result: "", previewKind: 0, previewLines: [],
+                step: .init(text: "Reading retry.ex", state: 1)
+            )
+        ]
+        let state = chatState(messages: entries)
+        state.status = .executingTool
+
+        let rail = try AgentConversationList(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+            .find(AgentActivityRailView.self)
+
+        #expect(rail.findAll(AgentToolCallCard.self).count == 2)
+        let texts = rail.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Working · 2 steps"))
+        #expect(texts.contains("Reading retry.ex"))
+        if outcome == "failure" {
+            #expect(texts.contains("exit status 1"))
+        }
+    }
+
+    @Test("A manual fold hides a healthy rail until a new unacknowledged attention entry arrives, then scrolls to that entry")
+    @MainActor func manualFoldReopensOnNewAttentionAndTargetsIt() throws {
+        let healthyEntries: [ChatMessageEntry] = [
+            .toolCall(
+                id: 1, name: "read_file", summary: "a.ex", status: 1, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 80, result: "ok", previewKind: 0, previewLines: [],
+                step: .init(text: "Read a.ex", state: 6)
+            )
+        ]
+        let state = chatState(messages: healthyEntries)
+        state.status = .executingTool
+        state.setRailFolded(true, firstMessageID: 1, isWorking: true)
+
+        let healthyState = AgentActivityRailView.resolveFoldState(
+            entries: healthyEntries,
+            choices: state.railChoices(firstMessageID: 1)
+        )
+        #expect(healthyState.folded)
+        #expect(healthyState.unacknowledgedAttentionID == nil)
+
+        // New failure arrives mid-turn after the manual fold -> reopens and targets entry 2, not trailing entry 3.
+        let withFirstFailure: [ChatMessageEntry] = healthyEntries + [
+            .toolCall(
+                id: 2, name: "run_command", summary: "mix test", status: 2, isError: true,
+                collapsed: false, autoApprovedScope: 1, durationMs: 300, result: "boom", previewKind: 0, previewLines: [],
+                step: .init(text: "Ran `mix test` · 1 failure", state: 5)
+            ),
+            .toolCall(
+                id: 3, name: "read_file", summary: "b.ex", status: 0, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 0, result: "", previewKind: 0, previewLines: [],
+                step: .init(text: "Reading b.ex", state: 1)
+            )
+        ]
+        state.seed(messages: withFirstFailure)
+        let segmentation = AgentTranscriptSegmentation.build(state.messages, peekState: nil, showWorkingTail: true)
+        state.reconcileRailChoices(in: segmentation.segments, messages: state.messages)
+
+        let reopenedState = AgentActivityRailView.resolveFoldState(
+            entries: withFirstFailure,
+            choices: state.railChoices(firstMessageID: 1)
+        )
+        #expect(!reopenedState.folded)
+        #expect(reopenedState.unacknowledgedAttentionID == 2)
+        let target = AgentActivityRailView.scrollTarget(
+            entries: withFirstFailure,
+            isWorking: true,
+            liveThinkingID: nil,
+            unacknowledgedAttentionID: reopenedState.unacknowledgedAttentionID
+        )
+        #expect(target?.id == "entry-2")
+        #expect(target?.anchor == .center)
+
+        // Refolding acknowledges failure 2 so the rail stays closed.
+        state.setRailFolded(
+            true,
+            firstMessageID: 1,
+            isWorking: true,
+            acknowledgedAttentionIDs: AgentActivityRailView.attentionEntryIDs(in: withFirstFailure)
+        )
+        let ackedState = AgentActivityRailView.resolveFoldState(
+            entries: withFirstFailure,
+            choices: state.railChoices(firstMessageID: 1)
+        )
+        #expect(ackedState.folded)
+        #expect(ackedState.unacknowledgedAttentionID == nil)
+
+        // A newer attention entry (entry 4) reopens again and targets entry 4.
+        let withSecondAttention: [ChatMessageEntry] = withFirstFailure + [
+            .toolCall(
+                id: 4, name: "run_command", summary: "lint", status: 1, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 200, result: "", previewKind: 0, previewLines: [],
+                step: .init(text: "Stopped while running lint", state: 4)
+            )
+        ]
+        let reopenedAgain = AgentActivityRailView.resolveFoldState(
+            entries: withSecondAttention,
+            choices: state.railChoices(firstMessageID: 1)
+        )
+        #expect(!reopenedAgain.folded)
+        #expect(reopenedAgain.unacknowledgedAttentionID == 4)
+        let secondTarget = AgentActivityRailView.scrollTarget(
+            entries: withSecondAttention,
+            isWorking: true,
+            liveThinkingID: nil,
+            unacknowledgedAttentionID: reopenedAgain.unacknowledgedAttentionID
+        )
+        #expect(secondTarget?.id == "entry-4")
     }
 
     @Test("Working rail row keeps 0 pt horizontal text padding and offsets only its background pill")

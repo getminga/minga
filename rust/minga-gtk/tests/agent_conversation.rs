@@ -689,6 +689,31 @@ fn child() {
         "body box must intercept pointer events"
     );
 
+    // Completed successful edit rail starts collapsed; expand it to access source link and retained output.
+    assert!(
+        find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-source-link")
+        })
+        .is_none(),
+        "completed edit rail must start collapsed"
+    );
+    let edit_rail_toggle: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-rail-toggle-btn")
+            && find_descendant(b.upcast_ref(), |l: &gtk::Label| l.text() == "Edited 1 file")
+                .is_some()
+    })
+    .expect("completed edit rail toggle button exists");
+    assert!(
+        edit_rail_toggle.is_focusable(),
+        "activity rail disclosure button must be keyboard-focusable"
+    );
+    edit_rail_toggle.emit_clicked();
+    settle(&window);
+
     // Test source link, retained output, earlier messages, stop/continue turn actions.
     let src_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
         b.css_classes()
@@ -809,7 +834,7 @@ fn child() {
     );
 
     // Verify active rail failure summary + split verb/target rows inside expanded rail,
-    // toggle rail fold/unfold, and verify live thinking + UserSentNow.
+    // verify live thinking starts collapsed and expands on click without Show all, and verify UserSentNow.
     let mut all_labels = Vec::new();
     collect_descendants::<gtk::Label>(&widget, &mut all_labels);
     assert!(
@@ -823,10 +848,48 @@ fn child() {
         "failed activity rail must default-open showing target retry.ex"
     );
     assert!(
-        all_labels
+        !all_labels.iter().any(|l| l.text().starts_with("Show all")),
+        "activity rail must not show a Show all pill"
+    );
+    assert!(
+        all_labels.iter().any(|l| l.text() == "Thinking\u{2026}"),
+        "live thinking rail must start collapsed to Thinking…"
+    );
+    assert!(
+        !all_labels
             .iter()
             .any(|l| l.text() == "Line two\nLine three\nChecking final jitter bounds."),
-        "live thinking must display newest 3 lines"
+        "live thinking body must stay hidden while its working rail is collapsed"
+    );
+    let live_thinking_toggle: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-rail-toggle-btn")
+            && find_descendant(b.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "Thinking\u{2026}"
+            })
+            .is_some()
+    })
+    .expect("collapsed live thinking rail toggle button exists");
+    assert!(
+        live_thinking_toggle.is_focusable(),
+        "active working rail disclosure button must be keyboard-focusable"
+    );
+    live_thinking_toggle.emit_clicked();
+    settle(&window);
+    let mut expanded_thinking_labels = Vec::new();
+    collect_descendants::<gtk::Label>(&widget, &mut expanded_thinking_labels);
+    assert!(
+        expanded_thinking_labels
+            .iter()
+            .any(|l| l.text() == "Line two\nLine three\nChecking final jitter bounds."),
+        "expanding live thinking rail must display newest 3 lines"
+    );
+    assert!(
+        expanded_thinking_labels
+            .iter()
+            .any(|l| l.text() == "Working\u{2026}"),
+        "expanded live thinking rail header must stay a quiet Working… summary"
     );
     assert!(
         all_labels.iter().any(|l| l.text() == "\u{2191} sent now"),
@@ -1512,11 +1575,251 @@ fn child() {
         sent.borrow_mut().clear();
     }
 
+    // ── 5c. Active rail reopens on new unacknowledged failure after manual fold and preserves scroll ──
+    {
+        let make_rail_msgs = |extra: Vec<TranscriptMessage>| {
+            let mut msgs = vec![TranscriptMessage {
+                id: 400,
+                body: MessageBody::User {
+                    text: b"Run many steps.".to_vec(),
+                },
+            }];
+            for i in 1..=14u32 {
+                msgs.push(tool_call(
+                    400 + i,
+                    "read_file",
+                    &format!("Read lib/step_{i}.ex"),
+                    ToolStatus::Complete,
+                    20,
+                    "ok",
+                    vec![],
+                ));
+            }
+            msgs.extend(extra);
+            msgs
+        };
+
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            10,
+            &frappe.roles,
+            vec![
+                Command::GuiAgentChat(GuiAgentChat {
+                    sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 1,
+                    })],
+                }),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 5,
+                    truncated: false,
+                    update: TranscriptUpdate::FullReplace,
+                    messages: make_rail_msgs(vec![]),
+                }),
+            ],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        // Open via keyboard focus, then verify focus stays on the replacement disclosure for consecutive activations.
+        let open_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-rail-toggle-btn")
+        })
+        .expect("working rail toggle exists");
+        assert!(open_btn.is_focusable());
+        assert!(open_btn.grab_focus());
+        settle(&window);
+        assert!(open_btn.is_focus());
+        open_btn.emit_clicked();
+        settle(&window);
+
+        let focused_after_open = GtkWindowExt::focus(&window)
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("disclosure button must stay focused after opening rail");
+        assert!(
+            focused_after_open.has_css_class("minga-agent-rail-toggle-btn"),
+            "focus must stay on the rail disclosure button after opening"
+        );
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "lib/step_1.ex"
+            })
+            .is_some(),
+            "activating focused disclosure button must open rail"
+        );
+
+        // Activate the currently focused disclosure button again without tabbing back -> closes and keeps focus.
+        focused_after_open.emit_clicked();
+        settle(&window);
+        let focused_after_close = GtkWindowExt::focus(&window)
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+            .expect("disclosure button must stay focused after closing rail");
+        assert!(
+            focused_after_close.has_css_class("minga-agent-rail-toggle-btn"),
+            "focus must stay on the rail disclosure button after closing"
+        );
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "lib/step_1.ex"
+            })
+            .is_none(),
+            "second consecutive activation on focused disclosure button must close rail"
+        );
+
+        // Reopen with the same focused disclosure button and verify scroll preservation across ordinary step updates.
+        focused_after_close.emit_clicked();
+        settle(&window);
+        assert!(
+            GtkWindowExt::focus(&window)
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                .is_some_and(|b| b.has_css_class("minga-agent-rail-toggle-btn")),
+            "focus must remain on disclosure button after reopening rail"
+        );
+
+        // Scroll up away from the tail inside the expanded rail scroller and verify ordinary updates keep it.
+        let rail_root: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+            b.css_classes().iter().any(|c| c == "minga-agent-rail")
+        })
+        .expect("expanded rail root exists");
+        let rail_scroller: gtk::ScrolledWindow =
+            find_descendant(rail_root.upcast_ref(), |s: &gtk::ScrolledWindow| {
+                s.max_content_height() == 240
+            })
+            .expect("expanded rail scroller exists");
+        rail_scroller.vadjustment().set_value(0.0);
+        settle(&window);
+
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            11,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 5,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: make_rail_msgs(vec![tool_call(
+                    421,
+                    "read_file",
+                    "Reading lib/step_21.ex",
+                    ToolStatus::Running,
+                    0,
+                    "",
+                    vec![],
+                )]),
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+        let rail_root_after: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+            b.css_classes().iter().any(|c| c == "minga-agent-rail")
+        })
+        .expect("expanded rail root after ordinary step exists");
+        let rail_scroller_after: gtk::ScrolledWindow =
+            find_descendant(rail_root_after.upcast_ref(), |s: &gtk::ScrolledWindow| {
+                s.max_content_height() == 240
+            })
+            .expect("expanded rail scroller after ordinary step exists");
+        assert!(
+            rail_scroller_after.vadjustment().value() < 1.0,
+            "ordinary step update must preserve reader scroll offset near top, got {}",
+            rail_scroller_after.vadjustment().value()
+        );
+
+        // Manually refold the healthy rail.
+        let refold_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-rail-toggle-btn")
+        })
+        .expect("refold toggle exists");
+        refold_btn.emit_clicked();
+        settle(&window);
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "lib/step_1.ex"
+            })
+            .is_none(),
+            "refolded healthy rail hides steps"
+        );
+
+        // A new unacknowledged failure arrives -> overrides manual fold and reopens immediately.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            12,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 5,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: make_rail_msgs(vec![
+                    tool_call(
+                        421,
+                        "read_file",
+                        "Read lib/step_21.ex",
+                        ToolStatus::Complete,
+                        20,
+                        "ok",
+                        vec![],
+                    ),
+                    tool_call(
+                        422,
+                        "shell",
+                        "Ran mix test",
+                        ToolStatus::Error,
+                        300,
+                        "boom",
+                        vec![],
+                    ),
+                ]),
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "mix test"
+            })
+            .is_some(),
+            "new unacknowledged failure must reopen a manually folded rail"
+        );
+
+        // Refolding acknowledges failure 412 so the rail stays closed until another attention entry arrives.
+        let ack_fold_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-rail-toggle-btn")
+        })
+        .expect("ack fold toggle exists");
+        ack_fold_btn.emit_clicked();
+        settle(&window);
+        assert!(
+            find_descendant(widget.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "mix test"
+            })
+            .is_none(),
+            "acknowledging failure 412 keeps rail folded"
+        );
+    }
+
     // ── 6. Hide surface cleanly ───────────────────────────────────────────────────────────
     publish_frame(
         &mut model,
         &mut chrome,
-        10,
+        13,
         &frappe.roles,
         vec![Command::GuiAgentChat(GuiAgentChat {
             sections: vec![AgentChatSection::Header(GuiAgentChatHeader {

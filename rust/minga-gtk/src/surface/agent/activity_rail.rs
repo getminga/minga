@@ -1,12 +1,17 @@
-//! Rolling single-fold turn activity rail (`AgentActivityRailView.swift`).
+//! Quiet single-fold turn activity rail (`AgentActivityRailView.swift`).
 //!
-//! Groups contiguous `Thinking` and `ToolCall` entries between narrative prose into a recessed card with a dynamic header, muted checkmarks, inline thought summaries, error/stopped persistence, and a 5-step rolling window with a `Show all` toggle.
+//! Groups contiguous `Thinking` and `ToolCall` entries between narrative prose into a borderless
+//! `12 px` disclosure line that stays collapsed while working and expands under a subtle `1.5 px`
+//! left rule inside a bounded scroll region on demand or when a step fails, is stopped, or offers
+//! folder recovery.
 
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gtk::prelude::*;
-use gtk::{pango, pango::WrapMode};
+use gtk::{glib, graphene, pango, pango::WrapMode};
 use gtk4 as gtk;
 use minga_model::design_tokens::SpineState;
 use minga_wire::hand::agent_conversation::{MessageBody, TranscriptMessage};
@@ -21,19 +26,68 @@ use crate::editor::columns::checked_text;
 use crate::style::metrics;
 use crate::surface::IntentSink;
 
+/// Distance from the bottom within which an expanded rail still follows the tail.
+pub const RAIL_BOTTOM_SLACK: f64 = 4.0;
+
 /// Persistent UI state for one activity rail across streaming updates.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RailState {
     pub user_fold_override: Option<bool>,
-    pub show_all_steps: bool,
+    pub acknowledged_attention_ids: BTreeSet<u32>,
     pub was_working: bool,
 }
 
-/// Action triggered by clicking a control inside an activity rail.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Persistent scroll state for one expanded activity rail across streaming rebuilds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RailScrollState {
+    pub offset_y: f64,
+    pub following_tail: bool,
+    pub last_scrolled_attention_id: Option<u32>,
+}
+
+impl Default for RailScrollState {
+    fn default() -> Self {
+        Self {
+            offset_y: 0.0,
+            following_tail: true,
+            last_scrolled_attention_id: None,
+        }
+    }
+}
+
+/// Computes the vertical scroll offset to restore after a rail update without yanking readers away from earlier steps.
+pub fn next_rail_scroll_offset(
+    state: &RailScrollState,
+    is_working: bool,
+    upper: f64,
+    page_size: f64,
+) -> f64 {
+    let max_val = (upper - page_size).max(0.0);
+    if is_working && state.following_tail {
+        max_val
+    } else {
+        state.offset_y.clamp(0.0, max_val)
+    }
+}
+
+/// Records a reader-initiated vertical scroll offset and whether the rail remains pinned to the tail.
+pub fn record_user_scroll(state: &mut RailScrollState, value: f64, upper: f64, page_size: f64) {
+    if upper <= 0.0 || page_size <= 0.0 {
+        return;
+    }
+    let max_val = (upper - page_size).max(0.0);
+    let clamped = value.clamp(0.0, max_val);
+    state.offset_y = clamped;
+    state.following_tail = (max_val - clamped) <= RAIL_BOTTOM_SLACK;
+}
+
+/// Action triggered by clicking or activating the activity rail disclosure header.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RailUiAction {
-    ToggleFold(bool),
-    ToggleShowAll,
+    ToggleFold {
+        folded: bool,
+        acknowledged_attention_ids: Vec<u32>,
+    },
 }
 
 /// Computed dynamic header for an activity rail (`AgentActivityRailSummary.Header`).
@@ -47,18 +101,13 @@ pub struct RailHeaderSummary {
 /// Metadata distilled from one rail's entries so both `TranscriptView` and `render_activity_rail` agree on fold & working state.
 pub struct RailAnalysis<'a> {
     pub tool_entries: Vec<&'a Arc<TranscriptMessage>>,
+    pub attention_entry_ids: Vec<u32>,
     pub live_thinking: Option<&'a Arc<TranscriptMessage>>,
     pub running_tool: Option<&'a Arc<TranscriptMessage>>,
-    shows_working_footer: bool,
     pub is_working: bool,
     pub has_failure: bool,
     pub has_stopped: bool,
     pub has_folder_recovery: bool,
-    pub has_source_offer: bool,
-    pub has_expanded_output: bool,
-    pub tucked_thought_count: usize,
-    pub hidden_tool_count: usize,
-    pub can_toggle_rolling: bool,
     pub default_folded: bool,
 }
 
@@ -66,35 +115,37 @@ impl<'a> RailAnalysis<'a> {
     pub fn inspect(
         entries: &'a [Arc<TranscriptMessage>],
         is_active_phase: bool,
-        followed_by_prose: bool,
+        _followed_by_prose: bool,
     ) -> Self {
         let mut tool_entries = Vec::new();
+        let mut attention_entry_ids = Vec::new();
         let mut has_failure = false;
         let mut has_stopped = false;
         let mut has_folder_recovery = false;
-        let mut has_source_offer = false;
-        let mut has_expanded_output = false;
         let mut running_tool: Option<&'a Arc<TranscriptMessage>> = None;
-        let mut has_waiting_tool = false;
 
         for msg in entries {
             if let Some(parts) = extract_tool_parts(&msg.body) {
                 let state = resolved_state(parts.header);
+                let mut needs_attention = false;
                 match state {
-                    SpineState::Failed => has_failure = true,
-                    SpineState::Stopped => has_stopped = true,
+                    SpineState::Failed => {
+                        has_failure = true;
+                        needs_attention = true;
+                    }
+                    SpineState::Stopped => {
+                        has_stopped = true;
+                        needs_attention = true;
+                    }
                     SpineState::Working => running_tool = Some(msg),
-                    SpineState::Waiting => has_waiting_tool = true,
                     _ => {}
                 }
                 if parts.folder_recovery.is_some() {
                     has_folder_recovery = true;
+                    needs_attention = true;
                 }
-                if parts.source.is_some() {
-                    has_source_offer = true;
-                }
-                if !parts.header.collapsed {
-                    has_expanded_output = true;
+                if needs_attention {
+                    attention_entry_ids.push(msg.id);
                 }
                 tool_entries.push(msg);
             }
@@ -119,50 +170,53 @@ impl<'a> RailAnalysis<'a> {
             || running_tool.is_some()
             || live_thinking.is_some();
 
-        let live_id = live_thinking.map(|m| m.id);
-        let tucked_thought_count = entries
-            .iter()
-            .filter(|m| matches!(m.body, MessageBody::Thinking { .. }) && Some(m.id) != live_id)
-            .count();
-
-        let hidden_tool_count = tool_entries
-            .len()
-            .saturating_sub(metrics::conversation::RAIL_ROLLING_STEP_LIMIT);
-        let thought_only_settled = tool_entries.is_empty() && live_thinking.is_none();
-        let can_toggle_rolling = !entries.is_empty()
-            && !thought_only_settled
-            && (hidden_tool_count > 0 || tucked_thought_count > 0);
-
         let default_folded = if entries.is_empty() {
             true
-        } else if is_working || has_failure || has_stopped || has_folder_recovery {
-            false
         } else {
-            followed_by_prose || (!has_source_offer && !has_expanded_output)
+            !(has_failure || has_stopped || has_folder_recovery)
         };
 
         RailAnalysis {
             tool_entries,
+            attention_entry_ids,
             live_thinking,
             running_tool,
-            shows_working_footer: is_active_phase
-                && running_tool.is_none()
-                && !has_waiting_tool
-                && live_thinking.is_none(),
             is_working,
             has_failure,
             has_stopped,
             has_folder_recovery,
-            has_source_offer,
-            has_expanded_output,
-            tucked_thought_count,
-            hidden_tool_count,
-            can_toggle_rolling,
             default_folded,
         }
     }
 
-    pub fn summary(&self, entries: &[Arc<TranscriptMessage>]) -> RailHeaderSummary {
+    pub fn keeps_open_when_finished(&self) -> bool {
+        self.has_failure || self.has_stopped || self.has_folder_recovery
+    }
+
+    /// Returns the newest attention entry ID that the user has not acknowledged by toggling the rail.
+    pub fn unacknowledged_attention_id(&self, acknowledged: &BTreeSet<u32>) -> Option<u32> {
+        self.attention_entry_ids
+            .iter()
+            .copied()
+            .rev()
+            .find(|id| !acknowledged.contains(id))
+    }
+
+    /// Resolves effective fold state and any unacknowledged attention entry that must reopen the rail.
+    pub fn resolve_folded(&self, state: &RailState, has_entries: bool) -> (bool, Option<u32>) {
+        if !has_entries {
+            return (true, None);
+        }
+        if let Some(attn_id) = self.unacknowledged_attention_id(&state.acknowledged_attention_ids) {
+            return (false, Some(attn_id));
+        }
+        (
+            state.user_fold_override.unwrap_or(self.default_folded),
+            None,
+        )
+    }
+
+    pub fn summary(&self, entries: &[Arc<TranscriptMessage>], folded: bool) -> RailHeaderSummary {
         if entries.is_empty() {
             return RailHeaderSummary {
                 title: format!("{}\u{2026}", SpineState::Working.token().word),
@@ -173,29 +227,44 @@ impl<'a> RailAnalysis<'a> {
 
         if self.is_working {
             let count = self.tool_entries.len();
-            let trailing = if count > 0 {
+            let count_label = if count > 0 {
                 let unit = if count == 1 { "step" } else { "steps" };
                 format!("{count} {unit}")
             } else {
                 String::new()
             };
+            if !folded {
+                let title = if count > 0 {
+                    format!(
+                        "{} \u{00b7} {count_label}",
+                        SpineState::Working.token().word
+                    )
+                } else {
+                    format!("{}\u{2026}", SpineState::Working.token().word)
+                };
+                return RailHeaderSummary {
+                    title,
+                    trailing: String::new(),
+                    state: SpineState::Working,
+                };
+            }
             if self.live_thinking.is_some() {
                 return RailHeaderSummary {
                     title: "Thinking\u{2026}".to_string(),
-                    trailing,
+                    trailing: count_label,
                     state: SpineState::Working,
                 };
             }
             if let Some(running) = self.running_tool {
                 return RailHeaderSummary {
                     title: active_phrase(running),
-                    trailing,
+                    trailing: count_label,
                     state: SpineState::Working,
                 };
             }
             return RailHeaderSummary {
                 title: format!("{}\u{2026}", SpineState::Working.token().word),
-                trailing,
+                trailing: count_label,
                 state: SpineState::Working,
             };
         }
@@ -406,13 +475,14 @@ pub fn render_activity_rail(
     is_active_phase: bool,
     followed_by_prose: bool,
     folded: bool,
-    show_all_steps: bool,
+    unacknowledged_attention_id: Option<u32>,
     actions_enabled: bool,
     sink: &IntentSink,
+    scroll_states: &Rc<RefCell<HashMap<u32, RailScrollState>>>,
     on_ui_action: Rc<dyn Fn(u32, RailUiAction)>,
 ) -> gtk::Box {
     let analysis = RailAnalysis::inspect(entries, is_active_phase, followed_by_prose);
-    let info = analysis.summary(entries);
+    let info = analysis.summary(entries, folded);
 
     let root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -420,38 +490,27 @@ pub fn render_activity_rail(
         .hexpand(true)
         .css_classes(["minga-agent-rail"])
         .build();
-    root.set_overflow(gtk::Overflow::Hidden);
 
-    let header = build_header_bar(
-        rail_id,
-        entries,
-        &analysis,
-        &info,
-        folded,
-        show_all_steps,
-        &on_ui_action,
-    );
+    let header = build_header_bar(rail_id, entries, &analysis, &info, folded, &on_ui_action);
     root.append(&header);
 
     if !folded && !entries.is_empty() {
-        let divider = gtk::Box::builder()
-            .hexpand(true)
-            .css_classes(["minga-agent-rail-divider"])
-            .build();
-        root.append(&divider);
-
-        let thought_only_settled =
-            analysis.tool_entries.is_empty() && analysis.live_thinking.is_none();
-        if show_all_steps || thought_only_settled {
-            root.append(&build_expanded_body(
-                entries,
-                &analysis,
-                actions_enabled,
-                sink,
-            ));
-        } else {
-            root.append(&build_rolling_body(&analysis, actions_enabled, sink));
-        }
+        let pending_attention_id = unacknowledged_attention_id.filter(|id| {
+            scroll_states
+                .borrow()
+                .get(&rail_id)
+                .and_then(|s| s.last_scrolled_attention_id)
+                != Some(*id)
+        });
+        root.append(&build_expanded_body(
+            rail_id,
+            entries,
+            &analysis,
+            pending_attention_id,
+            actions_enabled,
+            sink,
+            scroll_states,
+        ));
     }
 
     root
@@ -463,7 +522,6 @@ fn build_header_bar(
     analysis: &RailAnalysis<'_>,
     info: &RailHeaderSummary,
     folded: bool,
-    show_all_steps: bool,
     on_ui_action: &Rc<dyn Fn(u32, RailUiAction)>,
 ) -> gtk::Box {
     let header = gtk::Box::builder()
@@ -499,7 +557,7 @@ fn build_header_bar(
         .valign(gtk::Align::Center)
         .single_line_mode(true)
         .ellipsize(pango::EllipsizeMode::End)
-        .css_classes(["minga-text-emphasis", "minga-medium", title_class])
+        .css_classes(["minga-text-body", "minga-medium", title_class])
         .build();
     lead.append(&title_lbl);
 
@@ -516,129 +574,216 @@ fn build_header_bar(
         .hexpand(true)
         .sensitive(can_toggle)
         .focus_on_click(false)
-        .can_focus(false)
+        .can_focus(can_toggle)
+        .focusable(can_toggle)
         .css_classes(["flat", "minga-agent-rail-toggle-btn"])
         .build();
     if can_toggle {
         toggle_btn.set_cursor_from_name(Some("pointer"));
         let cb = Rc::clone(on_ui_action);
+        let attention_ids = analysis.attention_entry_ids.clone();
         toggle_btn.connect_clicked(move |_| {
-            cb(rail_id, RailUiAction::ToggleFold(!folded));
+            cb(
+                rail_id,
+                RailUiAction::ToggleFold {
+                    folded: !folded,
+                    acknowledged_attention_ids: attention_ids.clone(),
+                },
+            );
         });
     }
     toggle_btn.update_property(&[gtk::accessible::Property::Label(&info.title)]);
     header.append(&toggle_btn);
 
-    let show_count_pill =
-        !folded && analysis.can_toggle_rolling && !show_all_steps && analysis.hidden_tool_count > 0;
-    if !info.trailing.is_empty() && !(analysis.is_working && show_count_pill) {
+    if !info.trailing.is_empty() {
         let trailing_lbl = gtk::Label::builder()
             .label(&info.trailing)
             .single_line_mode(true)
             .valign(gtk::Align::Center)
-            .css_classes(["minga-text-small", "minga-muted"])
+            .css_classes(["minga-text-small", "monospace", "minga-muted"])
             .build();
         header.append(&trailing_lbl);
-    }
-
-    if !folded && analysis.can_toggle_rolling {
-        let pill_label = if show_all_steps {
-            format!("Pin to {}", metrics::conversation::RAIL_ROLLING_STEP_LIMIT)
-        } else if analysis.hidden_tool_count > 0 {
-            format!("Show all {}", analysis.tool_entries.len())
-        } else {
-            "Show all".to_string()
-        };
-        let pill_btn = gtk::Button::builder()
-            .label(&pill_label)
-            .valign(gtk::Align::Center)
-            .focus_on_click(false)
-            .can_focus(false)
-            .css_classes([
-                "flat",
-                "minga-text-small",
-                "minga-medium",
-                "minga-agent-rail-pill",
-            ])
-            .build();
-        pill_btn.set_cursor_from_name(Some("pointer"));
-        let cb = Rc::clone(on_ui_action);
-        pill_btn.connect_clicked(move |_| {
-            cb(rail_id, RailUiAction::ToggleShowAll);
-        });
-        header.append(&pill_btn);
     }
 
     header
 }
 
-fn build_rolling_body(
+#[allow(clippy::too_many_arguments)]
+fn try_scroll_to_attention(
+    adj: &gtk::Adjustment,
+    pending: &Cell<Option<u32>>,
+    programmatic: &Cell<bool>,
+    scroll_states: &RefCell<HashMap<u32, RailScrollState>>,
+    rail_id: u32,
+    vbox_weak: &glib::WeakRef<gtk::Box>,
+    attn_weak: Option<&(u32, glib::WeakRef<gtk::Widget>)>,
+) -> bool {
+    let Some(attn_id) = pending.get() else {
+        return true;
+    };
+    let upper = adj.upper();
+    let page_size = adj.page_size();
+    if upper <= 0.0 || page_size <= 0.0 {
+        return false;
+    }
+    let Some((id, widget_weak)) = attn_weak else {
+        return false;
+    };
+    if *id != attn_id {
+        return false;
+    }
+    let Some(vbox) = vbox_weak.upgrade() else {
+        return false;
+    };
+    let Some(widget) = widget_weak.upgrade() else {
+        return false;
+    };
+    if widget.height() <= 0 {
+        return false;
+    }
+    let Some(pt) = widget.compute_point(&vbox, &graphene::Point::new(0.0, 0.0)) else {
+        return false;
+    };
+
+    let max_val = (upper - page_size).max(0.0);
+    let center_pad = ((page_size - f64::from(widget.height())) * 0.5).max(0.0);
+    let target = (f64::from(pt.y()) - center_pad).clamp(0.0, max_val);
+    pending.set(None);
+    programmatic.set(true);
+    adj.set_value(target);
+    programmatic.set(false);
+    let mut map = scroll_states.borrow_mut();
+    let st = map.entry(rail_id).or_default();
+    st.offset_y = target;
+    st.following_tail = false;
+    st.last_scrolled_attention_id = Some(attn_id);
+    true
+}
+
+fn build_expanded_body(
+    rail_id: u32,
+    entries: &[Arc<TranscriptMessage>],
     analysis: &RailAnalysis<'_>,
+    pending_attention_id: Option<u32>,
     actions_enabled: bool,
     sink: &IntentSink,
+    scroll_states: &Rc<RefCell<HashMap<u32, RailScrollState>>>,
 ) -> gtk::ScrolledWindow {
-    let limit = metrics::conversation::RAIL_ROLLING_STEP_LIMIT;
-    let start = analysis.tool_entries.len().saturating_sub(limit);
-    let visible_tools = &analysis.tool_entries[start..];
+    let mut classes = vec!["minga-agent-rail-body"];
+    if analysis.has_failure {
+        classes.push("minga-agent-rail-body-failed");
+    } else if analysis.is_working {
+        classes.push("minga-agent-rail-body-working");
+    }
 
     let vbox = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(metrics::spacing::XS as i32)
         .hexpand(true)
-        .css_classes(["minga-agent-rail-body"])
+        .css_classes(classes)
         .build();
 
-    for &entry in visible_tools {
-        vbox.append(&render_rail_entry(entry, false, actions_enabled, sink));
-    }
-    if let Some(live) = analysis.live_thinking {
-        vbox.append(&render_rail_entry(live, true, actions_enabled, sink));
-    }
-    if analysis.shows_working_footer {
-        vbox.append(&build_working_footer_row());
+    let live_id = analysis.live_thinking.map(|m| m.id);
+    let mut attn_widget: Option<(u32, glib::WeakRef<gtk::Widget>)> = None;
+    for entry in entries {
+        let is_live = Some(entry.id) == live_id;
+        let row = render_rail_entry(entry, is_live, actions_enabled, sink);
+        if pending_attention_id == Some(entry.id) {
+            attn_widget = Some((entry.id, row.downgrade()));
+        }
+        vbox.append(&row);
     }
 
     let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .propagate_natural_height(true)
-        .max_content_height(metrics::conversation::RAIL_ROLLING_MAX_HEIGHT_PX as i32)
+        .max_content_height(metrics::conversation::RAIL_MAX_HEIGHT_PX as i32)
         .hexpand(true)
         .child(&vbox)
         .build();
 
     let vadj = scroller.vadjustment();
-    vadj.connect_upper_notify(|adj| {
-        let bottom = (adj.upper() - adj.page_size()).max(0.0);
-        if (adj.value() - bottom).abs() > 0.5 {
-            adj.set_value(bottom);
-        }
-    });
+    let programmatic = Rc::new(Cell::new(false));
+    let pending_attention = Rc::new(Cell::new(pending_attention_id));
+
+    {
+        let prog = Rc::clone(&programmatic);
+        let states = Rc::clone(scroll_states);
+        vadj.connect_value_changed(move |adj| {
+            if prog.get() {
+                return;
+            }
+            let mut map = states.borrow_mut();
+            let st = map.entry(rail_id).or_default();
+            record_user_scroll(st, adj.value(), adj.upper(), adj.page_size());
+        });
+    }
+
+    {
+        let is_working = analysis.is_working;
+        let prog = Rc::clone(&programmatic);
+        let states = Rc::clone(scroll_states);
+        let pending = Rc::clone(&pending_attention);
+        let vbox_weak = vbox.downgrade();
+        vadj.connect_upper_notify(move |adj| {
+            let upper = adj.upper();
+            let page_size = adj.page_size();
+            if upper <= 0.0 || page_size <= 0.0 {
+                return;
+            }
+            if pending.get().is_some() {
+                if try_scroll_to_attention(
+                    adj,
+                    &pending,
+                    &prog,
+                    &states,
+                    rail_id,
+                    &vbox_weak,
+                    attn_widget.as_ref(),
+                ) {
+                    return;
+                }
+                let adj_weak = adj.downgrade();
+                let prog_idle = Rc::clone(&prog);
+                let states_idle = Rc::clone(&states);
+                let pending_idle = Rc::clone(&pending);
+                let vbox_idle = vbox_weak.clone();
+                let attn_idle = attn_widget.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(adj) = adj_weak.upgrade() {
+                        let _ = try_scroll_to_attention(
+                            &adj,
+                            &pending_idle,
+                            &prog_idle,
+                            &states_idle,
+                            rail_id,
+                            &vbox_idle,
+                            attn_idle.as_ref(),
+                        );
+                    }
+                });
+                return;
+            }
+
+            let target = {
+                let map = states.borrow();
+                let default_state = RailScrollState::default();
+                let current = map.get(&rail_id).unwrap_or(&default_state);
+                next_rail_scroll_offset(current, is_working, upper, page_size)
+            };
+            if (adj.value() - target).abs() > 0.5 {
+                prog.set(true);
+                adj.set_value(target);
+                prog.set(false);
+            }
+            let mut map = states.borrow_mut();
+            let st = map.entry(rail_id).or_default();
+            st.offset_y = target;
+        });
+    }
+
     scroller
-}
-
-fn build_expanded_body(
-    entries: &[Arc<TranscriptMessage>],
-    analysis: &RailAnalysis<'_>,
-    actions_enabled: bool,
-    sink: &IntentSink,
-) -> gtk::Box {
-    let vbox = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(metrics::spacing::XS as i32)
-        .hexpand(true)
-        .css_classes(["minga-agent-rail-body"])
-        .build();
-
-    let live_id = analysis.live_thinking.map(|m| m.id);
-    for entry in entries {
-        let is_live = Some(entry.id) == live_id;
-        vbox.append(&render_rail_entry(entry, is_live, actions_enabled, sink));
-    }
-    if analysis.shows_working_footer {
-        vbox.append(&build_working_footer_row());
-    }
-    vbox
 }
 
 fn render_rail_entry(
@@ -671,7 +816,7 @@ fn build_inline_thinking_row(text: &str, live: bool) -> gtk::Box {
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing((metrics::spacing::MD + metrics::spacing::HAIRLINE) as i32)
-            .height_request(24)
+            .height_request(metrics::conversation::RAIL_ROW_MIN_HEIGHT_PX as i32)
             .build();
         row.append(&build_state_mark(SpineState::Working, MARK_SIZE_PX));
         let lbl = gtk::Label::builder()
@@ -679,7 +824,7 @@ fn build_inline_thinking_row(text: &str, live: bool) -> gtk::Box {
             .xalign(0.0)
             .valign(gtk::Align::Center)
             .css_classes([
-                "minga-text-emphasis",
+                "minga-text-body",
                 "minga-medium",
                 "minga-agent-step-working",
             ])
@@ -745,28 +890,6 @@ fn build_inline_thinking_row(text: &str, live: bool) -> gtk::Box {
     row
 }
 
-fn build_working_footer_row() -> gtk::Box {
-    let row = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing((metrics::spacing::MD + metrics::spacing::HAIRLINE) as i32)
-        .height_request(metrics::conversation::RAIL_ROW_MIN_HEIGHT_PX as i32)
-        .hexpand(true)
-        .build();
-    row.append(&build_state_mark(SpineState::Working, MARK_SIZE_PX));
-    let lbl = gtk::Label::builder()
-        .label(format!("{}\u{2026}", SpineState::Working.token().word))
-        .xalign(0.0)
-        .valign(gtk::Align::Center)
-        .css_classes([
-            "minga-text-emphasis",
-            "minga-medium",
-            "minga-agent-step-working",
-        ])
-        .build();
-    row.append(&lbl);
-    row
-}
-
 #[cfg(test)]
 mod tests {
     use minga_wire::hand::agent_conversation::{
@@ -825,7 +948,7 @@ mod tests {
     fn empty_entries_report_working_placeholder() {
         let entries = Vec::new();
         let analysis = RailAnalysis::inspect(&entries, true, false);
-        let summary = analysis.summary(&entries);
+        let summary = analysis.summary(&entries, true);
         assert_eq!(summary.title, "Working\u{2026}");
         assert_eq!(summary.trailing, "");
         assert_eq!(summary.state, SpineState::Working);
@@ -833,45 +956,38 @@ mod tests {
     }
 
     #[test]
-    fn active_rail_reports_live_thinking_or_running_tool_and_step_count() {
+    fn active_rail_starts_folded_and_uses_quiet_group_summary_when_expanded() {
         let entries = vec![
             tool(1, b"read_file", "Read lib/a.ex", 6, 120),
             thought(2, "Considering next edit", false),
         ];
         let analysis = RailAnalysis::inspect(&entries, true, false);
-        let summary = analysis.summary(&entries);
-        assert_eq!(summary.title, "Thinking\u{2026}");
-        assert_eq!(summary.trailing, "1 step");
-        assert_eq!(summary.state, SpineState::Working);
-        assert!(!analysis.default_folded);
+        assert!(analysis.default_folded);
+
+        let folded_summary = analysis.summary(&entries, true);
+        assert_eq!(folded_summary.title, "Thinking\u{2026}");
+        assert_eq!(folded_summary.trailing, "1 step");
+        assert_eq!(folded_summary.state, SpineState::Working);
+
+        let expanded_summary = analysis.summary(&entries, false);
+        assert_eq!(expanded_summary.title, "Working \u{00b7} 1 step");
+        assert_eq!(expanded_summary.trailing, "");
+        assert_eq!(expanded_summary.state, SpineState::Working);
 
         let running_entries = vec![
             tool(1, b"read_file", "Read lib/a.ex", 6, 120),
             tool(2, b"shell", "Running `cargo test`", 1, 0),
         ];
         let running_analysis = RailAnalysis::inspect(&running_entries, true, false);
-        let running_summary = running_analysis.summary(&running_entries);
-        assert_eq!(running_summary.title, "Running cargo test\u{2026}");
-        assert_eq!(running_summary.trailing, "2 steps");
-        assert_eq!(running_summary.state, SpineState::Working);
-    }
+        assert!(running_analysis.default_folded);
 
-    #[test]
-    fn a_waiting_step_takes_the_place_of_the_working_footer() {
-        let mut entries = vec![tool(1, b"read_file", "Read a.ex", 6, 120)];
-        assert!(RailAnalysis::inspect(&entries, true, false).shows_working_footer);
+        let running_folded = running_analysis.summary(&running_entries, true);
+        assert_eq!(running_folded.title, "Running cargo test\u{2026}");
+        assert_eq!(running_folded.trailing, "2 steps");
 
-        entries.push(tool(2, b"read_file", "Waiting to read b.ex", 3, 0));
-        let analysis = RailAnalysis::inspect(&entries, true, false);
-        assert!(!analysis.shows_working_footer);
-        assert_eq!(
-            analysis
-                .tool_entries
-                .iter()
-                .map(|message| message.id)
-                .collect::<Vec<_>>(),
-            vec![1, 2]
-        );
+        let running_expanded = running_analysis.summary(&running_entries, false);
+        assert_eq!(running_expanded.title, "Working \u{00b7} 2 steps");
+        assert_eq!(running_expanded.trailing, "");
     }
 
     #[test]
@@ -884,7 +1000,7 @@ mod tests {
             tool(5, b"shell", "Ran mix test", 6, 450),
         ];
         let analysis = RailAnalysis::inspect(&entries, false, true);
-        let summary = analysis.summary(&entries);
+        let summary = analysis.summary(&entries, true);
         assert_eq!(
             summary.title,
             "Read 3 files, edited 1 file, searched 3 times, ran 1 command"
@@ -895,15 +1011,144 @@ mod tests {
     }
 
     #[test]
-    fn failed_or_stopped_steps_keep_rail_unfolded_after_turn_finishes() {
-        let entries = vec![
+    fn successful_edits_stay_folded_while_failed_or_stopped_steps_keep_rail_open() {
+        let edit_entries = vec![tool(1, b"edit_file", "Edited lib/a.ex", 6, 120)];
+        let edit_analysis = RailAnalysis::inspect(&edit_entries, false, false);
+        assert!(edit_analysis.default_folded);
+        assert!(!edit_analysis.keeps_open_when_finished());
+
+        let failed_entries = vec![
             tool(1, b"read_file", "Read lib/a.ex", 6, 100),
             tool(2, b"shell", "Ran mix test", 5, 300),
         ];
-        let analysis = RailAnalysis::inspect(&entries, false, true);
-        let summary = analysis.summary(&entries);
+        let failed_analysis = RailAnalysis::inspect(&failed_entries, false, true);
+        let summary = failed_analysis.summary(&failed_entries, false);
         assert_eq!(summary.title, "Read 1 file, 1 failed");
         assert_eq!(summary.state, SpineState::Failed);
-        assert!(!analysis.default_folded);
+        assert!(!failed_analysis.default_folded);
+        assert!(failed_analysis.keeps_open_when_finished());
+
+        let stopped_entries = vec![tool(1, b"shell", "Stopped while running mix test", 4, 200)];
+        let stopped_analysis = RailAnalysis::inspect(&stopped_entries, false, true);
+        assert!(!stopped_analysis.default_folded);
+        assert!(stopped_analysis.keeps_open_when_finished());
+    }
+
+    #[test]
+    fn active_rail_auto_opens_immediately_on_failure_stop_or_folder_recovery() {
+        let active_failed = vec![
+            tool(1, b"shell", "Ran mix test", 5, 300),
+            tool(2, b"read_file", "Reading lib/a.ex", 1, 0),
+        ];
+        let failed_analysis = RailAnalysis::inspect(&active_failed, true, false);
+        assert!(failed_analysis.is_working);
+        assert!(!failed_analysis.default_folded);
+
+        let active_stopped = vec![
+            tool(1, b"shell", "Stopped while running mix test", 4, 200),
+            tool(2, b"read_file", "Reading lib/a.ex", 1, 0),
+        ];
+        let stopped_analysis = RailAnalysis::inspect(&active_stopped, true, false);
+        assert!(stopped_analysis.is_working);
+        assert!(!stopped_analysis.default_folded);
+
+        let active_recovery = vec![Arc::new(TranscriptMessage {
+            id: 1,
+            body: MessageBody::ToolCallWithFolderRecovery {
+                folder_recovery_offer: [1u8; 16],
+                action_label: b"Choose folder".to_vec(),
+                key_hint: b"SPC a f".to_vec(),
+                call: ToolCall {
+                    header: ToolCallHeader {
+                        status: ToolStatus::Complete,
+                        error: false,
+                        collapsed: true,
+                        duration_ms: 0,
+                        name: b"list_directory".to_vec(),
+                        summary: Vec::new(),
+                        state: 6,
+                        step: b"No working folder".to_vec(),
+                    },
+                    result: Vec::new(),
+                    footer: ToolCallFooter {
+                        auto_approved: AutoApproval::No,
+                        preview_kind: PreviewKind::Args,
+                        preview_lines: Vec::new(),
+                    },
+                },
+            },
+        })];
+        let recovery_analysis = RailAnalysis::inspect(&active_recovery, true, false);
+        assert!(recovery_analysis.is_working);
+        assert!(!recovery_analysis.default_folded);
+    }
+
+    #[test]
+    fn manual_fold_reopens_on_new_unacknowledged_attention_and_stays_folded_after_ack() {
+        let healthy = vec![tool(1, b"read_file", "Read lib/a.ex", 6, 80)];
+        let mut state = RailState {
+            user_fold_override: Some(true),
+            acknowledged_attention_ids: BTreeSet::new(),
+            was_working: true,
+        };
+        let healthy_analysis = RailAnalysis::inspect(&healthy, true, false);
+        assert_eq!(healthy_analysis.resolve_folded(&state, true), (true, None));
+
+        // A new failure arrives after the manual fold -> overrides fold and targets entry 2.
+        let with_first_failure = vec![
+            tool(1, b"read_file", "Read lib/a.ex", 6, 80),
+            tool(2, b"shell", "Ran mix test", 5, 300),
+            tool(3, b"read_file", "Reading lib/b.ex", 1, 0),
+        ];
+        let first_fail_analysis = RailAnalysis::inspect(&with_first_failure, true, false);
+        assert_eq!(
+            first_fail_analysis.resolve_folded(&state, true),
+            (false, Some(2))
+        );
+
+        // User refolds the rail, acknowledging entry 2 -> stays folded on ordinary updates.
+        state.user_fold_override = Some(true);
+        state
+            .acknowledged_attention_ids
+            .extend(first_fail_analysis.attention_entry_ids.iter().copied());
+        assert_eq!(
+            first_fail_analysis.resolve_folded(&state, true),
+            (true, None)
+        );
+
+        // A newer attention entry arrives (entry 4) -> reopens again targeting entry 4.
+        let with_second_failure = vec![
+            tool(1, b"read_file", "Read lib/a.ex", 6, 80),
+            tool(2, b"shell", "Ran mix test", 5, 300),
+            tool(3, b"read_file", "Read lib/b.ex", 6, 40),
+            tool(4, b"shell", "Stopped while running lint", 4, 200),
+        ];
+        let second_fail_analysis = RailAnalysis::inspect(&with_second_failure, true, false);
+        assert_eq!(
+            second_fail_analysis.resolve_folded(&state, true),
+            (false, Some(4))
+        );
+    }
+
+    #[test]
+    fn rail_scroll_preserves_reader_position_when_scrolled_away_from_tail() {
+        let mut scroll = RailScrollState::default();
+        assert!(scroll.following_tail);
+
+        // While pinned to the tail during an active turn, growth keeps following bottom.
+        assert_eq!(next_rail_scroll_offset(&scroll, true, 500.0, 240.0), 260.0);
+
+        // Reader scrolls up to inspect earlier steps.
+        record_user_scroll(&mut scroll, 80.0, 500.0, 240.0);
+        assert!(!scroll.following_tail);
+        assert_eq!(scroll.offset_y, 80.0);
+
+        // New step grows upper from 500 to 620 -> preserves 80 px offset instead of jumping to tail.
+        assert_eq!(next_rail_scroll_offset(&scroll, true, 620.0, 240.0), 80.0);
+
+        // Scrolling back near bottom re-enables tail following.
+        record_user_scroll(&mut scroll, 378.0, 620.0, 240.0);
+        assert!(scroll.following_tail);
+        assert_eq!(next_rail_scroll_offset(&scroll, true, 700.0, 240.0), 460.0);
     }
 }
