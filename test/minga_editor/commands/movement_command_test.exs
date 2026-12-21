@@ -732,5 +732,155 @@ defmodule MingaEditor.Commands.MovementCommandTest do
     end
   end
 
+  describe "Layer 1 command/state handler — splitting non-buffer windows" do
+    alias Minga.Command
+    alias MingaEditor.Agent.UIState
+    alias MingaEditor.Commands
+    alias MingaEditor.Input.AgentPanel
+    alias MingaEditor.Shell.Traditional.Workflow, as: TraditionalWorkflow
+
+    defp build_non_buffer_state(window, buffers, opts \\ []) do
+      rows = Keyword.get(opts, :rows, 24)
+      cols = Keyword.get(opts, :cols, 80)
+
+      %EditorState{
+        frontend: %MingaEditor.State.Frontend{
+          port_manager: nil,
+          terminal_viewport: Viewport.new(rows, cols)
+        },
+        workspace: %SessionState{
+          keymap_scope: Keyword.get(opts, :keymap_scope, :agent),
+          buffers: buffers,
+          windows: %Windows{
+            tree: {:leaf, window.id},
+            map: %{window.id => window},
+            active: window.id,
+            next_id: window.id + 1
+          },
+          editing: VimState.new()
+        }
+      }
+    end
+
+    defp cleanup_buffer(pid) do
+      on_exit(fn ->
+        if Process.alive?(pid) do
+          DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, pid)
+        end
+      end)
+    end
+
+    test "split and window_close commands do not require an active buffer" do
+      for cmd <- [:split_vertical, :split_horizontal, :window_close] do
+        assert {:ok, %{requires_buffer: false}} = Command.lookup(cmd)
+      end
+    end
+
+    test "splits an agent chat window using an existing file buffer" do
+      file_buf = start_buffer("hello\nworld")
+      :ok = BufferProcess.move_to(file_buf, {1, 2})
+      chat_window = Window.new_agent_chat(1, "session-1", Viewport.new(24, 80), nil)
+
+      for {cmd, direction} <- [split_horizontal: :horizontal, split_vertical: :vertical] do
+        state =
+          build_non_buffer_state(chat_window, %Buffers{active: nil, list: [file_buf]})
+          |> Commands.execute(cmd)
+
+        assert {:split, ^direction, {:leaf, 1}, {:leaf, 2}, _ratio} = state.workspace.windows.tree
+        assert state.workspace.windows.active == 1
+        assert %Window{content: {:agent_chat, "session-1"}} = state.workspace.windows.map[1]
+
+        assert %Window{content: {:buffer, ^file_buf}, cursor: {1, 2}} =
+                 state.workspace.windows.map[2]
+      end
+    end
+
+    test "splits an agent chat window when zero user buffers are open via Commands.execute/2" do
+      chat_window = Window.new_agent_chat(1, "session-1", Viewport.new(24, 80), nil)
+
+      for {cmd, direction} <- [split_horizontal: :horizontal, split_vertical: :vertical] do
+        state =
+          build_non_buffer_state(chat_window, %Buffers{active: nil, list: []})
+          |> Commands.execute(cmd)
+
+        assert {:split, ^direction, {:leaf, 1}, {:leaf, 2}, _ratio} = state.workspace.windows.tree
+        assert %Window{content: {:agent_chat, "session-1"}} = state.workspace.windows.map[1]
+        assert %Window{content: {:buffer, new_buf}} = state.workspace.windows.map[2]
+        cleanup_buffer(new_buf)
+
+        assert Process.alive?(new_buf)
+        assert BufferProcess.buffer_name(new_buf) == "Untitled-1"
+        assert state.workspace.buffers.list == [new_buf]
+        assert state.workspace.buffers.active == nil
+        assert is_reference(Map.get(state.buffer_lifecycle.buffer_monitors, new_buf))
+      end
+    end
+
+    test "splitting a full-window agent chat clears fills_editor so both panes are visible" do
+      file_buf = start_buffer("hello")
+
+      chat_window =
+        Window.new_agent_chat(1, "session-1", Viewport.new(24, 80), nil)
+        |> Window.fill_editor()
+
+      state =
+        build_non_buffer_state(chat_window, %Buffers{active: nil, list: [file_buf]})
+        |> Commands.execute(:split_horizontal)
+
+      assert %Window{fills_editor: false, content: {:agent_chat, "session-1"}} =
+               state.workspace.windows.map[1]
+
+      assert {:split, :horizontal, {:leaf, 1}, {:leaf, 2}, _ratio} =
+               Windows.visible_tree(state.workspace.windows)
+    end
+
+    test "splitting during Composer Normal mode never leaks prompt_buffer into the split" do
+      prompt_buf = start_supervised!({BufferProcess, content: "draft prompt"}, id: :prompt_buf)
+      file_buf = start_supervised!({BufferProcess, content: "real file"}, id: :file_buf)
+      chat_window = Window.new_agent_chat(1, "session-1", Viewport.new(24, 80), nil)
+
+      ui = UIState.attach_prompt_buffer(UIState.new(), prompt_buf)
+
+      state_with_file =
+        build_non_buffer_state(chat_window, %Buffers{active: file_buf, list: [file_buf]})
+        |> TraditionalWorkflow.install_agent_ui(ui)
+        |> AgentPanel.with_prompt_buffer(&Commands.execute(&1, :split_horizontal))
+
+      assert %Window{content: {:buffer, ^file_buf}} = state_with_file.workspace.windows.map[2]
+      assert state_with_file.workspace.buffers.active == file_buf
+
+      state_without_file =
+        build_non_buffer_state(chat_window, %Buffers{active: nil, list: []})
+        |> TraditionalWorkflow.install_agent_ui(ui)
+        |> AgentPanel.with_prompt_buffer(&Commands.execute(&1, :split_horizontal))
+
+      assert %Window{content: {:buffer, new_buf}} = state_without_file.workspace.windows.map[2]
+      cleanup_buffer(new_buf)
+
+      refute new_buf == prompt_buf
+      assert BufferProcess.buffer_name(new_buf) == "Untitled-1"
+      assert state_without_file.workspace.buffers.list == [new_buf]
+      assert state_without_file.workspace.buffers.active == nil
+    end
+
+    test "splits the empty semantic home window cleanly without CaseClauseError" do
+      home_window = Window.new_empty_state(1, 24, 80)
+
+      state =
+        build_non_buffer_state(home_window, %Buffers{active: nil, list: []},
+          keymap_scope: :editor
+        )
+        |> Commands.execute(:split_horizontal)
+
+      assert {:split, :horizontal, {:leaf, 1}, {:leaf, 2}, _ratio} = state.workspace.windows.tree
+      assert %Window{content: {:empty, :semantic}} = state.workspace.windows.map[1]
+      assert %Window{content: {:buffer, new_buf}} = state.workspace.windows.map[2]
+      cleanup_buffer(new_buf)
+
+      assert BufferProcess.buffer_name(new_buf) == "Untitled-1"
+      assert state.workspace.buffers.active == nil
+    end
+  end
+
   defp lines(range), do: Enum.map_join(range, "\n", &"line #{&1}")
 end
