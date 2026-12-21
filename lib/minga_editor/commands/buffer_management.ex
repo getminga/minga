@@ -2845,14 +2845,12 @@ defmodule MingaEditor.Commands.BufferManagement do
     state
   end
 
-  @spec close_source(pid() | nil) :: {String.t(), String.t() | nil}
+  @spec close_source(pid()) :: {String.t(), String.t() | nil}
   defp close_source(buffer) when is_pid(buffer) do
     {Helpers.buffer_display_name(buffer), Buffer.file_path(buffer)}
   catch
     :exit, _reason -> {"[unknown]", nil}
   end
-
-  defp close_source(nil), do: {"[unknown]", nil}
 
   @doc "Shows project Home when the last file buffer closes."
   @spec restore_after_last_buffer(state()) :: state()
