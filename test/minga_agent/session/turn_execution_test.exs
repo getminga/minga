@@ -214,6 +214,180 @@ defmodule MingaAgent.Session.TurnExecutionTest do
              TurnExecution.resolve_question(wait, target, :cancel)
   end
 
+  test "provider question allows independent tool reporting and targeted interruption" do
+    assert {:ok, question} = Question.new("Continue?", ["Yes", "No"])
+
+    target = %QuestionTarget{
+      session_id: "s",
+      request_id: "r",
+      checkpoint_id: "provider",
+      tool_call_id: "q-prov",
+      question_id: 1
+    }
+
+    provider_pending = %PendingQuestion{
+      target: target,
+      question: question,
+      reply_to: {:provider, self(), "q-prov"},
+      monitor: make_ref(),
+      queue_from: 1
+    }
+
+    for phase <- [:starting, :admitting, :completion] do
+      assert {:error, :turn_not_active} =
+               TurnExecution.request_question(state(:exec, phase), provider_pending)
+    end
+
+    assert {:ok, from_thinking} =
+             TurnExecution.request_question(state(:exec, :thinking), provider_pending)
+
+    assert {:ok, nil, with_tool} =
+             TurnExecution.tool_started(from_thinking, tool_start("tool-1", "shell"))
+
+    assert TurnExecution.active_tools(with_tool) == [{"tool-1", "shell"}]
+    assert TurnExecution.pending_question(with_tool) == provider_pending
+
+    assert {:ok, nil, with_two_tools} =
+             TurnExecution.tool_started(with_tool, tool_start("tool-2", "read_file"))
+
+    assert TurnExecution.active_tools(with_two_tools) == [
+             {"tool-1", "shell"},
+             {"tool-2", "read_file"}
+           ]
+
+    assert TurnExecution.pending_question(with_two_tools) == provider_pending
+
+    assert {:ok, one_left} =
+             TurnExecution.tool_completed(with_two_tools, tool_end("tool-1", "shell"))
+
+    assert {:ok, zero_tools} =
+             TurnExecution.tool_completed(one_left, tool_end("tool-2", "read_file"))
+
+    assert TurnExecution.active_tools(zero_tools) == []
+    assert TurnExecution.pending_question(zero_tools) == provider_pending
+
+    native_pending = %{provider_pending | reply_to: {self(), make_ref()}}
+
+    assert {:ok, native_wait} =
+             TurnExecution.request_question(state(:exec, :thinking), native_pending)
+
+    assert {:error, :invalid_phase} =
+             TurnExecution.tool_started(native_wait, tool_start("tool-native", "shell"))
+
+    assert {:error, :invalid_phase} =
+             TurnExecution.tool_started(
+               state(:exec, :approval_waiting),
+               tool_start("tool-app", "shell")
+             )
+
+    assert :no_question = TurnExecution.interrupt_provider_question(native_wait)
+
+    assert {:interrupted, ^provider_pending, cleared} =
+             TurnExecution.interrupt_provider_question(with_tool)
+
+    assert TurnExecution.pending_question(cleared) == nil
+    assert TurnExecution.active_tools(cleared) == [{"tool-1", "shell"}]
+  end
+
+  test "record_provider_end retires provider questions, fences late events, and clears on reset transitions" do
+    assert {:ok, question} = Question.new("Continue?", ["Yes", "No"])
+
+    target = %QuestionTarget{
+      session_id: "s",
+      request_id: "r",
+      checkpoint_id: "provider",
+      tool_call_id: "q-end",
+      question_id: 2
+    }
+
+    provider_pending = %PendingQuestion{
+      target: target,
+      question: question,
+      reply_to: {:provider, self(), "q-end"},
+      monitor: make_ref(),
+      queue_from: 1
+    }
+
+    ended_event = %Event.AgentEnd{usage: %MingaAgent.TurnUsage{input: 10, output: 5}}
+    other_end = %Event.AgentEnd{usage: %MingaAgent.TurnUsage{input: 99, output: 99}}
+
+    {:ok, with_tools} =
+      state(:exec, :thinking)
+      |> TurnExecution.tool_started(tool_start("t-1", "shell"))
+      |> then(fn {:ok, nil, ex} -> TurnExecution.tool_started(ex, tool_start("t-2", "read")) end)
+      |> then(fn {:ok, nil, ex} -> TurnExecution.request_question(ex, provider_pending) end)
+
+    assert {:interrupted, ^provider_pending, ended} =
+             TurnExecution.record_provider_end(with_tools, ended_event)
+
+    assert TurnExecution.provider_ended?(ended)
+    assert TurnExecution.pending_question(ended) == nil
+    assert {:error, :turn_not_active} = TurnExecution.request_question(ended, provider_pending)
+    assert {:error, :invalid_phase} = TurnExecution.tool_started(ended, tool_start("t-3", "grep"))
+    assert {:ok, ^ended} = TurnExecution.record_provider_end(ended, other_end)
+    assert :none = TurnExecution.take_provider_end(ended)
+
+    {:ok, one_left} =
+      TurnExecution.tool_completed(ended, %Event.ToolEnd{
+        tool_call_id: "t-1",
+        name: "shell",
+        outcome: :complete,
+        result: "ok"
+      })
+
+    assert TurnExecution.provider_ended?(one_left)
+    assert :none = TurnExecution.take_provider_end(one_left)
+
+    {:ok, all_done} =
+      TurnExecution.tool_completed(one_left, %Event.ToolEnd{
+        tool_call_id: "t-2",
+        name: "read",
+        outcome: :complete,
+        result: "ok"
+      })
+
+    assert {:ok, ^ended_event, ready} = TurnExecution.take_provider_end(all_done)
+    refute TurnExecution.provider_ended?(ready)
+    assert :none = TurnExecution.take_provider_end(ready)
+
+    {:ok, nil, tool_only} =
+      TurnExecution.tool_started(state(:exec, :thinking), tool_start("t-only", "shell"))
+
+    assert {:ok, tool_ended} = TurnExecution.record_provider_end(tool_only, ended_event)
+    assert TurnExecution.provider_ended?(tool_ended)
+
+    assert {:error, :turn_not_active} =
+             TurnExecution.request_question(tool_ended, provider_pending)
+
+    native_pending = %{provider_pending | reply_to: {self(), make_ref()}}
+
+    {:ok, nil, native_tool} =
+      TurnExecution.tool_started(state(:exec, :thinking), tool_start("t-native", "ask_user"))
+
+    {:ok, native_wait} = TurnExecution.request_question(native_tool, native_pending)
+    assert {:ok, ^native_wait} = TurnExecution.record_provider_end(native_wait, ended_event)
+    refute TurnExecution.provider_ended?(native_wait)
+
+    refute TurnExecution.provider_ended?(TurnExecution.abort(ended))
+    refute TurnExecution.provider_ended?(TurnExecution.stop(ended))
+    refute TurnExecution.provider_ended?(TurnExecution.fail(ended, "boom"))
+
+    {:ok, restarted} = TurnExecution.begin_turn(TurnExecution.stop(ended))
+    refute TurnExecution.provider_ended?(restarted)
+
+    {:ok, completing} = TurnExecution.begin_completion(state(:exec, :thinking))
+    ended_completing = %{completing | provider_end: ended_event}
+    {:idle, finished} = TurnExecution.finish_completion(ended_completing)
+    refute TurnExecution.provider_ended?(finished)
+
+    {:ok, held} = TurnExecution.hold_completion(ended_completing)
+    refute TurnExecution.provider_ended?(held)
+
+    {:ok, starting} = TurnExecution.begin_turn(state(:exec, :idle))
+    {:ok, send_failed} = TurnExecution.queued_send_failed(%{starting | provider_end: ended_event})
+    refute TurnExecution.provider_ended?(send_failed)
+  end
+
   test "approval resolution rejects stale identity and returns the approved transition" do
     waiting = state(:exec, :approval_waiting)
 

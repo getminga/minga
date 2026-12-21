@@ -1099,6 +1099,14 @@ When `MingaAgent.Session` starts your provider via `start_link/1`, `opts` includ
 
 Users can branch an external provider's conversation only from its latest answer, because `fork_session/1` does not say where to cut. To keep your remote state separate for the new branch, implement the optional `c:MingaAgent.Provider.fork_session/1` callback (`fork_session(pid) :: {:ok, String.t()} | {:error, term()}`). Minga calls it before committing the branch.
 
+### Interactive questions from external providers
+
+During an active turn (after emitting `%MingaAgent.Event.AgentStart{}`), a provider can ask the user structured multiple-choice or free-text questions through Minga's native question card by delivering `{:agent_provider_event, request_id, %MingaAgent.Event.QuestionRequest{tool_call_id: id, question: question, reply_to: self()}}` to its subscriber. `question` may be a `MingaAgent.Question.t()` or a raw argument map matching `MingaAgent.Question.from_arguments/1` (either `%{"questions" => [...]}` with 1 to 4 steps and 2 to 8 options per step, or `%{"prompt" => ..., "choices" => [...]}` for a legacy single prompt with optional choices). `Session` validates both struct and map payloads via `MingaAgent.Question.validate/1` before publishing a card.
+
+When the user answers or cancels, `MingaAgent.Session` sends `{:question_response, tool_call_id, outcome}` to `reply_to`, where `outcome` is `{:answered, String.t()}` (legacy), `{:answered, [resolved_answer]}` (structured), `:cancelled`, or `:declined`. If the request cannot be shown (no subscriber supports questions, invalid payload, inactive turn, another interaction is already pending, or stale `request_id`), or if the turn is interrupted, `Session` sends `{:question_error, tool_call_id, reason}` to `reply_to` with reasons including `:no_question_driver`, `{:invalid_question, message}`, `:turn_not_active`, `:interaction_pending`, `:stale_request`, and `:question_interrupted`.
+
+Each admitted card receives a fresh Session-owned `question_id` on `MingaAgent.Question.Target`, so a stale driver answer can never resolve a replacement card even if a provider reuses `tool_call_id` sequentially. Providers should still assign a distinct `tool_call_id` to each emitted request so concurrent `:interaction_pending` or `:stale_request` errors cannot collide with an active wait in the provider. Provider `ToolStart` and `ToolEnd` events continue independently while a provider question is pending, and both `Event.AgentEnd` (even if a provider tool has not settled) and orderly Session shutdown retire the pending card and send `{:question_error, tool_call_id, :question_interrupted}` to a still-live `reply_to`.
+
 ---
 
 ## Editor Utilities

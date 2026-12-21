@@ -240,6 +240,7 @@ defmodule MingaAgent.Session do
           credential_readiness: Credentials.readiness(),
           connection: Connection.t(),
           turn_execution: TurnExecution.t(),
+          next_question_id: pos_integer(),
           cursor_turn: Admission.cursor_turn() | nil,
           request_authored_text: {String.t(), String.t()} | nil,
           reply_facts: reply_facts() | nil,
@@ -2208,6 +2209,7 @@ defmodule MingaAgent.Session do
       credential_readiness: credential_readiness,
       connection: Connection.new(resolution_problem),
       turn_execution: TurnExecution.new(),
+      next_question_id: 1,
       cursor_turn: nil,
       request_authored_text: nil,
       reply_facts: nil,
@@ -4799,11 +4801,14 @@ defmodule MingaAgent.Session do
            SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle) or
              {:error, :no_question_driver},
          {:ok, question} <- Question.from_arguments(invocation.arguments) do
+      {question_id, state} = allocate_question_id(state)
+
       target = %QuestionTarget{
         session_id: state.session_id,
         request_id: invocation.request_id,
         checkpoint_id: invocation.checkpoint_id,
-        tool_call_id: invocation.call_id
+        tool_call_id: invocation.call_id,
+        question_id: question_id
       }
 
       {next_input, _, _, _} = TurnExecution.pending_inputs(state.turn_execution)
@@ -4867,11 +4872,11 @@ defmodule MingaAgent.Session do
         ) ::
           {:reply, :ok | {:error, :question_not_found}, state()}
   defp deliver_question_answer(state, pending, outcome, execution) do
-    {worker, _} = pending.reply_to
+    worker = pending_question_pid(pending.reply_to)
 
     if Process.alive?(worker) do
       Process.demonitor(pending.monitor, [:flush])
-      GenServer.reply(pending.reply_to, {:ok, outcome})
+      reply_pending_question(pending.reply_to, {:ok, outcome})
 
       state =
         broadcast(
@@ -4885,6 +4890,29 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec allocate_question_id(state()) :: {pos_integer(), state()}
+  defp allocate_question_id(%{next_question_id: id} = state),
+    do: {id, %{state | next_question_id: id + 1}}
+
+  @spec pending_question_pid(PendingQuestion.reply_target()) :: pid()
+  defp pending_question_pid({worker, _ref}) when is_pid(worker), do: worker
+  defp pending_question_pid({:provider, pid, _tool_call_id}) when is_pid(pid), do: pid
+
+  @spec reply_pending_question(
+          PendingQuestion.reply_target(),
+          {:ok, Question.outcome()} | {:error, term()}
+        ) :: term()
+  defp reply_pending_question({worker, _ref} = from, result) when is_pid(worker),
+    do: GenServer.reply(from, result)
+
+  defp reply_pending_question({:provider, pid, tool_call_id}, {:ok, outcome}) when is_pid(pid),
+    do: send(pid, {:question_response, tool_call_id, outcome})
+
+  defp reply_pending_question({:provider, pid, tool_call_id}, {:error, reason})
+       when is_pid(pid) do
+    if Process.alive?(pid), do: send(pid, {:question_error, tool_call_id, reason})
+  end
+
   @spec question_resolution(Question.outcome()) :: :question_answered | :question_cancelled
   defp question_resolution({:answered, _answer}), do: :question_answered
   defp question_resolution(:cancelled), do: :question_cancelled
@@ -4895,7 +4923,7 @@ defmodule MingaAgent.Session do
     case TurnExecution.interrupt_question(state.turn_execution) do
       {:interrupted, pending, execution} ->
         Process.demonitor(pending.monitor, [:flush])
-        GenServer.reply(pending.reply_to, {:error, :question_interrupted})
+        reply_pending_question(pending.reply_to, {:error, :question_interrupted})
 
         %{state | turn_execution: execution}
         |> broadcast({:question_interrupted, pending.target})
@@ -4905,11 +4933,34 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec retire_provider_question_on_end(state(), Event.agent_end()) :: state()
+  defp retire_provider_question_on_end(%{continuation: %{tool_checkpoint: nil}} = state, ended) do
+    case TurnExecution.record_provider_end(state.turn_execution, ended) do
+      {:interrupted, pending, execution} ->
+        Process.demonitor(pending.monitor, [:flush])
+        reply_pending_question(pending.reply_to, {:error, :question_interrupted})
+
+        %{state | turn_execution: execution}
+        |> broadcast({:question_interrupted, pending.target})
+
+      {:ok, execution} ->
+        %{state | turn_execution: execution}
+    end
+  end
+
+  defp retire_provider_question_on_end(state, _ended), do: state
+
   @spec handle_question_worker_down(state(), pid(), reference(), term()) :: state()
   defp handle_question_worker_down(state, worker, ref, reason) do
     case TurnExecution.pending_question(state.turn_execution) do
-      %PendingQuestion{reply_to: {^worker, _}, monitor: ^ref} -> interrupt_question(state)
-      _other -> connection_dependency_down(state, worker, ref, reason)
+      %PendingQuestion{reply_to: {^worker, _}, monitor: ^ref} ->
+        interrupt_question(state)
+
+      %PendingQuestion{reply_to: {:provider, ^worker, _}, monitor: ^ref} ->
+        interrupt_question(state)
+
+      _other ->
+        connection_dependency_down(state, worker, ref, reason)
     end
   end
 
@@ -7220,14 +7271,14 @@ defmodule MingaAgent.Session do
        when is_registered_external_provider(provider) do
     source_request = state.continuation.active_request
 
-    case begin_completion_for_turn(state) do
+    case begin_completion_for_turn(state, usage, nil) do
       {:ok, completing, state} ->
         state
         |> collapse_transcript_thinking()
         |> apply_turn_usage(usage)
         |> finish_external_turn(completing, source_request)
 
-      :error ->
+      {:error, state} ->
         state
     end
   end
@@ -7235,7 +7286,7 @@ defmodule MingaAgent.Session do
   defp finish_or_complete_turn(state, usage, outcome) do
     source_request = state.continuation.active_request
 
-    case begin_completion_for_turn(state) do
+    case begin_completion_for_turn(state, usage, outcome) do
       {:ok, completing, state} ->
         state =
           state
@@ -7289,13 +7340,14 @@ defmodule MingaAgent.Session do
             |> fail_completed_turn(completing, message)
         end
 
-      :error ->
+      {:error, state} ->
         state
     end
   end
 
-  @spec begin_completion_for_turn(state()) :: {:ok, TurnExecution.t(), state()} | :error
-  defp begin_completion_for_turn(state) do
+  @spec begin_completion_for_turn(state(), Event.token_usage() | nil, Outcome.t() | nil) ::
+          {:ok, TurnExecution.t(), state()} | {:error, state()}
+  defp begin_completion_for_turn(state, usage, outcome) do
     if TurnExecution.can_begin_completion_retiring_interactions?(state.turn_execution) do
       state =
         state
@@ -7304,10 +7356,11 @@ defmodule MingaAgent.Session do
 
       case TurnExecution.begin_completion(state.turn_execution) do
         {:ok, completing} -> {:ok, completing, state}
-        {:error, :invalid_phase} -> :error
+        {:error, :invalid_phase} -> {:error, state}
       end
     else
-      :error
+      {:error,
+       retire_provider_question_on_end(state, %Event.AgentEnd{usage: usage, outcome: outcome})}
     end
   end
 
@@ -10148,6 +10201,54 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp handle_provider_event(%Event.QuestionRequest{reply_to: reply_to} = event, state)
+       when is_pid(reply_to) do
+    with :ok <- validate_provider_tool_call_id(event.tool_call_id),
+         :ok <- ensure_question_driver(state),
+         {:ok, question} <- validate_provider_question(event.question),
+         :ok <- ensure_question_phase(state.turn_execution),
+         request_id when is_binary(request_id) <-
+           active_turn_request_id(state) || {:error, :turn_not_active} do
+      {question_id, state} = allocate_question_id(state)
+
+      target = %QuestionTarget{
+        session_id: state.session_id,
+        request_id: request_id,
+        checkpoint_id: "provider",
+        tool_call_id: event.tool_call_id,
+        question_id: question_id
+      }
+
+      {next_input, _, _, _} = TurnExecution.pending_inputs(state.turn_execution)
+      monitor = Process.monitor(reply_to)
+
+      pending = %PendingQuestion{
+        question: question,
+        target: target,
+        reply_to: {:provider, reply_to, event.tool_call_id},
+        monitor: monitor,
+        queue_from: next_input
+      }
+
+      case TurnExecution.request_question(state.turn_execution, pending) do
+        {:ok, execution} ->
+          %{state | turn_execution: execution}
+          |> broadcast({:question_requested, pending.target, pending.question})
+
+        {:error, reason} ->
+          Process.demonitor(monitor, [:flush])
+          send(reply_to, {:question_error, event.tool_call_id, reason})
+          state
+      end
+    else
+      {:error, reason} ->
+        send(reply_to, {:question_error, event.tool_call_id, reason})
+        state
+    end
+  end
+
+  defp handle_provider_event(%Event.QuestionRequest{}, state), do: state
+
   defp handle_provider_event(%Event.ToolUpdate{} = event, state) do
     handle_tool_update(event, state)
   end
@@ -10261,11 +10362,10 @@ defmodule MingaAgent.Session do
 
       case TurnExecution.tool_completed(state.turn_execution, settled_event) do
         {:ok, execution} ->
-          state =
-            state |> retain_task_tool_result(settled_event) |> finish_tool(settled_event, tool)
-
-          state = announce_display_status(state, execution)
-          %{state | turn_execution: execution}
+          state
+          |> retain_task_tool_result(settled_event)
+          |> finish_tool(settled_event, tool)
+          |> settle_completed_provider_tool(execution)
 
         {:error, :tool_not_active} ->
           state
@@ -10276,6 +10376,20 @@ defmodule MingaAgent.Session do
   end
 
   defp complete_provider_tool(state, _conflicting_event, _unchanged_tool), do: state
+
+  @spec settle_completed_provider_tool(state(), TurnExecution.t()) :: state()
+  defp settle_completed_provider_tool(state, execution) do
+    case TurnExecution.take_provider_end(execution) do
+      {:ok, %Event.AgentEnd{usage: usage, outcome: outcome}, ready_execution} ->
+        state
+        |> Map.put(:turn_execution, ready_execution)
+        |> complete_provider_turn(usage, outcome)
+
+      :none ->
+        state = announce_display_status(state, execution)
+        %{state | turn_execution: execution}
+    end
+  end
 
   @spec matching_tool_result?(String.t(), String.t()) :: boolean()
   defp matching_tool_result?(result, result), do: true
@@ -10296,7 +10410,49 @@ defmodule MingaAgent.Session do
     broadcast(state, {:approval_rejected, event.tool_call_id, event.name, message})
   end
 
+  defp reject_stale_tool_approval(%Event.QuestionRequest{reply_to: reply_to} = event, state)
+       when is_pid(reply_to) do
+    send(reply_to, {:question_error, event.tool_call_id, :stale_request})
+    state
+  end
+
   defp reject_stale_tool_approval(_event, state), do: state
+
+  @spec validate_provider_tool_call_id(term()) :: :ok | {:error, {:invalid_question, String.t()}}
+  defp validate_provider_tool_call_id(id) when is_binary(id) and id != "", do: :ok
+
+  defp validate_provider_tool_call_id(_id),
+    do: {:error, {:invalid_question, "tool_call_id must be a non-empty string"}}
+
+  @spec ensure_question_driver(state()) :: :ok | {:error, :no_question_driver}
+  defp ensure_question_driver(state) do
+    if SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle),
+      do: :ok,
+      else: {:error, :no_question_driver}
+  end
+
+  @spec ensure_question_phase(TurnExecution.t()) :: :ok | {:error, :turn_not_active}
+  defp ensure_question_phase(turn_execution) do
+    if not TurnExecution.provider_ended?(turn_execution) and
+         TurnExecution.phase(turn_execution) in [
+           :thinking,
+           :tool_execution,
+           :approval_waiting,
+           :question_waiting
+         ],
+       do: :ok,
+       else: {:error, :turn_not_active}
+  end
+
+  @spec validate_provider_question(term()) ::
+          {:ok, Question.t()} | {:error, {:invalid_question, String.t()}}
+  defp validate_provider_question(question) do
+    case Question.validate(question) do
+      {:ok, validated} -> {:ok, validated}
+      {:error, reason} -> {:error, {:invalid_question, reason}}
+    end
+  end
+
   @spec handle_tool_file_changed(Event.ToolFileChanged.t(), String.t(), state()) :: state()
   defp handle_tool_file_changed(event, tool_name, state) do
     state
@@ -17625,6 +17781,7 @@ defmodule MingaAgent.Session do
     state = %{state | children: Children.teardown(state.children)}
     reap_job_owner(state.job_owner)
     retire_connection_dependencies(state.connection, :cancel)
+    state = interrupt_question(state)
     state = release_subscriber_lifecycle(state)
     _stopped_state = stop_provider_lifecycle(state)
 

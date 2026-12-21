@@ -24,6 +24,7 @@ defmodule MingaAgent.Event do
           | tool_waiting_for_save()
           | tool_end()
           | tool_approval()
+          | question_request()
           | tool_file_changed()
           | system_message()
           | todo_plan()
@@ -87,6 +88,13 @@ defmodule MingaAgent.Event do
           tool_call_id: String.t(),
           name: String.t(),
           args: map(),
+          reply_to: pid()
+        }
+
+  @typedoc "A provider asks the user one or more structured or free-text clarifying questions."
+  @type question_request :: %__MODULE__.QuestionRequest{
+          tool_call_id: String.t(),
+          question: map() | struct(),
           reply_to: pid()
         }
 
@@ -258,6 +266,18 @@ defmodule MingaAgent.Event do
             reply_to: pid(),
             working_directory: String.t() | nil,
             preview: MingaAgent.ToolApproval.Preview.t() | nil
+          }
+  end
+
+  defmodule QuestionRequest do
+    @moduledoc false
+    @enforce_keys [:tool_call_id, :question, :reply_to]
+    defstruct [:tool_call_id, :question, :reply_to]
+
+    @type t :: %__MODULE__{
+            tool_call_id: String.t(),
+            question: map() | struct(),
+            reply_to: pid()
           }
   end
 
