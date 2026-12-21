@@ -388,9 +388,9 @@ struct AgentQuestionCard: View {
                     } label: {
                         HStack(spacing: Spacing.xs) {
                             Text(question.steps.count > 1 ? "⌘↩" : "↩")
-                                .font(Typography.monospacedSmall)
+                                .font(Typography.font(.small, weight: .semibold, design: .monospaced))
                             Text(question.submitLabel)
-                                .font(Typography.font(.body, weight: .medium))
+                                .font(Typography.font(.small, weight: .semibold))
                         }
                         .padding(.horizontal, Spacing.md)
                         .padding(.vertical, Spacing.hairline)
