@@ -33,6 +33,15 @@ defmodule MingaAgent.Credentials.Binding do
     }
   end
 
+  @doc "Binds gateway request material to an exact, secret-free credential installation."
+  @spec gateway(keyword(), String.t()) :: t()
+  def gateway(material, connection_id) do
+    %__MODULE__{
+      identity: %{kind: :gateway_token, connection_id: connection_id},
+      material: material
+    }
+  end
+
   @doc "Binds a contributed route's request material to its route and reported account."
   @spec route(keyword(), String.t(), String.t() | nil) :: t()
   def route(material, route_id, account_ref) do

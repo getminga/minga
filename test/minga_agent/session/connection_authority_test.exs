@@ -6,7 +6,10 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
   alias MingaAgent.Credentials.Secret
   alias MingaAgent.Credentials.Snapshot
   alias MingaAgent.Event
+  alias MingaAgent.InferenceRouteRegistry
+  alias MingaAgent.ModelGateway
   alias MingaAgent.OAuth.Flow
+  alias MingaAgent.Providers.Native
   alias MingaAgent.Session
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaAgent.Session.Continuation
@@ -44,6 +47,100 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
 
     assert :ok = Session.cancel_connection(session, connection.target, ref)
     assert_receive {:agent_event, ^session, {:connection_changed, %{operation: :idle}}}
+  end
+
+  defp start_gateway_session(context) do
+    suffix = System.unique_integer([:positive])
+    events = :"connection_gateway_events_#{suffix}"
+    start_supervised!({Registry, keys: :duplicate, name: events}, id: events)
+    registry = :"connection_gateway_routes_#{suffix}"
+    start_supervised!({InferenceRouteRegistry, name: registry, events: events})
+
+    session =
+      start_session(context,
+        provider: Native,
+        events_registry: events,
+        provider_opts: [
+          mcp_enabled?: false,
+          credential_opts: context.credential_opts,
+          model_resolver_opts: [
+            models: [],
+            inference_routes: registry,
+            apple_availability_fn: fn -> {:error, :unsupported} end
+          ]
+        ]
+      )
+
+    assert :ok = Session.subscribe(session)
+    {session, registry}
+  end
+
+  test "gateway setup publishes the verified models even when another request would fail",
+       context do
+    # The masked input worker preloads the catalog before calling the guarded commit.
+    _providers = LLMDB.providers()
+    {session, registry} = start_gateway_session(context)
+    target = target(session)
+    {:ok, gateway} = ModelGateway.new(:work, base_url: "https://work.example.invalid/v1")
+    :ok = ModelGateway.install(registry, [gateway], context.credential_opts)
+
+    {:ok, ref} = Session.begin_connection(session, target, {:gateway_token, gateway}, self())
+    :ok = Session.register_connection_worker(session, target, ref, self())
+
+    assert {:ok, %ConnectionSnapshot{operation: :idle}} =
+             Session.commit_gateway_token(
+               session,
+               target,
+               ref,
+               gateway,
+               ["gpt-4o"],
+               Secret.new("fixture-work-token")
+             )
+
+    assert {:ok, %{models: [%{id: "gpt-4o"}], status: %{availability: {:ready, endpoint}}}} =
+             InferenceRouteRegistry.lookup(registry, ModelGateway.route_id(gateway))
+
+    assert endpoint == gateway.base_url
+    assert {:ok, candidates, _notice, _validity} = Session.discover_available_models(session)
+
+    assert Enum.any?(
+             candidates,
+             &(&1.selection.route.provider_label == "work" and
+                 &1.selection.route.model_id == "gpt-4o")
+           )
+  end
+
+  test "gateway setup rejects an obsolete endpoint before admission and again before storage",
+       context do
+    {session, registry} = start_gateway_session(context)
+    target = target(session)
+    {:ok, gateway} = ModelGateway.new(:work, base_url: "https://work.example.invalid/v1")
+
+    {:ok, replacement} =
+      ModelGateway.new(:work, base_url: "https://other.example.invalid/v1")
+
+    kind = {:gateway_token, gateway}
+
+    assert :ok = ModelGateway.install(registry, [replacement], context.credential_opts)
+    assert {:error, :stale_gateway} = Session.begin_connection(session, target, kind, self())
+
+    assert :ok = ModelGateway.install(registry, [gateway], context.credential_opts)
+    assert {:ok, ref} = Session.begin_connection(session, target, kind, self())
+    assert :ok = Session.register_connection_worker(session, target, ref, self())
+
+    assert :ok = ModelGateway.install(registry, [replacement], context.credential_opts)
+
+    assert {:error, :stale_gateway} =
+             Session.commit_gateway_token(
+               session,
+               target,
+               ref,
+               gateway,
+               ["test-model"],
+               Secret.new("synthetic-test-input")
+             )
+
+    assert {:error, :enoent} = File.read(context.credential_path)
   end
 
   test "cancel before commit refuses storage and cancels only the bound worker reference",

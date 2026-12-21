@@ -25,6 +25,12 @@ defmodule MingaAgent.InferenceRoute do
   @callback availability(route_id :: String.t(), credential :: route_credential()) ::
               availability()
 
+  @doc "Checks readiness and lists models in one operation when both facts come from the same request."
+  @callback discover(config :: keyword(), credential :: route_credential()) ::
+              {availability(), [Model.t()] | :keep_models}
+
+  @optional_callbacks availability: 2, discover: 2
+
   @doc "Starts one streaming model request."
   @callback stream(Request.t()) :: {:ok, Response.t()} | {:error, term()}
 
@@ -33,5 +39,9 @@ defmodule MingaAgent.InferenceRoute do
 
   @doc "Returns the callbacks every route module must export."
   @spec callbacks() :: [{atom(), arity()}]
-  def callbacks, do: [models: 1, availability: 2, stream: 1, classify_error: 1]
+  def callbacks, do: [models: 1, stream: 1, classify_error: 1]
+
+  @doc "Whether the route checks readiness and lists models together."
+  @spec discovers_models?(module()) :: boolean()
+  def discovers_models?(module), do: function_exported?(module, :discover, 2)
 end

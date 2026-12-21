@@ -2,7 +2,7 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
   @moduledoc """
   Connection actions for one captured workspace and Session target.
 
-  The rows check a contributed route's setup, sign in to ChatGPT, add an API key, retry the connection, or continue a setup that is in progress. `/model` lists these rows itself while no model is listed. Once a model is listed, `/model` keeps only the in-progress rows and opens this source as a child picker from its "Connect another provider…" row; Escape returns to `/model`.
+  The rows check a contributed route's setup, connect a configured model gateway, sign in to ChatGPT, add an API key, retry the connection, or continue a setup that is in progress. `/model` lists these rows itself while no model is listed. Once a model is listed, `/model` keeps only the in-progress rows and opens this source as a child picker from its "Connect another provider…" row; Escape returns to `/model`.
 
   Rows are grouped by what they connect: "Routes" for route setup checks, "ChatGPT" for sign-in, "API keys", "Connection" for retry, and "Setup in progress" for an operation that is under way.
 
@@ -15,6 +15,7 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
   alias MingaAgent.Credentials.Snapshot
   alias MingaAgent.InferenceRoute.Spec, as: InferenceRouteSpec
   alias MingaAgent.InferenceRoute.Status, as: InferenceRouteStatus
+  alias MingaAgent.ModelGateway
   alias MingaAgent.Session
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaAgent.Session.ConnectionTarget
@@ -135,13 +136,22 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
     case Session.inference_route_setups(session) do
       {:ok, entries} ->
         Enum.map(entries, fn entry ->
-          intent = {:check_route, entry.spec.id, InferenceRouteSpec.short_name(entry.spec)}
-          with_origin(setup_item(entry), origin, intent)
+          setup_row(entry, origin, Keyword.get(entry.config, :model_gateway))
         end)
 
       {:error, :unsupported} ->
         []
     end
+  end
+
+  @spec setup_row(MingaAgent.InferenceRouteRegistry.Entry.t(), map(), ModelGateway.t() | nil) ::
+          Item.t()
+  defp setup_row(entry, origin, %ModelGateway{} = gateway),
+    do: with_origin(setup_item(entry), origin, {:connect, {:gateway_token, gateway}})
+
+  defp setup_row(entry, origin, nil) do
+    intent = {:check_route, entry.spec.id, InferenceRouteSpec.short_name(entry.spec)}
+    with_origin(setup_item(entry), origin, intent)
   end
 
   # The chip shows readiness; the description keeps the action's own words and the account or
@@ -248,18 +258,21 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
   @spec resume_action(ConnectionPrompt.t() | nil, ConnectionSnapshot.t()) :: [action()]
   defp resume_action(%ConnectionPrompt{} = prompt, connection) do
     if ConnectionPrompt.current?(prompt, connection) do
-      label =
-        if is_binary(prompt.authorization_url),
-          do: "Resume OpenAI sign-in",
-          else: "Resume API key entry"
-
-      [{label, {:resume, prompt}, "Open a blank masked prompt for this operation.", nil}]
+      [
+        {resume_label(prompt.kind), {:resume, prompt},
+         "Open a blank masked prompt for this operation.", nil}
+      ]
     else
       []
     end
   end
 
   defp resume_action(nil, _connection), do: []
+
+  @spec resume_label(MingaEditor.Agent.ConnectionInput.input_kind()) :: String.t()
+  defp resume_label({:oauth_manual, _, _}), do: "Resume OpenAI sign-in"
+  defp resume_label({:gateway_token, _}), do: "Resume gateway token entry"
+  defp resume_label({:api_key, _}), do: "Resume API key entry"
 
   @spec action_item(action(), String.t(), map()) :: Item.t()
   defp action_item({label, intent, description, status}, group, origin) do

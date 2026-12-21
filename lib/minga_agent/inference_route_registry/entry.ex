@@ -39,7 +39,8 @@ defmodule MingaAgent.InferenceRouteRegistry.Entry do
 
   @doc "Returns the entry with a refreshed, already validated model list."
   @spec with_models(t(), [Model.t()]) :: t()
-  def with_models(%__MODULE__{} = entry, [_first | _rest] = models), do: %{entry | models: models}
+  def with_models(%__MODULE__{} = entry, models) when is_list(models),
+    do: %{entry | models: models}
 
   @doc "Returns the entry with a new status."
   @spec with_status(t(), Status.t()) :: t()

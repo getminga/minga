@@ -2,6 +2,7 @@ defmodule MingaEditor.Agent.ConnectionLocalityTest do
   use ExUnit.Case, async: true
 
   alias MingaAgent.Credentials.Secret
+  alias MingaAgent.ModelGateway
   alias MingaAgent.OAuth.{Flow, ManualReady}
   alias MingaAgent.Session
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
@@ -27,10 +28,12 @@ defmodule MingaEditor.Agent.ConnectionLocalityTest do
     remote = remote_pid()
     session = start_supervised!({Minga.Test.StubServer, []})
 
+    kind = gateway_kind()
+    methods = [@method, kind, :oauth_browser, :oauth_manual]
+
     cases = [
-      {remote, nil, self(), [@method, :oauth_browser, :oauth_manual]},
-      {session, RemoteSession.new("loopback", "conversation", :connected), self(),
-       [@method, :oauth_browser, :oauth_manual]},
+      {remote, nil, self(), methods},
+      {session, RemoteSession.new("loopback", "conversation", :connected), self(), methods},
       {session, nil, remote, []}
     ]
 
@@ -57,7 +60,7 @@ defmodule MingaEditor.Agent.ConnectionLocalityTest do
       assert {:ok, %{ui: %{connection_prompt: nil}}} =
                Conversations.fetch(offered, target.session_id)
 
-      kinds = if requests == [], do: [], else: [@method]
+      kinds = if requests == [], do: [], else: [@method, kind]
 
       for kind <- [{:oauth_manual, worker, "synthetic-flow"} | kinds] do
         # Exercise submission independently of offer admission, with an exact but ineligible prompt.
@@ -80,7 +83,13 @@ defmodule MingaEditor.Agent.ConnectionLocalityTest do
     supervisor = start_supervised!({Task.Supervisor, []})
     input = Secret.new(@sentinel)
 
-    for {target, kind} <- [{remote, @method}, {local, {:oauth_manual, remote_pid, "flow"}}] do
+    {:gateway_token, gateway} = kind = gateway_kind()
+
+    for {target, kind} <- [
+          {remote, @method},
+          {remote, kind},
+          {local, {:oauth_manual, remote_pid, "flow"}}
+        ] do
       assert {:error, :local_credentials_only} =
                ConnectionInput.start(supervisor, self(), target, ref, kind, input)
     end
@@ -97,6 +106,9 @@ defmodule MingaEditor.Agent.ConnectionLocalityTest do
 
     assert {:error, :local_credentials_only} =
              Session.commit_api_key(remote_pid, remote, ref, "openai", input)
+
+    assert {:error, :local_credentials_only} =
+             Session.commit_gateway_token(remote_pid, remote, ref, gateway, ["test-model"], input)
 
     assert {:error, :local_credentials_only} =
              Session.commit_oauth(remote_pid, remote, ref, input)
@@ -154,6 +166,11 @@ defmodule MingaEditor.Agent.ConnectionLocalityTest do
     assert Conversations.focused_id(replaced) == id
     assert replaced.shell_runtime.state.modal == :none
     assert {:ok, %{ui: %{connection_prompt: nil}}} = Conversations.fetch(replaced, "other")
+  end
+
+  defp gateway_kind do
+    {:ok, gateway} = ModelGateway.new(:work, base_url: "https://work.example.invalid/v1")
+    {:gateway_token, gateway}
   end
 
   defp add_other_conversation(state),

@@ -2,14 +2,14 @@ defmodule MingaAgent.InferenceRoute.Request do
   @moduledoc """
   Everything a route receives for one model request.
 
-  `tools` is always empty for `:summary` and `:title` requests. `credential` is the route's `routes.<route_id>.env` entry, or nil when Minga has none for this request.
+  `tools` is always empty for `:summary` and `:title` requests. `credential` is the route's `routes.<route_id>.env` entry, or nil when Minga has none for this request. `config` is the exact registration's configuration, separate from its credentials.
   """
 
   alias MingaAgent.InferenceRoute.{ConversationRef, Credential, Message, Model, Options}
   alias MingaAgent.InferenceRoute.ToolDeclaration
 
   @enforce_keys [:model, :messages, :tools, :options, :conversation]
-  defstruct [:model, :system, :messages, :tools, :options, :conversation, :credential]
+  defstruct [:model, :system, :messages, :tools, :options, :conversation, :credential, config: []]
 
   @type t :: %__MODULE__{
           model: Model.t(),
@@ -18,6 +18,7 @@ defmodule MingaAgent.InferenceRoute.Request do
           tools: [ToolDeclaration.t()],
           options: Options.t(),
           conversation: ConversationRef.t(),
-          credential: Credential.t() | nil
+          credential: Credential.t() | nil,
+          config: keyword()
         }
 end

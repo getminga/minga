@@ -2769,6 +2769,15 @@ defmodule MingaEditor do
   defp route_agent_event(
          state,
          session,
+         {:connection_gateway_saved, id, %{session: session, session_id: id} = target, ref}
+       ) do
+    state = MingaEditor.Agent.ConnectionSetup.gateway_saved(state, target, ref)
+    {:noreply, schedule_render(state, 16)}
+  end
+
+  defp route_agent_event(
+         state,
+         session,
          {:oauth_manual_requested, id,
           %MingaAgent.OAuth.ManualReady{target: %{session: session, session_id: id}} = ready}
        ) do

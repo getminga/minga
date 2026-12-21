@@ -411,6 +411,10 @@ defmodule MingaAgent.Session.PrefixStore do
               (is_nil(account) or (is_binary(account) and account != "")),
        do: true
 
+  defp valid_authentication?(%{kind: :gateway_token, connection_id: id} = authentication)
+       when map_size(authentication) == 2 and is_binary(id) and byte_size(id) == 22,
+       do: valid_url_identity?(id, 16)
+
   defp valid_authentication?(_authentication), do: false
 
   @spec valid_url_identity?(String.t(), pos_integer()) :: boolean()

@@ -79,6 +79,7 @@ defmodule Minga.Config.Loader do
            options_server: options_server(),
            cleanup_callbacks: %{atom() => ContributionCleanup.cleanup_fun()} | nil,
            config_home: String.t() | nil,
+           gateway_registry: GenServer.server() | nil,
            project_root: String.t() | nil
          }
 
@@ -170,6 +171,7 @@ defmodule Minga.Config.Loader do
       options_server: options_server,
       cleanup_callbacks: Keyword.get(opts, :cleanup_callbacks),
       config_home: Keyword.get(opts, :config_home),
+      gateway_registry: Keyword.get(opts, :gateway_registry, default_gateway_registry(name)),
       project_root: Keyword.get(opts, :project_root)
     }
 
@@ -863,6 +865,7 @@ defmodule Minga.Config.Loader do
       register_default_popup_rules()
 
       if safe_mode? do
+        :ok = install_model_gateways(inputs, [])
         safe_mode_report(config_path, config_dir)
       else
         alias Minga.Telemetry.StartupTimer
@@ -881,7 +884,8 @@ defmodule Minga.Config.Loader do
         # 3. Eval global config
         custom_config? = cli_config_file() != nil
 
-        config_eval_failure = eval_global_config(config_path, custom_config?, previous_failure)
+        config_eval_failure =
+          eval_global_config_with_gateways(inputs, config_path, custom_config?, previous_failure)
 
         load_error =
           if custom_config? and config_eval_failure == nil and
@@ -1763,6 +1767,31 @@ defmodule Minga.Config.Loader do
 
       {:error, reason} ->
         reason
+    end
+  end
+
+  @spec default_gateway_registry(GenServer.name()) :: GenServer.server() | nil
+  defp default_gateway_registry(__MODULE__), do: MingaAgent.InferenceRouteRegistry
+  defp default_gateway_registry(_isolated_loader), do: nil
+
+  @spec install_model_gateways(inputs(), [MingaAgent.ModelGateway.t()]) :: :ok
+  defp install_model_gateways(%{gateway_registry: nil}, _gateways), do: :ok
+
+  defp install_model_gateways(%{gateway_registry: registry, config_home: home}, gateways),
+    do: MingaAgent.ModelGateway.install(registry, gateways, config_dir: home)
+
+  @spec eval_global_config_with_gateways(inputs(), String.t(), boolean(), LoadFailure.t() | nil) ::
+          LoadFailure.t() | nil
+  defp eval_global_config_with_gateways(inputs, path, custom?, previous_failure) do
+    previous = Process.put(:minga_config_model_gateways, %{})
+
+    try do
+      failure = eval_global_config(path, custom?, previous_failure)
+      gateways = if failure, do: [], else: Map.values(Process.get(:minga_config_model_gateways))
+      :ok = install_model_gateways(inputs, gateways)
+      failure
+    after
+      restore_pdict(:minga_config_model_gateways, previous)
     end
   end
 

@@ -64,6 +64,8 @@ defmodule MingaAgent.Session.ContinuationCodec do
                     :account_id,
                     :source_id,
                     :api_key,
+                    :gateway_token,
+                    :connection_id,
                     :oauth,
                     :none,
                     :unknown,

@@ -33,6 +33,16 @@ defmodule MingaEditor.Agent.ConnectionPrompt do
   @spec label() :: String.t()
   def label, do: "API key: "
 
+  @doc "Labels the masked input for the exact setup method."
+  @spec label(t()) :: String.t()
+  def label(%__MODULE__{kind: {:api_key, provider}}),
+    do: "#{String.capitalize(provider)} API key: "
+
+  def label(%__MODULE__{kind: {:gateway_token, gateway}}),
+    do: "#{gateway.name} token (#{gateway.base_url}): "
+
+  def label(%__MODULE__{kind: {:oauth_manual, _, _}}), do: "OpenAI authorization redirect: "
+
   @impl true
   @spec on_submit(String.t(), EditorState.t()) :: EditorState.t()
   def on_submit(_text, state),

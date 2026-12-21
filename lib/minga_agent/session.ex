@@ -53,6 +53,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.ArtifactStores.Runtime, as: ArtifactRuntime
   alias MingaAgent.Message
   alias MingaAgent.ModelCandidate
+  alias MingaAgent.ModelGateway
   alias MingaAgent.ModelResolver
   alias MingaAgent.ModelSelection
   alias MingaAgent.Redaction
@@ -916,6 +917,30 @@ defmodule MingaAgent.Session do
   end
 
   def commit_api_key(_session, _target, _operation_ref, _provider, _secret),
+    do: {:error, :local_credentials_only}
+
+  @doc "Installs a gateway token and its verified model catalog for the original local target."
+  @spec commit_gateway_token(
+          pid(),
+          ConnectionTarget.t(),
+          reference(),
+          ModelGateway.t(),
+          [String.t()],
+          Secret.t()
+        ) :: {:ok, ConnectionSnapshot.t()} | {:error, atom()}
+  def commit_gateway_token(
+        session,
+        %ConnectionTarget{session: session} = target,
+        operation_ref,
+        %ModelGateway{} = gateway,
+        ids,
+        secret
+      )
+      when is_pid(session) and node(session) == node() do
+    GenServer.call(session, {:commit_gateway_token, target, operation_ref, gateway, ids, secret})
+  end
+
+  def commit_gateway_token(_session, _target, _operation_ref, _gateway, _ids, _secret),
     do: {:error, :local_credentials_only}
 
   @doc "Commits acquired OAuth credentials for the original target and authorized worker."
@@ -3135,6 +3160,10 @@ defmodule MingaAgent.Session do
     {:reply, editor_snapshot_from_state(state), state}
   end
 
+  defp session_call({:begin_connection, _, {:gateway_token, _}, _, _}, {caller, _}, state)
+       when node(caller) != node(),
+       do: {:reply, {:error, :local_credentials_only}, state}
+
   defp session_call({:begin_connection, target, method, owner, notify}, _from, state) do
     begin_connection_workflow(state, target, method, owner, notify)
   end
@@ -3149,6 +3178,14 @@ defmodule MingaAgent.Session do
 
   defp session_call({:commit_api_key, target, ref, provider, secret}, {caller, _}, state) do
     commit_api_key_workflow(state, target, ref, provider, secret, caller)
+  end
+
+  defp session_call(
+         {:commit_gateway_token, target, ref, %ModelGateway{} = gateway, ids, secret},
+         {caller, _},
+         state
+       ) do
+    commit_gateway_token_workflow(state, target, ref, gateway, ids, secret, caller)
   end
 
   defp session_call({:commit_oauth, target, ref, secret}, {caller, _}, state) do
@@ -3467,10 +3504,9 @@ defmodule MingaAgent.Session do
 
   defp session_call(:inference_route_context, _from, state)
        when state.provider.module == MingaAgent.Providers.Native do
-    resolver_opts = Keyword.get(state.provider.opts, :model_resolver_opts, [])
-    credential_opts = Keyword.get(state.provider.opts, :credential_opts, [])
+    credential_opts = connection_credential_opts(state)
 
-    case GenServer.whereis(inference_route_registry(resolver_opts)) do
+    case GenServer.whereis(route_registry(state)) do
       pid when is_pid(pid) -> {:reply, {:ok, pid, credential_opts}, state}
       nil -> {:reply, {:error, :unsupported}, state}
     end
@@ -11735,17 +11771,35 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec validate_connection_method(term()) :: :ok | {:error, :unsupported_method}
-  defp validate_connection_method({:api_key, provider}) when is_binary(provider) do
+  @spec validate_connection_method(state(), term()) ::
+          :ok | {:error, :unsupported_method | :stale_gateway}
+  defp validate_connection_method(_state, {:api_key, provider}) when is_binary(provider) do
     case Credentials.env_var_for(provider) do
       env_var when is_binary(env_var) -> :ok
       nil -> {:error, :unsupported_method}
     end
   end
 
-  defp validate_connection_method(method) when method in [:oauth_browser, :oauth_manual], do: :ok
+  defp validate_connection_method(state, {:gateway_token, %ModelGateway{} = gateway}),
+    do: validate_connection_gateway(state, gateway)
 
-  defp validate_connection_method(_method), do: {:error, :unsupported_method}
+  defp validate_connection_method(_state, method) when method in [:oauth_browser, :oauth_manual],
+    do: :ok
+
+  defp validate_connection_method(_state, _method), do: {:error, :unsupported_method}
+
+  @spec validate_connection_gateway(state(), ModelGateway.t()) ::
+          :ok | {:error, :unsupported_method | :stale_gateway}
+  defp validate_connection_gateway(
+         %{provider: %{module: MingaAgent.Providers.Native}} = state,
+         gateway
+       ) do
+    if ModelGateway.current?(gateway, route_registry(state)),
+      do: :ok,
+      else: {:error, :stale_gateway}
+  end
+
+  defp validate_connection_gateway(_state, _gateway), do: {:error, :unsupported_method}
 
   @spec begin_connection_workflow(
           state(),
@@ -11759,7 +11813,7 @@ defmodule MingaAgent.Session do
     with :ok <- validate_connection_target(state, target),
          :ok <- validate_connection_owner(state, owner),
          :ok <- validate_connection_notice(state, owner, notify),
-         :ok <- validate_connection_method(method) do
+         :ok <- validate_connection_method(state, method) do
       retire_connection_dependencies(state.connection, :cancel)
 
       retired =
@@ -11856,7 +11910,8 @@ defmodule MingaAgent.Session do
   defp register_connection_worker_workflow(state, target, ref, worker, caller) do
     with :ok <- Connection.authorize(state.connection, target, ref, connection_target(state)),
          :ok <- authorize_connection_actor(state, caller, :owner),
-         :ok <- validate_local_connection_worker(worker) do
+         :ok <- validate_local_connection_worker(worker),
+         :ok <- validate_pending_connection_gateway(state) do
       register_connection_worker_monitor(state, worker)
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -11866,6 +11921,18 @@ defmodule MingaAgent.Session do
   @spec validate_local_connection_worker(pid()) :: :ok | {:error, :not_connection_actor}
   defp validate_local_connection_worker(worker) when node(worker) == node(), do: :ok
   defp validate_local_connection_worker(_worker), do: {:error, :not_connection_actor}
+
+  @spec validate_pending_connection_gateway(state()) ::
+          :ok | {:error, :unsupported_method | :stale_gateway}
+  defp validate_pending_connection_gateway(state) do
+    case Connection.pending(state.connection) do
+      {_ref, _target, {:gateway_token, gateway}, _owner, _worker} ->
+        validate_connection_gateway(state, gateway)
+
+      _other ->
+        :ok
+    end
+  end
 
   @spec register_connection_worker_monitor(state(), pid()) :: {:reply, term(), state()}
   defp register_connection_worker_monitor(state, worker) do
@@ -11909,6 +11976,34 @@ defmodule MingaAgent.Session do
          :ok <- Connection.match_method(state.connection, {:api_key, provider}) do
       result = Secret.write_api_key(secret, provider, connection_credential_opts(state))
       commit_connection_writer(state, ref, caller, {:api_key, provider}, result)
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  @spec commit_gateway_token_workflow(
+          state(),
+          ConnectionTarget.t(),
+          reference(),
+          ModelGateway.t(),
+          [String.t()],
+          Secret.t(),
+          pid()
+        ) :: {:reply, term(), state()}
+  defp commit_gateway_token_workflow(state, target, ref, gateway, ids, secret, caller) do
+    method = {:gateway_token, gateway}
+
+    with :ok <- Connection.authorize(state.connection, target, ref, connection_target(state)),
+         :ok <- authorize_connection_actor(state, caller, :writer),
+         :ok <- Connection.match_method(state.connection, method),
+         :ok <- validate_connection_gateway(state, gateway) do
+      opts = connection_credential_opts(state)
+
+      result =
+        with :ok <- Secret.write_gateway(secret, gateway, ids, opts),
+             do: ModelGateway.publish_connected(gateway, route_registry(state), opts)
+
+      commit_connection_writer(state, ref, caller, method, result)
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -12046,9 +12141,11 @@ defmodule MingaAgent.Session do
 
   defp notify_connection_saved(method, {subscriber, correlation}, target, ref) do
     event =
-      if match?({:api_key, _}, method),
-        do: :connection_api_key_saved,
-        else: :connection_oauth_saved
+      case method do
+        {:api_key, _} -> :connection_api_key_saved
+        {:gateway_token, _} -> :connection_gateway_saved
+        oauth when oauth in [:oauth_browser, :oauth_manual] -> :connection_oauth_saved
+      end
 
     send(
       subscriber,
@@ -17731,6 +17828,9 @@ defmodule MingaAgent.Session do
     status = redact_status_state(status)
 
     case status do
+      %{message: {:commit_gateway_token, _, _, _, _, _}} ->
+        status |> Map.replace(:message, :commit_gateway_token) |> Map.replace(:reason, :redacted)
+
       %{message: {:submit_queued_draft, _, _, _, _}} ->
         status |> Map.replace(:message, :submit_queued_draft) |> Map.replace(:reason, :redacted)
 

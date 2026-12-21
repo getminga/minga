@@ -8,11 +8,16 @@ defmodule MingaAgent.Session.Connection do
   """
 
   alias MingaAgent.Event
+  alias MingaAgent.ModelGateway
   alias MingaAgent.ModelResolver
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaAgent.Session.ConnectionTarget
 
-  @type method :: {:api_key, String.t()} | :oauth_browser | :oauth_manual
+  @type method ::
+          {:api_key, String.t()}
+          | {:gateway_token, ModelGateway.t()}
+          | :oauth_browser
+          | :oauth_manual
   @type dependency :: {pid(), reference()}
   @type notification :: {pid(), term()} | nil
   @type admission :: {dependency(), notification()}

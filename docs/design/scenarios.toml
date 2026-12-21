@@ -2417,7 +2417,7 @@ exits = [
   { key = "↩", click = "row", to = "edit.plain", note = "A model with more than one thinking level opens its levels in a nested list titled \"Thinking · model on provider\"; choosing a level sets the model and the level together and remembers the level for that model (#5433). A model with one level switches at once." },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "Models are grouped under their providers, and each row names the thinking level the model would start at. The same provider-grouped list serves /model. The TUI wraps the selected unavailable model's full remedy above the key hints at 60 and 80 columns, with Shift+Up/Down and clickable paging controls when the terminal is short. Rows keep their current-value mark column when the current model scrolls out of view."
+notes = "Models are grouped under their providers, and each row names the thinking level the model would start at. The same provider-grouped list serves /model. Configured gateways use their names as provider groups, so the same model on two gateways has two rows. Connect rows use the existing route setup list and masked input. The TUI wraps the selected unavailable model's full remedy above the key hints at 60 and 80 columns, with Shift+Up/Down and clickable paging controls when the terminal is short. Rows keep their current-value mark column when the current model scrolls out of view."
 
 [[scenario]]
 id = "minga.thinking_picker"

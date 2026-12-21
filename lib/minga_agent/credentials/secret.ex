@@ -8,6 +8,7 @@ defmodule MingaAgent.Credentials.Secret do
   """
 
   alias MingaAgent.Credentials
+  alias MingaAgent.ModelGateway
   alias MingaAgent.OAuth
 
   @derive {Inspect, only: []}
@@ -35,6 +36,29 @@ defmodule MingaAgent.Credentials.Secret do
   end
 
   def write_api_key(_secret, _provider, _opts), do: {:error, :invalid_secret}
+
+  @doc "Opens sealed input only for authenticated discovery at the offered gateway endpoint."
+  @spec verify_gateway(t(), ModelGateway.t()) ::
+          {:ok, [String.t()]} | {:error, :invalid_secret | ModelGateway.catalog_error()}
+  def verify_gateway(%__MODULE__{material: token}, gateway) do
+    if ModelGateway.valid_token?(token),
+      do: ModelGateway.fetch_catalog(gateway, token),
+      else: {:error, :invalid_secret}
+  end
+
+  @doc "Commits a gateway's verified token and discovery result at the guarded write boundary."
+  @spec write_gateway(t(), ModelGateway.t(), [String.t()], keyword()) ::
+          :ok | {:error, :invalid_secret | :credential_store_failed}
+  def write_gateway(%__MODULE__{material: token}, gateway, ids, opts) do
+    if ModelGateway.valid_token?(token) do
+      case Credentials.store_gateway(gateway, token, ids, opts) do
+        :ok -> :ok
+        {:error, _reason} -> {:error, :credential_store_failed}
+      end
+    else
+      {:error, :invalid_secret}
+    end
+  end
 
   @doc "Writes acquired OAuth material only when it matches any pinned account."
   @spec write_oauth(t(), String.t(), String.t() | nil) ::

@@ -267,9 +267,39 @@ Set `:agent_model` to a provider/model intent such as `"anthropic:claude-sonnet-
 
 Selecting a model or changing its thinking level in a local conversation updates the defaults in `gui_settings.exs`, the generated settings overlay. This leaves your hand-written config intact. If you want configuration to take precedence over remembered choices, set the model and thinking level in `after.exs`.
 
-Minga supports named hosted providers from its pinned catalog and `apple:system` on eligible Macs with the bundled inference helper. Custom local servers, endpoints, and provider endpoint overrides are not configurable. Minga rejects unavailable routes instead of silently falling back. See [Agent model selection](AGENT-MODEL-SELECTION.md) for runtime requirements and the model's compact tool set.
+Minga supports named hosted providers from its pinned catalog, named HTTPS gateways, and `apple:system` on eligible Macs with the bundled inference helper. A gateway adds a route and never overrides a built-in provider's endpoint. Minga rejects unavailable routes instead of silently falling back. See [Agent model selection](AGENT-MODEL-SELECTION.md) for runtime requirements and the Apple model's compact tool set.
 
 Extensions can add their own model routes, such as a subscription bridge or a company proxy. Their models appear in `/model` with the route's own readiness text, and they are reached as `"<route_id>:<model_id>"`. See [Model routes](EXTENSION_API.md#model-routes).
+
+### Connect an OpenAI-compatible gateway
+
+If your team provides a gateway for model access, add it to your main `~/.config/minga/config.exs`:
+
+```elixir
+use Minga.Config
+
+model_gateway :work, base_url: "https://gateway.example.com/v1"
+```
+
+Use the gateway's HTTPS API base URL, not the URL of its web site or the full completion endpoint. Minga calls `/models` and `/chat/completions` under that URL. The gateway must accept `max_completion_tokens` in streaming Chat Completions requests.
+
+1. Reload your config or restart Minga. Open a conversation and run `/model`.
+2. Choose **Connect work**. If you already have models, look under **Connect another provider…**. Paste the bearer token into the masked prompt. Minga stores it separately in `~/.config/minga/credentials.json` and reuses it across restarts.
+3. Reopen `/model` and select a model under **work**. If another gateway lists the same model ID, each gateway has its own row. Minga remembers the exact choice for new conversations and sends prompts only to that gateway.
+
+If you change the base URL, connect again. Minga does not reuse the old token at the new URL. If your token is rejected, use the same connection action to replace it. After replacing a token, start a new conversation; Minga does not send an old conversation under a different credential. A failed connection does not send your draft anywhere.
+
+You normally do not need to list models. The gateway's model list provides IDs, not evidence about capabilities or context limits. Minga uses bundled limits and tool capability data for exact matches to known OpenAI model IDs. For an unknown ID it uses a conservative local budget and does not enable tools. If the gateway omits a model, offers it under an alias, or exposes different limits or tool support, declare just that entry alongside discovery:
+
+```elixir
+model_gateway :work,
+  base_url: "https://gateway.example.com/v1",
+  models: [
+    {"team-coder", context_window: 65_536, max_output: 8_192, tools: true}
+  ]
+```
+
+Use limits documented by your gateway and set `tools: true` only if the model accepts Chat Completions function calls. Other discovered models stay in the list. Gateway requests support text and function tools, so Minga's normal tool approval settings still apply.
 
 ### Route credentials
 

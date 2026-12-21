@@ -49,6 +49,7 @@ defmodule MingaAgent.InferenceRouteRegistry do
           | {:invalid_spec, Spec.error()}
           | {:invalid_route_module, module()}
           | {:invalid_models, term()}
+          | :invalid_status
 
   @typedoc "Status report failure reason."
   @type report_error ::
@@ -79,7 +80,7 @@ defmodule MingaAgent.InferenceRouteRegistry do
   @doc """
   Registers or replaces a route declaration.
 
-  The route module's `models/1` callback runs in the calling process with `opts[:config]` (default `[]`). A replaced route starts again with an unknown status and a new reporter, so the previous reporter becomes stale.
+  The route module's `models/1` callback runs in the calling process with `opts[:config]` (default `[]`). A replaced route starts with a new reporter, so the previous reporter becomes stale. Status starts unknown unless `:initial_availability` supplies a local observation.
   """
   @spec register(server(), Spec.t() | map() | keyword(), keyword()) ::
           {:ok, Reporter.t()} | {:error, register_error()}
@@ -89,8 +90,9 @@ defmodule MingaAgent.InferenceRouteRegistry do
     config = Keyword.get(opts, :config, [])
 
     with :ok <- validate_module(spec.module),
-         {:ok, models} <- list_models(spec.module, config) do
-      GenServer.call(server, {:register, spec, models, config})
+         {:ok, models} <- list_models(spec.module, config),
+         {:ok, status} <- Status.new(Keyword.get(opts, :initial_availability, :unknown)) do
+      GenServer.call(server, {:register, spec, models, config, status})
     end
   end
 
@@ -98,6 +100,21 @@ defmodule MingaAgent.InferenceRouteRegistry do
     case Spec.new(attrs) do
       {:ok, spec} -> register(server, spec, opts)
       {:error, reason} -> {:error, {:invalid_spec, reason}}
+    end
+  end
+
+  @doc "Installs a verified catalog for the same route registration and fences older checks."
+  @spec publish_catalog(server(), Entry.t(), [Model.t()], InferenceRoute.availability()) ::
+          :ok | {:error, :stale_registration | :invalid_status | {:invalid_models, term()}}
+  def publish_catalog(
+        server,
+        %Entry{spec: spec, registration: registration},
+        models,
+        availability
+      ) do
+    with {:ok, models} <- validate_models(models),
+         {:ok, status} <- Status.new(availability) do
+      GenServer.call(server, {:publish_catalog, spec.id, registration, models, status})
     end
   end
 
@@ -289,22 +306,13 @@ defmodule MingaAgent.InferenceRouteRegistry do
   end
 
   @impl true
-  def handle_call({:register, %Spec{} = spec, models, config}, _from, state) do
+  def handle_call({:register, %Spec{} = spec, models, config, status}, _from, state) do
     case Map.fetch(state.routes, spec.id) do
       {:ok, %Entry{spec: %Spec{source: source}}} when source != spec.source ->
         {:reply, {:error, {:duplicate_route_id, spec.id, source, spec.source}}, state}
 
       _new_or_same_source ->
-        reporter = Reporter.issue(spec.id)
-
-        state = %{
-          state
-          | routes: Map.put(state.routes, spec.id, Entry.new(spec, models, config)),
-            reporters: Map.put(state.reporters, spec.id, reporter)
-        }
-
-        state = replace_discovery_guard(state, spec.id)
-        discovery_changed(state, :registration)
+        {state, reporter} = install_registration(state, spec, models, config, status)
         {:reply, {:ok, reporter}, state}
     end
   end
@@ -358,6 +366,17 @@ defmodule MingaAgent.InferenceRouteRegistry do
 
       {:error, _no_reporter} ->
         {:reply, {:error, :unknown_route}, state}
+    end
+  end
+
+  def handle_call({:publish_catalog, id, registration, models, status}, _from, state) do
+    case Map.fetch(state.routes, id) do
+      {:ok, %Entry{registration: ^registration, spec: spec, config: config}} ->
+        {state, _reporter} = install_registration(state, spec, models, config, status)
+        {:reply, :ok, state}
+
+      _changed ->
+        {:reply, {:error, :stale_registration}, state}
     end
   end
 
@@ -442,8 +461,12 @@ defmodule MingaAgent.InferenceRouteRegistry do
         state = put_status(state, entry, Status.with_availability(entry.status, status))
         {{:accepted, Map.fetch!(state.routes, id), Map.fetch!(state.discovery_guards, id)}, state}
 
-      {:ok, %Entry{registration: ^registration} = entry} ->
-        {:discarded, put_route(state, refreshed_models(entry, models))}
+      {:ok, %Entry{registration: ^registration, spec: spec} = entry} ->
+        if InferenceRoute.discovers_models?(spec.module) do
+          {:discarded, state}
+        else
+          {:discarded, put_route(state, refreshed_models(entry, models))}
+        end
 
       _replaced_or_removed ->
         {:discarded, state}
@@ -462,6 +485,23 @@ defmodule MingaAgent.InferenceRouteRegistry do
         :ets.insert(state.discovery_revision, {:discovery, revision + 1, updated})
         notify_discovery_changed(:result)
     end
+  end
+
+  @spec install_registration(state(), Spec.t(), [Model.t()], keyword(), Status.t()) ::
+          {state(), Reporter.t()}
+  defp install_registration(state, spec, models, config, status) do
+    reporter = Reporter.issue(spec.id)
+    entry = spec |> Entry.new(models, config) |> Entry.with_status(status)
+
+    state = %{
+      state
+      | routes: Map.put(state.routes, spec.id, entry),
+        reporters: Map.put(state.reporters, spec.id, reporter)
+    }
+
+    state = replace_discovery_guard(state, spec.id)
+    discovery_changed(state, :registration)
+    {state, reporter}
   end
 
   @spec discovery_changed(state(), :registration | :result) :: :ok
@@ -592,7 +632,8 @@ defmodule MingaAgent.InferenceRouteRegistry do
       Code.ensure_loaded?(module) and
         Enum.all?(InferenceRoute.callbacks(), fn {fun, arity} ->
           function_exported?(module, fun, arity)
-        end)
+        end) and
+        (InferenceRoute.discovers_models?(module) or function_exported?(module, :availability, 2))
 
     if exported?, do: :ok, else: {:error, {:invalid_route_module, module}}
   end
@@ -602,11 +643,15 @@ defmodule MingaAgent.InferenceRouteRegistry do
   defp list_models(module, config) do
     case module.models(config) do
       [_first | _rest] = models -> validate_models(models)
+      [] -> if InferenceRoute.discovers_models?(module), do: {:ok, []}, else: empty_model_list()
       other -> {:error, {:invalid_models, {:expected_non_empty_list, other}}}
     end
   rescue
     exception -> {:error, {:invalid_models, {:exception, Exception.message(exception)}}}
   end
+
+  @spec empty_model_list() :: {:error, {:invalid_models, {:expected_non_empty_list, []}}}
+  defp empty_model_list, do: {:error, {:invalid_models, {:expected_non_empty_list, []}}}
 
   @spec validate_models([term()]) :: {:ok, [Model.t()]} | {:error, {:invalid_models, term()}}
   defp validate_models(models) do
@@ -633,7 +678,6 @@ defmodule MingaAgent.InferenceRouteRegistry do
   @typep credential_fn ::
            (String.t() -> {:ok, InferenceRoute.route_credential()} | {:error, String.t()})
 
-  # The worker reports availability first, then lists models, so the two never share a fate.
   @spec start_check(Entry.t(), credential_fn()) :: check()
   defp start_check(%Entry{spec: spec} = entry, credential_fn) do
     parent = self()
@@ -641,27 +685,48 @@ defmodule MingaAgent.InferenceRouteRegistry do
 
     {pid, monitor} =
       spawn_monitor(fn ->
-        availability =
-          try do
-            check_with_credential(spec, credential_fn.(spec.id))
-          rescue
-            exception -> {:raised, Exception.message(exception)}
-          end
-
-        send(parent, {tag, :availability, availability})
-
-        models =
-          try do
-            list_models(spec.module, entry.config)
-          rescue
-            exception -> {:error, {:exception, Exception.message(exception)}}
-          end
-
-        send(parent, {tag, :models, models})
+        if InferenceRoute.discovers_models?(spec.module) do
+          probe_catalog(entry, credential_fn, parent, tag)
+        else
+          probe_availability(entry, credential_fn, parent, tag)
+        end
       end)
 
     {entry, pid, monitor, tag}
   end
+
+  # Routes with a separate readiness check report it before running the model listing.
+  @spec probe_availability(Entry.t(), credential_fn(), pid(), reference()) :: :ok
+  defp probe_availability(%Entry{spec: spec, config: config}, credential_fn, parent, tag) do
+    availability =
+      try do
+        check_with_credential(spec, credential_fn.(spec.id))
+      rescue
+        exception -> {:raised, Exception.message(exception)}
+      end
+
+    send(parent, {tag, :availability, availability})
+    send(parent, {tag, :models, list_models(spec.module, config)})
+    :ok
+  end
+
+  @spec probe_catalog(Entry.t(), credential_fn(), pid(), reference()) :: :ok
+  defp probe_catalog(%Entry{spec: spec, config: config}, credential_fn, parent, tag) do
+    {status, models} =
+      case credential_fn.(spec.id) do
+        {:ok, credential} -> spec.module.discover(config, credential)
+        {:error, remedy} -> {{:unavailable, :invalid_route_credential, remedy}, :keep_models}
+      end
+
+    send(parent, {tag, :availability, {:returned, status}})
+    send(parent, {tag, :models, catalog_models(models)})
+    :ok
+  end
+
+  @spec catalog_models(term()) :: models_result()
+  defp catalog_models(:keep_models), do: {:error, :not_listed}
+  defp catalog_models(models) when is_list(models), do: validate_models(models)
+  defp catalog_models(_models), do: {:error, {:invalid_models, :expected_list}}
 
   @spec check_with_credential(Spec.t(), term()) :: {:returned, term()}
   defp check_with_credential(spec, {:ok, credential}),
