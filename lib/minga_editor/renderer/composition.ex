@@ -192,23 +192,22 @@ defmodule MingaEditor.Renderer.Composition do
   defp present_whitespace_by_grapheme(segments, tab_width, show_invisible, whitespace_face) do
     face = marker_face(whitespace_face)
     full_text = Enum.map_join(segments, fn {text, _} -> text end)
-    trailing_idx = trailing_ws_start_index(full_text)
 
-    {result, _col, _idx} =
-      Enum.reduce(segments, {[], 0, 0}, fn {text, segment_face}, {acc, col, idx} ->
-        {segment_parts, new_col, new_idx} =
-          transform_segment_text(
-            text,
-            segment_face,
-            col,
-            idx,
-            tab_width,
-            trailing_idx,
-            show_invisible,
-            face
-          )
+    trailing_idx =
+      if show_invisible, do: trailing_ws_start_index(full_text, byte_size(full_text)), else: 0
 
-        {segment_parts ++ acc, new_col, new_idx}
+    # A face boundary can split a grapheme. Measure each tab from the complete text since the previous tab stop.
+    {result, _remaining, _idx} =
+      Enum.reduce(segments, {[], full_text, 0}, fn {text, segment_face}, state ->
+        transform_segment_text(
+          text,
+          segment_face,
+          state,
+          tab_width,
+          trailing_idx,
+          show_invisible,
+          face
+        )
       end)
 
     Enum.reverse(result)
@@ -265,51 +264,42 @@ defmodule MingaEditor.Renderer.Composition do
   defp marker_face(nil), do: Face.new()
   defp marker_face(%Face{} = face), do: face
 
+  @typep whitespace_state :: {[styled_segment()], binary(), non_neg_integer()}
+
   @spec transform_segment_text(
           String.t(),
           Face.t(),
-          non_neg_integer(),
-          non_neg_integer(),
+          whitespace_state(),
           pos_integer(),
           non_neg_integer(),
           boolean(),
           Face.t()
-        ) :: {[styled_segment()], non_neg_integer(), non_neg_integer()}
+        ) :: whitespace_state()
   defp transform_segment_text(
          text,
          face,
-         col,
-         idx,
+         {parts, remaining, idx},
          tab_width,
          trailing_idx,
          show_invisible,
          ws_face
        ) do
-    graphemes = String.graphemes(text)
+    {parts, run, remaining, idx} =
+      Enum.reduce(String.graphemes(text), {parts, "", remaining, idx}, fn
+        "\t", {parts, run, remaining, i} ->
+          [prefix, rest] = :binary.split(remaining, "\t")
+          fill = tab_fill(Unicode.display_width(prefix), tab_width)
+          tab = {tab_presentation(fill, show_invisible), tab_face(show_invisible, face, ws_face)}
+          {[tab | flush_run(parts, run, face)], "", rest, i + 1}
 
-    {parts, current_run, current_face, new_col, new_idx} =
-      Enum.reduce(graphemes, {[], "", face, col, idx}, fn g, {parts, run, run_face, c, i} ->
-        case g do
-          "\t" ->
-            fill = tab_fill(c, tab_width)
-            tab_text = tab_presentation(fill, show_invisible)
-            tab_face = tab_face(show_invisible, face, ws_face)
-            parts = flush_run(parts, run, run_face)
-            {[{tab_text, tab_face} | parts], "", face, c + fill, i + 1}
+        " ", {parts, run, remaining, i} when show_invisible and i >= trailing_idx ->
+          {[{"·", ws_face} | flush_run(parts, run, face)], "", remaining, i + 1}
 
-          " " when show_invisible and i >= trailing_idx ->
-            parts = flush_run(parts, run, run_face)
-            {[{"·", ws_face} | parts], "", face, c + 1, i + 1}
-
-          _ ->
-            w = Unicode.grapheme_width(g)
-            {p, r, f, nc} = append_grapheme(parts, run, run_face, face, g, c + w)
-            {p, r, f, nc, i + 1}
-        end
+        g, {parts, run, remaining, i} ->
+          {parts, run <> g, remaining, i + byte_size(g)}
       end)
 
-    parts = flush_run(parts, current_run, current_face)
-    {parts, new_col, new_idx}
+    {flush_run(parts, run, face), remaining, idx}
   end
 
   @spec tab_face(boolean(), Face.t(), Face.t()) :: Face.t()
@@ -324,39 +314,14 @@ defmodule MingaEditor.Renderer.Composition do
   defp flush_run(parts, "", _face), do: parts
   defp flush_run(parts, run, face), do: [{run, face} | parts]
 
-  @spec append_grapheme(
-          [styled_segment()],
-          String.t(),
-          Face.t(),
-          Face.t(),
-          String.t(),
-          non_neg_integer()
-        ) :: {[styled_segment()], String.t(), Face.t(), non_neg_integer()}
-  defp append_grapheme(parts, run, run_face, face, g, new_col) when run_face == face do
-    {parts, run <> g, face, new_col}
-  end
-
-  defp append_grapheme(parts, run, run_face, face, g, new_col) do
-    {flush_run(parts, run, run_face), g, face, new_col}
-  end
-
   @spec tab_fill(non_neg_integer(), pos_integer()) :: pos_integer()
   defp tab_fill(col, tab_width), do: tab_width - rem(col, tab_width)
 
-  @spec trailing_ws_start_index(String.t()) :: non_neg_integer()
-  defp trailing_ws_start_index(text) do
-    {last_non_ws, _} =
-      text
-      |> String.graphemes()
-      |> Enum.reduce({0, 0}, fn g, {last, idx} ->
-        case g do
-          " " -> {last, idx + 1}
-          "\t" -> {last, idx + 1}
-          _ -> {idx + 1, idx + 1}
-        end
-      end)
-
-    last_non_ws
+  @spec trailing_ws_start_index(binary(), non_neg_integer()) :: non_neg_integer()
+  defp trailing_ws_start_index(text, n) do
+    if n > 0 and :binary.at(text, n - 1) in [?\s, ?\t],
+      do: trailing_ws_start_index(text, n - 1),
+      else: n
   end
 
   # ── Inline virtual text injection (private) ──────────────────────────────

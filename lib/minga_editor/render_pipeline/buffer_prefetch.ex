@@ -1785,8 +1785,8 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
        ) do
     cond do
       cursor_line < first_line ->
-        {vp, snap} = refetch_wrapped_viewport(Map.merge(params, %{top: cursor_line, offset: 0}))
-        {vp, snap, true}
+        {Viewport.put_top(params.viewport, cursor_line), fetch_wrapped_top(params, cursor_line),
+         true}
 
       cursor_line >= first_line + length(lines) ->
         snapshot =
@@ -2107,33 +2107,14 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         ) ::
           {Viewport.t(), RenderSnapshot.t()}
   defp follow_wrapped_viewport(params, delta, :anchor, %ResidentStore{} = store) do
-    %{snapshot: snapshot, viewport: viewport} = params
-
-    count = fn line ->
+    follow_measured_rows(params, delta, :anchor, fn line ->
       {_rank, rows} = ResidentStore.line_extent(store, line)
       rows
-    end
-
-    viewport =
-      Viewport.put_top_visual(
-        viewport,
-        snapshot.first_line,
-        viewport.visual_row_offset,
-        count.(snapshot.first_line)
-      )
-
-    {followed, _} = Viewport.follow_visual_rows(viewport, delta, snapshot.line_count, count)
-
-    if followed.top == snapshot.first_line do
-      {followed, snapshot}
-    else
-      {followed, fetch_wrapped_top(params, followed.top)}
-    end
+    end)
   end
 
   defp follow_wrapped_viewport(
          %{
-           viewport: viewport,
            snapshot: %RenderSnapshot{first_line: first_line, line_count: line_count} = snapshot,
            buf: buf,
            visible_rows: visible_rows
@@ -2170,23 +2151,30 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
           List.to_tuple(Tuple.to_list(measure.(base, first_line - base)) ++ Tuple.to_list(counts)),
         else: counts
 
-    top_count = elem(counts, first_line - base)
+    follow_measured_rows(params, delta, from, &elem(counts, &1 - base))
+  end
+
+  @spec follow_measured_rows(map(), integer(), :anchor | :above, (non_neg_integer() ->
+                                                                    pos_integer())) ::
+          {Viewport.t(), RenderSnapshot.t()}
+  defp follow_measured_rows(
+         %{viewport: viewport, snapshot: snapshot} = params,
+         delta,
+         from,
+         count
+       ) do
+    first = snapshot.first_line
 
     {followed, _shows_last_row?} =
       viewport
-      |> Viewport.put_top_visual(first_line, viewport.visual_row_offset, top_count)
-      |> Viewport.follow_visual_rows(delta, line_count, &elem(counts, &1 - base), from)
+      |> Viewport.put_top_visual(first, viewport.visual_row_offset, count.(first))
+      |> Viewport.follow_visual_rows(delta, snapshot.line_count, count, from)
 
-    if followed.top == first_line do
+    # The anchor is already clamped to composed rows. A refetch changes the source slice, not its geometry.
+    if followed.top == first do
       {followed, snapshot}
     else
-      refetch_wrapped_viewport(
-        Map.merge(params, %{
-          viewport: followed,
-          top: followed.top,
-          offset: followed.visual_row_offset
-        })
-      )
+      {followed, fetch_wrapped_top(params, followed.top)}
     end
   end
 
@@ -2213,30 +2201,6 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
   @spec fetch_wrapped_top(map(), non_neg_integer()) :: RenderSnapshot.t()
   defp fetch_wrapped_top(%{buf: buf, snapshot: prior, fetch_count: count}, top) do
     fetch_at_revision!(buf, {prior.version, prior.change_sequence}, top, count)
-  end
-
-  @spec refetch_wrapped_viewport(map()) :: {Viewport.t(), RenderSnapshot.t()}
-  defp refetch_wrapped_viewport(
-         %{
-           viewport: viewport,
-           snapshot: prior_snapshot,
-           top: top,
-           offset: offset,
-           content_w: content_w,
-           oracle: oracle
-         } = params
-       ) do
-    snapshot = fetch_wrapped_top(params, top)
-
-    top_count =
-      WrapMap.count_rows(
-        List.first(snapshot.lines, ""),
-        content_w,
-        WrapLayout.options(content_w, oracle, prior_snapshot.options)
-      )
-
-    viewport = Viewport.put_top_visual(viewport, top, offset, top_count)
-    {viewport, snapshot}
   end
 
   @spec desired_visual_start(

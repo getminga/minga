@@ -4756,6 +4756,52 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       {state, rows_per_line}
     end
 
+    test "clearing a highlight inside a flag before a tab preserves the composed wrap rank" do
+      editor = narrow_wrapped_editor("aa🇺🇸\tx", 7)
+      buffer = editor.workspace.buffers.active
+      {_, state} = build_frame(editor)
+      state = state |> install_spans(1, [HighlightSpan.new(2, 6, 0)]) |> warm()
+      {initial, state} = build_frame(state)
+      assert {0, 2} = ResidentStore.line_extent(wrapped_store(state), 0)
+      assert :ok = BufferProcess.move_to(buffer, {initial.geometry.viewport.rows - 1, 0})
+      {cleared, _} = state |> install_spans(2, []) |> build_frame()
+      assert %{top: 0, visual_row_offset: 1} = cleared.geometry.viewport
+      assert cleared.cursor_visible
+    end
+
+    test "following onto a tab-expanded third row agrees before and after promotion" do
+      editor = narrow_wrapped_editor("a\naaaaaaaa\tZ", 5)
+      buffer = editor.workspace.buffers.active
+      {first, state} = build_frame(editor)
+      target = {first.geometry.viewport.rows, 0}
+      assert :ok = BufferProcess.move_to(buffer, target)
+      {promoting, state} = build_frame(state)
+      assert {:resident, _} = promoting.row_store_mode
+      assert %{top: 1, visual_row_offset: 2} = promoting.geometry.viewport
+      assert promoting.cursor_visible
+
+      assert :ok = BufferProcess.move_to(buffer, {0, 0})
+      {reset, state} = build_frame(state)
+      assert %{top: 0, visual_row_offset: 0} = reset.geometry.viewport
+      assert :ok = BufferProcess.move_to(buffer, target)
+      {resident, _} = build_frame(state)
+      assert %{top: 1, visual_row_offset: 2} = resident.geometry.viewport
+      assert resident.cursor_visible
+    end
+
+    defp narrow_wrapped_editor(prefix, width) do
+      content = prefix <> "\n" <> String.duplicate("a\n", 20)
+      cols = width + MingaEditor.Renderer.Gutter.total_width(0)
+      editor = gui_state(content: content, rows: 10, cols: cols, filetype: :text)
+      buffer = editor.workspace.buffers.active
+      assert {:ok, :none} = BufferProcess.set_option(buffer, :line_numbers, :none)
+      assert {:ok, 0} = BufferProcess.set_option(buffer, :scroll_margin, 0)
+      assert {:ok, true} = BufferProcess.set_option(buffer, :wrap, true)
+      assert {:ok, false} = BufferProcess.set_option(buffer, :linebreak, false)
+      assert {:ok, 4} = BufferProcess.set_option(buffer, :tab_width, 4)
+      editor
+    end
+
     test "clearing a highlight between inline hints keeps the bottom cursor in view" do
       content = "ab cdef\n" <> String.duplicate("a\n", 20)
       cols = 5 + MingaEditor.Renderer.Gutter.total_width(0)

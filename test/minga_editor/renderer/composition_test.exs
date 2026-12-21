@@ -207,6 +207,16 @@ defmodule MingaEditor.Renderer.CompositionTest do
              ]
     end
 
+    test "a face boundary inside a flag changes neither tab stops nor trailing markers" do
+      segments = [{"aa🇺", @text_face}, {"🇸\tx \ty ", @ws_face}]
+
+      for visible <- [true, false] do
+        presented = Composition.present_whitespace(segments, 4, visible, @ws_face)
+        expected = if visible, do: "aa🇺🇸→   x → y·", else: "aa🇺🇸    x   y "
+        assert Enum.map_join(presented, &elem(&1, 0)) == expected
+      end
+    end
+
     test "uses the composed column across styled and virtual-looking segments" do
       virtual_face = Face.new(fg: :cyan)
 
