@@ -2054,6 +2054,7 @@ typedef struct MingaTranscriptDetails {
     uint8_t footer_kind;
     MingaBytes footer_label;
     MingaBytes footer_duration;
+    uint64_t occurred_at_unix_ms;
 } MingaTranscriptDetails;
 
 /** Writes the details of message `index` of a transcript; false when it has none. */

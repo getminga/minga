@@ -1007,13 +1007,13 @@ fn ffi_subagent_peek_metadata_and_child_transcript_move_together() {
     }
 }
 
-/// One details record: `(id, has_diff, filename, started_at, stop_key, (timestamp, footer_kind, footer_label, footer_duration))`.
+/// One details record: `(id, has_diff, filename, started_at, stop_key, (timestamp, footer_kind, footer_label, footer_duration, occurred_at_unix_ms))`.
 type DetailsRecord<'a> = (u32, u8, &'a [u8], u64, &'a [u8], Presentation<'a>);
 
-/// A record's local time and reply footer: `(timestamp, footer_kind, footer_label, footer_duration)`.
-type Presentation<'a> = (&'a [u8], u8, &'a [u8], &'a [u8]);
+/// A record's local time, reply footer, and wall-clock timestamp: `(timestamp, footer_kind, footer_label, footer_duration, occurred_at_unix_ms)`.
+type Presentation<'a> = (&'a [u8], u8, &'a [u8], &'a [u8], u64);
 
-const NO_PRESENTATION: Presentation<'static> = (b"", 0, b"", b"");
+const NO_PRESENTATION: Presentation<'static> = (b"", 0, b"", b"", 0);
 
 /// A `gui_agent_transcript_details` (0xB9) of `epoch` with one record per entry.
 fn details_cmd(epoch: u32, entries: &[DetailsRecord<'_>]) -> Vec<u8> {
@@ -1026,7 +1026,7 @@ fn details_cmd(epoch: u32, entries: &[DetailsRecord<'_>]) -> Vec<u8> {
                 filename,
                 started_at,
                 stop_key,
-                (timestamp, footer_kind, label, duration),
+                (timestamp, footer_kind, label, duration, occurred_at_unix_ms),
             )| {
                 // Keep the struct update so future additive 0xB9 schema PRs compile without touching this test under spec-code-separation.
                 #[allow(clippy::needless_update)]
@@ -1042,6 +1042,7 @@ fn details_cmd(epoch: u32, entries: &[DetailsRecord<'_>]) -> Vec<u8> {
                     footer_kind: *footer_kind,
                     footer_label: label.to_vec(),
                     footer_duration: duration.to_vec(),
+                    occurred_at_unix_ms: *occurred_at_unix_ms,
                     ..AgentTranscriptEntryDetails::default()
                 }
             },
@@ -1077,6 +1078,7 @@ fn ffi_transcript_details_read_beside_the_messages_they_annotate() {
                             out.footer_kind,
                             text(out.footer_label),
                             text(out.footer_duration),
+                            out.occurred_at_unix_ms,
                         ),
                     )
                 },
@@ -1091,7 +1093,7 @@ fn ffi_transcript_details_read_beside_the_messages_they_annotate() {
                     b"lib/caf\xC3.ex",
                     0,
                     b"",
-                    (b"8:55 PM", 1, b"Waiting for you", b""),
+                    (b"8:55 PM", 1, b"Waiting for you", b"", 1_800_000_000_000),
                 ),
                 (
                     3,
@@ -1099,7 +1101,13 @@ fn ffi_transcript_details_read_beside_the_messages_they_annotate() {
                     b"",
                     1_800_000_000_000,
                     b"\xE2\x8C\x98\xFF",
-                    (b"8:5\xFF PM", 9, b"\xFF changed", b"12 s"),
+                    (
+                        b"8:5\xFF PM",
+                        9,
+                        b"\xFF changed",
+                        b"12 s",
+                        1_800_000_060_000,
+                    ),
                 ),
             ],
         );
@@ -1125,7 +1133,8 @@ fn ffi_transcript_details_read_beside_the_messages_they_annotate() {
                     b"8:55 PM".to_vec(),
                     1,
                     b"Waiting for you".to_vec(),
-                    Vec::new()
+                    Vec::new(),
+                    1_800_000_000_000
                 )
             ))
         );
@@ -1143,7 +1152,8 @@ fn ffi_transcript_details_read_beside_the_messages_they_annotate() {
                     b"8:5\xFF PM".to_vec(),
                     9,
                     b"\xFF changed".to_vec(),
-                    b"12 s".to_vec()
+                    b"12 s".to_vec(),
+                    1_800_000_060_000
                 )
             ))
         );

@@ -2136,13 +2136,15 @@ public enum Wire {
         case changed(label: String, duration: String)
     }
 
-    /// A transcript message's local time and reply footer, from the details companion (0xB9) the core attached to it.
+    /// A transcript message's local time, wall-clock timestamp, and reply footer, from the details companion (0xB9) the core attached to it.
     public struct AgentTurnPresentation: Sendable, Equatable {
         public let timestamp: String?
+        public let occurredAtUnixMs: UInt64
         public let footer: AgentReplyFooter?
 
-        public init(timestamp: String?, footer: AgentReplyFooter?) {
+        public init(timestamp: String?, footer: AgentReplyFooter?, occurredAtUnixMs: UInt64 = 0) {
             self.timestamp = timestamp
+            self.occurredAtUnixMs = occurredAtUnixMs
             self.footer = footer
         }
     }

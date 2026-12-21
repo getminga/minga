@@ -11,7 +11,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{cairo, gdk, glib, graphene, gsk};
 use gtk4 as gtk;
-use minga_model::conversation::HeldTranscript;
+use minga_model::conversation::{Details, HeldTranscript};
 use minga_model::design_tokens::SpineState;
 use minga_wire::generated::messages::{GuiSubagentPeek, SubagentPeekStep};
 use minga_wire::hand::agent_conversation::{
@@ -42,6 +42,169 @@ pub const PILL_FADE_MS: u32 = 200;
 pub const SCROLL_DURATION_US: i64 = 150_000;
 /// How many of its newest lines live thinking displays (`AgentChatView.liveThinkingLines`).
 pub const LIVE_THINKING_LINES: usize = 3;
+/// Gap threshold between exchanges before inserting a relative-time divider (`ConversationMetrics.timeGapThresholdMs`).
+pub const TIME_GAP_THRESHOLD_MS: u64 = metrics::conversation::TIME_GAP_THRESHOLD_MS;
+
+/// Formats a token count with ASCII thousands separators (for example `571,654`).
+#[must_use]
+pub fn format_token_count(value: u32) -> String {
+    let digits = value.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Pure gap rule comparing two Unix-millisecond timestamps and their local `(year, month, day)`.
+#[must_use]
+pub fn should_insert_time_divider_with_days(
+    previous_unix_ms: u64,
+    current_unix_ms: u64,
+    previous_day: (i32, i32, i32),
+    current_day: (i32, i32, i32),
+) -> bool {
+    if previous_unix_ms == 0 || current_unix_ms == 0 || current_unix_ms <= previous_unix_ms {
+        return false;
+    }
+    if current_unix_ms - previous_unix_ms > TIME_GAP_THRESHOLD_MS {
+        return true;
+    }
+    previous_day != current_day
+}
+
+fn local_datetime(unix_ms: u64) -> Option<glib::DateTime> {
+    if unix_ms == 0 {
+        return None;
+    }
+    let secs = i64::try_from(unix_ms / 1_000).ok()?;
+    glib::DateTime::from_unix_utc(secs).ok()?.to_local().ok()
+}
+
+fn local_day_tuple(dt: &glib::DateTime) -> (i32, i32, i32) {
+    (dt.year(), dt.month(), dt.day_of_month())
+}
+
+/// Returns whether a relative-time divider belongs between two exchange timestamps in local time.
+#[must_use]
+pub fn should_insert_time_divider(previous_unix_ms: u64, current_unix_ms: u64) -> bool {
+    let (Some(prev), Some(curr)) = (
+        local_datetime(previous_unix_ms),
+        local_datetime(current_unix_ms),
+    ) else {
+        return false;
+    };
+    should_insert_time_divider_with_days(
+        previous_unix_ms,
+        current_unix_ms,
+        local_day_tuple(&prev),
+        local_day_tuple(&curr),
+    )
+}
+
+/// Pure relative-time formatter matching macOS `AgentConversationTime.relativeLabel`.
+#[must_use]
+pub fn format_relative_time_parts(
+    elapsed_secs: i64,
+    same_day: bool,
+    is_yesterday: bool,
+    exact_time: &str,
+    month_day: &str,
+) -> String {
+    if elapsed_secs < 60 {
+        return "Just now".to_string();
+    }
+    if same_day {
+        if elapsed_secs < 3_600 {
+            return format!("{}m ago", elapsed_secs / 60);
+        }
+        return format!("{}h ago", elapsed_secs / 3_600);
+    }
+    if is_yesterday {
+        return format!("Yesterday, {exact_time}");
+    }
+    month_day.to_string()
+}
+
+/// Formats a Unix-millisecond timestamp as a local clock string (for example `"4:12 PM"`).
+#[must_use]
+pub fn format_exact_local_time(unix_ms: u64) -> Option<String> {
+    let dt = local_datetime(unix_ms)?;
+    dt.format("%-I:%M %p").ok().map(|s| s.trim().to_string())
+}
+
+/// Formats a relative-time divider label for `occurred_at_unix_ms` relative to `now_unix_ms`.
+#[must_use]
+pub fn format_relative_time_label(occurred_at_unix_ms: u64, now_unix_ms: u64) -> Option<String> {
+    let dt = local_datetime(occurred_at_unix_ms)?;
+    let now = local_datetime(now_unix_ms)?;
+    let elapsed_secs = now.to_unix().saturating_sub(dt.to_unix());
+    let same_day = local_day_tuple(&dt) == local_day_tuple(&now);
+    let is_yesterday = now
+        .add_days(-1)
+        .is_ok_and(|y| local_day_tuple(&dt) == local_day_tuple(&y));
+    let exact_time = dt
+        .format("%-I:%M %p")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let month_day = dt
+        .format("%b %-d")
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    Some(format_relative_time_parts(
+        elapsed_secs,
+        same_day,
+        is_yesterday,
+        &exact_time,
+        &month_day,
+    ))
+}
+
+/// Formats the hover-only metadata line for a prompt or closing Minga reply.
+#[must_use]
+pub fn format_hover_metadata(occurred_at_unix_ms: u64, usage: Option<Usage>) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(time) = format_exact_local_time(occurred_at_unix_ms) {
+        parts.push(time);
+    }
+    if let Some(u) = usage {
+        parts.push(format!(
+            "\u{2191} {} \u{2193} {}",
+            format_token_count(u.input),
+            format_token_count(u.output)
+        ));
+        if u.cost_micros > 0 {
+            parts.push(reported_cost(u.cost_micros));
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" \u{00b7} "))
+    }
+}
+
+fn add_usage(lhs: Usage, rhs: Usage) -> Usage {
+    Usage {
+        input: lhs.input.saturating_add(rhs.input),
+        output: lhs.output.saturating_add(rhs.output),
+        cache_read: lhs.cache_read.saturating_add(rhs.cache_read),
+        cache_write: lhs.cache_write.saturating_add(rhs.cache_write),
+        cost_micros: lhs.cost_micros.saturating_add(rhs.cost_micros),
+    }
+}
+
+fn current_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
 
 /// Hook allowing Wave 4A-3 (`approval_card.rs`) to replace the fallback inline approval card
 /// without touching `transcript.rs`.
@@ -142,6 +305,10 @@ pub enum DisplayItem {
         first_id: u32,
         labels: Vec<String>,
     },
+    TimeDivider {
+        anchor_id: u32,
+        occurred_at_unix_ms: u64,
+    },
     WorkingPlaceholder,
 }
 
@@ -150,6 +317,8 @@ pub enum DisplayItem {
 pub struct TurnGroup {
     pub speaker: Speaker,
     pub top_gap: i32,
+    pub occurred_at_unix_ms: u64,
+    pub usage: Option<Usage>,
     pub items: Vec<DisplayItem>,
 }
 
@@ -213,61 +382,89 @@ fn needs_immediate_working_placeholder(last_message: Option<&Arc<TranscriptMessa
 }
 
 /// Segments resident messages into activity rails, grouped milestones, unboxed system notices,
-/// speaker turns, and an immediate `Working…` placeholder when appropriate.
+/// relative-time gap dividers, speaker turns with folded usage, and an immediate `Working…` placeholder.
 pub fn segment_transcript<'a>(
     messages: impl IntoIterator<Item = &'a Arc<TranscriptMessage>>,
+    peek_entry_ids: &HashSet<u32>,
+    show_working_tail: bool,
+) -> SegmentationResult {
+    segment_transcript_with_details(messages, &[], peek_entry_ids, show_working_tail)
+}
+
+/// Segments resident messages alongside their companion `0xB9` entry timestamps.
+pub fn segment_transcript_with_details<'a>(
+    messages: impl IntoIterator<Item = &'a Arc<TranscriptMessage>>,
+    details: &[Option<Details>],
     peek_entry_ids: &HashSet<u32>,
     show_working_tail: bool,
 ) -> SegmentationResult {
     let entries: Vec<&Arc<TranscriptMessage>> = messages.into_iter().collect();
     let total = entries.len();
 
-    let mut raw: Vec<(Speaker, DisplayItem)> = Vec::new();
+    struct RawTurnItem {
+        speaker: Speaker,
+        anchor_id: u32,
+        occurred_at_unix_ms: u64,
+        usage: Option<Usage>,
+        item: DisplayItem,
+    }
+
+    let mut raw: Vec<RawTurnItem> = Vec::new();
     let mut active_user_id: Option<u32> = None;
     let mut active_user_text: Option<String> = None;
 
     let mut rail_entries: Vec<Arc<TranscriptMessage>> = Vec::new();
     let mut rail_first_id: Option<u32> = None;
+    let mut rail_occurred_at_ms: u64 = 0;
     let mut milestone_first_id: Option<u32> = None;
     let mut milestone_labels: Vec<String> = Vec::new();
     let mut last_message: Option<&Arc<TranscriptMessage>> = None;
 
-    let flush_rail = |raw: &mut Vec<(Speaker, DisplayItem)>,
+    let flush_rail = |raw: &mut Vec<RawTurnItem>,
                       rail_entries: &mut Vec<Arc<TranscriptMessage>>,
                       rail_first_id: &mut Option<u32>,
+                      rail_occurred_at_ms: &mut u64,
                       followed_by_prose: bool,
                       is_active_phase: bool| {
         if let Some(id) = rail_first_id.take()
             && !rail_entries.is_empty()
         {
-            raw.push((
-                Speaker::Minga,
-                DisplayItem::ActivityRail {
+            let occurred_at = std::mem::take(rail_occurred_at_ms);
+            raw.push(RawTurnItem {
+                speaker: Speaker::Minga,
+                anchor_id: id,
+                occurred_at_unix_ms: occurred_at,
+                usage: None,
+                item: DisplayItem::ActivityRail {
                     id,
                     entries: std::mem::take(rail_entries),
                     is_active_phase,
                     followed_by_prose,
                 },
-            ));
+            });
         } else {
             rail_entries.clear();
             *rail_first_id = None;
+            *rail_occurred_at_ms = 0;
         }
     };
 
-    let flush_milestones = |raw: &mut Vec<(Speaker, DisplayItem)>,
+    let flush_milestones = |raw: &mut Vec<RawTurnItem>,
                             milestone_first_id: &mut Option<u32>,
                             milestone_labels: &mut Vec<String>| {
         if let Some(first_id) = milestone_first_id.take()
             && !milestone_labels.is_empty()
         {
-            raw.push((
-                Speaker::System,
-                DisplayItem::MilestoneGroup {
+            raw.push(RawTurnItem {
+                speaker: Speaker::System,
+                anchor_id: first_id,
+                occurred_at_unix_ms: 0,
+                usage: None,
+                item: DisplayItem::MilestoneGroup {
                     first_id,
                     labels: std::mem::take(milestone_labels),
                 },
-            ));
+            });
         } else {
             milestone_labels.clear();
             *milestone_first_id = None;
@@ -276,9 +473,35 @@ pub fn segment_transcript<'a>(
 
     for (idx, msg) in entries.into_iter().enumerate() {
         last_message = Some(msg);
+        let entry_occurred_at_ms = details
+            .get(idx)
+            .and_then(Option::as_ref)
+            .map_or(0, |d| d.occurred_at_unix_ms);
+
         if let MessageBody::User { text } = &msg.body {
             active_user_id = Some(msg.id);
             active_user_text = Some(checked_text(text).into_owned());
+        }
+
+        if let MessageBody::Usage(usage) = &msg.body {
+            flush_rail(
+                &mut raw,
+                &mut rail_entries,
+                &mut rail_first_id,
+                &mut rail_occurred_at_ms,
+                false,
+                false,
+            );
+            for prev in raw.iter_mut().rev() {
+                if prev.speaker == Speaker::Minga {
+                    prev.usage = Some(prev.usage.map_or(*usage, |u| add_usage(u, *usage)));
+                    break;
+                }
+                if prev.speaker == Speaker::You {
+                    break;
+                }
+            }
+            continue;
         }
 
         let is_rail_activity = !peek_entry_ids.contains(&msg.id)
@@ -289,6 +512,9 @@ pub fn segment_transcript<'a>(
             flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
             if rail_first_id.is_none() {
                 rail_first_id = Some(msg.id);
+                rail_occurred_at_ms = entry_occurred_at_ms;
+            } else if entry_occurred_at_ms > 0 {
+                rail_occurred_at_ms = entry_occurred_at_ms;
             }
             rail_entries.push(Arc::clone(msg));
         } else {
@@ -297,6 +523,7 @@ pub fn segment_transcript<'a>(
                 &mut raw,
                 &mut rail_entries,
                 &mut rail_first_id,
+                &mut rail_occurred_at_ms,
                 is_prose,
                 false,
             );
@@ -312,13 +539,16 @@ pub fn segment_transcript<'a>(
                         milestone_labels.push(label);
                     } else {
                         flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
-                        raw.push((
-                            Speaker::System,
-                            DisplayItem::Single {
+                        raw.push(RawTurnItem {
+                            speaker: Speaker::System,
+                            anchor_id: msg.id,
+                            occurred_at_unix_ms: 0,
+                            usage: None,
+                            item: DisplayItem::Single {
                                 msg: Arc::clone(msg),
                                 is_last: idx + 1 == total,
                             },
-                        ));
+                        });
                     }
                 }
                 _ => {
@@ -328,13 +558,16 @@ pub fn segment_transcript<'a>(
                     } else {
                         Speaker::Minga
                     };
-                    raw.push((
+                    raw.push(RawTurnItem {
                         speaker,
-                        DisplayItem::Single {
+                        anchor_id: msg.id,
+                        occurred_at_unix_ms: entry_occurred_at_ms,
+                        usage: None,
+                        item: DisplayItem::Single {
                             msg: Arc::clone(msg),
                             is_last: idx + 1 == total,
                         },
-                    ));
+                    });
                 }
             }
         }
@@ -345,6 +578,7 @@ pub fn segment_transcript<'a>(
         &mut raw,
         &mut rail_entries,
         &mut rail_first_id,
+        &mut rail_occurred_at_ms,
         false,
         show_working_tail,
     );
@@ -352,29 +586,86 @@ pub fn segment_transcript<'a>(
 
     if show_working_tail && !has_trailing_rail && needs_immediate_working_placeholder(last_message)
     {
-        raw.push((Speaker::Minga, DisplayItem::WorkingPlaceholder));
+        raw.push(RawTurnItem {
+            speaker: Speaker::Minga,
+            anchor_id: 0,
+            occurred_at_unix_ms: 0,
+            usage: None,
+            item: DisplayItem::WorkingPlaceholder,
+        });
     }
 
     // Merge consecutive `Speaker::Minga` items into one visual Minga turn box.
-    let mut raw_turns: Vec<(Speaker, Vec<DisplayItem>)> = Vec::with_capacity(raw.len());
-    for (speaker, item) in raw {
-        if speaker == Speaker::Minga
-            && let Some((Speaker::Minga, items)) = raw_turns.last_mut()
+    struct MergedTurn {
+        speaker: Speaker,
+        anchor_id: u32,
+        occurred_at_unix_ms: u64,
+        usage: Option<Usage>,
+        items: Vec<DisplayItem>,
+    }
+
+    let mut raw_turns: Vec<MergedTurn> = Vec::with_capacity(raw.len());
+    for entry in raw {
+        if entry.speaker == Speaker::Minga
+            && let Some(last) = raw_turns.last_mut()
+            && last.speaker == Speaker::Minga
         {
-            items.push(item);
+            if entry.occurred_at_unix_ms > 0 {
+                last.occurred_at_unix_ms = entry.occurred_at_unix_ms;
+            }
+            if let Some(usage) = entry.usage {
+                last.usage = Some(last.usage.map_or(usage, |u| add_usage(u, usage)));
+            }
+            last.items.push(entry.item);
         } else {
-            raw_turns.push((speaker, vec![item]));
+            raw_turns.push(MergedTurn {
+                speaker: entry.speaker,
+                anchor_id: entry.anchor_id,
+                occurred_at_unix_ms: entry.occurred_at_unix_ms,
+                usage: entry.usage,
+                items: vec![entry.item],
+            });
         }
     }
 
     let mut turns = Vec::with_capacity(raw_turns.len());
     let mut has_spoken_minga_since_last_you = false;
+    let mut previous_exchange_unix_ms: u64 = 0;
 
-    for (idx, (speaker, items)) in raw_turns.into_iter().enumerate() {
-        let top_gap = if idx == 0 {
+    for (idx, turn) in raw_turns.into_iter().enumerate() {
+        let prev_speaker = if idx > 0 {
+            turns.last().map(|t: &TurnGroup| t.speaker)
+        } else {
+            None
+        };
+        let is_exchange_boundary = (turn.speaker == Speaker::You && idx > 0)
+            || (turn.speaker == Speaker::Minga
+                && prev_speaker != Some(Speaker::Minga)
+                && prev_speaker != Some(Speaker::You)
+                && idx > 0);
+        let mut inserted_divider = false;
+        if is_exchange_boundary
+            && should_insert_time_divider(previous_exchange_unix_ms, turn.occurred_at_unix_ms)
+        {
+            turns.push(TurnGroup {
+                speaker: Speaker::System,
+                top_gap: metrics::spacing::SECTION as i32,
+                occurred_at_unix_ms: turn.occurred_at_unix_ms,
+                usage: None,
+                items: vec![DisplayItem::TimeDivider {
+                    anchor_id: turn.anchor_id,
+                    occurred_at_unix_ms: turn.occurred_at_unix_ms,
+                }],
+            });
+            inserted_divider = true;
+        }
+
+        let top_gap = if inserted_divider {
+            metrics::spacing::MD as i32
+        } else if idx == 0 {
             0
         } else {
-            match speaker {
+            match turn.speaker {
                 Speaker::System | Speaker::Minga => metrics::spacing::MD as i32,
                 Speaker::You => {
                     if has_spoken_minga_since_last_you {
@@ -385,15 +676,25 @@ pub fn segment_transcript<'a>(
                 }
             }
         };
-        match speaker {
-            Speaker::You => has_spoken_minga_since_last_you = false,
-            Speaker::Minga => has_spoken_minga_since_last_you = true,
+        match turn.speaker {
+            Speaker::You => {
+                has_spoken_minga_since_last_you = false;
+                previous_exchange_unix_ms = turn.occurred_at_unix_ms;
+            }
+            Speaker::Minga => {
+                has_spoken_minga_since_last_you = true;
+                if turn.occurred_at_unix_ms > 0 {
+                    previous_exchange_unix_ms = turn.occurred_at_unix_ms;
+                }
+            }
             Speaker::System => {}
         }
         turns.push(TurnGroup {
-            speaker,
+            speaker: turn.speaker,
             top_gap,
-            items,
+            occurred_at_unix_ms: turn.occurred_at_unix_ms,
+            usage: turn.usage,
+            items: turn.items,
         });
     }
 
@@ -475,6 +776,16 @@ impl ItemSnapshot {
                     labels: lb,
                 },
             ) => ia == ib && la == lb,
+            (
+                DisplayItem::TimeDivider {
+                    anchor_id: ia,
+                    occurred_at_unix_ms: ta,
+                },
+                DisplayItem::TimeDivider {
+                    anchor_id: ib,
+                    occurred_at_unix_ms: tb,
+                },
+            ) => ia == ib && ta == tb,
             (DisplayItem::WorkingPlaceholder, DisplayItem::WorkingPlaceholder) => true,
             _ => false,
         }
@@ -725,6 +1036,8 @@ struct RenderedTurn {
     speaker: Speaker,
     top_gap: i32,
     user_entry_id: Option<u32>,
+    occurred_at_unix_ms: u64,
+    usage: Option<Usage>,
     wrapper: gtk::Widget,
     container: gtk::Box,
     header_widget: Option<gtk::Widget>,
@@ -1470,7 +1783,13 @@ impl TranscriptView {
             .as_ref()
             .map(|state| state.by_entry_id.keys().copied().collect())
             .unwrap_or_default();
-        let seg = segment_transcript(transcript.messages(), &peek_ids, show_working_tail);
+        let details_slice: Vec<Option<Details>> = transcript.details().iter().cloned().collect();
+        let seg = segment_transcript_with_details(
+            transcript.messages(),
+            &details_slice,
+            &peek_ids,
+            show_working_tail,
+        );
         let turns = seg.turns;
         let next_active_user = seg.active_user_id.zip(seg.active_user_text);
         if *self.active_user.borrow() != next_active_user {
@@ -1512,7 +1831,9 @@ impl TranscriptView {
                     (folded, attn_id)
                 }
                 DisplayItem::WorkingPlaceholder => (true, None),
-                DisplayItem::Single { .. } | DisplayItem::MilestoneGroup { .. } => (false, None),
+                DisplayItem::Single { .. }
+                | DisplayItem::MilestoneGroup { .. }
+                | DisplayItem::TimeDivider { .. } => (false, None),
             };
             let peek_step = match (&item, peek_steps.as_ref()) {
                 (DisplayItem::Single { msg, .. }, Some(state)) => state
@@ -1531,7 +1852,16 @@ impl TranscriptView {
             }
         };
 
-        let new_snapshots: Vec<(Speaker, i32, Option<u32>, Vec<ItemSnapshot>)> = turns
+        struct TurnSnapshot {
+            speaker: Speaker,
+            top_gap: i32,
+            user_entry_id: Option<u32>,
+            occurred_at_unix_ms: u64,
+            usage: Option<Usage>,
+            items: Vec<ItemSnapshot>,
+        }
+
+        let new_snapshots: Vec<TurnSnapshot> = turns
             .into_iter()
             .map(|t| {
                 let user_entry_id = if t.speaker == Speaker::You {
@@ -1543,7 +1873,14 @@ impl TranscriptView {
                     None
                 };
                 let snaps = t.items.into_iter().map(&mut make_snapshot).collect();
-                (t.speaker, t.top_gap, user_entry_id, snaps)
+                TurnSnapshot {
+                    speaker: t.speaker,
+                    top_gap: t.top_gap,
+                    user_entry_id,
+                    occurred_at_unix_ms: t.occurred_at_unix_ms,
+                    usage: t.usage,
+                    items: snaps,
+                }
             })
             .collect();
         drop(rail_states);
@@ -1552,15 +1889,17 @@ impl TranscriptView {
         let mut prefix_turns = 0usize;
         while prefix_turns < rendered.len() && prefix_turns < new_snapshots.len() {
             let old_turn = &rendered[prefix_turns];
-            let (new_speaker, new_gap, new_user_id, new_items) = &new_snapshots[prefix_turns];
-            let matches = old_turn.speaker == *new_speaker
-                && old_turn.top_gap == *new_gap
-                && old_turn.user_entry_id == *new_user_id
-                && old_turn.items.len() == new_items.len()
+            let new_turn = &new_snapshots[prefix_turns];
+            let matches = old_turn.speaker == new_turn.speaker
+                && old_turn.top_gap == new_turn.top_gap
+                && old_turn.user_entry_id == new_turn.user_entry_id
+                && old_turn.occurred_at_unix_ms == new_turn.occurred_at_unix_ms
+                && old_turn.usage == new_turn.usage
+                && old_turn.items.len() == new_turn.items.len()
                 && old_turn
                     .items
                     .iter()
-                    .zip(new_items.iter())
+                    .zip(new_turn.items.iter())
                     .all(|(old_i, new_i)| old_i.snapshot.same_content(new_i));
             if !matches {
                 break;
@@ -1576,24 +1915,31 @@ impl TranscriptView {
         }
 
         // Update or replace turns from `prefix_turns` onwards.
-        for (turn_idx, (speaker, top_gap, user_entry_id, new_items)) in
-            new_snapshots.into_iter().enumerate().skip(prefix_turns)
-        {
+        for (turn_idx, new_turn) in new_snapshots.into_iter().enumerate().skip(prefix_turns) {
             if turn_idx < rendered.len()
-                && rendered[turn_idx].speaker == speaker
-                && rendered[turn_idx].top_gap == top_gap
-                && rendered[turn_idx].user_entry_id == user_entry_id
+                && rendered[turn_idx].speaker == new_turn.speaker
+                && rendered[turn_idx].top_gap == new_turn.top_gap
+                && rendered[turn_idx].user_entry_id == new_turn.user_entry_id
+                && rendered[turn_idx].occurred_at_unix_ms == new_turn.occurred_at_unix_ms
+                && rendered[turn_idx].usage == new_turn.usage
             {
                 let turn = &mut rendered[turn_idx];
-                self.reconcile_turn_items(turn, new_items);
+                self.reconcile_turn_items(turn, new_turn.items);
             } else {
-                // Remove old turn from `turn_idx` onwards if speaker/gap changed.
+                // Remove old turn from `turn_idx` onwards if speaker/gap/metadata changed.
                 while rendered.len() > turn_idx {
                     if let Some(removed) = rendered.pop() {
                         self.list_box.remove(&removed.wrapper);
                     }
                 }
-                let turn = self.build_turn_widget(speaker, top_gap, user_entry_id, new_items);
+                let turn = self.build_turn_widget(
+                    new_turn.speaker,
+                    new_turn.top_gap,
+                    new_turn.user_entry_id,
+                    new_turn.occurred_at_unix_ms,
+                    new_turn.usage,
+                    new_turn.items,
+                );
                 self.list_box.append(&turn.wrapper);
                 rendered.push(turn);
             }
@@ -1660,6 +2006,8 @@ impl TranscriptView {
         speaker: Speaker,
         top_gap: i32,
         user_entry_id: Option<u32>,
+        occurred_at_unix_ms: u64,
+        usage: Option<Usage>,
         items: Vec<ItemSnapshot>,
     ) -> RenderedTurn {
         if speaker == Speaker::System {
@@ -1683,6 +2031,8 @@ impl TranscriptView {
                 speaker,
                 top_gap,
                 user_entry_id: None,
+                occurred_at_unix_ms,
+                usage: None,
                 wrapper: container.clone().upcast(),
                 container,
                 header_widget: None,
@@ -1698,7 +2048,6 @@ impl TranscriptView {
             .orientation(gtk::Orientation::Vertical)
             .spacing((metrics::spacing::XS + metrics::spacing::PIXEL) as i32)
             .hexpand(true)
-            .margin_top(top_gap)
             .css_classes([turn_class])
             .build();
         container.set_accessible_role(gtk::AccessibleRole::Group);
@@ -1714,11 +2063,52 @@ impl TranscriptView {
             });
         }
 
+        let hover_usage = if speaker == Speaker::Minga {
+            usage
+        } else {
+            None
+        };
+        let wrapper: gtk::Widget =
+            if let Some(meta_text) = format_hover_metadata(occurred_at_unix_ms, hover_usage) {
+                let overlay = gtk::Overlay::builder()
+                    .hexpand(true)
+                    .margin_top(top_gap)
+                    .build();
+                overlay.set_child(Some(&container));
+
+                let pill = gtk::Label::builder()
+                    .label(&meta_text)
+                    .halign(gtk::Align::End)
+                    .valign(gtk::Align::End)
+                    .can_target(false)
+                    .visible(false)
+                    .css_classes(["minga-agent-hover-meta"])
+                    .build();
+                overlay.add_overlay(&pill);
+
+                let motion = gtk::EventControllerMotion::new();
+                let pill_enter = pill.clone();
+                motion.connect_enter(move |_, _, _| {
+                    pill_enter.set_visible(true);
+                });
+                let pill_leave = pill.clone();
+                motion.connect_leave(move |_| {
+                    pill_leave.set_visible(false);
+                });
+                overlay.add_controller(motion);
+                overlay.upcast()
+            } else {
+                container.set_margin_top(top_gap);
+                container.clone().upcast()
+            };
+
         RenderedTurn {
             speaker,
             top_gap,
             user_entry_id,
-            wrapper: container.clone().upcast(),
+            occurred_at_unix_ms,
+            usage,
+            wrapper,
             container,
             header_widget: None,
             items: rendered_items,
@@ -1771,6 +2161,10 @@ impl TranscriptView {
                 .upcast()
             }
             DisplayItem::MilestoneGroup { labels, .. } => build_milestone_group(labels).upcast(),
+            DisplayItem::TimeDivider {
+                occurred_at_unix_ms,
+                ..
+            } => build_time_divider(*occurred_at_unix_ms).upcast(),
             DisplayItem::Single { msg, .. } => {
                 if let Some((window_id, step)) = &snap.peek_step {
                     build_started_step_row(*window_id, step, msg, snap.actions_enabled, &self.sink)
@@ -1858,7 +2252,7 @@ impl TranscriptView {
             MessageBody::System { level, text } => {
                 build_system_message(*level, &checked_text(text)).upcast()
             }
-            MessageBody::Usage(usage) => build_usage_row(*usage).upcast(),
+            MessageBody::Usage(_) => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
             other => {
                 if let Some(parts) = extract_tool_parts(other) {
                     render_tool_card(msg.id, &parts, actions_enabled, &self.sink).upcast()
@@ -1958,6 +2352,61 @@ fn build_milestone_group(labels: &[String]) -> gtk::Box {
         .css_classes(["minga-agent-milestone-rule"])
         .build();
     row.append(&right_rule);
+
+    row
+}
+
+fn build_time_divider(occurred_at_unix_ms: u64) -> gtk::Box {
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::MD as i32)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-agent-time-divider"])
+        .build();
+
+    let left_rule = gtk::Box::builder()
+        .width_request(metrics::spacing::LG as i32)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-agent-milestone-rule"])
+        .build();
+    row.append(&left_rule);
+
+    let text =
+        format_relative_time_label(occurred_at_unix_ms, current_unix_ms()).unwrap_or_default();
+    let lbl = gtk::Label::builder()
+        .label(&text)
+        .single_line_mode(true)
+        .css_classes(["minga-agent-time-divider-label"])
+        .build();
+    row.append(&lbl);
+
+    let right_rule = gtk::Box::builder()
+        .width_request(metrics::spacing::LG as i32)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-agent-milestone-rule"])
+        .build();
+    row.append(&right_rule);
+
+    if !style::motion::reduce_motion() {
+        let weak_lbl = lbl.downgrade();
+        glib::timeout_add_seconds_local(60, move || {
+            let Some(lbl) = weak_lbl.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if style::motion::reduce_motion() {
+                return glib::ControlFlow::Continue;
+            }
+            if let Some(updated) =
+                format_relative_time_label(occurred_at_unix_ms, current_unix_ms())
+            {
+                lbl.set_label(&updated);
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     row
 }
@@ -2094,46 +2543,6 @@ fn build_system_message(level: SystemLevel, text: &str) -> gtk::Box {
         .hexpand(true)
         .build();
     row.append(&lbl);
-    row
-}
-
-fn build_usage_row(usage: Usage) -> gtk::Box {
-    let row = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(metrics::spacing::LG as i32)
-        .hexpand(true)
-        .css_classes(["minga-agent-usage"])
-        .build();
-    let spacer = gtk::Box::builder().hexpand(true).build();
-    row.append(&spacer);
-
-    let in_lbl = gtk::Label::builder()
-        .label(format!("\u{2191} {}", usage.input))
-        .build();
-    in_lbl.update_property(&[gtk::accessible::Property::Label(&format!(
-        "{} input tokens",
-        usage.input
-    ))]);
-    row.append(&in_lbl);
-
-    let out_lbl = gtk::Label::builder()
-        .label(format!("\u{2193} {}", usage.output))
-        .build();
-    out_lbl.update_property(&[gtk::accessible::Property::Label(&format!(
-        "{} output tokens",
-        usage.output
-    ))]);
-    row.append(&out_lbl);
-
-    if usage.cost_micros > 0 {
-        let cost = reported_cost(usage.cost_micros);
-        let cost_lbl = gtk::Label::builder().label(&cost).build();
-        cost_lbl.update_property(&[gtk::accessible::Property::Label(&format!(
-            "Reported cost {cost}"
-        ))]);
-        row.append(&cost_lbl);
-    }
-
     row
 }
 
@@ -2533,5 +2942,144 @@ mod tests {
         assert_eq!(last_lines("a\n\nb\nc\nd\n", 3), "b\nc\nd");
         assert_eq!(reported_cost(45000), "$0.045");
         assert_eq!(reported_cost(1_200_000), "$1.20");
+    }
+
+    #[test]
+    fn time_gap_rules_and_formatting_match_macos() {
+        let base: u64 = 1_766_260_800_000;
+        let fifteen_min = 15 * 60 * 1_000;
+
+        assert!(!should_insert_time_divider_with_days(
+            base,
+            base + fifteen_min,
+            (2026, 12, 20),
+            (2026, 12, 20),
+        ));
+        assert!(should_insert_time_divider_with_days(
+            base,
+            base + fifteen_min + 1,
+            (2026, 12, 20),
+            (2026, 12, 20),
+        ));
+        assert!(should_insert_time_divider_with_days(
+            base,
+            base + 60_000,
+            (2026, 12, 20),
+            (2026, 12, 21),
+        ));
+        assert!(!should_insert_time_divider_with_days(
+            0,
+            base,
+            (1970, 1, 1),
+            (2026, 12, 20),
+        ));
+        assert!(!should_insert_time_divider_with_days(
+            base,
+            0,
+            (2026, 12, 20),
+            (1970, 1, 1),
+        ));
+        assert!(!should_insert_time_divider_with_days(
+            base + 60_000,
+            base,
+            (2026, 12, 21),
+            (2026, 12, 20),
+        ));
+
+        assert_eq!(
+            format_relative_time_parts(30, true, false, "4:12 PM", "Dec 18"),
+            "Just now"
+        );
+        assert_eq!(
+            format_relative_time_parts(18 * 60, true, false, "4:12 PM", "Dec 18"),
+            "18m ago"
+        );
+        assert_eq!(
+            format_relative_time_parts(2 * 3_600, true, false, "4:12 PM", "Dec 18"),
+            "2h ago"
+        );
+        assert_eq!(
+            format_relative_time_parts(10 * 3_600, false, true, "4:12 PM", "Dec 18"),
+            "Yesterday, 4:12 PM"
+        );
+        assert_eq!(
+            format_relative_time_parts(72 * 3_600, false, false, "4:12 PM", "Dec 18"),
+            "Dec 18"
+        );
+
+        assert_eq!(format_token_count(571_654), "571,654");
+        assert_eq!(format_token_count(2_458), "2,458");
+        assert_eq!(format_hover_metadata(0, None), None);
+        let usage = Usage {
+            input: 571_654,
+            output: 2_458,
+            cache_read: 0,
+            cache_write: 0,
+            cost_micros: 45_000,
+        };
+        let meta = format_hover_metadata(0, Some(usage)).expect("usage metadata");
+        assert_eq!(meta, "\u{2191} 571,654 \u{2193} 2,458 \u{00b7} $0.045");
+    }
+
+    #[test]
+    fn segment_transcript_folds_usage_into_closing_minga_turn_and_adds_gap_dividers() {
+        let base: u64 = 1_766_260_800_000;
+        let msg_u1 = Arc::new(TranscriptMessage {
+            id: 1,
+            body: MessageBody::User {
+                text: b"hi".to_vec(),
+            },
+        });
+        let msg_a1 = Arc::new(TranscriptMessage {
+            id: 2,
+            body: MessageBody::Assistant {
+                text: b"hello".to_vec(),
+            },
+        });
+        let usage = Usage {
+            input: 100,
+            output: 25,
+            cache_read: 0,
+            cache_write: 0,
+            cost_micros: 12_000,
+        };
+        let msg_usage = Arc::new(TranscriptMessage {
+            id: 3,
+            body: MessageBody::Usage(usage),
+        });
+        let msg_u2 = Arc::new(TranscriptMessage {
+            id: 4,
+            body: MessageBody::User {
+                text: b"back later".to_vec(),
+            },
+        });
+        let detail_with_ts = |ms: u64| {
+            Some(Arc::new(
+                minga_wire::generated::messages::AgentTranscriptEntryDetails {
+                    occurred_at_unix_ms: ms,
+                    ..minga_wire::generated::messages::AgentTranscriptEntryDetails::default()
+                },
+            ))
+        };
+        let msgs = [msg_u1, msg_a1, msg_usage, msg_u2];
+        let details = vec![
+            detail_with_ts(base),
+            detail_with_ts(base + 5_000),
+            None,
+            detail_with_ts(base + 18 * 60 * 1_000),
+        ];
+        let seg = segment_transcript_with_details(msgs.iter(), &details, &HashSet::new(), false);
+        assert_eq!(seg.turns.len(), 4);
+        assert_eq!(seg.turns[0].speaker, Speaker::You);
+        assert_eq!(seg.turns[1].speaker, Speaker::Minga);
+        assert_eq!(seg.turns[1].usage, Some(usage));
+        assert_eq!(seg.turns[1].items.len(), 1);
+        assert_eq!(seg.turns[2].speaker, Speaker::System);
+        assert!(matches!(
+            seg.turns[2].items.as_slice(),
+            [DisplayItem::TimeDivider { anchor_id: 4, occurred_at_unix_ms }]
+                if *occurred_at_unix_ms == base + 18 * 60 * 1_000
+        ));
+        assert_eq!(seg.turns[3].speaker, Speaker::You);
     }
 }

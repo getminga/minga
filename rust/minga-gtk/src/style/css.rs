@@ -1322,6 +1322,9 @@ fn agent_conversation() -> String {
     let user_border = conversation::USER_CARD_BORDER_OPACITY;
     let user_border_light = conversation::USER_CARD_BORDER_OPACITY_LIGHT;
     let card_radius = conversation::CARD_RADIUS_PX;
+    let divider_rule_op = conversation::DIVIDER_RULE_OPACITY;
+    let hover_pill_op = conversation::HOVER_META_PILL_OPACITY;
+    let hover_border_op = conversation::HOVER_META_BORDER_OPACITY;
     let raised_card = "mix(@minga_surface_raised, shade(@minga_surface, 1.35), 0.85)";
     format!(
         "
@@ -1607,7 +1610,15 @@ button.minga-agent-rail-toggle-btn:disabled {{ background-color: transparent; ba
 .minga-agent-milestone-row {{ padding: {xs}px 0; }}
 .minga-agent-milestone-rule {{
   min-height: 1px;
-  background-color: alpha(@minga_text, 0.11);
+  background-color: alpha(@minga_text, {divider_rule_op});
+}}
+.minga-agent-time-divider {{ padding: {sm}px 0; }}
+.minga-agent-time-divider-label {{
+  font-size: {caption}px;
+  color: @minga_text_muted;
+}}
+.minga-agent-time-divider:backdrop .minga-agent-time-divider-label {{
+  color: alpha(@minga_text_muted, 0.78);
 }}
 
 .minga-agent-sticky-wrap {{ background-color: @minga_surface; }}
@@ -1683,7 +1694,20 @@ button.minga-agent-sticky-bar:hover {{
   font-size: {small}px;
   color: @minga_failure;
 }}
-.minga-agent-usage {{ font-size: {caption}px; color: alpha(@minga_text_muted, 0.72); }}
+.minga-agent-hover-meta {{
+  margin-right: {xs}px;
+  margin-bottom: {xs}px;
+  padding: {hairline}px {sm}px;
+  border-radius: 999px;
+  background-color: alpha(@minga_surface, {hover_pill_op});
+  border: 1px solid alpha(@minga_border, {hover_border_op});
+  font-size: {caption}px;
+  color: @minga_text_muted;
+}}
+.minga-agent-hover-meta:backdrop {{
+  color: alpha(@minga_text_muted, 0.78);
+  border-color: alpha(@minga_border, 0.24);
+}}
 
 .minga-agent-chat button.minga-agent-follow-pill {{
   min-height: {pitch}px;

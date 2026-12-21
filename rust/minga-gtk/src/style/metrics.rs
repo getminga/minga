@@ -234,6 +234,14 @@ pub mod conversation {
     pub const STICKY_BAR_PADDING_H_PX: u32 = spacing::LG;
     /// `ConversationMetrics.milestoneMaxLength`: 72 chars maximum stripped length for short single-line system milestones.
     pub const MILESTONE_MAX_LENGTH: usize = 72;
+    /// `ConversationMetrics.timeGapThresholdMs`: 900,000 ms (15 min) gap threshold before a relative-time divider appears.
+    pub const TIME_GAP_THRESHOLD_MS: u64 = 15 * 60 * 1_000;
+    /// `ConversationMetrics.dividerRuleOpacity`: 0.11 subtle hairline opacity for centered milestone and relative-time dividers.
+    pub const DIVIDER_RULE_OPACITY: f64 = 0.11;
+    /// `ConversationMetrics.hoverMetaPillOpacity`: 0.92 backing opacity for the hover-only timestamp and usage pill.
+    pub const HOVER_META_PILL_OPACITY: f64 = 0.92;
+    /// `ConversationMetrics.hoverMetaBorderOpacity`: 0.35 hairline border opacity for the hover-only timestamp and usage pill.
+    pub const HOVER_META_BORDER_OPACITY: f64 = 0.35;
 }
 
 /// Act menu overlay measurements (`macos/Sources/Views/Overlays/ActMenuOverlay.swift`).
