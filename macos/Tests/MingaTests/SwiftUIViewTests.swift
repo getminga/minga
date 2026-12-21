@@ -3148,6 +3148,68 @@ struct AgentToolOutcomeViewTests {
         #expect(size.height <= 30, "the step is \(size.height) pt tall")
     }
 
+    @Test("A tool step with preview lines and empty result toggles on tap and shows its chevron when expanded")
+    func previewOnlyToolStepTogglesAndShowsChevron() throws {
+        var actions: [AgentToolCallCard.Action] = []
+        let collapsedCard = AgentToolCallCard(
+            messageID: 42, name: "edit_file", summary: "lib/protocol.ex",
+            status: 1, isError: false,
+            step: Wire.ToolStep(text: "Edited lib/protocol.ex", state: 6),
+            collapsed: true, autoApprovedScope: 0,
+            result: "", resultLines: nil,
+            previewLines: ["file: lib/protocol.ex", "-old", "+new"],
+            sendAction: { actions.append($0) }
+        ).environment(\.themeColors, ThemeColors())
+
+        let collapsedBody = try collapsedCard.inspect()
+        let tapTarget = try #require(collapsedBody.findAll(ViewType.HStack.self).first {
+            (try? $0.accessibilityLabel().string()) == "Done: Edited lib/protocol.ex"
+        })
+        try tapTarget.callOnTapGesture()
+        #expect(actions == [.toggle(messageID: 42)])
+
+        let expandedCard = AgentToolCallCard(
+            messageID: 42, name: "edit_file", summary: "lib/protocol.ex",
+            status: 1, isError: false,
+            step: Wire.ToolStep(text: "Edited lib/protocol.ex", state: 6),
+            collapsed: false, autoApprovedScope: 0,
+            result: "", resultLines: nil,
+            previewLines: ["file: lib/protocol.ex", "-old", "+new"],
+            sendAction: { actions.append($0) }
+        ).environment(\.themeColors, ThemeColors())
+
+        let expandedBody = try expandedCard.inspect()
+        let strings = expandedBody.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(strings.contains("-old"))
+        #expect(strings.contains("+new"))
+        let chevrons = expandedBody.findAll(ViewType.Image.self).compactMap { try? $0.actualImage().name() }
+        #expect(chevrons.contains("chevron.down"))
+    }
+
+    @Test("A tool step with neither result nor preview lines does not toggle or show a chevron")
+    func emptyToolStepDoesNotToggle() throws {
+        var actions: [AgentToolCallCard.Action] = []
+        let card = AgentToolCallCard(
+            messageID: 43, name: "edit_file", summary: "lib/protocol.ex",
+            status: 1, isError: false,
+            step: Wire.ToolStep(text: "Edited lib/protocol.ex", state: 6),
+            collapsed: false, autoApprovedScope: 0,
+            result: "", resultLines: nil,
+            previewLines: [],
+            sendAction: { actions.append($0) }
+        ).environment(\.themeColors, ThemeColors())
+
+        let body = try card.inspect()
+        let tapTarget = try #require(body.findAll(ViewType.HStack.self).first {
+            (try? $0.accessibilityLabel().string()) == "Done: Edited lib/protocol.ex"
+        })
+        try tapTarget.callOnTapGesture()
+        #expect(actions.isEmpty)
+        let chevrons = body.findAll(ViewType.Image.self).compactMap { try? $0.actualImage().name() }
+        #expect(!chevrons.contains("chevron.down"))
+        #expect(!chevrons.contains("chevron.right"))
+    }
+
     @Test("Model pill hover card renders provider, full model, thinking level, context usage, and both shortcuts")
     @MainActor func modelHoverCardRendersDetails() throws {
         let state = AgentChatState(status: .idle, model: "anthropic:claude-sonnet-5", thinkingLevel: "low")

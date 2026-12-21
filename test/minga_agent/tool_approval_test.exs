@@ -685,6 +685,196 @@ defmodule MingaAgent.ToolApprovalTest do
       assert preview.lines == ["file: /nonexistent/file.ex", "-old", "+new"]
     end
 
+    test "completed edit cards build diff previews for external provider argument shapes" do
+      single_target =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/protocol.ex",
+          "Target" => "other -> inspect(other)",
+          "Replacement" => "other when is_map(other) and map_size(other) == 0 -> \"\""
+        })
+
+      assert single_target.kind == :diff
+
+      assert single_target.lines == [
+               "file: lib/protocol.ex",
+               "-other -> inspect(other)",
+               "+other when is_map(other) and map_size(other) == 0 -> \"\""
+             ]
+
+      multi_edits =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/provider.ex",
+          "Edits" => [
+            %{"Target" => "old_one", "Replacement" => "new_one"},
+            %{"Target" => "old_two", "Replacement" => "new_two"}
+          ]
+        })
+
+      assert multi_edits.kind == :diff
+
+      assert multi_edits.lines == [
+               "file: lib/provider.ex",
+               "-old_one",
+               "+new_one",
+               "-old_two",
+               "+new_two"
+             ]
+
+      old_new_string =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "TargetFile" => "lib/app.ex",
+          "old_string" => "before",
+          "new_string" => "after"
+        })
+
+      assert old_new_string.kind == :diff
+      assert old_new_string.lines == ["file: lib/app.ex", "-before", "+after"]
+
+      explicit_empty_deletion =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/app.ex",
+          "Target" => "removed",
+          "Replacement" => ""
+        })
+
+      assert explicit_empty_deletion.kind == :diff
+      assert explicit_empty_deletion.lines == ["file: lib/app.ex", "-removed"]
+
+      incomplete_missing_replacement =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/app.ex",
+          "Target" => "should not look deleted"
+        })
+
+      assert incomplete_missing_replacement.kind == :target
+      assert incomplete_missing_replacement.lines == []
+
+      incomplete_nil_replacement =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/app.ex",
+          "Target" => "should not look deleted",
+          "Replacement" => nil
+        })
+
+      assert incomplete_nil_replacement.kind == :target
+      assert incomplete_nil_replacement.lines == []
+
+      without_path =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Target" => "before",
+          "Replacement" => "after"
+        })
+
+      assert without_path.kind == :args
+      assert without_path.lines == []
+
+      empty_path_fallback =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "path" => "",
+          "Path" => "lib/fallback.ex",
+          "Target" => "a",
+          "Replacement" => "b"
+        })
+
+      assert empty_path_fallback.kind == :diff
+      assert empty_path_fallback.lines == ["file: lib/fallback.ex", "-a", "+b"]
+
+      path_only = ToolApproval.build_transcript_preview("edit_file", %{"Path" => "lib/app.ex"})
+      assert path_only.kind == :target
+      assert path_only.summary == "lib/app.ex"
+      assert path_only.lines == []
+
+      unrecognized_edits =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/app.ex",
+          "Edits" => [%{"unknown" => "shape"}]
+        })
+
+      assert unrecognized_edits.kind == :target
+      assert unrecognized_edits.lines == []
+
+      noop_edit =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "path" => "lib/app.ex",
+          "edits" => [%{"old_text" => "same", "new_text" => "same"}]
+        })
+
+      assert noop_edit.kind == :diff
+      assert noop_edit.lines == ["file: lib/app.ex", "No textual changes detected"]
+    end
+
+    test "completed edit cards cap total batch bytes and edit work with an explicit omission note" do
+      large_chunk = String.duplicate("a", 20_000)
+      replacement_chunk = String.duplicate("b", 20_000)
+
+      byte_over_budget =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/large.ex",
+          "Edits" => [
+            %{"Target" => large_chunk, "Replacement" => replacement_chunk},
+            %{"Target" => large_chunk, "Replacement" => replacement_chunk}
+          ]
+        })
+
+      assert byte_over_budget.kind == :target
+      assert byte_over_budget.summary == "lib/large.ex"
+      assert byte_over_budget.lines == ["file: lib/large.ex", "Change is too large to preview."]
+
+      # Each edit pair changes 50 lines (100 Myers edits); three pairs total 300 edits, over the 256 batch budget.
+      pair = fn prefix ->
+        %{
+          "Target" => Enum.map_join(1..50, "\n", &"#{prefix}_old_#{&1}"),
+          "Replacement" => Enum.map_join(1..50, "\n", &"#{prefix}_new_#{&1}")
+        }
+      end
+
+      edits_over_budget =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/many_edits.ex",
+          "Edits" => [pair.("first"), pair.("second"), pair.("third")]
+        })
+
+      assert edits_over_budget.kind == :target
+      assert edits_over_budget.summary == "lib/many_edits.ex"
+
+      assert edits_over_budget.lines == [
+               "file: lib/many_edits.ex",
+               "Change is too large to preview."
+             ]
+
+      # Exceeding the entry count limit with tiny or rejected entries halts before walking the batch.
+      tiny_noop_batch = List.duplicate(%{"Target" => "", "Replacement" => ""}, 257)
+
+      entries_over_budget =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/many_empty_entries.ex",
+          "Edits" => tiny_noop_batch
+        })
+
+      assert entries_over_budget.kind == :target
+      assert entries_over_budget.summary == "lib/many_empty_entries.ex"
+
+      assert entries_over_budget.lines == [
+               "file: lib/many_empty_entries.ex",
+               "Change is too large to preview."
+             ]
+
+      rejected_entry_batch = List.duplicate(%{"unknown" => 1}, 257)
+
+      rejected_over_budget =
+        ToolApproval.build_transcript_preview("edit_file", %{
+          "Path" => "lib/many_unknown_entries.ex",
+          "Edits" => rejected_entry_batch
+        })
+
+      assert rejected_over_budget.kind == :target
+
+      assert rejected_over_budget.lines == [
+               "file: lib/many_unknown_entries.ex",
+               "Change is too large to preview."
+             ]
+    end
+
     test "removed tool names have no special diff preview" do
       for name <- ["multi_edit_file", "apply_diff"] do
         assert ToolApproval.build_preview(name, %{"path" => "lib/a.ex"}).kind == :args
