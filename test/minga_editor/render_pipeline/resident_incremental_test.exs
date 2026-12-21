@@ -444,6 +444,34 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
     assert %{anchor_left: ^limit, horizontal_pan_ack: 2} = ScrollPresentation.from_window(panned)
   end
 
+  test "cursor motion reuses resident wrap ranks without measuring unrelated lines" do
+    content = Enum.join(List.duplicate("a\t界" <> String.duplicate("x", 80), 100), "\n")
+    editor = gui_state(content: content, rows: 12, cols: 32, filetype: :text)
+    buffer = editor.workspace.buffers.active
+    assert {:ok, true} = BufferProcess.set_option(buffer, :wrap, true)
+    {_, state} = build_frame(editor)
+    {initial, state} = build_frame(state)
+    assert {:resident, _} = initial.row_store_mode
+    session = :trace.session_create(:resident_cursor_wraps, buffer, [])
+
+    try do
+      assert 1 = :trace.process(session, self(), true, [:call])
+      assert :ok = BufferProcess.move_to(buffer, {1, 0})
+      {{frame, state}, wraps} = count_wraps(session, fn -> build_frame(state) end)
+      assert wraps == 0
+      assert frame.cursor_visible
+      assert %{splices: []} = frame.row_delta
+
+      assert :ok = BufferProcess.move_to(buffer, {5, 70})
+      {{moved, _}, wraps} = count_wraps(session, fn -> build_frame(state) end)
+      assert wraps <= 2
+      assert moved.cursor_visible
+      assert moved.geometry.viewport.top > frame.geometry.viewport.top
+    after
+      :trace.session_destroy(session)
+    end
+  end
+
   test "wrapped wheel reaches the final continuation without changing the cursor or resending rows" do
     editor =
       gui_state(content: String.duplicate("x", 256) <> "TAIL", rows: 8, cols: 26, filetype: :text)
