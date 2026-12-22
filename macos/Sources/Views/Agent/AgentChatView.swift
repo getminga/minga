@@ -410,11 +410,6 @@ struct AgentConversationList: View {
         let peekSteps: [Wire.SubagentPeek.Step]?
     }
 
-    private struct FocusTarget: Equatable {
-        let entryID: UInt32
-        let blockIndex: Int32
-    }
-
     private struct ReportedAnchor: Equatable {
         let epoch: UInt32
         let entryID: UInt32
@@ -447,6 +442,7 @@ struct AgentConversationList: View {
     @State private var navigableItemFrames: [AgentTranscriptSegmentation.NavigableItemFrame] = []
     @State private var anchorDebounceTask: Task<Void, Never>?
     @State private var lastReportedAnchor: ReportedAnchor?
+    @State private var scrollHandledFocusTarget: AgentTranscriptSegmentation.FocusedTranscriptTarget?
     @State private var hoveredUserID: AgentTranscriptSegment.ID?
     @State private var hoveredReplySegments: [AgentTranscriptSegment.ID: AgentTranscriptSegment.ID] = [:]
     /// Whether auto-scroll should follow streaming output.
@@ -463,7 +459,10 @@ struct AgentConversationList: View {
             showWorkingTail: showWorkingTail
         )
         let liveRailID = segmentation.segments.last.flatMap { $0.isLiveActivity ? $0.id : nil }
-        let focusedTarget = FocusTarget(entryID: state.focusedEntryID, blockIndex: state.focusedBlockIndex)
+        let focusedTarget = AgentTranscriptSegmentation.FocusedTranscriptTarget(
+            entryID: state.focusedEntryID,
+            blockIndex: state.focusedBlockIndex
+        )
 
         ZStack {
             ScrollViewReader { proxy in
@@ -533,9 +532,11 @@ struct AgentConversationList: View {
                     }
                     scheduleDebouncedAnchorReport()
                 case .bottom:
+                    scrollHandledFocusTarget = focusedTarget.entryID > 0 ? focusedTarget : nil
                     setScrolledUp(false)
                     scrollToBottom()
                 case .top:
+                    scrollHandledFocusTarget = focusedTarget.entryID > 0 ? focusedTarget : nil
                     setScrolledUp(true)
                     withAnimation(animation) {
                         position.scrollTo(edge: .top)
@@ -546,12 +547,14 @@ struct AgentConversationList: View {
             .onChange(of: state.transcriptEpoch) { _, _ in
                 cancelPendingAnchorReport()
                 lastReportedAnchor = nil
+                scrollHandledFocusTarget = nil
                 navigableItemFrames = []
             }
             .onChange(of: state.visible) { _, visible in
                 if !visible {
                     cancelPendingAnchorReport()
                     lastReportedAnchor = nil
+                    scrollHandledFocusTarget = nil
                 }
             }
             .onDisappear {
@@ -561,7 +564,12 @@ struct AgentConversationList: View {
                 navigableItemFrames = frames
             }
             .onChange(of: focusedTarget) { _, target in
-                guard target.entryID > 0 else { return }
+                guard !AgentTranscriptSegmentation.shouldSkipFocusScroll(
+                    target: target,
+                    handledByScrollCommand: &scrollHandledFocusTarget
+                ) else {
+                    return
+                }
                 let decision = AgentTranscriptSegmentation.focusScrollDecision(
                     entryID: target.entryID,
                     blockIndex: target.blockIndex,
@@ -703,7 +711,7 @@ struct AgentConversationList: View {
         _ segment: AgentTranscriptSegment,
         messages: AgentTranscriptMessages,
         activeUserID: Int?,
-        focusedTarget: FocusTarget
+        focusedTarget: AgentTranscriptSegmentation.FocusedTranscriptTarget
     ) -> some View {
         let placement = segment.placement
         if placement.speaker == .system {
@@ -993,7 +1001,7 @@ struct AgentConversationList: View {
     private func messageView(
         _ msg: ChatMessageEntry,
         index: Int,
-        focusedTarget: FocusTarget,
+        focusedTarget: AgentTranscriptSegmentation.FocusedTranscriptTarget,
         segment: AgentTranscriptSegment
     ) -> some View {
         if let peekState, let step = peekState.stepsByEntryID[msg.id] {
@@ -1042,7 +1050,7 @@ struct AgentConversationList: View {
     private func standardMessageView(
         _ msg: ChatMessageEntry,
         index: Int,
-        focusedTarget: FocusTarget,
+        focusedTarget: AgentTranscriptSegmentation.FocusedTranscriptTarget,
         segment: AgentTranscriptSegment
     ) -> some View {
         switch msg {
@@ -2068,6 +2076,29 @@ enum AgentTranscriptSegmentation {
         case keepFollowing
         case resumeFollowAndScrollToBottom
         case pauseFollowAndCenter
+    }
+
+    struct FocusedTranscriptTarget: Equatable, Sendable {
+        let entryID: UInt32
+        let blockIndex: Int32
+    }
+
+    /// Skips focus-driven scrolling when the target is empty or was already handled by a scroll command
+    /// (such as `gg` / `G`) in the same commit, clearing the marker once consumed.
+    nonisolated static func shouldSkipFocusScroll(
+        target: FocusedTranscriptTarget,
+        handledByScrollCommand: inout FocusedTranscriptTarget?
+    ) -> Bool {
+        guard target.entryID > 0 else {
+            handledByScrollCommand = nil
+            return true
+        }
+        if handledByScrollCommand == target {
+            handledByScrollCommand = nil
+            return true
+        }
+        handledByScrollCommand = nil
+        return false
     }
 
     struct NavigableItemFrame: Equatable, Sendable {

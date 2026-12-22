@@ -339,6 +339,12 @@ pub fn select_center_navigable_item(
         .map(|item| (item.entry_id, item.block_index))
 }
 
+/// Returns whether a half-page scroll command lands inside the bottom follow threshold.
+#[must_use]
+pub fn half_page_reaches_bottom(direction: f64, target: f64, max_val: f64) -> bool {
+    direction > 0.0 && max_val - target <= BOTTOM_SLACK
+}
+
 /// Cancels a pending debounced anchor report when the epoch changes or auto-follow resumes.
 #[cfg(test)]
 fn should_emit_debounced_anchor(expected_gen: u64, current_gen: u64, is_following: bool) -> bool {
@@ -1962,9 +1968,14 @@ impl TranscriptView {
         if (target - current).abs() < 0.5 {
             return;
         }
-        self.set_following(false);
-        self.scroll_to_offset_now(target);
-        self.schedule_debounced_anchor_report();
+        if half_page_reaches_bottom(direction, target, max_val) {
+            self.set_following(true);
+            self.scroll_to_offset_now(target);
+        } else {
+            self.set_following(false);
+            self.scroll_to_offset_now(target);
+            self.schedule_debounced_anchor_report();
+        }
     }
 
     fn update_follow_pill(&self, show: bool) {
@@ -4087,5 +4098,16 @@ mod tests {
         assert!(!should_emit_debounced_anchor(5, 6, false));
         // Returned to bottom before timer fired.
         assert!(!should_emit_debounced_anchor(5, 5, true));
+    }
+
+    #[test]
+    fn half_page_scroll_reaches_bottom_only_when_paging_down_into_slack() {
+        // Paging down to the exact bottom or within BOTTOM_SLACK re-pins.
+        assert!(half_page_reaches_bottom(1.0, 500.0, 500.0));
+        assert!(half_page_reaches_bottom(1.0, 450.0, 500.0));
+        // Paging down above BOTTOM_SLACK stays unpinned.
+        assert!(!half_page_reaches_bottom(1.0, 449.5, 500.0));
+        // Paging up never re-pins even if still within BOTTOM_SLACK.
+        assert!(!half_page_reaches_bottom(-1.0, 480.0, 500.0));
     }
 }

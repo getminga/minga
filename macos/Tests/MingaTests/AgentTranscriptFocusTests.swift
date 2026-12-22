@@ -207,4 +207,29 @@ struct AgentTranscriptFocusTests {
         #expect(AgentTranscriptSegmentation.selectCenterNavigableItem(frames: [], viewportHeight: 200) == nil)
         #expect(AgentTranscriptSegmentation.selectCenterNavigableItem(frames: frames, viewportHeight: 0) == nil)
     }
+
+    @Test("Scroll command marker skips duplicate focus scroll for the same commit and clears afterwards")
+    func scrollCommandSuppressesMatchingFocusScrollOnce() {
+        let first = AgentTranscriptSegmentation.FocusedTranscriptTarget(entryID: 1, blockIndex: -1)
+        let second = AgentTranscriptSegmentation.FocusedTranscriptTarget(entryID: 2, blockIndex: 0)
+        let empty = AgentTranscriptSegmentation.FocusedTranscriptTarget(entryID: 0, blockIndex: -1)
+
+        // Same target emitted with gg/G skips focus-centering once and consumes the marker.
+        var handled: AgentTranscriptSegmentation.FocusedTranscriptTarget? = first
+        #expect(AgentTranscriptSegmentation.shouldSkipFocusScroll(target: first, handledByScrollCommand: &handled))
+        #expect(handled == nil)
+
+        // Subsequent focus change to the same target scrolls normally.
+        #expect(!AgentTranscriptSegmentation.shouldSkipFocusScroll(target: first, handledByScrollCommand: &handled))
+
+        // Different target clears stale marker and still scrolls.
+        handled = first
+        #expect(!AgentTranscriptSegmentation.shouldSkipFocusScroll(target: second, handledByScrollCommand: &handled))
+        #expect(handled == nil)
+
+        // Empty target always skips and clears any marker.
+        handled = first
+        #expect(AgentTranscriptSegmentation.shouldSkipFocusScroll(target: empty, handledByScrollCommand: &handled))
+        #expect(handled == nil)
+    }
 }
