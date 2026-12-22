@@ -1162,18 +1162,22 @@ defmodule MingaAgent.Session.Continuation do
   defp validate_epoch_references(prefixes, boundaries, branches, checkpoint, request) do
     roots = [prefixes.selected | prefix_roots(boundaries, branches, checkpoint, request)]
 
-    with true <-
-           Enum.all?(roots, &PrefixStore.known?(prefixes, &1)) or {:error, :dangling_prefix_epoch},
-         true <-
-           (epoch_matches?(prefixes.selected, checkpoint) and
-              epoch_matches?(prefixes.selected, request) and
-              epoch_matches?(prefixes.selected, List.last(boundaries))) or
-             {:error, :inconsistent_prefix_epoch},
-         true <-
-           Enum.all?(branches, fn {_name, snapshot} ->
-             epoch_matches?(epoch_reference(snapshot), List.last(snapshot.boundaries))
-           end) or {:error, :inconsistent_prefix_epoch} do
-      {:ok, PrefixStore.retain(prefixes, roots)}
+    cond do
+      not Enum.all?(roots, &PrefixStore.known?(prefixes, &1)) ->
+        {:error, :dangling_prefix_epoch}
+
+      not (epoch_matches?(prefixes.selected, checkpoint) and
+             epoch_matches?(prefixes.selected, request) and
+               epoch_matches?(prefixes.selected, List.last(boundaries))) ->
+        {:error, :inconsistent_prefix_epoch}
+
+      not Enum.all?(branches, fn {_name, snapshot} ->
+        epoch_matches?(epoch_reference(snapshot), List.last(snapshot.boundaries))
+      end) ->
+        {:error, :inconsistent_prefix_epoch}
+
+      true ->
+        {:ok, PrefixStore.retain(prefixes, roots)}
     end
   end
 

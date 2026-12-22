@@ -12,5 +12,3 @@ test/minga_editor/agent/startup_catalog_boundary_test.exs	Application.put_env	2
 test/minga_editor/agent/startup_catalog_boundary_test.exs	:persistent_term.put	1
 test/minga_editor/startup_directory_test.exs	System.put_env	2
 test/minga_editor/startup_directory_test.exs	System.delete_env	1
-test/mix/release_erts_test.exs	System.put_env	3
-test/mix/release_erts_test.exs	System.delete_env	1
